@@ -46,7 +46,7 @@ priv fn check_body(text: str) fails { bs.work.Failure } {
 /// What a text refers to is found in its title too. Files are only in the text itself.
 priv fn scan_text(who: bs.access.Subject, c: Core, title: str, body: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.references.scan(who, bs.references.Source { repository: c.repository_id, issue: c.id, entry: .None }, "$title\n\n$body")?
-    bs.attachments.note(who, bs.attachments.Text { repository: c.repository_id, issue: c.id }, body)?
+    bs.attachments.note(who, bs.attachments.Text { repository: c.repository_id, issue: .Some(c.id) }, body)?
 }
 
 /// Opens an issue or merge request: checks the texts, gives it a number, and writes its labels, assignees,

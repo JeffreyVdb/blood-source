@@ -58,7 +58,9 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             bs.web.reply_json(mut call, 200, tag_shape(at, found, bs.web.site_url(call))?)?
         },
         DELETE_TAG => {
-            change(at, [gone(existing(at, tag_at(call)?)?)])?
+            let found = existing(at, tag_at(call)?)?
+            bs.web.from_work(try bs.releases.Releases.require_no_release(at.it.id, found.name.short()))?
+            change(at, [gone(found)])?
             bs.web.reply_nothing(mut call)?
         },
         _ => list_refs(mut call, at, if id == REFS { "" } else { call.param(2) ?? fail bs.web.missing() })?,
@@ -161,7 +163,7 @@ priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
 /// Fails with 409 if `name` is there, or if something is that it cannot be beside: a file and a
 /// directory of the same name do not go together, so neither do the branches `a` and `a/b`. Git would
 /// refuse both, but could not say it as well.
-priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+pub fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     let is_tag = name.kind() is .Tag
     if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? is .Some(_) { fail bs.web.refuse(409, if is_tag { .TagExists } else { .BranchExists }) }
     let full = name.full()

@@ -1,0 +1,68 @@
+/// Releases with their files, and topics. docs/RELEASES-AND-TOPICS.md explains both.
+namespace bs.store
+
+priv const M0030: str = r#"
+-- A release of a repository, on a tag. The tag itself is in Git.
+CREATE TABLE releases (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    -- The name of the tag, without refs/tags/. A draft can name one that is not there yet.
+    tag           TEXT    NOT NULL CHECK (tag <> ''),
+    -- What the tag is made from if it is not there when the release is published. Empty is the default branch.
+    target        TEXT    NOT NULL DEFAULT '',
+    -- The words of a tag that is made. Empty makes a tag without any.
+    tag_message   TEXT    NOT NULL DEFAULT '',
+    title         TEXT    NOT NULL DEFAULT '',
+    body          TEXT    NOT NULL DEFAULT '',
+    is_draft      INTEGER NOT NULL CHECK (is_draft IN (0, 1)),
+    is_prerelease INTEGER NOT NULL DEFAULT 0 CHECK (is_prerelease IN (0, 1)),
+    hides_archives INTEGER NOT NULL DEFAULT 0 CHECK (hides_archives IN (0, 1)),
+    author_id     INTEGER REFERENCES accounts (id),
+    -- Goes up with every change, so that nobody replaces what somebody else wrote meanwhile.
+    version       INTEGER NOT NULL DEFAULT 1,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    published_at  INTEGER,
+    -- What the tag pointed to when the release was published. If it is something else now, the release says so.
+    tag_target    TEXT,
+    deleted_at    INTEGER,
+    deleted_by    INTEGER REFERENCES accounts (id),
+    purge_after   INTEGER,
+    CHECK (is_draft = 1 OR published_at IS NOT NULL),
+    CHECK ((deleted_at IS NULL) = (purge_after IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX releases_by_tag ON releases (repository_id, tag) WHERE deleted_at IS NULL;
+CREATE INDEX releases_by_time ON releases (repository_id, published_at DESC, id DESC) WHERE deleted_at IS NULL AND is_draft = 0;
+CREATE INDEX releases_deleted ON releases (purge_after) WHERE purge_after IS NOT NULL;
+
+-- A release that waits for the push that makes its tag. It is written with what the push announces, and gone with what it
+-- records, so that a release is public exactly if its tag was made.
+CREATE TABLE release_intents (
+    push_id       INTEGER PRIMARY KEY REFERENCES pushes (id) ON DELETE CASCADE,
+    release_id    INTEGER NOT NULL UNIQUE REFERENCES releases (id) ON DELETE CASCADE,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    tag           TEXT    NOT NULL,
+    new_target    TEXT    NOT NULL,
+    -- Whether the release was made for this. Then it goes again if the tag could not be made.
+    is_new        INTEGER NOT NULL CHECK (is_new IN (0, 1)),
+    UNIQUE (repository_id, tag)
+) STRICT;
+
+-- With place 'listed' it is an asset of the release, and else a file in its notes.
+ALTER TABLE attachment_uses ADD COLUMN release_id INTEGER REFERENCES releases (id) ON DELETE CASCADE;
+DROP INDEX attachment_uses_once;
+CREATE UNIQUE INDEX attachment_uses_once ON attachment_uses (attachment_id, COALESCE(issue_id, 0), COALESCE(timeline_id, 0), COALESCE(review_id, 0),
+    COALESCE(line_id, 0), COALESCE(release_id, 0));
+CREATE INDEX attachment_uses_by_release ON attachment_uses (release_id) WHERE release_id IS NOT NULL;
+
+ALTER TABLE repository_settings ADD COLUMN has_releases INTEGER NOT NULL DEFAULT 1 CHECK (has_releases IN (0, 1));
+
+-- Words that say what a repository is about, in small letters.
+CREATE TABLE repository_topics (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    topic         TEXT    NOT NULL CHECK (topic <> ''),
+    added_at      INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, topic)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX repository_topics_by_topic ON repository_topics (topic, repository_id);
+"#

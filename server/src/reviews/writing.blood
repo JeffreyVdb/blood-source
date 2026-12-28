@@ -112,7 +112,7 @@ priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, 
 
 /// Notes which attachments a review, or its comment `line`, uses.
 priv fn keep_files(who: bs.access.Subject, m: Merge, review: i64, line: Option<i64>, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.attachments.note(who, bs.attachments.Text { repository: m.repository_id, issue: m.id, review: .Some(review), line }, text)?
+    bs.attachments.note(who, bs.attachments.Text { repository: m.repository_id, issue: .Some(m.id), review: .Some(review), line }, text)?
 }
 
 /// The first comment of a conversation. Its place in the present diff is for [[follow_head]], unless it was written there.

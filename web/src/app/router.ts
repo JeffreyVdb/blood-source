@@ -15,6 +15,7 @@ const loadAdministration = () => import('../features/administration/Administrati
 const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
 const loadIssues = () => import('../features/issues/IssuesPage');
+const loadWriteRelease = () => import('../features/releases/WriteReleasePage');
 const loadCommits = () => import('../features/commits/CommitsPage');
 const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
@@ -32,6 +33,11 @@ const REPOSITORY = [
   // Forgejo's address of the board. The server leads from there to ours.
   page('/projects/*rest', loadBoard),
   page('/tags', () => import('../features/tags/TagsPage')),
+  page('/releases', () => import('../features/releases/ReleasesPage')),
+  page('/releases/new', loadWriteRelease),
+  page('/releases/deleted', () => import('../features/releases/DeletedReleasesPage')),
+  page('/releases/tag/*tag', () => import('../features/releases/ReleasePage')),
+  page('/releases/edit/*tag', loadWriteRelease),
   page('/issues', loadIssues),
   page('/issues/new', () => import('../features/issues/NewIssuePage')),
   page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),

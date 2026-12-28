@@ -74,7 +74,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
-        .WriteRepository => (j.contents, .Write),
+        .WriteRepository | .ReadDrafts => (j.contents, .Write),
         .Discuss | .ManageIssues => (on_issues(j, r.about), .Write),
         .Propose | .ManageMerges => (j.pulls, .Write),
         .WriteStatuses => (j.statuses, .Write),
@@ -84,7 +84,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
     }
     if is_reading(action) { return if !r.is_private || has.includes(needs) { .Allow } else { .Refuse(.Permission) } }
     if !has.includes(needs) { return .Refuse(.Permission) }
-    if r.is_archived { .Refuse(.Archived) } else { .Allow }
+    if r.is_archived && action != .ReadDrafts { .Refuse(.Archived) } else { .Allow }
 }
 
 /// Whether it changes nothing, and is open to all in a public repository.

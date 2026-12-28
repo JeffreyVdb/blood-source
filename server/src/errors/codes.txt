@@ -14,6 +14,8 @@ answer-not-offered {"question":2} The form does not offer this answer to questio
 answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
+asset-exists {} The release has a file of this name already.
+assets-full {"most":50000000000} The releases of this owner have as many files as they may, which is 50.0 GB. Delete files that nobody needs, or ask an administrator.
 attachment-in-text {} The text names this file. Take its address out of the text instead.
 attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
 attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
@@ -88,6 +90,7 @@ bad-text {"what":"lock-reason","most":100} The reason for locking has more than 
 bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-topics {"names":"a"} Not possible as topics: a. A topic has at most 35 letters, digits, dots and hyphens, and begins with a letter or digit.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-upload {} Send the file whole, in the field "attachment" of a form, or as the body itself with its name in the parameter "name".
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
@@ -203,6 +206,7 @@ no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
 no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
+no-linked-assets {} A release can only have files of its own here, no addresses of others.
 no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
@@ -284,6 +288,7 @@ outdated {"what":"line-comment"} Somebody changed the comment in the meantime. L
 outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
 outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+outdated {"what":"release"} The release has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
 own-fetchexclude {"patterns":"a"} The file .lfsconfig already says what clones leave out: a. The setup does not change that. Edit the file to leave out everything.
@@ -304,6 +309,7 @@ rebase-too-long {"most":500} The branch has more than 500 commits, too many to r
 ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
 ref-changed-twice {} One ref cannot be changed twice at once.
 ref-reserved {} Only the server itself changes refs of this name.
+release-exists {} There is a release or a draft for this tag already.
 repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
@@ -334,6 +340,7 @@ several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
 tag-exists {} There is a tag of this name already.
+tag-has-release {} A release has this tag. Delete the release first.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
@@ -362,6 +369,7 @@ token-scope-missing {"scope":"write:repository"} The token needs the scope write
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Larger ones need Git LFS, if it is on here.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"assets","most":50} There can be at most 50 files in one release.
 too-many {"what":"attachments","most":50} There can be at most 50 files at one text.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
@@ -373,6 +381,7 @@ too-many {"what":"review-comments","most":50} There can be at most 50 comments i
 too-many {"what":"runners","most":50} There can be at most 50 runners in one place.
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
+too-many {"what":"topics","most":50} There can be at most 50 topics in one repository.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.

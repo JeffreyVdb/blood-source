@@ -31,6 +31,7 @@ pub struct Kept {
     pub has_issues: bool = true,
     pub has_merge_requests: bool = true,
     pub has_board: bool = true,
+    pub has_releases: bool = true,
     pub allow_merge: bool = true,
     pub allow_rebase: bool = true,
     pub allow_rebase_merge: bool = true,
@@ -65,6 +66,7 @@ pub struct Change {
     pub has_issues: Option<bool> = .None,
     pub has_merge_requests: Option<bool> = .None,
     pub has_board: Option<bool> = .None,
+    pub has_releases: Option<bool> = .None,
     pub allow_merge: Option<bool> = .None,
     pub allow_rebase: Option<bool> = .None,
     pub allow_rebase_merge: Option<bool> = .None,
@@ -81,7 +83,7 @@ pub struct Change {
 }
 
 /// What the answer about a repository says beside its settings.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Summary {
     pub repository: i64,
     pub settings: Kept,
@@ -90,6 +92,9 @@ pub struct Summary {
     pub open_issues: i64,
     pub open_merge_requests: i64,
     pub branches: i64,
+    /// Published ones. Nobody learns from it that there are drafts.
+    pub releases: i64,
+    pub topics: Vec<str>,
 }
 
 pub service Settings {
@@ -130,14 +135,14 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
 priv struct Row {
     has_issues: bool, has_merge_requests: bool, has_board: bool, allow_merge: bool, allow_rebase: bool, allow_rebase_merge: bool,
     allow_squash: bool, allow_fast_forward: bool, allow_by_hand: bool, find_merged_by_hand: bool, default_method: str, default_update: str,
-    allow_update_rebase: bool, delete_branch: bool, maintainers_may_edit: bool, ignore_blanks: bool,
+    allow_update_rebase: bool, delete_branch: bool, maintainers_may_edit: bool, ignore_blanks: bool, has_releases: bool,
 }
 
 /// The settings of a repository. Asks for no rights: for services that did.
 pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
     let row = bs.work.first<Row>(sql"SELECT has_issues, has_merge_requests, has_board, allow_merge, allow_rebase, allow_rebase_merge, allow_squash,
             allow_fast_forward, allow_by_hand, find_merged_by_hand, default_method, default_update, allow_update_rebase, delete_branch,
-            maintainers_may_edit, ignore_blanks
+            maintainers_may_edit, ignore_blanks, has_releases
         FROM repository_settings WHERE repository_id = $repository")?
     let .Some(r) = row else { return Kept {} }
     Kept {
@@ -147,7 +152,7 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
         // The table takes no other words.
         default_method: method_named(r.default_method) ?? .Merge, default_update: update_named(r.default_update) ?? .Merge,
         allow_update_rebase: r.allow_update_rebase, delete_branch: r.delete_branch, maintainers_may_edit: r.maintainers_may_edit,
-        ignore_blanks: r.ignore_blanks,
+        ignore_blanks: r.ignore_blanks, has_releases: r.has_releases,
     }
 }
 
@@ -161,6 +166,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
         branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
+        releases: if settings.has_releases { bs.releases.count(id)? } else { 0 }, topics: bs.topics.of(id)?,
     }
 }
 
@@ -175,6 +181,7 @@ priv fn merged(now: Kept, c: Change) -> Kept fails { bs.work.Failure } {
         default_update: c.default_update ?? now.default_update, allow_update_rebase: c.allow_update_rebase ?? now.allow_update_rebase,
         delete_branch: c.delete_branch ?? now.delete_branch, maintainers_may_edit: c.maintainers_may_edit ?? now.maintainers_may_edit,
         ignore_blanks: c.ignore_blanks ?? now.ignore_blanks,
+        has_releases: c.has_releases ?? now.has_releases,
     }
     if !k.allows(k.default_method) {
         if c.default_method is .Some(_) { fail bs.work.Failure.Bad(.MethodOff) }
@@ -201,7 +208,7 @@ priv fn differences(a: Kept, b: Kept) -> Vec<str> {
         ("find_merged_by_hand", a.find_merged_by_hand == b.find_merged_by_hand), ("default_method", a.default_method == b.default_method),
         ("default_update", a.default_update == b.default_update), ("allow_update_rebase", a.allow_update_rebase == b.allow_update_rebase),
         ("delete_branch", a.delete_branch == b.delete_branch), ("maintainers_may_edit", a.maintainers_may_edit == b.maintainers_may_edit),
-        ("ignore_blanks", a.ignore_blanks == b.ignore_blanks),
+        ("ignore_blanks", a.ignore_blanks == b.ignore_blanks), ("has_releases", a.has_releases == b.has_releases),
     ] { if !is_same { out.push(name.clone()) } }
     out
 }
@@ -218,16 +225,17 @@ pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept nee
     if changed.is_empty() { return k }
     let _ = bs.work.run(sql"INSERT INTO repository_settings (repository_id, has_issues, has_merge_requests, has_board, allow_merge, allow_rebase,
             allow_rebase_merge, allow_squash, allow_fast_forward, allow_by_hand, find_merged_by_hand, default_method, default_update,
-            allow_update_rebase, delete_branch, maintainers_may_edit, ignore_blanks)
+            allow_update_rebase, delete_branch, maintainers_may_edit, ignore_blanks, has_releases)
         VALUES ($repository, ${k.has_issues}, ${k.has_merge_requests}, ${k.has_board}, ${k.allow_merge}, ${k.allow_rebase},
             ${k.allow_rebase_merge}, ${k.allow_squash}, ${k.allow_fast_forward}, ${k.allow_by_hand}, ${k.find_merged_by_hand}, ${k.default_method.word()}, ${k.default_update.word()},
-            ${k.allow_update_rebase}, ${k.delete_branch}, ${k.maintainers_may_edit}, ${k.ignore_blanks})
+            ${k.allow_update_rebase}, ${k.delete_branch}, ${k.maintainers_may_edit}, ${k.ignore_blanks}, ${k.has_releases})
         ON CONFLICT (repository_id) DO UPDATE SET has_issues = excluded.has_issues, has_merge_requests = excluded.has_merge_requests,
             has_board = excluded.has_board, allow_merge = excluded.allow_merge, allow_rebase = excluded.allow_rebase,
             allow_rebase_merge = excluded.allow_rebase_merge, allow_squash = excluded.allow_squash, allow_fast_forward = excluded.allow_fast_forward,
             allow_by_hand = excluded.allow_by_hand, find_merged_by_hand = excluded.find_merged_by_hand, default_method = excluded.default_method,
             default_update = excluded.default_update, allow_update_rebase = excluded.allow_update_rebase, delete_branch = excluded.delete_branch,
-            maintainers_may_edit = excluded.maintainers_may_edit, ignore_blanks = excluded.ignore_blanks")?
+            maintainers_may_edit = excluded.maintainers_may_edit, ignore_blanks = excluded.ignore_blanks,
+            has_releases = excluded.has_releases")?
     bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Changed { changed }))?
     k
 }

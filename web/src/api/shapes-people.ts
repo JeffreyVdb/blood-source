@@ -96,6 +96,8 @@ interface Explored {
 }
 export interface RepositoriesData extends Explored {
   section: 'repos';
+  /** `q` is a topic, and only repositories with it are here. */
+  topic: boolean;
   repositories: ListOf<RepoLine>;
 }
 export interface AccountsData extends Explored {

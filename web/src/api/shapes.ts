@@ -22,9 +22,12 @@ export interface Repo {
   clone_ssh: string;
   branches: number;
   tags: number;
+  /** Those that are published. */
+  releases: number;
+  topics: string[];
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
-  has: { issues: boolean; merge_requests: boolean; board: boolean };
+  has: { issues: boolean; merge_requests: boolean; board: boolean; releases: boolean };
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }

@@ -82,6 +82,9 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /assignees", 401, 403, 200, 200),
 
         ("GET /topics", 200, 200, 200, 200),
+        ("PUT /topics", 401, 403, 403, 204),
+        ("PUT /topics/{topic}", 401, 403, 403, 204),
+        ("DELETE /topics/{topic}", 401, 403, 403, 404),
         ("GET /languages", 200, 200, 200, 200),
         ("GET /subscription", 401, 404, 404, 404),
         ("GET /stargazers", 200, 200, 200, 200),
@@ -228,6 +231,24 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
         ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
 
+        // Releases. There is none. What everybody gets of drafts and of published ones is in tests/releases.
+        ("GET /releases", 200, 200, 200, 200),
+        ("POST /releases", 401, 403, 201, 201),
+        ("GET /releases/latest", 404, 404, 404, 404),
+        ("GET /releases/{id}", 404, 404, 404, 404),
+        ("PATCH /releases/{id}", 401, 403, 404, 404),
+        ("DELETE /releases/{id}", 401, 403, 404, 404),
+        ("GET /releases/tags/{tag}", 404, 404, 404, 404),
+        ("DELETE /releases/tags/{tag}", 401, 403, 404, 404),
+        ("GET /releases/deleted", 401, 403, 200, 200),
+        ("POST /releases/{id}/undelete", 401, 403, 404, 404),
+        ("GET /releases/{id}/assets", 404, 404, 404, 404),
+        ("POST /releases/{id}/assets", 401, 403, 404, 404),
+        ("GET /releases/{id}/assets/{attachment_id}", 404, 404, 404, 404),
+        ("PATCH /releases/{id}/assets/{attachment_id}", 401, 403, 404, 404),
+        ("DELETE /releases/{id}/assets/{attachment_id}", 401, 403, 404, 404),
+        ("GET /releases/{id}/deleted-assets", 401, 403, 404, 404),
+        ("POST /releases/{id}/assets/{attachment_id}/undelete", 401, 403, 404, 404),
         // Webhooks. There is none, and the body has no address.
         // Actions. What is an administrator's comes first, then what everybody may see, and what writers may do.
         ("GET /actions/secrets", 401, 403, 403, 200),
@@ -354,6 +375,12 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /compare/{range}", 200, 200, 200, 200),
         ("PAGE /branches", 200, 200, 200, 200),
         ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /releases", 200, 200, 200, 200),
+        // A tag without a release has a page of its own.
+        ("PAGE /releases/tag/{tag}", 307, 307, 307, 307),
+        ("PAGE /releases/new", 401, 403, 200, 200),
+        ("PAGE /releases/edit/{tag}", 401, 403, 404, 404),
+        ("PAGE /releases/deleted", 401, 403, 200, 200),
         ("PAGE /board", 200, 200, 200, 200),
         // They lead to the board, for whoever may read it.
         ("PAGE /projects", 307, 307, 307, 307),
@@ -380,7 +407,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
-    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
+    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],"topics":["tools"],"tag":"v3",
     "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","on":false,"file":"n","answers":[]}"#
 
 /// The line of the table for `r`. Our addresses about issues are beside those of Forgejo with the same names. An address that ends with a name with slashes has two routes and one line.
@@ -410,8 +437,9 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{filepath}" | "*filepath" => if r.method is .Post { "dir/new" } else { "dir/a.txt" },
         "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
-        "{id}" => FILE.clone(),
+        "{id}" => if r.id / IDS == RELEASES { "999999" } else { FILE.clone() },
         "{attachment_id}" => "1",
+        "{topic}" => "tools",
         "{comment}" => "1000000000001",
         "{section}" => "people",
         "{head}" => "topic",
@@ -427,7 +455,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     let is_issue = r.path.ends_with("/issues/{index}/brief") || (r.path.ends_with("/{repo}/issues/{index}") && r.path.starts_with(bs.web.page.BASE))
     let number = if r.id / IDS == REVIEWS { "7" } else if is_issue { "2" } else { "1" }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
+        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx").replace("{attachment_id}", "1")
         // There is no such run. What those that are there answer is in tests/actions.
         .replace("{run}", "999999").replace("{job}", "999999").replace("{attempt}", "1").replace("{workflow}", "none.yml")
     // The board. The numbers below 0 are the columns that every board begins with.

@@ -227,6 +227,8 @@ export interface TagLine {
     tagger: Someone | null;
     tagged_at: string | null;
   } | null;
+  /** The release on it, if there is one that whoever asks may see. */
+  release: { name: string; draft: boolean; prerelease: boolean } | null;
 }
 
 export interface TagsData extends OfRepo {

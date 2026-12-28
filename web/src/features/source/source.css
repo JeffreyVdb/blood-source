@@ -5,6 +5,26 @@
   align-items: center;
   gap: var(--s2) var(--s5);
 }
+.about-release {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--nucleus);
+}
+.topics {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.topics a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.topics a:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
 .begin {
   display: grid;
   gap: var(--s5);

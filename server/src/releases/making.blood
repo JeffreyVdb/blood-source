@@ -1,0 +1,110 @@
+/// Publishing a release whose tag is not there yet.
+///
+/// The tag is made like a push: announced, checked, changed in Git, and recorded. A row in `release_intents` is written with what is
+/// announced, and [[settle]] publishes the release with what is recorded. So the release is public exactly if the tag was made, also
+/// after a crash in between, and a push of the same tag at the same moment is either before all of it or after.
+namespace bs.releases
+
+/// Looks whether a release was published that a failure left halfway, such as a full disk. The subject is the repository.
+pub const FINISH: str = "release.finish"
+
+/// How long that waits. Publishing takes a few dozen milliseconds.
+priv const LOOK_AGAIN_MS: i64 = 15_000
+
+/// The release that a new tag is for.
+@derive(Eq, Show)
+pub struct Publish {
+    /// `None` for one that is made with the tag.
+    pub release: Option<i64>,
+    pub wanted: Wanted,
+}
+
+/// The one place where a release makes its tag. Protecting tags needs nothing here: `bs.pushes` checks the change as it checks a push.
+///
+/// `commit` is what the tag is made from. With a `message` the tag has words of its own, by `tagger`. The answer is false if the
+/// tag came from somebody else meanwhile: then [[Releases.save]] knows more.
+pub fn make_tag(who: bs.access.Subject, repository: i64, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, tagger: bs.vcs.Person, message: str, name: str, p: Publish) -> bool
+    needs { bs.vcs.VersionControl, bs.pushes.Pushes } fails { bs.pushes.Failure } {
+    let ref = bs.vcs.RefName.tag(name) ?? fail bs.pushes.Failure.Release(.Bad(.BadTagName))
+    // So that nothing tidies the new object away before the tag points to it.
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
+    let target = if message == "" { commit } else {
+        bs.vcs.VersionControl.write_tag(git, bs.vcs.NewTag { name: ref.clone(), target: commit, kind: .Commit, tagger: tagger.clone(), message: message.clone() }) catch {
+            bs.vcs.Error.Busy => fail bs.pushes.Failure.TooMany,
+            e => fail bs.pushes.Failure.Git { reason: "$e" },
+        }
+    }
+    let change = bs.pushes.Change { name: ref.full(), old: .None, new: .Some(target.hex()) }
+    match try bs.pushes.Pushes.publish(who, repository, change, p) {
+        .Ok(_) => true,
+        .Err(.Outdated { .. }) => false,
+        .Err(e) => fail e,
+    }
+}
+
+/// Writes down what the push is for, in the transaction that announces it. `bs.pushes` has asked for the right to write.
+pub fn announce(who: bs.access.Subject, repository: i64, push: i64, target: str, p: Publish) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let by = change_here(who, repository)?
+    let was: Option<Release> = if p.release is .Some(id) { .Some(to_change(repository, id, p.wanted.version)?) } else { .None }
+    let c = content(was, p.wanted)?
+    require_free(repository, c.tag, p.release)?
+    let tag = c.tag.clone()
+    let is_public = was is .Some(r) && !r.is_draft
+    let id: i64 = if is_public {
+        // It stays as it is, on its old tag, until the new one is there. Its other changes are written then too.
+        p.release ?? 0
+    } else {
+        // What somebody wrote is kept as a draft, even if the tag cannot be made.
+        c.is_draft = true
+        write_down(who, by, repository, was, c, .None)?
+    }
+    let _ = bs.work.run(sql"INSERT INTO release_intents (push_id, release_id, repository_id, tag, new_target, is_new) VALUES ($push, $id, $repository, $tag, $target, ${p.release is .None})")?
+    if is_public {
+        // The rest changes at once, without the tag.
+        c.tag = if was is .Some(r) { r.tag.clone() } else { tag }
+        let _ = write_down(who, by, repository, was, c, if was is .Some(r) { r.tag_target.clone() } else { .None })?
+    }
+    // If this ends halfway without the server ending, because the disk is full for example, that finishes it.
+    bs.tasks.add(FINISH, "$repository", bs.db.now() + LOOK_AGAIN_MS) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+@derive(sql.Row)
+priv struct Intent { release_id: i64, tag: str, new_target: str, is_new: bool }
+
+@derive(sql.Row, Copy)
+priv struct Pusher { account_id: Option<i64> }
+
+/// Publishes the release that `push` was for if its tag was made, and else forgets that it was to be published. One that was made for
+/// this goes then. `bs.pushes` calls it in the transaction that records the push.
+///
+/// It fails only if the database does: anything else would keep the repository from being recorded at all.
+pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(t) = bs.work.first<Intent>(sql"SELECT release_id, tag, new_target, is_new FROM release_intents WHERE push_id = $push")? else { return }
+    let _ = bs.work.run(sql"DELETE FROM release_intents WHERE push_id = $push")?
+    let is_made = changes.any({ c => c.name == "refs/tags/${t.tag}" && c.new == .Some(t.new_target.clone()) })
+    if !is_made {
+        if t.is_new {
+            bs.attachments.purge_assets(sql"SELECT ${t.release_id}")?
+            let _ = bs.work.run(sql"DELETE FROM releases WHERE id = ${t.release_id} AND is_draft = 1")?
+        }
+        return
+    }
+    let .Some(r) = look_up(t.release_id)? else { return }
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE releases SET tag = ${t.tag}, is_draft = 0, tag_target = ${t.new_target}, version = version + 1, updated_at = max(updated_at + 1, $now),
+        published_at = CASE WHEN is_draft = 1 THEN $now ELSE published_at END WHERE id = ${r.id}")?
+    let by = bs.work.first<Pusher>(sql"SELECT account_id FROM pushes WHERE id = $push")?
+    tell(if r.is_draft { "published" } else { "edited" }, repository, if by is .Some(p) { p.account_id } else { .None }, r.id, t.tag)?
+}
+
+/// The work of [[FINISH]].
+pub fn finish(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, bs.pushes.Pushes } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    let left = bs.work.number(sql"SELECT count(*) FROM release_intents WHERE repository_id = $id") catch { e => return .Again { at: bs.tasks.next_try(w, 10_000), reason: "$e" } }
+    if left == 0 { return .Done }
+    match try bs.pushes.Pushes.reconcile(id) {
+        .Ok(_) | .Err(.NotFound) => .Done,
+        .Err(e) => .Again { at: bs.tasks.next_try(w, 10_000), reason: "$e" },
+    }
+}

@@ -9511,7 +9511,7 @@ msgid "Issues"
 msgstr ""
 
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues, merge requests and the board"
+msgid "Issues, merge requests, board and releases"
 msgstr ""
 
 #. Heading.
@@ -13545,3 +13545,436 @@ msgid "There can be {count} webhook here at most. Delete it to add another."
 msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
 msgstr[0] ""
 msgstr[1] ""
+
+#. Title of the page.
+msgctxt "releases.title"
+msgid "Releases"
+msgstr ""
+
+#. On a button, in the list of commands, and title of the page that they lead to.
+msgctxt "releases.create"
+msgid "New release"
+msgstr ""
+
+#. A link from one release back to the list.
+msgctxt "releases.all"
+msgid "All releases"
+msgstr ""
+
+#. A verb. On a button beside a release.
+msgctxt "releases.edit"
+msgid "Edit"
+msgstr ""
+
+#. The same button for screen readers. A verb.
+msgctxt "releases.editThis"
+msgid "Edit {name}"
+msgstr ""
+
+#. Title of the page with the form.
+msgctxt "releases.editTitle"
+msgid "Edit the release {tag}"
+msgstr ""
+
+#. The state of a release that is not published yet. A noun.
+msgctxt "releases.draft"
+msgid "Draft"
+msgstr ""
+
+#. A release for trying out, before the real one. Also a box to tick.
+msgctxt "releases.prerelease"
+msgid "Pre-release"
+msgstr ""
+
+#. The state of the newest release that is no draft and no pre-release.
+msgctxt "releases.latest"
+msgid "Latest"
+msgstr ""
+
+#. <time/> is a time such as “3 days ago”.
+msgctxt "releases.publishedAt"
+msgid "Published <time/>"
+msgstr ""
+
+#. For a draft. <time/> is a time such as “3 days ago”.
+msgctxt "releases.savedAt"
+msgid "Saved <time/>"
+msgstr ""
+
+#. Below the name of a release.
+msgctxt "releases.tagMoved"
+msgid "Somebody moved the tag after the release was published."
+msgstr ""
+
+#. Below the name of a release.
+msgctxt "releases.tagGone"
+msgid "Somebody deleted the tag after the release was published. The files below are still those of the release."
+msgstr ""
+
+#. Below the name of a draft.
+msgctxt "releases.tagToMake"
+msgid "The tag is created when the release is published."
+msgstr ""
+
+#. Name of a list, for screen readers. {name} is a release.
+msgctxt "releases.filesOf"
+msgid "Files of {name}"
+msgstr ""
+
+#. Behind a file: how often it was downloaded.
+msgctxt "releases.downloads"
+msgid "{count} download"
+msgid_plural "{count} downloads"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the list of files: all files of the repository at this release. Links to .zip and .tar.gz follow.
+msgctxt "releases.source"
+msgid "Source code"
+msgstr ""
+
+#. For screen readers.
+msgctxt "releases.sourceZip"
+msgid "Source code as .zip"
+msgstr ""
+
+#. For screen readers.
+msgctxt "releases.sourceTarGz"
+msgid "Source code as .tar.gz"
+msgstr ""
+
+#. Name of the links to the next and previous page of the list, for screen readers.
+msgctxt "releases.pages"
+msgid "Pages of releases"
+msgstr ""
+
+#. Heading, in a repository without any.
+msgctxt "releases.none"
+msgid "No releases yet"
+msgstr ""
+
+msgctxt "releases.noneAbout"
+msgid "A release is a version for others: a tag with notes and files to download."
+msgstr ""
+
+#. In a repository to which nothing was pushed.
+msgctxt "releases.pushFirst"
+msgid "Push something first. The <link>front page of the repository</link> says how."
+msgstr ""
+
+#. A link to the page releases.deletedTitle.
+msgctxt "releases.toDeleted"
+msgid "Deleted releases"
+msgstr ""
+
+msgctxt "releases.archived"
+msgid "The repository is archived. Its releases cannot be changed."
+msgstr ""
+
+#. Label of a field: the name for a version in Git.
+msgctxt "releases.tag"
+msgid "Tag"
+msgstr ""
+
+#. Below the field releases.tag.
+msgctxt "releases.tagHint"
+msgid "Choose one that is there, or write a new name."
+msgstr ""
+
+#. Below the field releases.tag, for what was typed into it.
+msgctxt "releases.tagIsThere"
+msgid "This tag is there."
+msgstr ""
+
+#. Below the field releases.tag, for what was typed into it.
+msgctxt "releases.tagIsNew"
+msgid "This tag is not there yet. It is created when you publish the release."
+msgstr ""
+
+#. At an empty field.
+msgctxt "releases.enterTag"
+msgid "Enter a tag."
+msgstr ""
+
+#. Label of a field: the branch or commit that a new tag names.
+msgctxt "releases.target"
+msgid "Created at"
+msgstr ""
+
+#. Below the field releases.target.
+msgctxt "releases.targetHint"
+msgid "A branch, or the id of a commit."
+msgstr ""
+
+#. At the field releases.target.
+msgctxt "releases.noSuchTarget"
+msgid "There is no such branch or commit."
+msgstr ""
+
+#. Label of a field.
+msgctxt "releases.tagMessage"
+msgid "Message of the tag"
+msgstr ""
+
+#. Below the field releases.tagMessage.
+msgctxt "releases.tagMessageHint"
+msgid "Not needed. With one, Git also keeps who created the tag and when."
+msgstr ""
+
+#. Label of a field: what the release is called.
+msgctxt "releases.name"
+msgid "Name"
+msgstr ""
+
+#. Below the field releases.name.
+msgctxt "releases.nameHint"
+msgid "Without one, the release is called like its tag."
+msgstr ""
+
+#. Label of a field: what is new in a release.
+msgctxt "releases.notes"
+msgid "Notes"
+msgstr ""
+
+#. In the empty field releases.notes.
+msgctxt "releases.notesPlaceholder"
+msgid "What is new?"
+msgstr ""
+
+#. Below the box releases.prerelease.
+msgctxt "releases.prereleaseHint"
+msgid "For trying out. It is never called the latest."
+msgstr ""
+
+#. A box to tick.
+msgctxt "releases.archives"
+msgid "Offer the source code"
+msgstr ""
+
+#. Below the box releases.archives.
+msgctxt "releases.archivesHint"
+msgid "As .zip and .tar.gz, beside your files."
+msgstr ""
+
+#. A verb. On the button that shows the release to everybody.
+msgctxt "releases.publish"
+msgid "Publish"
+msgstr ""
+
+#. A verb. On a button.
+msgctxt "releases.saveDraft"
+msgid "Save as draft"
+msgstr ""
+
+#. Said after releases.saveDraft.
+msgctxt "releases.draftSaved"
+msgid "Saved the draft"
+msgstr ""
+
+#. On a button at a published release: hides it from those who only read.
+msgctxt "releases.withdraw"
+msgid "Back to draft"
+msgstr ""
+
+#. Said after releases.withdraw.
+msgctxt "releases.withdrawn"
+msgid "The release is a draft again"
+msgstr ""
+
+#. A verb. On a button. It opens releases.askDelete.
+msgctxt "releases.remove"
+msgid "Delete"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "releases.askDelete"
+msgid "Delete the release {name}?"
+msgstr ""
+
+#. Below releases.askDelete.
+msgctxt "releases.deleteAbout"
+msgid "Its notes and files are gone for everybody. You can bring it back for 30 days."
+msgstr ""
+
+#. Below releases.deleteAbout. <tag/> is its name.
+msgctxt "releases.tagStays"
+msgid "The tag <tag/> stays. You can delete it among the tags afterwards."
+msgstr ""
+
+#. A verb. On the button below releases.askDelete.
+msgctxt "releases.deleteIt"
+msgid "Delete release"
+msgstr ""
+
+#. Said after releases.deleteIt.
+msgctxt "releases.deleted"
+msgid "Deleted the release {name}"
+msgstr ""
+
+#. Heading above the files of a release, in its form.
+msgctxt "releases.files"
+msgid "Files"
+msgstr ""
+
+#. Below the heading releases.files, for a new release.
+msgctxt "releases.filesLater"
+msgid "Save the release as a draft first. Then you can add files, and publish it when it is complete."
+msgstr ""
+
+#. Below the heading releases.files. {size} is a size such as “2 GB”.
+msgctxt "releases.filesAbout"
+msgid "Each at most {size}. What you do here counts at once."
+msgstr ""
+
+#. A verb. On a button.
+msgctxt "releases.addFiles"
+msgid "Add files"
+msgstr ""
+
+#. Beside the button releases.addFiles.
+msgctxt "releases.orDrop"
+msgid "or drop them here"
+msgstr ""
+
+#. A verb. On a button at a file.
+msgctxt "releases.rename"
+msgid "Rename"
+msgstr ""
+
+#. For screen readers, and title of a dialog. A verb.
+msgctxt "releases.renameThis"
+msgid "Rename {file}"
+msgstr ""
+
+#. A verb. On a button without words.
+msgctxt "releases.deleteFile"
+msgid "Delete {file}"
+msgstr ""
+
+#. Behind the name of a file. Beside it is releases.bringBack.
+msgctxt "releases.fileDeleted"
+msgid "Deleted"
+msgstr ""
+
+#. Title of the page.
+msgctxt "releases.deletedTitle"
+msgid "Deleted releases"
+msgstr ""
+
+#. Below the title of the page.
+msgctxt "releases.deletedAbout"
+msgid "A deleted release and its files stay here for 30 days. After that they are gone."
+msgstr ""
+
+#. In place of the list.
+msgctxt "releases.noneDeleted"
+msgid "There are no deleted releases."
+msgstr ""
+
+#. <time/> is a time such as “3 days ago”. {day} is a date.
+msgctxt "releases.deletedAt"
+msgid "Deleted <time/>, gone after {day}"
+msgstr ""
+
+#. A verb. On a button at something deleted.
+msgctxt "releases.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. The same button for screen readers. {name} is a release or a file.
+msgctxt "releases.bringBackThis"
+msgid "Bring back {name}"
+msgstr ""
+
+#. Said after releases.bringBack.
+msgctxt "releases.isBack"
+msgid "The release {name} is back"
+msgstr ""
+
+#. A tab of a repository: versions with notes and files.
+msgctxt "repository.releases"
+msgid "Releases"
+msgstr ""
+
+#. On the front page of a repository. <name/> is the name of the latest release, <time/> a time such as “3 days ago”.
+msgctxt "source.latestRelease"
+msgid "<name/>, <time/>"
+msgstr ""
+
+#. Name of a list for screen readers: words that say what the repository is about.
+msgctxt "source.topics"
+msgid "Topics"
+msgstr ""
+
+#. Behind a tag. <name/> is what its release is called. “Release” is a noun.
+msgctxt "tags.releaseOf"
+msgid "Release <name/>"
+msgstr ""
+
+#. Behind a tag with a release that is not published. “Draft” is a noun.
+msgctxt "tags.draftOf"
+msgid "Draft of the release <name/>"
+msgstr ""
+
+#. A verb. On a button behind a tag without a release.
+msgctxt "tags.makeRelease"
+msgid "Release"
+msgstr ""
+
+#. The same button for screen readers.
+msgctxt "tags.makeReleaseOf"
+msgid "Make a release of {tag}"
+msgstr ""
+
+#. Above the list. A link with explore.everywhere follows.
+msgctxt "explore.withTopic"
+msgid "Only repositories with the topic <topic/>."
+msgstr ""
+
+#. A link that takes explore.withTopic away.
+msgctxt "explore.everywhere"
+msgid "Search in names and descriptions too"
+msgstr ""
+
+#. A box to tick: versions with notes and files.
+msgctxt "repository-settings.releases"
+msgid "Releases"
+msgstr ""
+
+msgctxt "repository-settings.releasesHint"
+msgid "Shows versions with their notes and files. Tags stay without it."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.topics"
+msgid "Topics"
+msgstr ""
+
+#. Below repository-settings.topics.
+msgctxt "repository-settings.topicsAbout"
+msgid "Words that say what the repository is about. People find it by them, if they may see it."
+msgstr ""
+
+#. Label of a field.
+msgctxt "repository-settings.topicsLabel"
+msgid "Topics, with spaces between them"
+msgstr ""
+
+#. Below the field.
+msgctxt "repository-settings.topicsHint"
+msgid "At most 25, each with at most 35 small letters, digits, dots and hyphens."
+msgstr ""
+
+msgctxt "repository-settings.savedTopics"
+msgid "The topics are saved."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventRelease"
+msgid "Releases"
+msgstr ""
+
+#. Below hooks.eventRelease.
+msgctxt "hooks.eventReleaseHint"
+msgid "When one is published, changed or deleted. Drafts are never sent."
+msgstr ""

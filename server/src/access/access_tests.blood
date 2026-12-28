@@ -286,7 +286,7 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
-        .ReadActions, .WriteActions, .ApproveRuns,
+        .ReadActions, .WriteActions, .ApproveRuns, .ReadDrafts,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
         .CreateOrganisation, .ReadSite, .AdminSite,
@@ -300,5 +300,5 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [16, 4, 5, 2]
+    assert allowed == [17, 4, 5, 2]
 }

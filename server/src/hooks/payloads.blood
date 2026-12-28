@@ -84,6 +84,7 @@ priv struct Detail {
     commit: Option<str> = .None,
     context: Option<str> = .None,
     state: Option<str> = .None,
+    release: Option<i64> = .None,
 }
 
 priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
@@ -116,6 +117,7 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
     if e.kind == "repository.undeleted" { return [of_repository(c, "restored", [])?] }
     if e.kind == "repository.forked" { return fork_of(c)? }
     if e.kind == "status.created" { return status_of(c, dir)? }
+    if e.kind.starts_with("release.") { return release_of(c)? }
     if e.kind.starts_with("issue.") || e.kind.starts_with("merge.") { return of_issue(c, dir)? }
     []
 }
@@ -413,6 +415,19 @@ priv fn test_push(site: str, l: bs.store.Layout, repository: i64, by: Option<i64
         ("ref", json(name)), ("before", json(commit)), ("after", json(commit)), ("compare_url", json("")), ("commits", "[${std.text.join(commits, ",")}]"),
         ("total_commits", "${commits.len()}"), ("head_commit", if commits.is_empty() { "null" } else { commits[0].clone() }), ("pusher", c.sender.clone()),
     ])
+}
+
+// Releases.
+
+/// A release that somebody published, changed or deleted. One that was taken back since is a draft, and nobody hears what is in it.
+/// Forgejo and Gitea say nothing either when one is taken back.
+priv fn release_of(c: Context) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let action = match c.event.kind { "release.published" | "release.restored" => "published", "release.edited" => "updated", "release.deleted" => "deleted", _ => return [] }
+    let .Some(r) = bs.releases.look_up(c.detail.release ?? 0)? else { return [] }
+    if r.is_draft { return [] }
+    let files = bs.attachments.assets_of([r.id]) catch { bs.attachments.Failure.Work(e) => fail e, _ => [] }
+    let shape = bs.web.releases.release_shape(c.repository, r, files, person(c.site, r.author_id)?, c.site)
+    [parcel_of(c, "release", .None, [("action", json(action)), ("release", std.json.encode(shape))])]
 }
 
 // Checks of commits.

@@ -10,11 +10,14 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
+import { Time } from '../../design/Time';
+import { releaseAddress } from '../releases/addresses';
 import { CloneMenu } from '../repository/CloneMenu';
 import { Entries } from './Entries';
 import { LicenceLinks } from './LicenceLinks';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
+import { Topics } from './Topics';
 import './source.css';
 
 const EmptyRepository = lazy(() => import('./EmptyRepository'));
@@ -95,11 +98,25 @@ function About(props: { data: HomeAnswer }) {
           </a>
         )}
       </Show>
+      <Show when={props.data.release}>
+        {(release) => (
+          <a class="about-release" href={releaseAddress(props.data.repo, release().tag)}>
+            <Icon name="tag" />
+            <span>
+              {t.latestRelease({
+                name: () => <bdi>{release().name}</bdi>,
+                time: () => <Time at={release().at} />,
+              })}
+            </span>
+          </a>
+        )}
+      </Show>
       <LicenceLinks
         repo={props.data.repo}
         point={props.data.point}
         licences={props.data.licences}
       />
+      <Topics of={props.data.repo.topics} />
     </div>
   );
 }

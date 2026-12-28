@@ -87,6 +87,16 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.releases && (now.releases > 0 || now.permission !== 'read')) {
+      list.push({
+        words: t.releases,
+        icon: 'download',
+        to: `${at}/releases`,
+        count: now.releases,
+        current: /^\/releases(\/|$)/.test(rest),
+        keys: 'g l',
+      });
+    }
     if (now.has.issues) {
       list.push({
         words: t.issues,

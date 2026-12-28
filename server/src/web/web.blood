@@ -29,6 +29,8 @@ priv const TASKS: u32 = 14
 priv const LFS: u32 = 15
 priv const LARGE_FILES: u32 = 16
 priv const ATTACHMENTS: u32 = 17
+priv const RELEASES: u32 = 18
+priv const TOPICS: u32 = 19
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -100,6 +102,8 @@ pub bundle Services = {
     bs.merges.Merges,
     // Large files
     bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault, bs.attachments.Attachments, bs.attachments.Lists, bs.sizes.Sizes,
+    // Releases and topics
+    bs.releases.Releases, bs.topics.Topics,
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
 }
@@ -123,6 +127,7 @@ pub struct Setup {
     pub ssh: SshAddress = SshAddress {},
     pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
     pub attachments: bs.attachments.Limits = bs.attachments.Limits {},
+    pub releases: bs.attachments.AssetLimits = bs.attachments.AssetLimits {},
     /// Pre-bake immutable `/assets/*` headers on startup. Always true in production; tests that
     /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
     /// every call.
@@ -171,6 +176,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, LFS, bs.web.lfs.routes())
     add_subject(mut all, LARGE_FILES, bs.web.repository_files.routes())
     add_subject(mut all, ATTACHMENTS, bs.web.attachments.routes())
+    add_subject(mut all, RELEASES, bs.web.releases.routes())
+    add_subject(mut all, TOPICS, bs.web.topics.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -246,6 +253,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         LFS => bs.web.lfs.handle(mut call, id)?,
         LARGE_FILES => bs.web.repository_files.handle(mut call, id)?,
         ATTACHMENTS => bs.web.attachments.handle(mut call, id)?,
+        RELEASES => bs.web.releases.handle(mut call, id)?,
+        TOPICS => bs.web.topics.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -403,6 +412,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Large files
             bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
             bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
+            // Releases and topics
+            bs.releases.Releases.Live(bs.store.Layout.new(setup.data), setup.releases), bs.topics.Topics.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

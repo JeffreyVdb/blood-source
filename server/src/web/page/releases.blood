@@ -1,0 +1,190 @@
+/// The pages of releases: the list, one of them, writing one, and those that were deleted.
+namespace bs.web.page.releases
+
+priv const LIST: u32 = 1
+priv const ONE: u32 = 2
+priv const NEW: u32 = 3
+priv const EDIT: u32 = 4
+priv const DELETED: u32 = 5
+
+/// How many releases a page has. Each has its notes.
+priv const ON_PAGE: u64 = 10
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/{owner}/{repo}/releases"
+    [
+        bs.web.page.page_at(base, LIST),
+        bs.web.page.page_at("$base/tag/*tag", ONE),
+        bs.web.page.page_at("$base/new", NEW),
+        bs.web.page.page_at("$base/edit/*tag", EDIT),
+        bs.web.page.page_at("$base/deleted", DELETED),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, if id == NEW || id == EDIT || id == DELETED { .WriteRepository } else { .ReadRepository })?
+    match id {
+        LIST => list(mut call, move s)?,
+        ONE => one(mut call, move s)?,
+        NEW => write_new(mut call, move s)?,
+        EDIT => edit(mut call, move s)?,
+        _ => deleted(mut call, move s)?,
+    }
+}
+
+/// A file of a release.
+@derive(std.Json)
+priv struct AssetLine { id: i64, uuid: str, name: str, size: i64, downloads: i64, at: str }
+
+/// A release as people see it.
+@derive(std.Json)
+priv struct ReleaseView {
+    id: i64, tag: str,
+    /// Its title, or else its tag.
+    name: str,
+    html: str, draft: bool, prerelease: bool, hide_archives: bool,
+    author: bs.web.page.PersonShape,
+    /// When it was published, or for a draft when somebody last wrote it.
+    at: str,
+    /// `there`, `moved` or `gone` for the tag of a published one. `to-make` if publishing the draft makes the tag.
+    tag_state: str,
+    /// What the tag leads to, if it is a commit.
+    commit: Option<str>,
+    assets: Vec<AssetLine>,
+}
+
+pub fn state_word(t: bs.releases.Tag) -> str { match t { .There => "there", .Moved => "moved", .Gone => "gone", .ToMake => "to-make" } }
+
+priv fn asset_line(a: bs.attachments.Attachment) -> AssetLine {
+    AssetLine { id: a.id, uuid: a.uuid.clone(), name: a.name.clone(), size: a.size, downloads: a.downloads, at: bs.web.time_text(a.created_at) }
+}
+
+priv fn commit_of(s: bs.web.page.Shown, r: bs.releases.Release) -> Option<str> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let .Some(target) = r.tag_now.clone() else { return .None }
+    let id = bs.vcs.ObjectId.parse(target) ?? fail bs.web.broken("the table refs has $target as an id")
+    match try bs.browse.commit_of(s.place, id) {
+        .Ok(commit) => .Some(commit.hex()),
+        .Err(.NotFound) | .Err(.WrongKind) => .None,
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+priv fn views(call: httpd.Call, s: bs.web.page.Shown, all: [bs.releases.Release]) -> Vec<ReleaseView> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let files = bs.web.attachments.from(try bs.releases.Releases.assets([r.id for r in all]))?
+    let people = bs.web.page.issues.crew([r.author_id ?? -1 for r in all])?
+    let html = bs.web.from_work(try bs.references.References.render_all(s.at.who, s.at.it.id, [r.body.clone() for r in all], bs.web.site_url(call)))?
+    let out: Vec<ReleaseView> = []
+    for i in 0..all.len() {
+        let r = all[i]
+        out.push(ReleaseView {
+            id: r.id, tag: r.tag.clone(), name: r.name(), html: html[i].clone(), draft: r.is_draft, prerelease: r.is_prerelease, hide_archives: r.hides_archives,
+            author: people.person(r.author_id), at: bs.web.time_text(if r.is_draft { r.updated_at } else { r.published_at ?? r.created_at }), tag_state: state_word(r.tag_state()),
+            commit: commit_of(s, r)?, assets: [asset_line(a.file) for a in files if a.release == r.id],
+        })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct ListPage {
+    page: str, repo: bs.web.page.RepoShape, items: Vec<ReleaseView>, number: u64, size: u64, total: i64,
+    /// The one that is called the latest, wherever it is in the list.
+    latest: Option<i64>,
+    may_write: bool,
+}
+
+priv fn list(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let number = std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000)
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let found = bs.web.from_work(try bs.releases.Releases.list(who, id, bs.releases.Filter { page: bs.db.Page { page: number, limit: ON_PAGE } }))?
+    let newest = bs.web.from_work(try bs.releases.Releases.latest(who, id))?
+    let latest: Option<i64> = if newest is .Some(r) { .Some(r.id) } else { .None }
+    let items = views(call, s, found.items)?
+    let may_write = s.at.may(.WriteRepository)
+    bs.web.page.reply(mut call, ListPage { page: "releases", repo: s.repo, items, number, size: ON_PAGE, total: found.total, latest, may_write })?
+}
+
+@derive(std.Json)
+priv struct OnePage { page: str, repo: bs.web.page.RepoShape, release: ReleaseView, is_latest: bool, may_write: bool }
+
+priv fn tag_in(call: httpd.Call) -> str fails { bs.web.Refusal } { std.text.from_utf8(bs.web.unescape(call.request().param(2) ?? "")) ?? fail bs.web.missing() }
+
+priv fn one(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let tag = tag_in(call)?
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let r = match try bs.releases.Releases.by_tag(who, id, tag) {
+        .Ok(found) => found.clone(),
+        .Err(.NotFound) => {
+            // A tag without a release, or with one that is not published. Links to it lead to its files.
+            if !s.repo.has.releases { fail bs.web.missing() }
+            let here = bs.web.page.find_here(s, "tag", std.bytes.of_str(tag))?
+            if here.point.name != tag { fail bs.web.missing() }
+            fail bs.web.Refusal { status: 307, code: .NotFound, location: .Some("${bs.web.page.BASE}/${bs.web.ref_text(s.repo.owner)}/${bs.web.ref_text(s.repo.name)}/src/tag/${bs.web.ref_text(tag)}") }
+        },
+        .Err(e) => fail bs.web.refusal_of_work(e),
+    }
+    let newest = bs.web.from_work(try bs.releases.Releases.latest(who, id))?
+    let is_latest = newest is .Some(l) && l.id == r.id
+    let all = views(call, s, [r])?
+    let may_write = s.at.may(.WriteRepository)
+    bs.web.page.reply(mut call, OnePage { page: "release", repo: s.repo, release: all[0].clone(), is_latest, may_write })?
+}
+
+/// What the form begins with.
+@derive(std.Json)
+priv struct Fields {
+    /// 0 for one that is not there yet.
+    id: i64,
+    tag: str, target: str, tag_message: str, title: str, body: str, draft: bool, prerelease: bool, hide_archives: bool, version: i64, tag_state: str,
+}
+
+@derive(std.Json)
+priv struct WritePage {
+    page: str, repo: bs.web.page.RepoShape, release: Fields, assets: Vec<AssetLine>,
+    /// Those that can come back.
+    deleted_assets: Vec<AssetLine>,
+    /// Bytes that one file can have, and how many files there can be.
+    file_most: u64, files_most: u64,
+}
+
+priv fn reply_form(mut call: httpd.Call, s: bs.web.page.Shown, move release: Fields, move assets: Vec<AssetLine>, move deleted_assets: Vec<AssetLine>) needs { bs.web.Services } fails { httpd.Error } {
+    let page = if release.id == 0 { "new-release" } else { "edit-release" }
+    bs.web.page.reply(mut call, WritePage {
+        page, repo: s.repo.clone(), release, assets, deleted_assets, file_most: bs.releases.Releases.asset_limits().file, files_most: bs.attachments.MOST_ASSETS,
+    })?
+}
+
+/// `/releases/new`, also with `?tag=`.
+priv fn write_new(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if !s.repo.has.releases { fail bs.web.missing() }
+    let fields = Fields {
+        id: 0, tag: call.query("tag") ?? "", target: "", tag_message: "", title: "", body: "", draft: true, prerelease: false, hide_archives: false, version: 0, tag_state: "to-make",
+    }
+    reply_form(mut call, s, move fields, [], [])?
+}
+
+priv fn edit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let r = bs.web.from_work(try bs.releases.Releases.by_tag(who, id, tag_in(call)?))?
+    let assets = [asset_line(a.file) for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))?]
+    let gone = [asset_line(a) for a in bs.web.attachments.from(try bs.releases.Releases.deleted_assets(who, id, r.id))?]
+    let fields = Fields {
+        id: r.id, tag: r.tag.clone(), target: r.target.clone(), tag_message: r.tag_message.clone(), title: r.title.clone(), body: r.body.clone(), draft: r.is_draft,
+        prerelease: r.is_prerelease, hide_archives: r.hides_archives, version: r.version, tag_state: state_word(r.tag_state()),
+    }
+    reply_form(mut call, s, move fields, move assets, move gone)?
+}
+
+@derive(std.Json)
+priv struct DeletedLine { id: i64, tag: str, name: str, draft: bool, deleted_at: Option<str>, purge_after: Option<str> }
+
+@derive(std.Json)
+priv struct DeletedPage { page: str, repo: bs.web.page.RepoShape, items: Vec<DeletedLine> }
+
+priv fn deleted(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let items: Vec<DeletedLine> = []
+    for r in bs.web.from_work(try bs.releases.Releases.deleted(s.at.who, s.at.it.id))? {
+        items.push(DeletedLine { id: r.id, tag: r.tag.clone(), name: r.name(), draft: r.is_draft, deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after) })
+    }
+    bs.web.page.reply(mut call, DeletedPage { page: "deleted-releases", repo: s.repo, items })?
+}

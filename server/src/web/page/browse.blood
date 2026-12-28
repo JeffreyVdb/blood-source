@@ -210,6 +210,17 @@ priv struct Home {
     commits: Option<u64>,
     readme: Option<ReadmeShape>,
     licences: LicenceNames,
+    release: Option<LatestRelease>,
+}
+
+/// The release that the start of a repository names.
+@derive(std.Json)
+priv struct LatestRelease { tag: str, name: str, at: str }
+
+priv fn latest_release(s: bs.web.page.Shown) -> Option<LatestRelease> needs { bs.releases.Releases } fails { bs.web.Refusal } {
+    if s.repo.releases == 0 { return .None }
+    let found = bs.web.from_work(try bs.releases.Releases.latest(s.at.who, s.at.it.id))?
+    if found is .Some(r) { .Some(LatestRelease { tag: r.tag.clone(), name: r.name(), at: bs.web.time_text(r.published_at ?? r.created_at) }) } else { .None }
 }
 
 priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -220,8 +231,11 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "home", here.point, here.path)
     let pkey = point_key(s, here.point)
+    // It changes without a commit, so it is part of the key.
+    let release = latest_release(s)?
+    let release_key = std.json.encode(release)
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
-        let key = bs.web.page.page_cache_key(call, s.place, "home", s.repo, pkey, "", emails)?
+        let key = bs.web.page.page_cache_key(call, s.place, "home", s.repo, pkey, release_key, emails)?
         if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
     }
     let dir = bs.web.from_git(try bs.browse.directory(s.place, here.commit, here.path))?
@@ -237,9 +251,9 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
         let seen = faces.snapshot()
         let emails = [item.email.clone() for item in seen]
         bs.web.page.store_page_emails(mkey, emails)
-        .Some(bs.web.page.page_cache_key_from(s.place, "home", s.repo, pkey, "", seen))
+        .Some(bs.web.page.page_cache_key_from(s.place, "home", s.repo, pkey, release_key, seen))
     } else { .None }
-    let body = std.bytes.of_str(std.json.encode(Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits, readme, licences }))
+    let body = std.bytes.of_str(std.json.encode(Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits, readme, licences, release }))
     bs.web.page.reply_encoded_cached(mut call, cache_key, packs, move body)?
 }
 

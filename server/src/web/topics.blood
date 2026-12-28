@@ -1,0 +1,67 @@
+/// The topics of repositories.
+namespace bs.web.topics
+
+priv const LIST: u32 = 1
+priv const SET: u32 = 2
+priv const ADD: u32 = 3
+priv const REMOVE: u32 = 4
+priv const SEARCH: u32 = 5
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let own = "/api/v1/repos/{owner}/{repo}/topics"
+    [
+        bs.web.Route { method: .Get, path: own.clone(), id: LIST },
+        bs.web.Route { method: .Put, path: own.clone(), id: SET },
+        bs.web.Route { method: .Put, path: "$own/{topic}", id: ADD },
+        bs.web.Route { method: .Delete, path: "$own/{topic}", id: REMOVE },
+        bs.web.Route { method: .Get, path: "/api/v1/topics/search", id: SEARCH },
+    ]
+}
+
+/// `TopicName` and `RepoTopicOptions`.
+@derive(std.Json)
+priv struct Names { topics: Vec<str> }
+
+/// `TopicResponse`.
+@derive(std.Json)
+priv struct TopicShape { id: i64, topic_name: str, repo_count: i64, created: str, updated: str }
+
+@derive(std.Json)
+priv struct Found { topics: Vec<TopicShape> }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == SEARCH { return search(mut call)? }
+    let at = bs.web.repository_at(call, if id == LIST { .ReadRepository } else { .AdminRepository })?
+    match id {
+        LIST => {
+            let all = bs.web.from_work(try bs.topics.Topics.get(at.who, at.it.id))?
+            let page = bs.web.wanted_page(call)
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            return bs.web.reply_json(mut call, 200, Names { topics: bs.web.on_page(all, page) })?
+        },
+        SET => { let _ = bs.web.from_work(try bs.topics.Topics.set(at.who, at.it.id, bs.web.read_json<Names>(mut call)?.topics))? },
+        ADD => bs.web.from_work(try bs.topics.Topics.add(at.who, at.it.id, bs.web.word(call, "topic")?))?,
+        _ => bs.web.from_work(try bs.topics.Topics.remove(at.who, at.it.id, bs.web.word(call, "topic")?))?,
+    }
+    bs.web.reply_nothing(mut call)?
+}
+
+priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.topics.Topics.search(bs.web.who_asks(call)?.subject(), call.query("q") ?? "", page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, Found { topics: [
+        TopicShape { id: number_of(t.name), topic_name: t.name.clone(), repo_count: t.repositories, created: bs.web.time_text(t.first_at), updated: bs.web.time_text(t.last_at) }
+        for t in found.items
+    ] })?
+}
+
+/// A topic has no number of its own here, because gaps between numbers would tell that others exist. This one is always
+/// the same for the same name.
+priv fn number_of(name: str) -> i64 {
+    let digest = std.bytes.of_str(bs.web.page.sha256_hex(std.bytes.of_str(name)))
+    let n: i64 = 0
+    // 48 bits, which every client can hold.
+    for i in 0..12 { n = n * 16 + (std.enc.hex_nibble(digest[i]) ?? 0).to_i64() }
+    n
+}

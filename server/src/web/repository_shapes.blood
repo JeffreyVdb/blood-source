@@ -137,7 +137,7 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         private: r.is_private, fork: false, template: false, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
         languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
         original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
-        open_pr_counter: s.open_merge_requests, release_counter: 0, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
+        open_pr_counter: s.open_merge_requests, release_counter: s.releases, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
         created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),
         permissions: PermissionShape {
             admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
@@ -148,12 +148,12 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
         wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
-        has_releases: false, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
+        has_releases: k.has_releases, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
         avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
-        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [], allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
+        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
         autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
         // Whoever may read a repository may write issues, so there is no smaller circle.
         issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: NEVER.clone(), projects_mode: "repo",
@@ -191,7 +191,7 @@ priv fn summaries_of(all: [bs.repositories.Repository]) -> Map<i64, bs.settings.
         _ => fail bs.accounts.Problem.NotFound,
     }
     let out: Map<i64, bs.settings.Summary> = Map.new()
-    for s in found { out.insert(s.repository, s) }
+    for s in move found { out.insert(s.repository, move s) }
     out
 }
 

@@ -1,0 +1,277 @@
+/// Releases: what somebody publishes on a tag, with notes and files. docs/RELEASES-AND-TOPICS.md explains it.
+///
+/// A draft is only for those who may write. For everybody else it is not there: not in lists, not in numbers, and asking for it by
+/// its number answers as for one that never was.
+///
+/// A release that needs a new tag is published by the push that makes the tag, see `making.blood`.
+///
+/// Every operation takes the [[bs.access.Subject]] and asks for rights itself.
+namespace bs.releases
+
+@derive(sql.Row, Eq, Show)
+pub struct Release {
+    pub id: i64,
+    pub repository_id: i64,
+    /// Without `refs/tags/`.
+    pub tag: str,
+    /// What the tag is or was made from. Empty is the default branch, or that the tag was there.
+    pub target: str,
+    pub tag_message: str,
+    /// Empty if it has none. Then the tag is its name.
+    pub title: str,
+    pub body: str,
+    pub is_draft: bool,
+    pub is_prerelease: bool,
+    pub hides_archives: bool,
+    pub author_id: Option<i64>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub published_at: Option<i64>,
+    /// What the tag pointed to when this was published, and what it points to now.
+    pub tag_target: Option<str>,
+    pub tag_now: Option<str>,
+    pub deleted_at: Option<i64>,
+    pub purge_after: Option<i64>,
+}
+
+pub fn Release.name(r: Release) -> str { if r.title == "" { r.tag.clone() } else { r.title.clone() } }
+
+/// What became of the tag of a release. A push can move or delete it, and the release stays.
+@derive(Copy, Eq, Show)
+pub enum Tag {
+    /// It is where it was.
+    There,
+    /// It points to something else than on the day of the release.
+    Moved,
+    /// It was deleted.
+    Gone,
+    /// The release is a draft, and publishing it makes the tag.
+    ToMake,
+}
+
+pub fn Release.tag_state(r: Release) -> Tag {
+    match r.tag_now {
+        .None => if r.is_draft { .ToMake } else { .Gone },
+        .Some(now) => if r.is_draft || r.tag_target is .None || r.tag_target == .Some(now.clone()) { .There } else { .Moved },
+    }
+}
+
+/// Which releases somebody wants to see.
+@derive(Eq, Show)
+pub struct Filter {
+    pub is_draft: Option<bool> = .None,
+    pub is_prerelease: Option<bool> = .None,
+    /// A part of the name or tag.
+    pub text: str = "",
+    /// The tag, in which `*` stands for anything.
+    pub tag: str = "",
+    pub page: bs.db.Page = bs.db.Page {},
+}
+
+/// A new release, or what an old one becomes. `None` leaves something as it is.
+@derive(Eq, Show)
+pub struct Wanted {
+    pub tag: Option<str> = .None,
+    pub target: Option<str> = .None,
+    pub tag_message: Option<str> = .None,
+    pub title: Option<str> = .None,
+    pub body: Option<str> = .None,
+    pub is_draft: Option<bool> = .None,
+    pub is_prerelease: Option<bool> = .None,
+    pub hides_archives: Option<bool> = .None,
+    /// Fails if somebody changed the release since it had this version.
+    pub version: Option<i64> = .None,
+}
+
+/// How far a release came without Git.
+@derive(Eq, Show)
+pub enum Saved {
+    Done(Release),
+    /// Its tag has to be made first, from `target`. Nothing was changed. See [[make_tag]].
+    NeedsTag { name: str, target: str, message: str },
+}
+
+pub const MOST_IN_NAME: u64 = 255
+/// GitHub takes 125,000 characters.
+pub const MOST_IN_NOTES: u64 = 131_072
+priv const MOST_IN_TARGET: u64 = 1000
+priv const MOST_STARS: u64 = 5
+/// How long a deleted one can come back.
+priv const GRACE: i64 = 30 * bs.db.DAY
+
+pub service Releases {
+    /// Newest first, with the drafts that `who` may see.
+    fn list(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Release> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Release fails { bs.work.Failure };
+    fn by_tag(who: bs.access.Subject, repository: i64, tag: str) -> Release fails { bs.work.Failure };
+    /// The one that was published last, without drafts and pre-releases.
+    fn latest(who: bs.access.Subject, repository: i64) -> Option<Release> fails { bs.work.Failure };
+    /// Those of these tags that `who` may see.
+    fn on_tags(who: bs.access.Subject, repository: i64, tags: Vec<str>) -> Vec<Release> fails { bs.work.Failure };
+    /// Whether `who` sees drafts here.
+    fn sees_drafts(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure };
+
+    /// Makes a release, or changes `id`. If a tag has to be made first, it changes nothing and says so.
+    fn save(who: bs.access.Subject, repository: i64, id: Option<i64>, w: Wanted) -> Saved fails { bs.work.Failure };
+    /// The tag stays. It can come back for 30 days.
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
+    fn undelete(who: bs.access.Subject, repository: i64, id: i64) -> Release fails { bs.work.Failure };
+    /// Those that can come back, the last one first.
+    fn deleted(who: bs.access.Subject, repository: i64) -> Vec<Release> fails { bs.work.Failure };
+    /// Fails if a release has this tag. For whoever may delete it.
+    fn require_no_release(repository: i64, tag: str) fails { bs.work.Failure };
+
+    /// Whether a release here waits for its tag. That takes a few dozen milliseconds, unless a failure cut it short.
+    fn is_publishing(repository: i64) -> bool fails { bs.work.Failure };
+
+    fn asset_limits() -> bs.attachments.AssetLimits;
+    /// Those of releases that somebody was just allowed to see.
+    fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure };
+    /// Begins an upload. It ends with [[keep_asset]], or with `give_up` of `bs.large`.
+    fn begin_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) -> bs.large.Incoming fails { bs.attachments.Failure };
+    /// When this returns, the file is on the disk. Rights are asked again.
+    fn keep_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming) -> bs.attachments.Attachment fails { bs.attachments.Failure };
+    fn rename_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64, name: str) -> bs.attachments.Attachment fails { bs.attachments.Failure };
+    fn delete_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64) fails { bs.attachments.Failure };
+    fn undelete_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64) -> bs.attachments.Attachment fails { bs.attachments.Failure };
+    fn deleted_assets(who: bs.access.Subject, repository: i64, release: i64) -> Vec<bs.attachments.Attachment> fails { bs.attachments.Failure };
+}
+
+priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.secrets.Secrets }
+
+pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits): Releases needs { Parts } {
+    fn list(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Release> fails { bs.work.Failure } { list_some(who, repository, f)? }
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Release fails { bs.work.Failure } { find(who, repository, sql"r.id = $id")? }
+    fn by_tag(who: bs.access.Subject, repository: i64, tag: str) -> Release fails { bs.work.Failure } { find(who, repository, sql"r.tag = $tag")? }
+    fn latest(who: bs.access.Subject, repository: i64) -> Option<Release> fails { bs.work.Failure } {
+        let _ = enter(who, repository)?
+        newest(repository)?
+    }
+    fn on_tags(who: bs.access.Subject, repository: i64, tags: Vec<str>) -> Vec<Release> fails { bs.work.Failure } {
+        if tags.is_empty() { return [] }
+        let p = enter(who, repository)?
+        bs.work.all<Release>(sql"${select()} WHERE ${visible(p)} AND r.tag IN (SELECT value FROM json_each(${std.json.encode(tags)}))")?
+    }
+    fn sees_drafts(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } { enter(who, repository)?.sees_drafts }
+    fn save(who: bs.access.Subject, repository: i64, id: Option<i64>, w: Wanted) -> Saved fails { bs.work.Failure } { save_one(who, repository, id, w)? }
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } { delete_one(who, repository, id)? }
+    fn undelete(who: bs.access.Subject, repository: i64, id: i64) -> Release fails { bs.work.Failure } { undelete_one(who, repository, id)? }
+    fn deleted(who: bs.access.Subject, repository: i64) -> Vec<Release> fails { bs.work.Failure } {
+        let _ = change_here(who, repository)?
+        bs.work.all<Release>(sql"${select()} WHERE r.repository_id = $repository AND r.purge_after > ${bs.db.now()} ORDER BY r.deleted_at DESC, r.id DESC LIMIT 100")?
+    }
+    fn require_no_release(repository: i64, tag: str) fails { bs.work.Failure } {
+        if !bs.settings.of(repository)?.has_releases { return }
+        if bs.work.number(sql"SELECT count(*) FROM releases r WHERE r.repository_id = $repository AND r.tag = $tag AND r.deleted_at IS NULL")? > 0 {
+            fail bs.work.Failure.Conflict(.TagHasRelease)
+        }
+    }
+
+    fn is_publishing(repository: i64) -> bool fails { bs.work.Failure } {
+        bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM release_intents WHERE repository_id = $repository)")? == 1
+    }
+
+    fn asset_limits() -> bs.attachments.AssetLimits { limits }
+    fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure } { bs.attachments.assets_of(releases)? }
+    fn begin_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) -> bs.large.Incoming fails { bs.attachments.Failure } {
+        check_upload(who, a.repository, a.release) catch { e => fail bs.attachments.Failure.Work(e) }
+        bs.attachments.begin_asset(l, limits, person_of(who) ?? fail bs.attachments.Failure.Work(.Refused(.SignIn)), a, size)?
+    }
+    fn keep_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming) -> bs.attachments.Attachment fails { bs.attachments.Failure } {
+        // An upload can take long. Somebody can have lost their rights meanwhile.
+        let now = try bs.identify.renewed(who, .None)
+        let present: Option<bs.access.Subject> = match now {
+            .Ok(found) => found.clone(),
+            .Err(_) => .None,
+        }
+        let .Some(same) = present else {
+            bs.large.Incoming.give_up(move i)
+            fail bs.attachments.Failure.Work(if now is .Err(.Database(e)) { .Database(e) } else { .Refused(.SignIn) })
+        }
+        bs.attachments.keep_asset(l, limits, a, picture, same, move i)?
+    }
+    fn rename_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64, name: str) -> bs.attachments.Attachment fails { bs.attachments.Failure } {
+        change_asset(who, repository, release, id, .Rename { name: name.clone() })? ?? fail bs.attachments.Failure.Work(.NotFound)
+    }
+    fn delete_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64) fails { bs.attachments.Failure } {
+        let _ = change_asset(who, repository, release, id, .Delete)?
+    }
+    fn undelete_asset(who: bs.access.Subject, repository: i64, release: i64, id: i64) -> bs.attachments.Attachment fails { bs.attachments.Failure } {
+        change_asset(who, repository, release, id, .Undelete)? ?? fail bs.attachments.Failure.Work(.NotFound)
+    }
+    fn deleted_assets(who: bs.access.Subject, repository: i64, release: i64) -> Vec<bs.attachments.Attachment> fails { bs.attachments.Failure } {
+        check_upload(who, repository, release) catch { e => fail bs.attachments.Failure.Work(e) }
+        bs.attachments.deleted_assets(release)?
+    }
+}
+
+/// The account that places for uploads are counted for: an agent counts for its person.
+priv fn person_of(who: bs.access.Subject) -> Option<i64> {
+    match who { .Known { account, .. } => .Some(account.belongs_to ?? account.id), .Stranger => .None }
+}
+
+// Reading
+
+/// Releases `r` with what their tags point to now. A `WHERE` follows it.
+priv fn select() -> sql.Query {
+    sql"SELECT r.id, r.repository_id, r.tag, r.target, r.tag_message, r.title, r.body, r.is_draft, r.is_prerelease, r.hides_archives, r.author_id, r.version,
+        r.created_at, r.updated_at, r.published_at, r.tag_target,
+        (SELECT target FROM refs WHERE repository_id = r.repository_id AND name = 'refs/tags/' || r.tag) AS tag_now, r.deleted_at, r.purge_after FROM releases r"
+}
+
+/// A repository with releases that somebody may read.
+priv struct Place { repository: i64, sees_drafts: bool }
+
+priv fn enter(who: bs.access.Subject, repository: i64) -> Place needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    if !bs.settings.of(repository)?.has_releases { fail bs.work.Failure.NotFound }
+    let sees_drafts = match try bs.work.allowed(who, repository, .ReadDrafts) {
+        .Ok(_) => true,
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(_) => false,
+    }
+    Place { repository, sees_drafts }
+}
+
+/// The condition that the release `r` is there for somebody. One that waits for its tag, and was made for that, is not there yet.
+priv fn visible(p: Place) -> sql.Query {
+    sql"(r.repository_id = ${p.repository} AND r.deleted_at IS NULL AND (r.is_draft = 0
+        OR (${p.sees_drafts} AND NOT EXISTS (SELECT 1 FROM release_intents t WHERE t.release_id = r.id AND t.is_new = 1))))"
+}
+
+priv fn find(who: bs.access.Subject, repository: i64, which: sql.Query) -> Release needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    bs.work.first<Release>(sql"${select()} WHERE ${visible(p)} AND $which")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn newest(repository: i64) -> Option<Release> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Release>(sql"${select()} WHERE r.repository_id = $repository AND r.deleted_at IS NULL AND r.is_draft = 0 AND r.is_prerelease = 0
+        ORDER BY r.published_at DESC, r.id DESC LIMIT 1")?
+}
+
+priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Release> needs { sql.Db } fails { bs.work.Failure } {
+    let q = visible(enter(who, repository)?)
+    if f.is_draft is .Some(yes) { q = sql"$q AND (r.is_draft = 1) = $yes" }
+    if f.is_prerelease is .Some(yes) { q = sql"$q AND (r.is_prerelease = 1) = $yes" }
+    if f.text != "" {
+        if f.text.len() > MOST_IN_NAME { return bs.db.Listed { items: [], total: 0 } }
+        q = sql"$q AND (instr(lower(r.title), lower(${f.text})) > 0 OR instr(lower(r.tag), lower(${f.text})) > 0)"
+    }
+    if f.tag != "" {
+        let parts = f.tag.split("*")
+        if parts.len() > MOST_STARS + 1 || f.tag.len() > MOST_IN_NAME { fail bs.work.Failure.Bad(.BadTagName) }
+        let pattern = f.tag.replace("!", "!!").replace("%", "!%").replace("_", "!_").replace("*", "%")
+        q = sql"$q AND r.tag LIKE $pattern ESCAPE '!'"
+    }
+    let items = bs.work.all<Release>(sql"${select()} WHERE $q ORDER BY COALESCE(r.published_at, r.created_at) DESC, r.id DESC LIMIT ${f.page.size()} OFFSET ${f.page.offset()}")?
+    bs.db.Listed { items, total: bs.work.number(sql"SELECT count(*) FROM releases r WHERE $q")? }
+}
+
+/// How many are published. For numbers that everybody sees who may read the repository.
+pub fn count(repository: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM releases WHERE repository_id = $repository AND deleted_at IS NULL AND is_draft = 0")?
+}
+
+/// One of them with everything, whoever asks. For webhooks, about releases that were public when it happened.
+pub fn look_up(id: i64) -> Option<Release> needs { sql.Db } fails { bs.work.Failure } { bs.work.first<Release>(sql"${select()} WHERE r.id = $id")? }

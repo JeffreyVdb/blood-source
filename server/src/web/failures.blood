@@ -60,6 +60,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
         .Outdated { .. } | .MergeChanged => refuse(409, code),
         .FileTooLarge { .. } => refuse(422, code),
         .MergeBlocked => refuse(405, code),
+        .Release(why) => refusal_of_work(why),
         .Busy { .. } => Refusal { status: 503, code, wait: .Some(1) },
         .OtherFormat { .. } | .Undecided => refuse(409, code),
         .TooMany => Refusal { status: 503, code, wait: .Some(5) },

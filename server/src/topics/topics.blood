@@ -1,0 +1,111 @@
+/// Topics: a few words that say what a repository is about. docs/RELEASES-AND-TOPICS.md explains them.
+///
+/// Nobody learns of a topic, or how often there is one, from a repository that they may not read.
+namespace bs.topics
+
+/// How many a repository can have, and how long one can be. Forgejo and Gitea take the same.
+pub const MOST: u64 = 25
+pub const MOST_LENGTH: u64 = 35
+
+/// A topic, as somebody sees it.
+@derive(sql.Row, Eq, Show)
+pub struct Topic {
+    pub name: str,
+    /// Of those that they may read.
+    pub repositories: i64,
+    /// When the first and the last of these got it.
+    pub first_at: i64,
+    pub last_at: i64,
+}
+
+pub service Topics {
+    fn get(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure };
+    /// Replaces them. For whoever may change the settings.
+    fn set(who: bs.access.Subject, repository: i64, names: Vec<str>) -> Vec<str> fails { bs.work.Failure };
+    fn add(who: bs.access.Subject, repository: i64, name: str) fails { bs.work.Failure };
+    /// Fails if the repository does not have it.
+    fn remove(who: bs.access.Subject, repository: i64, name: str) fails { bs.work.Failure };
+    /// Those with `text` in them, the most common ones first.
+    fn search(who: bs.access.Subject, text: str, page: bs.db.Page) -> bs.db.Listed<Topic> fails { bs.work.Failure };
+}
+
+pub layer Topics.Live: Topics needs { sql.Db, std.sys.Clock } {
+    fn get(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        of(repository)?
+    }
+    fn set(who: bs.access.Subject, repository: i64, names: Vec<str>) -> Vec<str> fails { bs.work.Failure } { change(who, repository, { _ => names.clone() })? }
+    fn add(who: bs.access.Subject, repository: i64, name: str) fails { bs.work.Failure } {
+        let _ = change(who, repository, { now => let all = now.to_vec(); all.push(name.clone()); all })?
+    }
+    fn remove(who: bs.access.Subject, repository: i64, name: str) fails { bs.work.Failure } {
+        let gone = key(name)
+        if !of_allowed(who, repository)?.contains(gone) { fail bs.work.Failure.NotFound }
+        let _ = change(who, repository, { now => [t.clone() for t in now if t != gone] })?
+    }
+    fn search(who: bs.access.Subject, text: str, page: bs.db.Page) -> bs.db.Listed<Topic> fails { bs.work.Failure } { find(who, text, page)? }
+}
+
+/// Topics are compared like this.
+pub fn key(text: str) -> str { std.text.ascii_lower_str(text.trim()) }
+
+pub fn is_topic(name: str) -> bool {
+    if name == "" || name.len() > MOST_LENGTH { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_word = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !is_word && (i == 0 || (c != '-' && c != '.')) { return false }
+    }
+    true
+}
+
+@derive(sql.Row)
+priv struct Name { topic: str }
+
+/// Asks for no rights.
+pub fn of(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
+    [r.topic.clone() for r in bs.work.all<Name>(sql"SELECT topic FROM repository_topics WHERE repository_id = $repository ORDER BY topic")?]
+}
+
+priv fn of_allowed(who: bs.access.Subject, repository: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    of(repository)?
+}
+
+@derive(std.Json)
+priv struct Changed { topics: Vec<str> }
+
+priv fn change(who: bs.access.Subject, repository: i64, next: |[str]| -> Vec<str>) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let before = of_allowed(who, repository)?
+        let (after, bad): (Vec<str>, Vec<str>) = ([], [])
+        let wanted = next(before)
+        // More than this is no list that somebody wrote.
+        if wanted.len() > MOST * 10 { fail bs.work.Failure.Bad(.TooMany { what: .Topics, most: MOST }) }
+        for text in wanted {
+            let name = key(text)
+            if !is_topic(name) { bad.push(bs.system.without_hazards(bs.system.shortened(name, 50))) } else if !after.contains(name) { after.push(name) }
+        }
+        if !bad.is_empty() { fail bs.work.Failure.Bad(.BadTopics { names: std.text.join(bad, ", ") }) }
+        if after.len() > MOST { fail bs.work.Failure.Bad(.TooMany { what: .Topics, most: MOST }) }
+        after.sort()
+        if after == before { return after }
+        let now = bs.db.now()
+        let given = std.json.encode(after)
+        let _ = bs.work.run(sql"DELETE FROM repository_topics WHERE repository_id = $repository AND topic NOT IN (SELECT value FROM json_each($given))")?
+        let _ = bs.work.run(sql"INSERT INTO repository_topics (repository_id, topic, added_at) SELECT $repository, value, $now FROM json_each($given) WHERE true
+            ON CONFLICT DO NOTHING")?
+        bs.work.tell("topics.changed", repository, who.account_id(), std.json.encode(Changed { topics: after.clone() }))?
+        after
+    } })?
+}
+
+priv fn find(who: bs.access.Subject, text: str, page: bs.db.Page) -> bs.db.Listed<Topic> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.require(bs.access.may_list(who))?
+    let words = key(text)
+    if words.len() > MOST_LENGTH { return bs.db.Listed { items: [], total: 0 } }
+    let shown = sql"FROM repository_topics t JOIN repositories r ON r.id = t.repository_id WHERE ($words = '' OR instr(t.topic, $words) > 0) AND ${bs.access.visible_repositories(who)}"
+    let items = bs.work.all<Topic>(sql"SELECT t.topic AS name, count(*) AS repositories, min(t.added_at) AS first_at, max(t.added_at) AS last_at $shown
+        GROUP BY t.topic ORDER BY count(*) DESC, t.topic LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total: bs.work.number(sql"SELECT count(DISTINCT t.topic) $shown")? }
+}

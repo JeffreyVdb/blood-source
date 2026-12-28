@@ -1,0 +1,223 @@
+/// Making, changing and deleting releases.
+namespace bs.releases
+
+/// Fails unless `who` may change the releases of a repository that has some.
+priv fn change_here(who: bs.access.Subject, repository: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .WriteRepository)?
+    if !bs.settings.of(repository)?.has_releases { fail bs.work.Failure.NotFound }
+    bs.work.doer(who)?
+}
+
+/// Fails unless `who` may add files to this release. In a transaction, or before one.
+pub fn check_upload(who: bs.access.Subject, repository: i64, release: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = change_here(who, repository)?
+    let _ = present(repository, release)?
+}
+
+/// Something in the release changed that is not its text.
+pub fn touch(release: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE releases SET updated_at = max(updated_at + 1, ${bs.db.now()}) WHERE id = $release")?
+}
+
+/// A release that whoever may write sees: one that waits for its first tag is not there yet.
+priv fn present(repository: i64, id: i64) -> Release needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Release>(sql"${select()} WHERE ${visible(Place { repository, sees_drafts: true })} AND r.id = $id")? ?? fail bs.work.Failure.NotFound
+}
+
+priv enum AssetChange { Rename { name: str }, Delete, Undelete }
+
+/// Answers the asset as it is afterwards, or `None` if it is gone.
+priv fn change_asset(
+    who: bs.access.Subject, repository: i64, release: i64, id: i64, change: AssetChange,
+) -> Option<bs.attachments.Attachment> needs { sql.Db, std.sys.Clock } fails { bs.attachments.Failure } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail bs.attachments.Failure.Work(.Database(e)) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    let out: Option<bs.attachments.Attachment> = provide { sql.InTx(tx) } {
+        let by = change_here(who, repository) catch { e => fail bs.attachments.Failure.Work(e) }
+        let _ = present(repository, release) catch { e => fail bs.attachments.Failure.Work(e) }
+        let now: Option<bs.attachments.Attachment> = match change {
+            .Rename { name } => .Some(bs.attachments.rename_asset(release, id, name)?),
+            .Undelete => .Some(bs.attachments.undelete_asset(release, id)?),
+            .Delete => { bs.attachments.delete_asset(release, id, by)?; .None },
+        }
+        touch(release) catch { e => fail bs.attachments.Failure.Work(e) }
+        now
+    }
+    sql.Db.commit(tx) catch { e => fail bs.attachments.Failure.Work(.Database(e)) }
+    done = true
+    out
+}
+
+// Texts
+
+priv fn checked_line(text: str, what: bs.errors.Text, most: u64) -> str fails { bs.work.Failure } {
+    let line = text.trim().clone()
+    let count: u64 = 0
+    for c in line.chars() {
+        count += 1
+        if c < 32 || c == 127 || count > most { fail bs.work.Failure.Bad(.BadText { what, most }) }
+    }
+    line
+}
+
+priv fn checked_text(text: str) -> str fails { bs.work.Failure } {
+    if text.len() > MOST_IN_NOTES { fail bs.work.Failure.Bad(.LongText { field: .Body, most: MOST_IN_NOTES }) }
+    if text.contains("\0") { fail bs.work.Failure.Bad(.NulInText) }
+    text.clone()
+}
+
+/// The name of a tag that Git takes.
+priv fn checked_tag(name: str) -> str fails { bs.work.Failure } {
+    let tag = bs.vcs.RefName.tag(name) ?? fail bs.work.Failure.Bad(.BadTagName)
+    if name.len() > MOST_IN_NAME { fail bs.work.Failure.Bad(.BadTagName) }
+    tag.short()
+}
+
+/// What a release is made of, checked, with what it was before.
+priv struct Content {
+    tag: str, target: str, tag_message: str, title: str, body: str,
+    is_draft: bool, is_prerelease: bool, hides_archives: bool,
+}
+
+priv fn content(was: Option<Release>, w: Wanted) -> Content fails { bs.work.Failure } {
+    let c = Content { tag: "", target: "", tag_message: "", title: "", body: "", is_draft: false, is_prerelease: false, hides_archives: false }
+    if was is .Some(r) {
+        c = Content {
+            tag: r.tag.clone(), target: r.target.clone(), tag_message: r.tag_message.clone(), title: r.title.clone(), body: r.body.clone(),
+            is_draft: r.is_draft, is_prerelease: r.is_prerelease, hides_archives: r.hides_archives,
+        }
+    }
+    let name = w.tag ?? c.tag
+    if was is .None || name != c.tag { c.tag = checked_tag(name)? }
+    if w.target is .Some(t) {
+        if t.len() > MOST_IN_TARGET || t.contains("\0") { fail bs.work.Failure.Bad(.BadRefName) }
+        c.target = t.clone()
+    }
+    if w.tag_message is .Some(m) { c.tag_message = checked_text(m)? }
+    if w.title is .Some(t) { c.title = checked_line(t, .Title, MOST_IN_NAME)? }
+    if w.body is .Some(b) { c.body = checked_text(b)? }
+    c.is_draft = w.is_draft ?? c.is_draft
+    c.is_prerelease = w.is_prerelease ?? c.is_prerelease
+    c.hides_archives = w.hides_archives ?? c.hides_archives
+    c
+}
+
+@derive(sql.Row)
+priv struct RefTarget { target: str }
+
+/// What the tag points to, as the record of pushes says.
+priv fn target_of(repository: i64, tag: str) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<RefTarget>(sql"SELECT target FROM refs WHERE repository_id = $repository AND name = 'refs/tags/' || $tag")?
+    if row is .Some(r) { .Some(r.target.clone()) } else { .None }
+}
+
+/// Fails if another release has this tag, or waits for it.
+priv fn require_free(repository: i64, tag: str, except: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let taken = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM releases WHERE repository_id = $repository AND tag = $tag AND deleted_at IS NULL AND id IS NOT $except)
+        OR EXISTS (SELECT 1 FROM release_intents WHERE repository_id = $repository AND tag = $tag AND release_id IS NOT $except)")? == 1
+    if taken { fail bs.work.Failure.Conflict(.ReleaseExists) }
+}
+
+/// The release that is to change, if it still has the version that somebody saw and is not just being published.
+priv fn to_change(repository: i64, id: i64, version: Option<i64>) -> Release needs { sql.Db } fails { bs.work.Failure } {
+    let r = present(repository, id)?
+    if version is .Some(v) && v != r.version { fail outdated() }
+    if bs.work.number(sql"SELECT count(*) FROM release_intents WHERE release_id = $id")? > 0 { fail outdated() }
+    r
+}
+
+priv fn outdated() -> bs.work.Failure { .Conflict(.Outdated { what: .Release }) }
+
+@derive(std.Json)
+priv struct About { release: i64, tag: str, target: Option<str> }
+
+/// Writes an event. Nobody hears of a draft: only what is or was public is told.
+priv fn tell(what: str, repository: i64, by: Option<i64>, id: i64, tag: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell("release.$what", repository, by, std.json.encode(About { release: id, tag: tag.clone(), target: target_of(repository, tag)? }))?
+}
+
+priv fn save_one(who: bs.access.Subject, repository: i64, id: Option<i64>, w: Wanted) -> Saved needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let by = change_here(who, repository)?
+        let was: Option<Release> = if id is .Some(one) { .Some(to_change(repository, one, w.version)?) } else { .None }
+        let c = content(was, w)?
+        require_free(repository, c.tag, id)?
+        let there = target_of(repository, c.tag)?
+        // A tag that a push deleted is only made again when somebody publishes the release again.
+        let is_published = was is .Some(r) && !r.is_draft && r.tag == c.tag
+        if !c.is_draft && !is_published && there is .None {
+            return .NeedsTag { name: c.tag.clone(), target: c.target.clone(), message: c.tag_message.clone() }
+        }
+        let made = write_down(who, by, repository, was, c, there)?
+        Saved.Done(load(made)?)
+    } })?
+}
+
+priv fn load(id: i64) -> Release needs { sql.Db } fails { bs.work.Failure } { look_up(id)? ?? fail bs.work.Failure.NotFound }
+
+/// Writes a release whose tag is there, or that is a draft. Answers its number.
+priv fn write_down(who: bs.access.Subject, by: i64, repository: i64, was: Option<Release>, c: Content, there: Option<str>) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let begins = !c.is_draft && !(was is .Some(r) && !r.is_draft)
+    let ends = c.is_draft && was is .Some(r) && !r.is_draft
+    let (since, target): (Option<i64>, Option<str>) = if c.is_draft { (.None, .None) } else { (.Some(now), there.clone()) }
+    let from: str = if there is .Some(_) && !c.is_draft { "" } else { c.target.clone() }
+    let id = match was {
+        .None => bs.work.insert(sql"INSERT INTO releases (repository_id, tag, target, tag_message, title, body, is_draft, is_prerelease, hides_archives, author_id,
+                created_at, updated_at, published_at, tag_target)
+            VALUES ($repository, ${c.tag}, $from, ${c.tag_message}, ${c.title}, ${c.body}, ${c.is_draft},
+                ${c.is_prerelease}, ${c.hides_archives}, $by, $now, $now, $since, $target)
+            RETURNING id")?,
+        .Some(r) => {
+            // The day and the tag of the release are those of the last time that it was published.
+            let is_other = begins || (!c.is_draft && r.tag != c.tag)
+            let _ = bs.work.run(sql"UPDATE releases SET tag = ${c.tag}, target = ${c.target}, tag_message = ${c.tag_message}, title = ${c.title}, body = ${c.body},
+                    is_draft = ${c.is_draft}, is_prerelease = ${c.is_prerelease}, hides_archives = ${c.hides_archives}, version = version + 1, updated_at = max(updated_at + 1, $now),
+                    published_at = CASE WHEN $begins THEN $now ELSE published_at END, tag_target = CASE WHEN $is_other THEN $there ELSE tag_target END
+                WHERE id = ${r.id}")?
+            r.id
+        },
+    }
+    bs.attachments.note(who, bs.attachments.Text { repository, release: .Some(id) }, c.body)?
+    if begins { tell("published", repository, .Some(by), id, c.tag)? }
+        else if ends { tell("withdrawn", repository, .Some(by), id, c.tag)? }
+        else if !c.is_draft { tell("edited", repository, .Some(by), id, c.tag)? }
+    id
+}
+
+priv fn delete_one(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let by = change_here(who, repository)?
+        let r = to_change(repository, id, .None)?
+        let now = bs.db.now()
+        let _ = bs.work.run(sql"UPDATE releases SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE}, version = version + 1, updated_at = max(updated_at + 1, $now) WHERE id = $id")?
+        if !r.is_draft { tell("deleted", repository, .Some(by), id, r.tag)? }
+    } })?
+}
+
+priv fn undelete_one(who: bs.access.Subject, repository: i64, id: i64) -> Release needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let by = change_here(who, repository)?
+        let now = bs.db.now()
+        let was = bs.work.first<Release>(sql"${select()} WHERE r.id = $id AND r.repository_id = $repository AND r.purge_after > $now")?
+        let .Some(r) = move was else { fail bs.work.Failure.NotFound }
+        require_free(repository, r.tag, .Some(id))?
+        let _ = bs.work.run(sql"UPDATE releases SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, version = version + 1, updated_at = max(updated_at + 1, $now) WHERE id = $id")?
+        if !r.is_draft { tell("restored", repository, .Some(by), id, r.tag)? }
+        load(id)?
+    } })?
+}
+
+/// Deletes for good what was deleted long enough ago, with its files. Answers how many went.
+pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let which = sql"SELECT id FROM releases WHERE purge_after <= $now"
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        bs.attachments.purge_assets(which)?
+        bs.work.run(sql"DELETE FROM releases WHERE id IN ($which)")?
+    } }) catch {
+        bs.work.Failure.Database(e) => fail bs.accounts.Problem.Database(e),
+        _ => fail bs.accounts.Problem.NotFound,
+    }
+}

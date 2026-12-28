@@ -11,15 +11,18 @@ import { changeRepo } from './api';
 /** Whether a repository has issues, merge requests and a board. */
 export default function IssuesSection(props: { data: OfRepo }) {
   const repo = () => props.data.repo;
-  const { busy, at, submit, keep } = createSettingsForm<'issues' | 'merges' | 'board'>({
-    send: (values) =>
-      changeRepo(repo(), {
-        has_issues: values.issues === 'on',
-        has_pull_requests: values.merges === 'on',
-        has_projects: values.board === 'on',
-      }),
-    saved: t.savedParts,
-  });
+  const { busy, at, submit, keep } = createSettingsForm<'issues' | 'merges' | 'board' | 'releases'>(
+    {
+      send: (values) =>
+        changeRepo(repo(), {
+          has_issues: values.issues === 'on',
+          has_pull_requests: values.merges === 'on',
+          has_projects: values.board === 'on',
+          has_releases: values.releases === 'on',
+        }),
+      saved: t.savedParts,
+    },
+  );
   return (
     <>
       <Part title={t.parts} about={t.partsAbout}>
@@ -45,6 +48,13 @@ export default function IssuesSection(props: { data: OfRepo }) {
               <span>
                 <strong>{t.board}</strong>
                 <span class="hint">{t.boardHint}</span>
+              </span>
+            </label>
+            <label class="choice">
+              <input type="checkbox" name="releases" checked={repo().has.releases} />
+              <span>
+                <strong>{t.releases}</strong>
+                <span class="hint">{t.releasesHint}</span>
               </span>
             </label>
             <SendButton busy={busy()}>{settings.save}</SendButton>
