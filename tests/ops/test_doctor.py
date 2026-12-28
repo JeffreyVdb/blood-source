@@ -85,8 +85,12 @@ def broken():
         problem(findings(other, code=3), "database", "newer than this program")
 
         with open(h.database(data), "r+b") as f:
+            damage = b"\xa5" * 4096 * 20
             f.seek(4096 * 5)
-            f.write(b"\xa5" * 4096 * 20)
+            assert f.read(len(damage)) != damage
+            f.seek(4096 * 5)
+            written = f.write(damage)
+            assert written == len(damage)
         problem(findings(data, code=3), "database", "damaged")
         with open(h.database(data), "wb") as f:
             f.write(b"This is no database." * 500)

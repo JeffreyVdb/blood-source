@@ -244,6 +244,7 @@ exec git "$@"
         name = subprocess.run(["git", "rev-parse", "main:a"], cwd=w.directory(r), env=w.env(None), capture_output=True, encoding="ascii", check=True).stdout.strip()
         one = w.directory(r) / "objects" / name[:2] / name[2:]
         one.chmod(0o600)
+        self.assertNotEqual(one.read_bytes(), b"damaged")
         one.write_bytes(b"damaged")
         self.own(w, "DELETE", "/unused", status=202)
         found = until(lambda: (p := self.own(w, "GET", ""))["removal"]["failed"] and p, 60)

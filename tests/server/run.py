@@ -426,8 +426,11 @@ class Trouble(Case):
         server = self.serve()
         with open(self.data / "blood-source.db", "r+b") as f:
             size = f.seek(0, 2)
+            damage = b"\xff" * (size - 4096)
             f.seek(4096)
-            f.write(b"\xff" * (size - 4096))
+            self.assertNotEqual(f.read(), damage)
+            f.seek(4096)
+            self.assertEqual(f.write(damage), len(damage))
         for _ in range(3):
             self.is_error(server.ask("/readyz"), 503)
         self.assertEqual(server.ask("/healthz").status, 200)

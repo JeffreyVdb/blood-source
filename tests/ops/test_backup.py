@@ -62,8 +62,12 @@ def a_damaged_database_makes_no_backup():
         ops.filled(data, 300)
         os.mkdir(top + "/b")
         with open(h.database(data), "r+b") as f:
+            damage = b"\xa5" * 4096 * 20
             f.seek(4096 * 5)
-            f.write(b"\xa5" * 4096 * 20)
+            assert f.read(len(damage)) != damage
+            f.seek(4096 * 5)
+            written = f.write(damage)
+            assert written == len(damage)
         assert "damaged" in ops.run("backup", top + "/b", "--data", data, code=1)
         assert os.listdir(top + "/b") == []
 

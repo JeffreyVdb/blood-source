@@ -98,9 +98,10 @@ class Exchange(Case):
     def test_what_arrives_is_checked(self):
         w = self.world(ssh=False)
         r = w.create("tool")["id"]
-        data = os.urandom(300_000)
+        data = b"abc" * 100_000
+        self.assertNotEqual(sha(data), sha(data).upper())
         for what, status, sent, oid, size in [
-            ("other bytes", 422, data[:-1] + b"x" if data[-1:] != b"x" else data[:-1] + b"y", sha(data), None),
+            ("other bytes", 422, data[:-1] + b"x", sha(data), None),
             ("another size", 422, data, sha(data), len(data) - 1),
             ("too few", 422, data[:-1], sha(data), len(data)),
             ("no hash", 422, data, "x" * 64, None),
