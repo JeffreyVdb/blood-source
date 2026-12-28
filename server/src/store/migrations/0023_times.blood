@@ -1,7 +1,7 @@
 /// The time that people spend on issues. docs/ISSUES-AND-MERGE-REQUESTS.md explains it.
 namespace bs.store
 
-priv const M0022: str = r#"
+priv const M0023: str = r#"
 -- `spent_at` is when it was spent, `created_at` when somebody wrote it down.
 CREATE TABLE spent_times (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

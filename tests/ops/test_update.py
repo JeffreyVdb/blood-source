@@ -113,16 +113,16 @@ def repositories_from_before_object_formats():
 
 
 def a_killed_update_keeps_memberships():
-    """Migration 25 replaces the table. Stop after the copy starts writing to the log, before it commits."""
+    """Migration 26 replaces the table. Stop after the copy starts writing to the log, before it commits."""
     with h.scratch() as top:
         data = top + "/data"
         installed(data)
         # Use the old table, with its old constraints, and the checksums of the shipped migrations.
         ops.run("migrate", "--data", top + "/new")
         db = sqlite3.connect(h.database(data))
-        older.apply_through(db, 24, after=1)
+        older.apply_through(db, 25, after=1)
         db.execute("ATTACH DATABASE ? AS fresh", (h.database(top + "/new"),))
-        db.execute("INSERT INTO schema_migrations SELECT * FROM fresh.schema_migrations WHERE version BETWEEN 2 AND 24")
+        db.execute("INSERT INTO schema_migrations SELECT * FROM fresh.schema_migrations WHERE version BETWEEN 2 AND 25")
         # Enough rows that SQLite spills pages to the log while the transaction is still open.
         db.executemany("INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)",
                        [(n, "person" if n <= 1000 else "organisation", f"a{n}", f"a{n}") for n in range(1, 1201)])
@@ -151,7 +151,7 @@ def a_killed_update_keeps_memberships():
             assert process.returncode == -signal.SIGKILL
 
         [snapshot] = h.snapshots(data)
-        assert snapshot.endswith("-v24.db"), snapshot
+        assert snapshot.endswith("-v25.db"), snapshot
 
         def check_memberships(version):
             with h.copy_of(data) as db:
@@ -164,7 +164,7 @@ def a_killed_update_keeps_memberships():
                 for previous, current in zip(before, after, strict=True):
                     assert current == previous, (previous, current)
 
-        check_memberships(24)
+        check_memberships(25)
         ops.run("migrate", "--data", data)
         check_memberships(h.newest())
 
