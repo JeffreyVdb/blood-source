@@ -158,7 +158,12 @@ priv fn current_claim(home: Home) -> str needs { Host } fails { Trouble } {
     let old: Vec<str> = []
     for e in std.sys.Fs.list(home.claims()) catch { e => fail trouble_of("The claims of this runner cannot be read", e) } { if !e.name.ends_with(".new") { old.push(e.name.clone()) } }
     old.sort()
-    if !old.is_empty() { return old[0].clone() }
+    if !old.is_empty() { wait_for_beginnings(home)? }
+    for claim in old {
+        // A crash can come between the note of the job and this. Asking again would take the token away from the job that runs.
+        if !is_begun(home, claim)? { return claim.clone() }
+        std.sys.Fs.remove("${home.claims()}/$claim") ?? ()
+    }
     let hex = ""
     for _ in 0u64..4 { hex.push(std.enc.hex_str(std.bytes.of_str(random_name(4)?))) }
     // Any number would do. This is one of version 4, as everybody expects.
@@ -166,6 +171,22 @@ priv fn current_claim(home: Home) -> str needs { Host } fails { Trouble } {
     let claim = "${hex[0..8]}-${hex[8..12]}-4${hex[13..16]}-a${hex[17..20]}-${hex[20..32]}"
     write_durable("${home.claims()}/$claim", "")?
     claim
+}
+
+/// Until no process of a job, maybe started by a service that was killed, is between getting its job and noting that it begins.
+priv fn wait_for_beginnings(home: Home) needs { Host } fails { Trouble } {
+    let until = now_ms() + 60_000
+    for id in numbers_in(home.jobs())? {
+        while now_ms() < until && !(std.sys.Fs.exists("${home.job(id)}/job.json") ?? true) && is_locked("${home.job(id)}/lock") { pause(20) }
+    }
+}
+
+priv fn is_begun(home: Home, claim: str) -> bool needs { Host } fails { Trouble } {
+    for id in numbers_in(home.jobs())? {
+        let one: Option<Begun> = read_json<Begun>("${home.job(id)}/job.json")
+        if one is .Some(b) && b.claim == claim { return true }
+    }
+    false
 }
 
 /// Gives a job to a process of its own.

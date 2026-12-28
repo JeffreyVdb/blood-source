@@ -283,13 +283,14 @@ class Steps(Case):
         job = self.do([
             step('echo "it is $S"; echo -n "$S" | base64; for c in s 3 c r 3 t -V alue/+x; do printf %s "$c"; sleep 0.02; done; echo; echo "::add-mask::extra-one"; echo "extra-one"', env={"S": "${{ secrets.S }}"}, id="a"),
             step('echo "out=$S" >> $GITHUB_OUTPUT; echo "::error::with $S"', env={"S": "${{ secrets.S }}"}, id="b", name="uses ${{ secrets.S }}"),
-        ], secrets={"S": secret}, outputs={"leak": "${{ steps.b.outputs.out }}", "fine": "yes"})
+        ], secrets={"S": secret}, unreadable=["LOST"], outputs={"leak": "${{ steps.b.outputs.out }}", "fine": "yes"})
         import base64
         everything = json.dumps([job.lines, job.steps, job.end])
         self.assertNotIn(secret, everything)
         self.assertNotIn(base64.b64encode(secret.encode()).decode(), everything)
         self.assertNotIn("\nextra-one", job.text())
         self.assertIn("it is ***", job.text())
+        self.assertIn("LOST", job.text())
         self.assertEqual(job.end["outputs"], {"fine": "yes"})
         self.assertNotIn(job.token, everything)
 

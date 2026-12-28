@@ -212,6 +212,7 @@ priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fail
 /// Everything before the first step. False if there is no point in going on.
 priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut f: Frame) -> bool needs { Host } fails { Trouble } {
     j.say("Runner: ${j.runner_name}, Blood Source ${bs.build_info.VERSION}, ${j.architecture}")?
+    for name in j.given.unreadable { j.warn("The secret ${bs.system.quoted(name)} is empty here: the server does not have its value.")? }
     let body = workflow.read_steps(j.given.body) catch { m => fail Trouble { what: "The job cannot be read: ${m.what}" } }
     steps = [s.clone() for s in body.steps]
     for s in steps { j.reports.push(new_report(j.reports.len(), bs.system.shortened(j.masks.hide_text(name_of(s)), 500))) }

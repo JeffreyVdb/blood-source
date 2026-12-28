@@ -28,6 +28,8 @@ pub struct Given {
     /// `github`, `vars`, `inputs`, `needs`, `matrix` and `strategy`.
     pub contexts: Vec<(str, workflow.Value)>,
     pub secrets: Vec<(str, str)>,
+    /// Names of secrets that should be there and are not.
+    pub unreadable: Vec<str>,
     /// Name and expression.
     pub outputs: Vec<(str, str)>,
     pub cache: Option<CacheScope>,
@@ -66,6 +68,6 @@ pub fn read_given(source: str) -> Given fails { Trouble } {
     Given {
         id, token, name: text_in(v, "name"), key: text_in(v, "key"), labels: texts_in(v, "labels"), timeout_ms: whole(v.get("timeout_ms")) ?? 21_600_000,
         body: v.get("body") ?? workflow.Value.Null, env: pairs_in(v, "env"), shell: text_in(defaults, "shell"), directory: text_in(defaults, "directory"),
-        contexts, secrets: pairs_in(v, "secrets"), outputs: pairs_in(v, "outputs"), cache, results_url: text_in(v, "results_url"),
+        contexts, secrets: pairs_in(v, "secrets"), unreadable: texts_in(v, "unreadable"), outputs: pairs_in(v, "outputs"), cache, results_url: text_in(v, "results_url"),
     }
 }

@@ -25,10 +25,14 @@ API = "/api/blood-source/v1/runner/"
 PASSED_ON = ("/twirp/", "/api/blood-source/v1/artifacts/")
 
 
+def new_token():
+    return "bs_job_" + uuid.uuid4().hex + "abcdefghijk"
+
+
 class Job:
     def __init__(self, number, given, token):
         self.id = number
-        self.token = token or "bs_job_" + uuid.uuid4().hex + "abcdefghijk"
+        self.token = token or new_token()
         self.given = dict(given, id=number, token=self.token)
         self.claim = None
         self.starts = 0
@@ -285,7 +289,7 @@ class FakeServer:
 
     def do(self, path, secret, said):
         if not path.startswith(API):
-            return self.no(404, "NOT_FOUND")
+            return self.no(404, "not-found")
         path = path[len(API):]
         with self.lock:
             self.asked.append((path, said))
@@ -302,7 +306,7 @@ class FakeServer:
                 return self.no(401, "bad-credentials")
             if job.end is not None and found[2] != "finish":
                 self.wrong.append(f"{path} after finish")
-                return self.no(409, "JOB_DONE")
+                return self.no(409, "job-done")
             return getattr(self, "do_" + found[2])(job, said)
 
     def do_claim(self, said):
@@ -313,7 +317,9 @@ class FakeServer:
             if claim in self.claims:
                 job = self.claims[claim]
                 if job.starts:
-                    return self.no(409, "JOB_DONE")
+                    return self.no(409, "job-done")
+                # Another token, and the first one stops working.
+                job.token = job.given["token"] = new_token()
                 return 200, job.given
             if self.waiting:
                 job = self.waiting.pop(0)

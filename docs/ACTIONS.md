@@ -95,18 +95,30 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 |---|---|---|
 | `POST join` | nothing, or a code | A machine asks to become a runner: name, system, processor, labels, version, and the hash of a secret that it made itself. With a valid code it is approved at once, otherwise it waits for an administrator |
 | `GET self` | runner | `waiting`, `approved`, `refused`, and its settings |
-| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. A job, see [the answer to claim](#the-answer-to-claim), or 204, with `Retry-After` if it wants to be left alone. Waits up to `wait` seconds |
+| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. [A job](#the-answer-to-claim), or 204 with `Retry-After`. Waits up to `wait` seconds |
 | `POST jobs/{id}/start` | job | The machine begins now. Answers 409 if the job is over |
 | `POST jobs/{id}/lines` | job | `{"first": 120, "lines": [[time, step, "text"]]}`. Answers `{"next": 140, "cancel": false}` once it is on the disk |
-| `POST jobs/{id}/steps` | job | `{"steps": […], "annotations": […]}`: the state of its steps, each whole, so that it can be sent twice. Answers `{"cancel": false}` |
+| `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
-| `POST jobs/{id}/finish` | job | Result, outputs, steps, and how many lines there are |
+| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. The same again is no mistake |
 
-Every "no" has a `code` in its JSON, as everywhere in our API. The runner takes 400, 401, 403, 404, 409, 410, 413 and 422 for an answer only with it. Without one, something on the way answered in the server's place, and the runner tries again: a proxy whose server is being updated must not end a job.
+A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
 
-**A step** is `{"number": 1, "name": "Run make", "state": "running", "result": null, "started_at": 1767000000000, "finished_at": null, "first_line": 12, "lines": 40}`. States are `waiting`, `running` and `done`, results `success`, `failure`, `cancelled` and `skipped`. Number 0 is "Set up job". The last one is "Complete job", and in front of it come the ends of actions that have some, which are known only during the job. **An annotation** is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`, at most 100 for a job.
+### The answer to `claim`
 
-**The body of `finish`** is `{"result": "failure", "reason": "too-long", "summary": "…", "lines": 1200, "outputs": {"name": "text"}, "steps": […], "annotations": […]}`. `reason` is empty, `too-long`, `lost`, or a sentence. `summary` is what the steps wrote to `GITHUB_STEP_SUMMARY`, at most 1 MiB.
+One JSON object. It is the only answer of the server that has secrets in it, and has `Cache-Control: no-store`.
+
+| Field | What |
+|---|---|
+| `id`, `token` | The number of the job, and its token. Asking again with the same claim gives the same job another token, and the first one stops working |
+| `name`, `key`, `labels`, `timeout_ms` | What people see, the id in the workflow, `runs-on`, and how long it may take |
+| `body` | The job as it was written, as JSON |
+| `env`, `defaults` | Those of the workflow around it. `defaults` has `shell` and `directory` |
+| `outputs` | Names and expressions, from `body` |
+| `github`, `needs`, `matrix`, `strategy`, `inputs`, `vars` | The contexts of the same names |
+| `secrets` | Names and values. `GITHUB_TOKEN`, `FORGEJO_TOKEN` and `GITEA_TOKEN` are always there, with the token of the job |
+| `unreadable` | Names of secrets that should be there and are not: the key is lost, only the name was imported, or a workflow that is called requires one that its caller did not give |
+| `cache` | `repository`, the one scope to `write` for, and those to `read`, the most important first. A run from outside writes only to `outside/...` |
 
 **No job runs twice.**
 - `claim` carries a number that the runner made and wrote to its disk before it asked. If the answer is lost, it asks again with the same number and gets the same job.
@@ -118,29 +130,19 @@ Every "no" has a `code` in its JSON, as everywhere in our API. The runner takes 
 - The server stores a batch, syncs, and answers with the number it expects next. What it has already is not stored again; a gap answers 409 with the number it wants.
 - `finish` is refused until all lines are there.
 
-### The answer to claim
-
-```json
-{
-  "id": 12, "token": "bs_job_…", "name": "build (linux)", "key": "build", "labels": ["ubuntu-latest"], "timeout_ms": 21600000,
-  "body": {"container": "node:24", "services": {}, "env": {}, "steps": [{"run": "make ${{ matrix.target }}"}]},
-  "env": {"COLOUR": "green"}, "defaults": {"shell": "", "directory": ""}, "outputs": {"version": "${{ steps.v.outputs.version }}"},
-  "github": {"repository": "erin/orchard", "sha": "…", "ref": "refs/heads/main", "run_id": "7", "server_url": "https://git.example.com", "event": {}},
-  "vars": {}, "inputs": {}, "needs": {}, "matrix": {"target": "linux"}, "strategy": {}, "secrets": {"KEY": "…"},
-  "cache": {"repository": "3", "write": "refs/heads/main", "read": ["refs/heads/main"]}, "results_url": ""
-}
-```
-
-- `body` is the job as it is written, with its expressions, for `workflow.read_steps`. `env` and `defaults` are those of the workflow around it.
-- `github` has everything of that context that does not depend on a step. From it come `GITHUB_…`, `FORGEJO_…` and `GITEA_…`. `event` becomes `event.json`. The runner adds `token`, `workspace`, `event_path`, `job_status` and what belongs to an action.
-- `run_id` is the number that the token for artifacts names. `retention_days` is the setting `actions.artifact_days`.
-- `cache` says what the job may read, the most important first, and for which ref it writes. Without it the job has no caches.
-- `results_url` is only for a server that containers reach under another address than the runner does.
-- Text that is missing is empty, and a context that is missing or `null` gives nothing in expressions.
-
 **The server is away.** A job goes on, and the runner keeps its lines. The time in which the server heard nothing counts from its start, so a restart never makes jobs lost. After 10 minutes without a sign, a job is lost. If the runner comes back later, it hears that and ends it.
 
 **Waiting costs little.** `claim`, and people who watch a log, wait in a lane of their own with few places. One runner has one place. Without a place the answer comes at once, with the time after which to ask again.
+
+### What the runner sends, and how it reads a "no"
+
+Every "no" has a `code` in its JSON, as everywhere in our API. The runner takes 400, 401, 403, 404, 409, 410, 413 and 422 for an answer only with it. Without one, something on the way answered in the server's place, and the runner tries again: a proxy whose server is being updated must not end a job.
+
+**A step** is `{"number": 1, "name": "Run make", "state": "running", "result": null, "started_at": 1767000000000, "finished_at": null, "first_line": 12, "lines": 40}`. States are `waiting`, `running` and `done`, results `success`, `failure`, `cancelled` and `skipped`. Number 0 is "Set up job". The last one is "Complete job", and in front of it come the ends of actions that have some, which are known only during the job. **An annotation** is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`, at most 100 for a job.
+
+**The body of `finish`** is `{"result": "failure", "reason": "too-long", "summary": "…", "lines": 1200, "outputs": {"name": "text"}, "steps": […], "annotations": […]}`. `reason` is empty, `too-long`, `lost`, or a sentence. `summary` is what the steps wrote to `GITHUB_STEP_SUMMARY`, at most 1 MiB.
+
+`retention_days` in `github` is the setting `actions.artifact_days`. A server that containers reach under another address than the runner does can add `results_url` to the answer to `claim`: then artifacts go there.
 
 ## The runner's machine
 
