@@ -165,27 +165,32 @@ priv fn live_through(seed: u64, hash: bs.vcs.HashKind, dir: str) -> (u64, u64) n
     (compared, there)
 }
 
-priv fn live_through_all(from: u64, to: u64, hash: bs.vcs.HashKind) needs { TestMachine, std.test.Asserts } fails {
+/// A single history runs hundreds of Git commands. Give each its own test so they do not share a timeout.
+priv fn follow_edits(seed: u64, hash: bs.vcs.HashKind) needs { TestMachine, std.test.Asserts } fails {
     bs.vcs.Error, bs.vcs.EditProblem, bs.vcs.EngineProblem, bs.work.Failure, bs.accounts.Problem, sql.Error, std.sys.IoError, csqlite.Failure,
 } {
     let tmp = std.r#test.TempDir.with_prefix("reviews")?
     defer { tmp.close()? }
     provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
-        let (compared, there): (u64, u64) = (0, 0)
-        for seed in from..to {
-            let (a, b) = live_through(seed, hash, tmp.path())?
-            compared += a
-            there += b
-        }
-        // Both have to happen, or the test tests nothing.
-        assert there > 50 && compared - there > 50
+        let (compared, there) = live_through(seed, hash, tmp.path())?
+        // Even the three SHA-256 histories together must check more than 50 outdated places.
+        assert there > 50
+        assert compared - there >= 17
     }
 }
 
-test "comments follow their lines through many edits" { provide { TestMachine } { live_through_all(1, 5, .Sha1)? } }
-test "comments follow their lines through other edits" { provide { TestMachine } { live_through_all(5, 9, .Sha1)? } }
-test "comments follow their lines with SHA-256" { provide { TestMachine } { live_through_all(9, 12, .Sha256)? } }
+test "comments follow their lines with SHA-1, seed 1" { provide { TestMachine } { follow_edits(1, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 2" { provide { TestMachine } { follow_edits(2, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 3" { provide { TestMachine } { follow_edits(3, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 4" { provide { TestMachine } { follow_edits(4, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 5" { provide { TestMachine } { follow_edits(5, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 6" { provide { TestMachine } { follow_edits(6, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 7" { provide { TestMachine } { follow_edits(7, .Sha1)? } }
+test "comments follow their lines with SHA-1, seed 8" { provide { TestMachine } { follow_edits(8, .Sha1)? } }
+test "comments follow their lines with SHA-256, seed 9" { provide { TestMachine } { follow_edits(9, .Sha256)? } }
+test "comments follow their lines with SHA-256, seed 10" { provide { TestMachine } { follow_edits(10, .Sha256)? } }
+test "comments follow their lines with SHA-256, seed 11" { provide { TestMachine } { follow_edits(11, .Sha256)? } }
 
 /// Asks for the places again and again while the head moves.
 priv fn follow_often(db: bs.store.Handle, git: bs.vcs.Repository, issue: i64, who: u64, heads: Vec<str>, base: str) -> u64 needs { csqlite.Sys, std.sys.Clock, bs.vcs.VersionControl } {

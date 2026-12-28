@@ -52,6 +52,17 @@ class Case(unittest.TestCase):
         self.assertIn(reason, result.stderr)
 
 
+class Ports(Case):
+    def test_listeners(self):
+        check = ("python3", "-I", "scripts/lib/check_test_ports.py")
+        self.write("tests/sample/run.py", 'http.server.HTTPServer(("127.0.0.1", 0), Handler)\n')
+        self.assertEqual(self.run_it(*check).returncode, 0)
+        self.write("tests/sample/run.py", 's.bind(("127.0.0.1", 4000))\n')
+        self.fails(self.run_it(*check), "bind the test listener to port zero")
+        self.write("tests/sample/run.py", "def port():\n    with socket.socket() as s:\n        return s.getsockname()[1]\n")
+        self.fails(self.run_it(*check), "keep the socket bound")
+
+
 class Parts(Case):
     def test_what_is_there_passes(self):
         self.write("some/tests/a.blood", 'test "a" {}\n')
@@ -247,23 +258,34 @@ class Texts(Case):
 class Suites(Case):
     """scripts/check external: what runs beside what, and what it says."""
 
-    SUITE = """import pathlib, sys, time
+    SUITE = """import fcntl, pathlib, sys, time
 here = pathlib.Path("running"); here.mkdir(exist_ok=True)
 me = here / pathlib.Path(__file__).parent.name
-me.touch()
-end = time.monotonic() + {seconds}
-most = set()
-while time.monotonic() < end:
-    most = max(most, {{p.name for p in here.iterdir()}}, key=len)
-    time.sleep(0.01)
+pair = {pair}
+with open("lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    me.touch()
+    most = {{p.name for p in here.iterdir()}}
+    if len(most) > 2 or (len(most) > 1 and most & {{"crash", "git", "merges"}}):
+        raise AssertionError(most)
+    if pair <= most:
+        pathlib.Path("together").touch()
+if me.name in pair:
+    end = time.monotonic() + 30
+    while not pathlib.Path("together").exists():
+        assert time.monotonic() < end, most
+        time.sleep(0.01)
+    most |= pair
 me.unlink()
 print("beside", *sorted(most - {{me.name}}))
 sys.exit({code})
 """
 
-    def suites(self, codes, seconds=0.4):
+    def suites(self, codes):
+        # The first two parallel suites must both start before either ends.
+        pair = [name for name in codes if name not in ("git", "crash", "merges")][:2]
         for name, code in codes.items():
-            self.write(f"tests/{name}/run.py", self.SUITE.format(code=code, seconds=seconds))
+            self.write(f"tests/{name}/run.py", self.SUITE.format(code=code, pair=repr(set(pair))))
         return self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES=" ".join(codes))
 
     def test_all_run_when_one_fails(self):

@@ -211,11 +211,15 @@ def in_container(system, group, top):
                     "--volume", f"{top}:/releases:ro", "--volume", f"{ROOT}/tests/install:/tests:ro", "--tmpfs", "/tmp:exec,mode=1777", image(system)],
                    check=True, stdout=subprocess.DEVNULL)
     try:
-        for _ in range(100):
+        end = time.monotonic() + 60
+        while True:
             state = subprocess.run(["podman", "exec", name, "systemctl", "is-system-running"], capture_output=True, text=True).stdout.strip()
             # Some units of a real machine cannot start in a container, which makes it "degraded".
             if state in ("running", "degraded"):
                 break
+            if time.monotonic() >= end:
+                subprocess.run(["podman", "exec", name, "systemctl", "list-jobs", "--no-pager"])
+                raise AssertionError(f"systemd did not finish starting, state {state!r}")
             time.sleep(0.1)
         return subprocess.run(["podman", "exec", "--env", "BLOOD_SOURCE_TEST_SEED", name, "python3", "-B", "/tests/inside.py", group, "/releases"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -234,7 +238,7 @@ def main():
     words.add_argument("binary")
     words.add_argument("--old", default=os.environ.get("BLOOD_SOURCE_INSTALL_OLD"))
     words.add_argument("--system", action="append", choices=[*SYSTEMS, "machine"])
-    words.add_argument("--jobs", type=int, default=max(2, min(8, (os.cpu_count() or 2))))
+    words.add_argument("--jobs", type=int, default=min(8, len(os.sched_getaffinity(0))))
     words.add_argument("group", nargs="*", choices=[[], *GROUPS])
     asked = words.parse_args()
     if not asked.old:
