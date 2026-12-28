@@ -315,6 +315,13 @@ def sessions_have_a_limit_and_accounts_a_share():
         assert hook(p, "refs/heads/a").returncode == 0
         mine.pop().close()
         time.sleep(0.5)
+        # The last quarter is for people who have none.
+        assert p.connect().send(session("hold", 1)).frame()[0] == REFUSED
+        third = p.connect().send(session("hold", 3))
+        assert third.frame() == (ERRORS, b"hold\n")
+        third.close()
+        mine.pop().close()
+        time.sleep(0.5)
         again = p.connect().send(session("hold", 1))
         assert again.frame() == (ERRORS, b"hold\n")
         # Another key of the same account is no way around it.
@@ -327,17 +334,17 @@ def sessions_that_stand_still_give_way():
     """Those that only hold places keep out nobody, neither their own account nor others."""
     with place() as p:
         d = p.desk(8)
-        # Two accounts have all of them. The last one works.
-        still = [p.connect().send(session("hold", n)) for n in (1, 11, 21, 31, 2, 12, 22)]
-        busy = p.connect().send(session("hold", 32))
+        # Four accounts have all of them. The last one works.
+        still = [p.connect().send(session("hold", n)) for n in (1, 11, 21, 31, 2, 12, 3)]
+        busy = p.connect().send(session("hold", 4))
         for c in (*still, busy):
             assert c.frame() == (ERRORS, b"hold\n")
-        assert p.connect().send(session("hold", 3)).frame()[0] == REFUSED
+        assert p.connect().send(session("hold", 5)).frame()[0] == REFUSED
         end = time.monotonic() + 9
         while time.monotonic() < end:
             busy.send(frame(INPUT, bytes(60_000)))
             time.sleep(0.1)
-        other = p.connect().send(session("hold", 3))
+        other = p.connect().send(session("hold", 5))
         assert other.frame() == (ERRORS, b"hold\n")
         # The first one was there for longest, and is told why it ended.
         told = still[0].rest()
