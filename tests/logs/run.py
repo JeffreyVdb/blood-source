@@ -222,8 +222,7 @@ class Torment:
                 raise self.failures[0]
             self.check(world, [(w, w.acknowledged, w.sent) for w in writers], [(s, s.confirmed) for s in senders])
             # The last kill can have come in the middle of some work.
-            problems = [p for p in world.server.problems() if not p["msg"].startswith("the last server ended during")]
-            assert not problems, problems[:5]
+            world.check_restart()
             self.examine(world.data)
             self.finish(world, writers)
 

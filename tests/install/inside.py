@@ -243,7 +243,7 @@ def a_job_sees_one_repository(world):
     trial.unlink()
     run("systemctl", "daemon-reload")
     run("systemctl", "start", "blood-source")
-    run("systemctl", "restart", WORKER)
+    restart(WORKER)
     wait_until(lambda: served()[0] == 200)
     the_worker_works()
 

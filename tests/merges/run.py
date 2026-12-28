@@ -1476,8 +1476,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during"))]
-            assert not problems, problems
+            w.check_restart(repairs=True, repeated_kills=test in (rights_survive_kills, a_killed_server_still_merges_by_itself))
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)
             if w.server:

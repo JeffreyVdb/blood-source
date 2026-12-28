@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from ages import trust_the_clock  # noqa: E402
-from git.world import FORMATS, World, processes  # noqa: E402
+from git.world import FORMATS, PAUSED, World, processes  # noqa: E402
 from programs import write_program  # noqa: E402
 import stops  # noqa: E402
 
@@ -1037,12 +1037,51 @@ def not_while_it_may_not():
             db.execute("INSERT INTO careful_steps (name, subject, is_running, cut_short, at) VALUES ('maintenance', ?, 0, 4, 1) "
                        "ON CONFLICT (name, subject) DO UPDATE SET is_running = 0, cut_short = 4, at = 1", (s.id,))
         s.start()
-        s.heard("left something out, because the server ended each time that it did it")
+        s.heard(PAUSED)
         assert s.packs() == before and s.jobs() == [s.job().name], (s.packs(), s.jobs())
         # Whoever asks for it now means it, and the packs are not made again.
         made = s.commands("for-each-ref")
         assert s.maintain("--full")["result"] == "done"
+        assert not s.query("SELECT * FROM careful_steps WHERE name = 'maintenance' AND subject = ?", s.id)
         assert s.commands("for-each-ref") == made and len(s.packs()) == 1
+        s.check_all()
+
+
+def interrupted_four_times():
+    """Four kills during automatic packing pause it for a week. After cleanup the server packs by itself."""
+    with shop() as s:
+        settle(s)
+        s.push()
+        assert s.server.stop() == 0
+        step = "FROM careful_steps WHERE name = 'maintenance' AND subject = ?"
+        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None, timeout=20)) as db:
+            db.execute("UPDATE maintenance SET last_repack_at = NULL WHERE repository_id = ?", (s.id,))
+            for cuts in range(4):
+                # Move only the end of the wait. The server counts the interruptions.
+                db.execute("UPDATE careful_steps SET at = 0 WHERE name = 'maintenance' AND subject = ?", (s.id,))
+                s.close_gate("pack-objects")
+                s.start()
+                s.reached()
+                assert s.query(f"SELECT cut_short, is_running {step}", s.id) == [(cuts, 1)]
+                s.server.kill()
+                s.start()
+                if cuts < 3:
+                    assert s.server.stop() == 0
+            s.open_gate()
+            [line] = s.heard(PAUSED)
+            assert "blood-source maintenance run" in line["fields"]["next"]
+            s.check_restart(repeated_kills=True)
+            assert s.server.stop() == 0
+            assert s.query("SELECT pushes_since FROM maintenance WHERE repository_id = ?", s.id) == [(1,)]
+            trust_the_clock(s.data)
+            db.execute("UPDATE careful_steps SET at = at - ? WHERE name = 'maintenance' AND subject = ?", (7 * 86400000, s.id))
+            db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+        s.start()
+        wait(lambda: not s.query(f"SELECT 1 {step}", s.id), why=s.state)
+        # Cleanup and the first scan can run in either order. Start the next scan now.
+        assert s.server.stop() == 0
+        s.start()
+        wait(lambda: s.query("SELECT pushes_since FROM maintenance WHERE repository_id = ?", s.id) == [(0,)], why=s.state)
         s.check_all()
 
 
@@ -1348,7 +1387,7 @@ def a_full_disk():
 
 TESTS = [the_end_of_the_server_ends_it, packing_everything_holds_up_no_search, a_restart_repeats_nothing, killed_at_each_stage,
          other_versions, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits, a_question_that_takes_long,
-         an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not, brought_in_twice, not_ours,
+         an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not, interrupted_four_times, brought_in_twice, not_ours,
          hammered, killed_while_it_comes_in, killed_at_every_step_of_bringing_in, nothing_is_for_others, without_a_server, a_full_disk]
 
 
