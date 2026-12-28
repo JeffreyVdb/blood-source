@@ -321,6 +321,8 @@ tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE
 
 `measure_repack.py` with two rounds showed no difference for the pages that others' work on the machine could not explain: during the repack 54.7 ms in the median and 313 ms for 99% before, 37.9 and 279 ms after, but without a repack 72.8 and 35.9 ms. What the worker brings is that restarts do not lose the work, and that it has a limit for memory of its own.
 
+With nothing to do, the worker as a service took 12 MB of memory, most of it the program itself, and did not wake once in 40 s.
+
 The limits are for the memory. `git pack-objects` alone, once each, on all cores:
 
 | | Time | Its own memory |

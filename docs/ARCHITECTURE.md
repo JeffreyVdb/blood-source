@@ -1,6 +1,6 @@
 # Architecture
 
-One process, one binary, one data directory. What to build when is in [PLAN.md](PLAN.md).
+One binary, one data directory, and one process that writes the database. A second one beside it does what takes long: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
 
 ```
  HTTP ──> httpd ──> bs.web (routes) ──> services (bs.*) ──> sql.Db ──> csqlite ──> SQLite (C)
