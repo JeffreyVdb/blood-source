@@ -392,7 +392,7 @@ describe("changing webhooks", { concurrency: 4 }, () => {
       .waitFor();
     await page.getByLabel("Chat", { exact: true }).fill("-1001234");
     await add.click();
-    await errorAt(page, "hook-secret").getByText("Enter a token").waitFor();
+    await errorAt(page, "hook-secret").getByText("Enter the token of the bot").waitFor();
     await page.getByLabel("Token", { exact: true }).fill("12:the-Token_1");
     await page
       .getByLabel("Address", { exact: true })

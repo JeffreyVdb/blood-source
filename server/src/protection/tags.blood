@@ -68,7 +68,8 @@ priv fn expression_in(pattern: str) -> Option<str> {
 
 /// Whether this can be the pattern of a rule for tags.
 pub fn is_tag_pattern(text: str) -> bool {
-    if text == "" || text.len() > MOST_PATTERN { return false }
+    // Nobody could see what a pattern says that is shown in another order than it is read.
+    if text == "" || text.len() > MOST_PATTERN || bs.system.has_hazard(text) { return false }
     if expression_in(text) is .Some(x) { return x != "" && bs.regex.compile(x) is .Some(_) }
     is_plain(text) && bs.vcs.RefName.tag(text.replace("*", "x")) is .Some(_)
 }
@@ -99,14 +100,12 @@ priv fn check_tags(who: bs.access.Subject, r: bs.repositories.Repository, change
         let allowed = false
         for i in 0..rules.len() {
             if allowed { break }
-            let does_fit = if globs[i] is .Some(glob) {
-                steps += glob.len() + tag.len()
-                fits(glob, tag)
-            } else if expressions[i] is .Some(x) { x.finds(tag, mut steps) } else {
+            let found = if globs[i] is .Some(glob) { fits_within(glob, tag, mut steps, MOST_STEPS) } else if expressions[i] is .Some(x) { x.finds(tag, mut steps, MOST_STEPS) } else {
                 // It was one when it was stored. In doubt the tag is protected.
-                true
+                Option<bool>.Some(true)
             }
-            if steps > MOST_STEPS { fail bs.pushes.Failure.TagProtected { tag: tag.clone(), why: .TooMany } }
+            // Whatever cannot be answered in time is refused.
+            let .Some(does_fit) = found else { fail bs.pushes.Failure.TagProtected { tag: tag.clone(), why: .TooMany } }
             if does_fit {
                 fitted = true
                 allowed = may[i]
@@ -125,8 +124,8 @@ priv fn is_let_through(rule: TagRule, who: bs.access.Subject) -> bool needs { sq
     if account.belongs_to is .Some(person) { is_listed(rule.repository, rule.people, rule.roles, person)? } else { true }
 }
 
-priv fn create_tag_rule(who: bs.access.Subject, repository: i64, wish: TagWish) -> TagRule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn create_tag_rule(who: bs.access.Subject, repository: i64, wish: TagWish) -> TagRule needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let pattern = wish.pattern ?? ""
         if !is_tag_pattern(pattern) { fail bs.work.Failure.Bad(.BadTagPattern) }
@@ -138,19 +137,20 @@ priv fn create_tag_rule(who: bs.access.Subject, repository: i64, wish: TagWish) 
         store_tag_lists(repository, id, wish)?
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
         tag_rule(repository, id)?
-    } })?
+    } }))?
 }
 
-priv fn change_tag_rule(who: bs.access.Subject, repository: i64, id: i64, wish: TagWish) -> TagRule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn change_tag_rule(who: bs.access.Subject, repository: i64, id: i64, wish: TagWish) -> TagRule needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let pattern = wish.pattern ?? tag_rule(repository, id)?.pattern
-        if !is_tag_pattern(pattern) { fail bs.work.Failure.Bad(.BadTagPattern) }
-        let _ = bs.work.run_unique(sql"UPDATE protected_tags SET pattern = $pattern, updated_at = ${now_ms()} WHERE id = $id", .Conflict(.RuleExists))?
+        // One from before that has such characters keeps them until somebody changes it.
+        if wish.pattern is .Some(_) && !is_tag_pattern(pattern) { fail bs.work.Failure.Bad(.BadTagPattern) }
+        let _ = bs.work.run_unique(sql"UPDATE protected_tags SET pattern = $pattern, updated_at = ${now_ms()} WHERE id = $id AND repository_id = $repository", .Conflict(.RuleExists))?
         store_tag_lists(repository, id, wish)?
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
         tag_rule(repository, id)?
-    } })?
+    } }))?
 }
 
 priv fn store_tag_lists(repository: i64, id: i64, wish: TagWish) needs { sql.Db } fails { bs.work.Failure } {
@@ -166,11 +166,11 @@ priv fn store_tag_lists(repository: i64, id: i64, wish: TagWish) needs { sql.Db 
     }
 }
 
-priv fn delete_tag_rule(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn delete_tag_rule(who: bs.access.Subject, repository: i64, id: i64) needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let gone = bs.work.run(sql"DELETE FROM protected_tags WHERE repository_id = $repository AND id = $id")?
         if gone == 0 { fail bs.work.Failure.NotFound }
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
-    } })?
+    } }))?
 }

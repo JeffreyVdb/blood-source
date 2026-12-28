@@ -107,6 +107,10 @@ pub struct Delivery {
     pub answer_headers: str,
     pub answer_body: str,
     pub problem: str,
+    /// The request had something secret in it, so the headers and the body of the answer are left out.
+    pub is_answer_hidden: bool = false,
+    /// Bytes of the body, as far as it was read.
+    pub answer_size: i64 = 0,
 }
 
 /// How many webhooks one place can have.

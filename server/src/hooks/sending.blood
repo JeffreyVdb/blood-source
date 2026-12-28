@@ -68,8 +68,9 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
     if l.state != "waiting" { return .Done }
     // Also if it is on again: then it hears of what came after that.
     if (!l.is_active || l.is_past) && !l.by_person { return give_up(l, "The webhook was switched off before this could be sent.")? }
-    // Usually whoever lost the right has switched it off already. This is for what no transaction noticed.
-    if l.maker is .Some(maker) && !l.by_person && !database(try may_still(maker, home_of(l.repository_id, l.account_id)))? {
+    // Usually whoever lost the right has switched it off already. This is for what no transaction noticed. A test by hand
+    // asks too: the address is still theirs, whoever sends something there.
+    if l.maker is .Some(maker) && !database(try may_still(maker, home_of(l.repository_id, l.account_id)))? {
         database(try switch_off(l.hook, l.repository_id, .None))?
         return give_up(l, "Whoever set up the webhook may no longer administer what it hears of, so it was switched off.")?
     }
@@ -123,11 +124,13 @@ priv fn try_once(l: Letter, place: Place, mut went: Went) -> bs.tasks.Outcome ne
     let before = bs.work.first<Tried>(sql"SELECT tried_at, url, method, request_headers, sent, status, took_ms, answer_headers, answer_body, problem FROM webhook_deliveries WHERE id = ${l.id}")?
     // Counted before it goes out, so that a crash in between counts too.
     let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = $attempt, tried_at = $begin, url = ${posting.shown_url}, method = ${word_of(posting.method)},
-        request_headers = ${posting.shown_headers}, sent = ${posting.shown_body},
+        request_headers = ${posting.shown_headers}, sent = ${for_log(posting.shown_body)},
         status = NULL, took_ms = NULL, answer_headers = '', answer_body = '', problem = '' WHERE id = ${l.id}")?
     let clock = std.sys.Clock.now()
-    let answer = send_to(l.owner, place, posting)
-    if is_service(l.kind) { answer = without_secrets(judged(l.kind, answer), [secret, authorization]) }
+    let hides = has_secret(posting.shown_url, posting.shown_headers)
+    let answer = send_to(l.owner, place, posting, hides)
+    if is_service(l.kind) { answer = judged(l.kind, answer) }
+    if hides { answer = hidden(answer) }
     let took = (std.u64.saturating_sub(std.sys.Clock.now(), clock) / 1_000_000).to_i64()
     went = Went { answered: !answer.is_silent, is_quick: answer.status is .Some(_) && took < QUICK_MS }
     if answer.is_put_off {
@@ -222,12 +225,79 @@ priv fn escaped(text: str) -> str {
     std.text.from_utf8_lossy(out)
 }
 
+/// How the log says that something is left out.
+priv const HIDDEN: str = "(hidden)"
+priv const REDIRECTED: str = "The answer was a redirect"
+priv const NOT_FOLLOWED: str = ", and redirects are not followed."
+/// How older versions began what a service said.
+priv const ITS_WORDS: str = " It says: "
+
+/// Whether a request had something in it that only its receiver may know: the header `Authorization`, a query in the
+/// address, or anything at all for a service, because each of them has a token or a signature in one of these places or
+/// in the body. Read from what the log shows of the request, which says where something was without saying what, so it
+/// is the same for what is sent now and for what was sent long ago, whatever became of the webhook since.
+///
+/// Nobody can know in which form a receiver repeats what it got. So its answer is not searched for a secret. Nothing of
+/// it is kept or shown but the status and how long it was.
+///
+/// The signature of our own payload does not count. It is good for this one payload, which is in the log beside it.
+priv fn has_secret(url: str, request_headers: str) -> bool {
+    let lines = request_headers.split("\n")
+    // Only those that are no service get these headers.
+    if !lines.any({ line => line.starts_with("X-Gitea-Delivery:") }) { return true }
+    lines.any({ line => std.text.ascii_lower_str(bs.system.beginning(line, 14)) == "authorization:" }) || url.contains("?") || url.contains("@")
+}
+
+/// `a` as it is kept if the request had something secret. `problem` is in our own words then, see [[read_answer]] and [[judged]].
+priv fn hidden(a: Answer) -> Answer {
+    let out = a.clone()
+    // Nothing came back at all.
+    if a.status is .None { return out }
+    out.headers = HIDDEN.clone()
+    out.body = "${a.size}"
+    out
+}
+
+/// `d` as it may be shown. This takes out of rows of older versions what [[hidden]] would not have kept.
+priv fn shown(d: Delivery) -> Delivery {
+    let out = d.clone()
+    out.answer_size = d.answer_body.len().to_i64()
+    if !has_secret(d.url, d.request_headers) { return out }
+    out.problem = in_our_words(d.problem)
+    if d.status is .None { return out }
+    out.is_answer_hidden = true
+    // No header of a receiver looks like this: each has a colon.
+    if d.answer_headers == HIDDEN { out.answer_size = std.num.parse_i64(d.answer_body) ?? 0 }
+    out.answer_headers = ""
+    out.answer_body = ""
+    out
+}
+
+/// `problem` without what a receiver said, and without where a redirect led.
+priv fn in_our_words(problem: str) -> str {
+    // slice: up to and behind signs that were found.
+    let short = if (try problem.find(ITS_WORDS)).ok() is .Some(at) { problem[0..at].clone() } else { problem.clone() }
+    if (try short.find("$REDIRECTED to ")).ok() is .Some(at) { "${short[0..at + REDIRECTED.len()]}$NOT_FOLLOWED" } else { short }
+}
+
+/// The most bytes of a message that the log shows. Those of chats have at most 60 thousand, and mostly less than one.
+priv const MOST_SENT: u64 = 65_536
+
+/// What was sent, for the log. Nothing is ever sent from there: a repeat makes the message again from the payload, which
+/// is stored whole.
+priv fn for_log(sent: str) -> str {
+    if sent.len() <= MOST_SENT { return sent.clone() }
+    "${bs.system.beginning(sent, MOST_SENT)}\n(The log has the first $MOST_SENT of ${sent.len()} bytes.)"
+}
+
 /// What came of one try. Without a problem it arrived.
 @derive(Eq)
 priv struct Answer {
     status: Option<i64> = .None,
     headers: str = "",
     body: str = "",
+    /// Of the body, as far as it was read.
+    size: u64 = 0,
     problem: Option<str> = .None,
     /// Trying again does not help.
     is_final: bool = false,
@@ -237,7 +307,8 @@ priv struct Answer {
     is_put_off: bool = false,
 }
 
-priv fn send_to(owner: i64, place: Place, p: Posting) -> Answer needs { Wire, std.sys.Clock } {
+/// `hides` is whether the request has something secret in it.
+priv fn send_to(owner: i64, place: Place, p: Posting, hides: bool) -> Answer needs { Wire, std.sys.Clock } {
     let end = std.sys.Clock.now() + TIME_MS.to_u64() * 1_000_000
     let addresses = find_place(place, REACH_MS, owner) catch {
         NoWay.Internal => return Answer {
@@ -255,7 +326,7 @@ priv fn send_to(owner: i64, place: Place, p: Posting) -> Answer needs { Wire, st
             target: p.target.clone(), headers: p.headers.clone(), body: p.body.clone(),
         }
         match try Wire.send(request, copenssl.Limits { time_ms: std.num.max(left, 1), connect_ms: std.num.min(std.num.max(left, 1), REACH_MS), max_body: MOST_BODY, any_body: true }) {
-            .Ok(reply) => return read_answer(reply),
+            .Ok(reply) => return read_answer(reply, hides),
             .Err(f) => {
                 trouble = f.why
                 // Only when nothing was sent there: otherwise it could arrive twice.
@@ -266,7 +337,7 @@ priv fn send_to(owner: i64, place: Place, p: Posting) -> Answer needs { Wire, st
     Answer { is_silent: true, problem: .Some(if trouble == "" { "There was no answer in time." } else { "There was no answer: ${bs.system.without_hazards(trouble)}." }) }
 }
 
-priv fn read_answer(reply: copenssl.Reply) -> Answer {
+priv fn read_answer(reply: copenssl.Reply, hides: bool) -> Answer {
     let lines: Vec<str> = []
     let size: u64 = 0
     for h in reply.headers {
@@ -277,12 +348,15 @@ priv fn read_answer(reply: copenssl.Reply) -> Answer {
     let bytes = reply.body.view_of()
     // slice: bytes, and never more than there are.
     let body = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), MOST_BODY)])
+    let is_redirect = reply.status >= 300 && reply.status < 400
     let problem: Option<str> = if reply.status >= 200 && reply.status < 300 {
         .None
-    } else if reply.status >= 300 && reply.status < 400 && reply.header("location") is .Some(to) {
-        .Some("The answer was a redirect to ${bs.system.without_hazards(bs.system.beginning(to, 500))}, and redirects are not followed.")
+    } else if is_redirect && !hides && reply.header("location") is .Some(to) {
+        .Some("$REDIRECTED to ${bs.system.without_hazards(bs.system.beginning(to, 500))}$NOT_FOLLOWED")
+    } else if is_redirect {
+        .Some("$REDIRECTED$NOT_FOLLOWED")
     } else {
         .Some("The answer had the status ${reply.status}.")
     }
-    Answer { status: .Some(reply.status.to_i64()), headers: std.text.join(lines, "\n"), body, problem }
+    Answer { status: .Some(reply.status.to_i64()), headers: std.text.join(lines, "\n"), body, size: bytes.len(), problem, is_final: is_redirect }
 }

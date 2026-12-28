@@ -68,8 +68,9 @@ A deploy key is an SSH key of a repository, for a machine that fetches or pushes
 - **It is nobody's.** The record of a push has the key and no person, webhooks say "Ghost", and `closes #7` in a commit closes nothing. It cannot use the API, merge or approve.
 - **The same key can open several repositories**, each with a row, a title and rights of its own. A key of an account cannot be a deploy key, and the other way round, because sshd has to know which of the two it is.
 - **It may write only if somebody ticked that.** Rules for branches and tags count for it: [Protected branches](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
-- **Somebody answers for it:** whoever added it, or switched it on last. If they may no longer administer the repository, are disabled or deleted, or the repository goes to an owner where they may not, the key is switched off, and the page says why. An administrator can switch it on again and answers for it from then on. It does not come on by itself. Runs of [Actions](ACTIONS.md#the-token-of-a-job) that its pushes started end with it.
-- An archived repository can only be read with it. While a repository is deleted it opens nothing, and it works again when the repository is back. A fork begins without keys.
+- **Somebody answers for it:** whoever added it, or switched it on last. If they may no longer administer the repository, are disabled or deleted, or the repository goes to an owner where they may not, the key is switched off, and the page says why. An administrator can switch it on again and answers for it from then on. It does not come on by itself.
+- **Switching it off or deleting it ends the runs of [Actions](ACTIONS.md#the-token-of-a-job) that its pushes started**, unless somebody ran them again or approved them. Switching it on again does not bring them back.
+- **An archived repository can only be read with it.** It can be switched off and deleted there too, so that a key that somebody lost can always be closed, but neither added nor switched on. While a repository is deleted it opens nothing, and it works again when the repository is back. A fork begins without keys.
 - Its sessions and its uploads of large files count for whoever answers for it. Git LFS works with it as with any key, but it cannot lock files.
 
 A key for a machine, and how Git uses it:
