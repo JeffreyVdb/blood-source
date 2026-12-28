@@ -75,6 +75,8 @@ Jobs run in containers without rights, of an account without rights. These are t
 
 `blood-source runner check` tests what a container can reach on the machine and in private networks, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open. The rules between jobs are set up separately for each job.
 
+A note that a connection closed without a byte and did not open again means the container saw it open once. One possible cause is that the program connecting the container to the network accepted it while the machine refused it. The check names the address and port so you can look into it. If even one byte arrives, the connection stays open for a quarter of a second, or a second connection opens, the check fails and says which happened.
+
 ## What does not
 
 - **The kernel is shared.** A hole in it is a way out that none of this stops. For code of strangers take a machine that has nothing else on it.
@@ -95,10 +97,15 @@ Jobs run in containers without rights, of an account without rights. These are t
 sudo blood-source runner remove
 ```
 
-It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short, at any point.
+It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. What can stop a removal is looked at first, before the server hears of it, so a removal that is refused changes nothing and jobs go on. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short, at any point.
 
-Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/setup.json` before it makes anything, and then notes each thing as made. Where that leaves a doubt, the thing itself has to show it: units and settings by their first line, the account by its description, the table by its comment, the directory in `/var/lib` by a file in it, the group and the subordinate ids by the numbers in the plan. Everything else with the same name stays, and the command names it. That includes files that somebody put beside those of the runner, and changes to its units. As long as they are there, a new setup refuses to begin.
+The server never takes the secret of a removed runner again. So the record says that a removal began before the server is told, and a setup after a removal that was cut short tells the server once more, makes a new secret and joins as a new runner. The same happens if an administrator removed the runner on the server and you run setup again. Both need a code or an approval, as the first time.
 
+Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/setup.json` before it makes anything, and then notes each thing as made. The thing itself has to show it too: units and `containers.conf` by their first line, the secret by how it begins, `ca.pem` by its hash in the record, the account by its number or its description, the table by its comment, the directory in `/var/lib` by a file in it, the group and the subordinate ids by the numbers in the plan. Only `runner.toml` may be changed as you like once setup has made it. Everything else with the same name stays, and the command names it. That includes files that somebody put beside those of the runner, and changes to its units. As long as they are there, a new setup refuses to begin.
+
+- **If a file that setup made was replaced or lost its first line**, setup changes nothing and names it. If somebody needs the file, move it away. If it is only damaged, delete it and run setup again, which writes a new one. `runner remove` leaves such a file where it is. To replace a changed `ca.pem`, move it aside and use `--ca-file`.
+- **If the directory in `/var/lib` lost the file `made-by-blood-source-runner-setup`**, setup says how to put it back. Without it, `runner remove` leaves the directory.
+- **If the unit for one of the disks was replaced while the disk is mounted**, the command changes nothing, and says what to unmount.
 - **If somebody gave the account more subordinate ids**, the command changes nothing and names the lines, because they would go with the account.
 - **If `setup.json` is missing or damaged**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, and an empty directory in `/etc`.
 - **Installations of versions before this record** are repaired and removed in the same way. Those versions took over a group, subordinate ids or units for disks that had the same name. Nobody can tell that afterwards, so a group with the name and number of the account goes with it.

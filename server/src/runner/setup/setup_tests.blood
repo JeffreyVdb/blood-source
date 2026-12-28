@@ -153,6 +153,48 @@ test "a record says whose it is, also when it was cut short" {
     for other in ["", "{}", "{\"version\":1}", "{\"name\":\"mine\"}"] { assert !is_record(other) }
 }
 
+fn made_file(root: str, name: str, detail: str) -> Part { Part { kind: "file", name: "$root/$name", detail: detail.clone(), is_made: true } }
+
+test "a file or directory is ours by what it says, also when the record names it as made" {
+    provide { std.sys.Host, bs.system.Programs, copenssl.Sys } {
+        let t = std.r#test.TempDir.with_prefix("setup")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        std.sys.write_text("$root/a.service", "[Unit]\nDescription=mine\n")?
+        assert !made_file(root, "a.service", "").is_ours() && made_file(root, "a.service", "").for_person().contains("delete it")
+        std.sys.write_text("$root/a.service", "${SIGNS[0]}. More.\n[Unit]\n")?
+        assert made_file(root, "a.service", "").is_ours()
+        // People may change the settings, and a link is no file of ours.
+        std.sys.write_text("$root/runner.toml", "slots = 3\n")?
+        assert made_file(root, "runner.toml", "").is_ours()
+        let unmade = made_file(root, "runner.toml", "")
+        unmade.is_made = false
+        assert !unmade.is_ours()
+        std.sys.Fs.symlink("a.service", "$root/b.service")?
+        assert !made_file(root, "b.service", "").is_ours()
+        std.sys.write_text("$root/secret", "bs_run_x\n")?
+        assert made_file(root, "secret", "").is_ours()
+        std.sys.write_text("$root/secret", "")?
+        assert !made_file(root, "secret", "").is_ours()
+        // While one file of authorities replaces another, both are ours, and no third one.
+        std.sys.write_text("$root/ca.pem", "one")?
+        assert made_file(root, "ca.pem", hash_of("one")).is_ours() && made_file(root, "ca.pem", "${hash_of("one")} ${hash_of("two")}").is_ours() && made_file(root, "ca.pem", "${hash_of("two")} ${hash_of("one")}").is_ours()
+        assert !made_file(root, "ca.pem", hash_of("two")).is_ours() && !made_file(root, "ca.pem", "").is_ours()
+        let directory = Part { kind: "directory", name: root.clone(), is_made: true }
+        assert !directory.is_ours() && directory.for_person().contains(SIGN_FILE)
+        std.sys.write_text("$root/$SIGN_FILE", "$COMMENT\n")?
+        assert directory.is_ours()
+        std.sys.Fs.symlink(".", "$root/link")?
+        let link = Part { kind: "directory", name: "$root/link", is_made: true }
+        assert !link.is_ours() && !link.is_marked()
+        // A unit is not a secret or an authority, even when setup wrote the unit.
+        for name in ["secret", "ca.pem"] {
+            std.sys.write_text("$root/$name", "${SIGNS[0]}. More.\n")?
+            assert !made_file(root, name, "").is_ours()
+        }
+    }
+}
+
 test "the parts of an installation are named once, and all of them" {
     let n = names()
     let all = parts_of(n, true)
