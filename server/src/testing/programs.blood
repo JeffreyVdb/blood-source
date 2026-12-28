@@ -27,8 +27,9 @@ pub fn main() -> u8 {
                     let times = std.num.parse_i64(std.sys.Env.var("BS_TEST_PACE") ?? "") ?? 1
                     let hold = std.sys.Env.var("BS_TEST_HOLD") ?? ""
                     let step = std.num.parse_u64(std.sys.Env.var("BS_TEST_STEP") ?? "") ?? 0
+                    let full = std.sys.Env.var("BS_TEST_FULL") ?? ""
                     let more = (std.sys.Env.var("BS_TEST_KINDS") ?? "") == "1"
-                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more, hold), StopAt(hold, step) } {
+                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more, hold), StopAt(hold, step, full) } {
                         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
                     }
                 }
@@ -42,10 +43,12 @@ pub fn main() -> u8 {
 }
 
 /// No other process has to race the next step or find the child of sudo. `at` ends it at that step, counted from 1, so that a
-/// test can go through all of them without knowing their names.
-priv layer StopAt(hold: str, at: u64): bs.runner.setup.Progress needs { bs.system.Programs, std.sys.Process, std.sys.Stdio } {
+/// test can go through all of them without knowing their names. From the step `full` on, this process and what it starts can
+/// make files and write nothing into them, as on a full disk.
+priv layer StopAt(hold: str, at: u64, full: str): bs.runner.setup.Progress needs { bs.system.Programs, std.sys.Process, std.sys.Stdio } {
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn reached(step: str) {
+        if step == full { let _ = bs.system.run_program(["prlimit", "--pid=${std.sys.Process.pid()}", "--fsize=0"], 10_000, 4096) }
         if hold == step || count.fetch_add(1, .SeqCst) + 1 == at {
             std.sys.Stdio.eprintln("Reached: $step")
             let _ = bs.system.run_program(["kill", "-KILL", "${std.sys.Process.pid()}"], 10_000, 4096)

@@ -188,7 +188,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     if found is .Some(o) { server.via = o.address.clone() }
     bs.runner.setup.greet(server) catch { t => fail trouble_told(t) }
 
-    std.sys.Stdio.eprintln(plan_words(n, w, is_new, server.site.is_plain && !is_this_machine(server.site.host)))
+    std.sys.Stdio.eprintln(plan_words(n, w, bs.runner.setup.state_room(n, w), is_new, server.site.is_plain && !is_this_machine(server.site.host)))
     if !a.yes && !is_agreed("Do this?")? {
         std.sys.Stdio.eprintln("Nothing was changed.")
         return .Failed
@@ -198,9 +198,10 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     if done is .Err(t) {
         if !is_new { fail Problem { what: sentence(t.what), details: t.details.clone(), next: "${t.next}\nWhat was there is not removed. Run this again, or: sudo ${n.program()} runner remove".trim().clone() } }
         std.sys.Stdio.eprintln("That did not work. Taking everything back:")
-        let _ = try bs.runner.setup.leave(n, server)
-        let back = try bs.runner.setup.unbuild(n)
         let details = [safe(d) for d in t.details]
+        let begun = try bs.runner.setup.begin_removal(n)
+        if begun is .Ok(.Some(why)) && w.is_asked { details.push(untold(w, why)) }
+        let back: Result<Vec<str>, bs.runner.setup.Trouble> = if begun is .Err(b) { .Err(b.clone()) } else { try bs.runner.setup.unbuild(n) }
         let next = t.next.clone()
         if back is .Err(b) {
             details.push("Not everything could be taken back: ${safe(b.what)}.")
@@ -262,35 +263,29 @@ priv fn found_server(a: RunnerSetup) -> bs.tailnet.Offer needs { Machine } fails
 /// Everything after the question. Joining comes after the self-test, so that a machine which is not safe never gets a place.
 priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, server: bs.runner.setup.Server, ca_file: Option<str>, code: Option<str>) -> bs.runner.setup.Joined
     needs { Machine } fails { bs.runner.setup.Trouble } {
-    let was_known = w.uuid != ""
     // Read here: for the program that copies it, this link would lead to itself.
     let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
     if exe == "" || !(std.sys.Fs.exists(exe) ?? false) { fail bs.runner.setup.Trouble { what: "The file of this program cannot be found", next: "It may just have been replaced. Run this again." } }
+    if w.is_leaving { bs.runner.setup.begin_anew(n, mut w, server)? }
     bs.runner.setup.build(n, mut w, exe, ca_file)?
-    if !was_known {
+    // Known already, or not any more: an administrator may have removed it.
+    let joined: Option<bs.runner.setup.Joined> = .None
+    if w.uuid == "" || bs.runner.setup.state(n, server)? == "" {
         std.sys.Stdio.eprintln("  Trying to break out, from inside of containers. This takes a minute")
         bs.runner.setup.try_out(n)?
         bs.runner.setup.Progress.reached("setup checks")
         std.sys.Stdio.eprintln("  Joining ${w.server}")
-        let joined = bs.runner.setup.join(n, server, w.title, code)?
-        w.uuid = joined.uuid.clone()
+        joined = .Some(bs.runner.setup.enroll(n, mut w, server, code)?)
     }
     bs.runner.setup.finish(n, mut w)?
-    if !was_known { bs.runner.setup.Progress.reached("setup join") }
+    if joined is .Some(_) { bs.runner.setup.Progress.reached("setup join") }
     std.sys.Stdio.eprintln("  Starting the service, which tests itself first")
     bs.runner.setup.start(n)?
     bs.runner.setup.Progress.reached("setup start")
-    // Known already, or not any more: an administrator may have removed it.
-    let state = bs.runner.setup.state(n, server)?
     // Again, since the start replaced the rules of an older version.
     bs.runner.setup.finish(n, mut w)?
-    if state == "" {
-        let joined = bs.runner.setup.join(n, server, w.title, code)?
-        w.uuid = joined.uuid.clone()
-        bs.runner.setup.finish(n, mut w)?
-        return joined
-    }
-    bs.runner.setup.Joined { uuid: w.uuid.clone(), state }
+    if joined is .Some(j) { return j.clone() }
+    bs.runner.setup.Joined { uuid: w.uuid.clone(), state: bs.runner.setup.state(n, server)? }
 }
 
 /// What the options, the last setup and this machine say together, and whether there was none that came to its end.
@@ -321,7 +316,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if server is .Some(address) {
         let site = read_site(address) ?? fail Problem { what: "${bs.system.quoted(address)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
         // The new one would see the secret with which the old one knows this machine.
-        if w.uuid != "" && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo ${n.program()} runner remove, then set it up again.", exit: .Misused } }
+        if (w.uuid != "" || w.is_asked) && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo ${n.program()} runner remove, then set it up again.", exit: .Misused } }
         w.server = site.text()
     }
     if w.server == "" { fail Problem { what: "It is not said which server this is for.", next: "Name it with --server https://git.example.com.", exit: .Misused } }
@@ -347,11 +342,12 @@ priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem
     .Some(code)
 }
 
-priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: bool, is_open: bool) -> str {
+/// `state` is the size of the disk for logs, which stays as it is once it is there.
+priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, state: u64, is_new: bool, is_open: bool) -> str {
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
-        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and one with ${bs.runner.setup.size_text(bs.runner.setup.state_size(w))} for logs that the server does not have yet, whose room is taken now",
+        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and one with ${bs.runner.setup.size_text(state)} for logs that the server does not have yet, whose room is taken now",
         "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
         "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks. The service ${n.fence()} watches it, as root",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
@@ -380,6 +376,12 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
     if f.good { .Fine } else { .Found }
 }
 
+/// What an administrator of the server has to do when this machine could not say that it is gone.
+priv fn untold(w: bs.runner.setup.Wanted, why: bs.runner.setup.Trouble) -> str {
+    let which = if w.uuid == "" { "whether \"${safe(w.title)}\" is there, and its number" } else { "the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}" }
+    "The server was not told: ${safe(why.what)}. On the server, \"blood-source admin runner list\" shows $which. Then run: blood-source admin runner remove NUMBER"
+}
+
 priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
     require_root("remove")?
     bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
@@ -394,6 +396,8 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
         if bs.runner.setup.marked(n).parts.is_empty() && !bs.runner.setup.is_record_ours(n) { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it, or its record ${n.mark()} is missing or damaged.", details: strangers, next: "Nothing was changed. Look what it is, and remove it if nobody needs it." } }
         warn("The record of setup, ${n.mark()}, is missing or damaged. Only what says itself that it is from setup is removed.")
     }
+    // Before anybody is asked, and before the server hears of it.
+    bs.runner.setup.require_removable(n) catch { t => fail trouble_told(t) }
     let w = mark ?? bs.runner.setup.Wanted {}
     let jobs = bs.runner.setup.job_count(n)
     let busy = if jobs == 0 { "" } else { " Jobs still run (${jobs} processes), and end now." }
@@ -402,10 +406,10 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
         std.sys.Stdio.eprintln("Nothing was changed.")
         return .Failed
     }
-    let ca: Option<str> = if w.has_ca { .Some(n.ca()) } else { .None }
-    let gone: Result<(), bs.runner.setup.Trouble> = if w.uuid != "" && bs.runner.setup.Server.new(w.server, ca) is .Some(s) { try bs.runner.setup.leave(n, s) } else { Result.Ok(()) }
+    let untellable = bs.runner.setup.begin_removal(n) catch { t => fail trouble_told(t) }
+    // Now: if the rest is cut short, the next removal may have no secret any more with which it could notice.
+    if untellable is .Some(why) { warn(untold(w, why)) }
     let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
-    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. On the server, \"blood-source admin runner list\" shows the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}. Then run: blood-source admin runner remove NUMBER") }
     if mark is .None && !left.is_empty() {
         fail Problem { what: "What says that it is from setup is removed. Nothing says so of the rest.", details: [safe(l) for l in left], next: "Look what it is, and remove it if nobody needs it." }
     }

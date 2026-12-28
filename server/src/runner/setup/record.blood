@@ -13,7 +13,7 @@ pub struct Part {
     /// Its path or name.
     pub name: str,
     /// What tells it from another one with this name: the number of a group, `uid:gid` of an account, `first:count` of ids,
-    /// the SHA-256 of a file that has no sign of its own.
+    /// the SHA-256 of a file that has no sign of its own, or two of them with a blank between while one replaces the other.
     pub detail: str = "",
     /// Whether it was there, made by setup, when this was written.
     pub is_made: bool = false,
@@ -29,6 +29,8 @@ priv const SIGNS: [str; 2] = ["# Written by \"blood-source runner setup\"", "# T
 pub const COMMENT: str = "Made by blood-source runner setup"
 /// A file in the directory in /var/lib with [[COMMENT]] in it.
 priv const SIGN_FILE: str = "made-by-blood-source-runner-setup"
+/// The detail of that directory while it is still without that file, because an older version made it. Never in a record.
+priv const UNSIGNED: str = "unsigned"
 
 /// What /etc says about an installation.
 pub enum Record {
@@ -55,6 +57,11 @@ pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } { match read_r
 /// Whether the record says whose it is, also if the rest of it is lost.
 pub fn is_record_ours(n: Names) -> bool needs { std.sys.Fs } { is_plain(n.mark()) && is_record(text_of(n.mark())) }
 
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    st.kind == .Dir
+}
+
 priv fn is_plain(path: str) -> bool needs { std.sys.Fs } {
     let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
     st.kind == .File
@@ -80,8 +87,9 @@ pub fn Part.is_there(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs } {
     }
 }
 
-/// Whether it is the very one that `detail` tells of.
-priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs } {
+/// Whether it still is what setup made, for one of which the record says so. That there is something with its name is not
+/// enough for files and directories: somebody can have put their own there since.
+priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } {
     match p.kind {
         "group" => p.detail != "" && lines_of("/etc/group", p.name).any({ l => number_in(l) == p.detail }),
         "account" => {
@@ -89,6 +97,9 @@ priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs } 
             "${a.uid}:${a.gid}" == p.detail
         },
         "subuid" | "subgid" => p.detail != "" && lines_of("/etc/${p.kind}", p.name).contains("${p.name}:${p.detail}"),
+        // People may change the settings, also their first line.
+        "file" => if p.name.ends_with("/runner.toml") { is_plain(p.name) } else { p.is_marked() },
+        "directory" => p.is_marked() || (p.detail == UNSIGNED && is_directory(p.name)),
         _ => p.is_there(),
     }
 }
@@ -105,7 +116,7 @@ pub fn Part.is_marked(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
         "file" => {
             if !is_plain(p.name) { return false }
             let text = text_of(p.name)
-            SIGNS.any({ s => text.starts_with(s) }) || (p.name.ends_with("/secret") && text.starts_with("bs_run_")) || (p.detail != "" && hash_of(text) == p.detail)
+            SIGNS.any({ s => text.starts_with(s) }) || (p.name.ends_with("/secret") && text.starts_with("bs_run_")) || (p.detail != "" && p.detail.split(" ").contains(hash_of(text)))
         },
         // These have no room for a sign. Their numbers were written down before they got them.
         _ => p.is_exact(),
@@ -122,6 +133,9 @@ pub fn Part.for_person(p: Part) -> str {
         "account" => "the account ${p.name} (sudo userdel ${p.name})",
         "subuid" | "subgid" => "a line for ${p.name} in /etc/${p.kind} (take it out with an editor)",
         "table" => "the table \"inet ${p.name}\" of nftables (sudo nft delete table inet ${p.name})",
+        // The record says that setup made it, and it does not look like that any more.
+        "file" if p.is_made => "${p.name}, which setup made and which is another file now (if somebody needs it, move it away. If it is only damaged, delete it: setup writes a new one)",
+        "directory" if p.is_made => "${p.name}, which setup made and which is without its file $SIGN_FILE now (if it is still the one of the runner: echo '$COMMENT' | sudo tee ${p.name}/$SIGN_FILE. Otherwise move it away)",
         _ => p.name.clone(),
     }
 }
@@ -159,16 +173,17 @@ pub fn with_parts(n: Names, w: Wanted) -> Wanted needs { bs.system.Programs, std
     out.parts = []
     let account = account_of(n)
     let range = range_of(n)
-    let mounts = [m.file.clone() for m in n.mounts()]
     for p in parts_of(n, w.has_ca) {
         if !p.is_there() || p.name == n.fence_file() { continue }
         let detail = match p.kind {
             "group" | "account" => if account is .Some(a) { if p.kind == "group" { "${a.gid}" } else { "${a.uid}:${a.gid}" } } else { continue },
             "subuid" | "subgid" => if range is .Some(r) { if r.count != RANGE { continue } else { "${r.first}:${r.count}" } } else { continue },
-            _ => "",
+            "directory" => UNSIGNED,
+            // What it is now. Whether somebody changed it before, nobody can tell.
+            _ => if p.name == n.ca() { hash_of(text_of(p.name)) } else { "" },
         }
         let one = Part { kind: p.kind.clone(), name: p.name.clone(), detail, is_made: true }
-        if !one.is_exact() || (mounts.contains(p.name) && !p.is_marked()) { continue }
+        if !one.is_exact() { continue }
         out.parts.push(one)
     }
     out
@@ -191,8 +206,8 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host, copenssl.Sys } {
         let out: Vec<str> = []
         for p in parts_of(n, false) {
             if !p.is_there() { continue }
-            let is_known = if w.part(p.kind, p.name) is .Some(known) { known.is_ours() } else { false }
-            if !is_known { out.push(p.for_person()) }
+            let known = w.part(p.kind, p.name) ?? p.clone()
+            if w.part(p.kind, p.name) is .None || !known.is_ours() { out.push(known.for_person()) }
         }
         return out
     }

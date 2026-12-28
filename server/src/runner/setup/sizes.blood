@@ -29,7 +29,12 @@ pub struct Wanted {
     pub has_ca: bool = false,
     /// Whether the last setup came to its end.
     pub is_done: bool = false,
-    /// The SHA-256 of runner.toml as setup wrote it. If it is another one, somebody changed it, and it stays.
+    /// Whether a removal began. From then on the server may have forgotten this machine, and never takes its secret again.
+    pub is_leaving: bool = false,
+    /// Whether the server was asked to let this machine in. It can know it then, also if no answer came.
+    pub is_asked: bool = false,
+    /// The SHA-256 of runner.toml as setup wrote it. If it is another one, somebody changed it, and it stays. While a new file
+    /// replaces the old one, those of both, with a blank between.
     pub config_hash: str = "",
     /// Who the server says that this is.
     pub uuid: str = "",
