@@ -4,6 +4,7 @@ import collections
 import contextlib
 import os
 import shutil
+import signal
 import sqlite3
 from pathlib import Path
 
@@ -16,12 +17,37 @@ def latency_directory():
     return None
 
 
+class Expired(AssertionError):
+    """The test or a program it runs did not make progress."""
+
+
+@contextlib.contextmanager
+def deadline(what, seconds):
+    """Bound a blocking call in the main thread. A poll and the commands it runs share one timer."""
+    def stuck(*_):
+        raise Expired(f"{what} timed out after {seconds} s\n{state(None, os.getpid())}")
+
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        yield
+        return
+    previous = signal.signal(signal.SIGALRM, stuck)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def state(data, process, lines=()):
     """Bound the output and the database wait. Never print command arguments or credentials."""
     report = []
     if process:
-        report.append(f"pid {process.pid}, exit {process.poll()}")
-        pending = [process.pid]
+        if isinstance(process, int):
+            pending = [process]
+        else:
+            report.append(f"pid {process.pid}, exit {process.poll()}")
+            pending = [process.pid]
         seen = set()
         while pending and len(seen) < 30:
             pid = pending.pop()

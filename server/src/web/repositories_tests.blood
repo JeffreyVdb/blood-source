@@ -323,7 +323,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /keys", 401, 403, 403, 422),
         ("GET /keys/{id}", 401, 403, 403, 404),
         ("DELETE /keys/{id}", 401, 403, 403, 404),
-        ("PATCH /keys/{id}", 401, 403, 403, 422),
+        ("PATCH /keys/{id}", 401, 403, 403, 404),
 
         // Rules for tags. There is none, and the body has no pattern.
         ("GET /tag_protections", 401, 403, 403, 200),

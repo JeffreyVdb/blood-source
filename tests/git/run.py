@@ -294,7 +294,7 @@ class Formats(Case):
 
     def first_clean_up(self, w):
         """A new server cleans up beside its first requests, late on a busy machine. After this, the next time is in an hour."""
-        until(lambda: w.query("SELECT 1 FROM schedules WHERE kind = 'cleanup' AND runs > 0"), 90, lambda: w.server.lines[-20:])
+        until(lambda: w.query("SELECT 1 FROM schedules WHERE kind = 'cleanup' AND last_finished_at IS NOT NULL"), 90, lambda: w.server.lines[-20:])
 
     def purges(self, w):
         return [f"{key}.git" for (key,) in w.query("SELECT storage_key FROM purges")]

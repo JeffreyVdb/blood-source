@@ -2,13 +2,18 @@
 
     python3 -I scripts/lib/run_suites.py BINARY suite...
 
-The output of a suite comes in one piece when it is over. All of them run, also when one fails, and the
-last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
+Each line of a suite appears while it runs, with the name of the suite before it. All of them run, also when
+one fails, and the last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
 """
 
+import contextlib
+import ctypes
+import fcntl
 import os
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SIDE_BY_SIDE = 2
+LIMIT = 12 * 60
 
 # Suites that nothing may run beside. Everything else mostly waits: for kills, time limits and its own server.
 ALONE = {
@@ -40,22 +46,117 @@ def say(*words):
     print(*words, flush=True)
 
 
-def run(suite, binary):
-    words = [sys.executable, f"tests/{suite}/run.py"]
+def end_children(can_sudo):
+    # As a subreaper we inherit even grandchildren that changed session and lost their
+    # parent before the timeout. Each pid stays ours until we reap it.
+    remaining = set()
+    while children := set(map(int, Path("/proc/thread-self/children").read_text().split())) - remaining:
+        for pid in children:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except PermissionError:
+                # Processes under a subordinate uid have to go through Podman.
+                if not can_sudo or subprocess.run(["sudo", "-n", "kill", "-KILL", str(pid)], timeout=5).returncode:
+                    remaining.add(pid)
+        for pid in children - remaining:
+            os.waitpid(pid, 0)
+
+
+def end_containers(suite, directory):
+    # systemd starts these outside our process tree. Only the test installation has this slice.
+    if suite == "runner_setup" and (directory / "machine").exists() and Path("/sys/fs/cgroup/bs_runner_test.slice").exists():
+        subprocess.run(["sudo", "-n", "systemctl", "stop", "bs_runner_test.slice"], timeout=30, check=True)
+    if suite == "install" and os.environ.get("BLOOD_SOURCE_INSTALL_OLD"):
+        subprocess.run(["podman", "rm", "--force", "--time=0", "--filter", f"label=org.blood-source.suite={directory.name}"], timeout=20, check=True)
+    store = directory / "store"
+    if suite in ("runner", "actions_whole") and store.is_dir():
+        # World records its own storage after locking it. A later suite may already have taken over.
+        with (store / "lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if lock.read() == directory.name:
+                subprocess.run(["podman", f"--root={store.resolve()}/root", f"--runroot={store.resolve()}/run",
+                                "rm", "--all", "--force", "--time=0"], timeout=20, check=True)
+
+
+def watch(suite, binary):
+    # One single-threaded parent per suite. A subreaper shared by two suites could kill the other's children.
+    pr_set_child_subreaper = 36
+    if ctypes.CDLL(None, use_errno=True).prctl(pr_set_child_subreaper, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "cannot become a child subreaper")
+    words = [sys.executable, "-u", f"tests/{suite}/run.py"]
     if os.access(binary, os.X_OK):
         words.append(binary)
     if suite == "web":
         words += os.environ.get("WEB_FILES", "").split()
+
+    def expired(*_):
+        raise TimeoutError
+
+    with tempfile.TemporaryDirectory(prefix="bs-suite-") as directory:
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(LIMIT)
+        try:
+            leader = os.posix_spawn(words[0], words, {**os.environ, "BLOOD_SOURCE_SUITE": directory})
+            # Suites kill hundreds of processes. Reap orphans as they exit.
+            while True:
+                pid, status = os.wait()
+                if pid == leader:
+                    code = os.waitstatus_to_exitcode(status)
+                    break
+        except TimeoutError:
+            say(f"\n{suite} timed out after {LIMIT} s")
+            code = 124
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        if code:
+            # Cleanup must not hold up the remaining suites either.
+            signal.alarm(45)
+            try:
+                changes_machine = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("BLOOD_SOURCE_TEST_ROOT")
+                end_children(suite == "runner_setup" and changes_machine)
+            finally:
+                end_containers(suite, Path(directory))
+        return code
+
+
+def follow(suite, process, output):
+    """Prints what the process writes into the file, line by line, until it is over."""
+    at, rest, over = 0, b"", False
+    while not over:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(0.5)
+        # Asked before the last look, so that nothing is missed that came between.
+        over = process.poll() is not None
+        # What a suite left running may go on writing. Only what is there now counts.
+        end = os.fstat(output.fileno()).st_size
+        while at < end and (part := os.pread(output.fileno(), min(1 << 16, end - at), at)):
+            at += len(part)
+            *lines, rest = (rest + part).split(b"\n")
+            tell(suite, lines)
+    if rest:
+        tell(suite, [rest])
+
+
+def tell(suite, lines):
+    with printing:
+        sys.stdout.buffer.write(b"".join(suite.encode() + b" | " + line + b"\n" for line in lines))
+        sys.stdout.buffer.flush()
+
+
+def run(suite, binary):
     began = time.monotonic()
-    done = subprocess.run(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    seconds = time.monotonic() - began
     with printing:
         say(f"--- tests/{suite}/run.py")
-        sys.stdout.buffer.write(done.stdout)
-        if done.stdout and not done.stdout.endswith(b"\n"):
-            sys.stdout.buffer.write(b"\n")
-        say(f"    {suite}: {'ok' if done.returncode == 0 else f'FAILED with exit code {done.returncode}'} in {seconds:.0f} s")
-    return done.returncode == 0
+    # A file: a child that inherited stderr can keep a pipe open long after the suite has exited.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen([sys.executable, "-I", __file__, "--watch", suite, binary], cwd=ROOT,
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        follow(suite, process, output)
+    code, seconds = process.returncode, time.monotonic() - began
+    with printing:
+        say(f"    {suite}: {'ok' if code == 0 else f'FAILED with exit code {code}'} in {seconds:.0f} s")
+    return code == 0
 
 
 def main():
@@ -72,4 +173,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--watch"]:
+        sys.exit(watch(*sys.argv[2:]))
     main()

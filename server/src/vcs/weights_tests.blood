@@ -41,10 +41,14 @@ test "of a push only what is new" {
             let vars: Vec<str> = ["GIT_OBJECT_DIRECTORY=$incoming"]
             let id = id_said(ask(repo, Command { args: ["hash-object", "-w", "--stdin"], vars }, b"0123456789")?)?
             std.sys.write_text("$incoming/pack/pack-1.pack", "12345")?
-            let checked = Repository { dir: repo.dir.clone(), incoming: .Some(incoming) }
+            let checked = Repository { dir: repo.dir.clone(), incoming: .Some(incoming.clone()) }
             let found = VersionControl.largest(checked, 1, 10, Effort.awaited(20_000))?
             assert found.largest == [Weighed { id, size: 10 }] && found.files == 1
             assert VersionControl.incoming_bytes(checked)? == 5 && VersionControl.incoming_bytes(repo)? == 0
+            // Nobody knows how large the files in a pack without an index are, so whoever may leave none out gets no answer.
+            assert (try VersionControl.all_from(checked, 1, Effort.awaited(20_000))) is .Err(.Unsteady { .. })
+            std.sys.Fs.remove("$incoming/pack/pack-1.pack")?
+            assert VersionControl.all_from(checked, 1, Effort.awaited(20_000))?.len() == 1
             let other = Repository { dir: repo.dir.clone(), incoming: .Some("/etc") }
             assert (try VersionControl.largest(other, 1, 10, Effort.awaited(20_000))) is .Err(.Invalid { .. })
         }

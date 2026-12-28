@@ -1,10 +1,12 @@
 // Files in Git LFS in a real browser: where files are shown, in the settings, and on the page that makes
 // a repository. large.py has what is in them.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 import { axeSource, launch, openTab, PHONE, visit } from "./browser.mjs";
 
-const { address, people } = JSON.parse(process.env.EXAMPLE);
+const { address, people, slow } = JSON.parse(process.env.EXAMPLE);
 const GALLERY = "/ada/gallery";
 const NARROW = { width: 320, height: 640 };
 
@@ -317,10 +319,35 @@ describe("the settings", { concurrency: 4 }, () => {
       await button(files, "Remove unused files").click();
       const dialog = page.getByRole("dialog");
       await checkAxe(page);
+      // Finish the removal while the first refresh is finding paths in Git.
+      const refresh = page.waitForResponse(
+        `**/page${GALLERY}/settings/large-files`,
+      );
+      await writeFile(slow, "");
       await button(dialog, "Remove unused files").click();
+      await until(() => existsSync(`${slow}.reading`), Boolean);
+      try {
+        const done = await until(
+          () => json(`${GALLERY}/large-files`),
+          (now) => now.removal && !now.removal.looking,
+        );
+        assert.deepEqual(
+          [done.count, done.unused, done.removal.count],
+          [18, 0, 1],
+        );
+      } finally {
+        await writeFile(`${slow}.page`, "go\n");
+      }
+      const { large_files: first } = await (await refresh).json();
+      assert.deepEqual(
+        [first.count, first.files.length, first.unused],
+        [19, 19, 1],
+      );
+      assert.deepEqual([first.removal.looking, first.removal.count], [true, 0]);
       // The server searches first, and the page says what went without a visit.
       await says(files, "1 unused file was removed");
       await says(files, "18 files");
+      assert.equal(await files.getByRole("listitem").count(), 18);
       assert.equal(await button(files, "Remove unused files").count(), 0);
 
       const locks = part(page, "Locked files");

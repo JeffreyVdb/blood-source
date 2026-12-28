@@ -340,7 +340,7 @@ The same four pages stand in the settings of a repository, of an organisation an
 | `/hooks` | `hooks` | `list`, with `last_state` and `last_at` of each. `most` is how many there can be |
 | `/hooks/new` | `hook-new` | `list`, to know whether there is room for one more |
 | `/hooks/{id}` (`?page=`) | `hook` | `hook`, and `deliveries`: ten lines of its log, without what was sent and what came back |
-| `/hooks/{id}/deliveries/{uuid}` | `hook-delivery` | `hook`, and `delivery` with the whole request and the whole answer |
+| `/hooks/{id}/deliveries/{uuid}` | `hook-delivery` | `hook`, and `delivery` with the whole request, and the answer unless the request [had something secret in it](ISSUES-AND-MERGE-REQUESTS.md#webhooks) |
 
 - `hook` and `delivery` look as at [our own addresses](COMPATIBILITY.md), where changes go too. A secret is never in an answer, only `has_secret` and `has_authorization`.
 - `off_because` says why the server switched a webhook off, and `maker` who answers for it. The page shows both, and what switching it on again means.

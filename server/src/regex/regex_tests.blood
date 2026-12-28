@@ -4,7 +4,7 @@ namespace bs.regex
 priv fn finds(expression: str, text: str) -> Option<bool> {
     let .Some(x) = compile(expression) else { return .None }
     let steps: u64 = 0
-    .Some(x.finds(text, mut steps))
+    x.finds(text, mut steps, 1_000_000)
 }
 
 test "what is found" {
@@ -30,7 +30,7 @@ test "no expression takes long" {
     for expression in ["^(a|a)*b$", "^(a*)*b$", "^(a?){50}a{50}b$", "(a+)+b", "(.*)*(.*)*(.*)*x", "(x|a|aa|aaa)*y"] {
         let .Some(x) = compile(expression) else { return std.test.fail_msg(expression) }
         let steps: u64 = 0
-        assert !x.finds("a".repeat(250), mut steps)
+        assert x.finds("a".repeat(250), mut steps, 1_000_000) == .Some(false)
         if steps > 251 * (x.parts.len() * 2 + 2) { std.test.fail_msg("$expression took $steps") }
     }
 }

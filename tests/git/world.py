@@ -6,6 +6,7 @@ belongs to root as `AuthorizedKeysCommand`, so /usr/bin/env starts ours; everyth
 docs/SSH.md, which tests/ssh tests in a container.
 """
 
+import concurrent.futures
 import contextlib
 import fcntl
 import getpass
@@ -174,6 +175,9 @@ exec {shutil.which("git")} "$@"
             self.server.kill()
         finally:
             gate.unlink(missing_ok=True)
+
+    def gate(self, name="gate"):
+        return Gate(self.top, self.data, name)
 
     def interrupted_twice(self, name):
         """After a kill, before starting again. Four cuts of the same step deliberately quarantine it."""
@@ -355,6 +359,66 @@ exec {shutil.which("git")} "$@"
             assert time.monotonic() < until, f"a lock or the mark on a pack was left: {left}"
             time.sleep(0.05)
         return refs
+
+
+class Gate:
+    """Holds a change of refs between the question whether the rules allow it and the change itself."""
+
+    def __init__(self, top, data, name="gate"):
+        self.reached, self.closed, self.program = top / f"{name}-reached", top / f"{name}-closed", top / f"{name}-git"
+        self.hooks = data / "hooks"
+        self.wait = f"""if [ -e "{self.closed}" ]; then
+    echo $$ > "{self.reached}"
+    while [ -e "{self.closed}" ]; do sleep 0.02; done
+fi"""
+
+    def before_update_ref(self):
+        """A Git to start the server with, for what the server changes by itself."""
+        write_program(self.program, f"""#!/bin/sh
+case " $* " in *" update-ref "*)
+{self.wait} ;;
+esac
+exec {shutil.which("git")} "$@"
+""")
+        return {"BLOOD_SOURCE_GIT_PROGRAM": str(self.program)}
+
+    def after_the_hook(self):
+        """For pushes: the server has answered the hook, and Git has not changed anything yet. After every start."""
+        hook, own = self.hooks / "pre-receive", self.hooks / "answered-by-the-server"
+        own.unlink(missing_ok=True)
+        hook.rename(own)
+        write_program(hook, f"""#!/bin/sh
+"{own}" "$@" || exit
+{self.wait}
+""")
+
+    def close(self):
+        self.reached.unlink(missing_ok=True)
+        self.closed.touch()
+
+    def open(self):
+        self.closed.unlink(missing_ok=True)
+
+    def until_reached(self, is_over, seconds=60):
+        end = time.monotonic() + seconds
+        while not self.reached.exists():
+            assert not is_over() and time.monotonic() < end, "the change never came to the gate"
+            time.sleep(0.01)
+
+    def tightened(self, change, tighten, refs):
+        """Holds `change`, calls `tighten` meanwhile, and lets go. What `change` answered, and `refs()` twice: when
+        `tighten` had its answer, and when both were over. The two are equal if the rule held from its answer on."""
+        self.close()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            try:
+                changing = pool.submit(change)
+                self.until_reached(changing.done)
+                ruling = pool.submit(lambda: (tighten(), refs())[1])
+                # An answer that comes too early comes within this time. One that waits is let go after it.
+                concurrent.futures.wait([ruling], timeout=1)
+            finally:
+                self.open()
+            return changing.result(), ruling.result(), refs()
 
 
 def processes(world):

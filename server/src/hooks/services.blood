@@ -57,7 +57,9 @@ priv fn tidied(kind: str, w: Wish) -> Wish {
     let out = w.clone()
     let end = std.bytes.find_byte(url, 0, url.len(), '?')
     let (path, query): (str, str) = (url[0..end].clone(), if end < url.len() { url[end + 1..url.len()].clone() } else { "" })
-    if kind == "telegram" && (try path.find("/bot")).ok() is .Some(at) {
+    // Whatever way it is written: a token that stays in the address would be shown with it.
+    let low = std.text.ascii_lower_str(path)
+    if kind == "telegram" && (try low.find("/bot")).ok() is .Some(at) {
         let tail = path[at + 4..path.len()].clone() // slice: behind the four signs that were found.
         let rest = tail.split("/")
         if out.secret is .None && rest[0] != "" { out.secret = .Some(rest[0].clone()) }
@@ -70,8 +72,8 @@ priv fn tidied(kind: str, w: Wish) -> Wish {
         out.url = .Some(path[0..at].clone())
         return out
     }
-    if kind == "matrix" && (try path.find("/_matrix/")).ok() is .Some(at) {
-        if (try path.find("/rooms/")).ok() is .Some(room) && out.target is .None {
+    if kind == "matrix" && (try low.find("/_matrix/")).ok() is .Some(at) {
+        if (try low.find("/rooms/")).ok() is .Some(room) && out.target is .None {
             let tail = path[room + 7..path.len()].clone() // slice: behind the seven signs that were found.
             let rest = tail.split("/")
             out.target = .Some(plain(rest[0].clone()))
@@ -115,8 +117,10 @@ priv fn fit_service(mut h: Hook, w: Wish, is_other: bool) fails { bs.work.Failur
     }
     if has_token(h.kind) {
         // Telegram has the token in the address, and the others in a header, which can be given as a whole instead.
-        if !h.has_secret && (h.kind == "telegram" || !h.has_authorization) { fail part(.Token) }
-        if w.secret is .Some(token) && token != "" && (if h.kind == "telegram" { !is_bot_token(token) } else { !is_word(token, MOST_SECRET) }) { fail part(.Token) }
+        let is_bot = h.kind == "telegram"
+        let missing: bs.errors.HookPart = if is_bot { .BotToken } else { .Token }
+        if !h.has_secret && (is_bot || !h.has_authorization) { fail part(missing) }
+        if w.secret is .Some(token) && token != "" && (if is_bot { !is_bot_token(token) } else { !is_word(token, MOST_SECRET) }) { fail part(missing) }
     } else if h.has_secret && !is_signed(h.kind) { fail part(.NoSecret) }
     if is_fetcher(h.kind) && h.wanted() != ["push"] { fail part(.Events) }
     // Only what this service has is kept, so that nothing old comes back with another kind.

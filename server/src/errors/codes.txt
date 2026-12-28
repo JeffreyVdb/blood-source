@@ -79,7 +79,7 @@ bad-setup-code {} This is not the setup code. The log of the server has it, and 
 bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
-bad-tag-pattern {} This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \b, backreferences, lookahead or lookbehind. Its counts have no leading zeros.
+bad-tag-pattern {} This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \b, backreferences, lookahead or lookbehind. Its counts have no leading zeros. Neither can have characters that change the direction of writing.
 bad-team-name {"most":100} The name of a team has 1 to 100 characters that can be shown.
 bad-text {"what":"column-name","most":100} The name of a column has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
@@ -106,8 +106,9 @@ bad-webhook-content-type {} The content type of a webhook is json or form.
 bad-webhook-filter {} This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \ are not allowed.
 bad-webhook-header {"most":1000} The authorization header can have at most 1000 characters: only plain letters, digits, signs and spaces, and no line breaks.
 bad-webhook-method {} A webhook is sent with POST or GET, and one of the type gogs with POST only.
-bad-webhook-name {"most":255} The name of a webhook can have at most 255 bytes, in one line.
+bad-webhook-name {"most":255} The name of a webhook can have at most 255 bytes, in one line and without characters that change the direction of writing.
 bad-webhook-part {"what":"address"} Enter only the address of the service, without ? and what follows it.
+bad-webhook-part {"what":"bot-token"} Enter the token of the bot, which looks like 123456:ABC. It is needed again after the address or the service was changed.
 bad-webhook-part {"what":"chat"} Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel.
 bad-webhook-part {"what":"events"} This service only takes pushes. Choose pushes and no other event.
 bad-webhook-part {"what":"format"} This service only takes JSON in its own format. Leave out method, http_method and content_type.
@@ -117,7 +118,7 @@ bad-webhook-part {"what":"no-secret"} This service does not check signatures, so
 bad-webhook-part {"what":"package"} Enter an address of the package that begins with https:// or http://.
 bad-webhook-part {"what":"room"} Enter the id of the room, which begins with !. The settings of the room show it.
 bad-webhook-part {"what":"thread"} Enter the number of the thread or topic, with digits only.
-bad-webhook-part {"what":"token"} Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC.
+bad-webhook-part {"what":"token"} Enter the token that the service gave you, without spaces. It is needed again after the address or the service was changed.
 bad-webhook-part {"what":"visibility"} Choose public, unlisted or private for the build.
 bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 bytes.
 bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, only plain letters, digits and signs, and without a user name, a password or a #.

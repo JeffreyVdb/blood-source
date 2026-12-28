@@ -14,8 +14,9 @@ pub linear struct Stream {
     priv left: Option<u64> = .None,
     priv command: str,
     priv dir: str,
-    /// See [[Command.broken_by]].
+    /// See [[Command.broken_by]] and [[Command.is_strict]].
     priv broken_by: Option<str> = .None,
+    priv is_strict: bool = false,
 }
 
 /// How long a stream may take in all. It waits for a client.
@@ -38,7 +39,7 @@ priv fn start_stream(repo: Repository, move cmd: Command, slot: Slot, whole: boo
     let child = start_git(.Some(repo.clone()), cmd)?
     child.stoppable = cmd.stoppable
     child.close_input()
-    let s = Stream { child: .Some(move child), command: cmd.args[0].clone(), dir: repo.dir.clone(), broken_by: cmd.broken_by.clone() }
+    let s = Stream { child: .Some(move child), command: cmd.args[0].clone(), dir: repo.dir.clone(), broken_by: cmd.broken_by.clone(), is_strict: cmd.is_strict }
     let first = std.bytes.Bytes.new()
     loop {
         match try read_stream(mut s, mut first, PIPE_BYTES) {
@@ -79,6 +80,11 @@ priv fn read_stream(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 n
     }
     let end = Child.finish(move child)?
     if end.code != 0 { fail git_failure(s.command, end.code, end.errors, s.dir) }
+    if s.is_strict {
+        let said = detail_of(end.errors)
+        if is_out_of_memory(said) { fail .NoRoom }
+        if !said.is_empty() { fail .Git { command: s.command.clone(), code: 0, detail: said } }
+    }
     if s.broken_by is .Some(words) && std.text.from_utf8_lossy(end.errors).contains(words) { fail .Git { command: s.command.clone(), code: 0, detail: detail_of(end.errors) } }
     if (s.left ?? 0u64) > 0 { fail .Git { command: s.command.clone(), code: 0, detail: "the content ended too early" } }
     0

@@ -174,6 +174,12 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
         let last_seq = control.with { c => c.wake_seq.value.load(.Acquire) }
         let now = std.sys.Clock.now()
         let stopping = stage_of(control) != RUNNING
+        if stopping && drain_until is .None {
+            drain_until = .Some(std.u64.saturating_add(now, ms_to_ns(config.drain_ms)))
+            // Stopper.stop can also start the drain. take_back can close an idle connection.
+            stop_listening(mut poll, mut port, listening)
+            next_sweep = 0
+        }
         // Read before draining `returned`: a worker sends back first and counts down second.
         let active = control.with { c => c.active.value.load(.Acquire) }
         while hub.returned.try_recv() is .Ok(p) {
@@ -186,14 +192,6 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
         if !stopping {
             spill_stalled_short(mut lot, hub, control, now)
             flush_short_overflow(mut lot, hub, control, now)
-        }
-        if stopping && drain_until is .None {
-            drain_until = .Some(std.u64.saturating_add(now, ms_to_ns(config.drain_ms)))
-            if std.mem.replace(mut port, Option<std.os.Fd>.None) is .Some(fd) {
-                if listening { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
-                std.sys.Net.close_quiet(move fd)
-            }
-            next_sweep = 0
         }
         if stopping {
             let dropped = refuse_waiting(mut poll, mut lot, now, hub, control, config)
@@ -266,6 +264,8 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
             }
         }
         while (std.sys.Signals.try_recv(signals) ?? Option<std.sys.Signal>.None) is .Some(_) {
+            // A worker can close a keep-alive connection as soon as it sees the stop.
+            stop_listening(mut poll, mut port, listening)
             if !begin_stop(control) { std.sys.Process.exit(130) }
         }
         if arrivals && stage_of(control) == RUNNING {
@@ -286,6 +286,13 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
 }
 
 priv fn open_now(control: std.sync.Shared<Control>) -> u64 { control.with { c => c.open.value.load(.Acquire) } }
+
+priv fn stop_listening(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, listening: bool) needs { std.sys.Poll, std.sys.Net } {
+    if std.mem.replace(mut port, Option<std.os.Fd>.None) is .Some(fd) {
+        if listening { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
 
 /// Starts or stops watching the port. Returns whether it is watched now.
 priv fn listen_to(mut poll: std.sys.Poller, fd: std.os.Fd, on: bool) -> bool needs { std.sys.Poll } {

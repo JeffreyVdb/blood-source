@@ -69,7 +69,7 @@ test "text of people cannot call anybody, link or break out, in any service" {
         let d = posting(letter("discord", "issues", payload, Extras { thread: "77" }), "")?
         let discord = inside_of(d.body, "content")
         assert inside_of(d.body, "allowed_mentions/parse") == "[]" && d.target == "/in?wait=true&thread_id=77" && d.shown_url.ends_with("?wait=true&thread_id=77")
-        assert discord.contains("\\@\u{2060}everyone \\<\\!channel\\>") && discord.contains("\\[a\\]\\(http\\://evil\\) \\*\\*b\\*\\*") && !discord.contains("@everyone")
+        assert discord.contains("\\@\u{2060}everyone \\<\\!channel\\>") && discord.contains("\\[a\\]\\(http\\:\u{2060}//evil\\) \\*\\*b\\*\\*") && !discord.contains("@everyone")
 
         let t = posting(letter("telegram", "issues", payload, Extras { target: "-100", thread: "7" }), "12:AB-c")?
         let telegram = inside_of(t.body, "text")
@@ -89,7 +89,7 @@ test "text of people cannot call anybody, link or break out, in any service" {
 
         let card = posting(letter("msteams", "issues", payload, Extras {}), "")?.body
         assert inside_of(card, "attachments/0/content/body/0/type") == "RichTextBlock" && !card.contains("\"TextBlock\"")
-        assert inside_of(card, "attachments/0/content/body/0/inlines/0/text").contains("[a](http://evil)")
+        assert inside_of(card, "attachments/0/content/body/0/inlines/0/text").contains("[a](http:\u{2060}//evil)")
         assert inside_of(card, "attachments/0/content/actions/0/url") == "https://git.example.org/bob/tool/issues/3"
 
         let w = inside_of(posting(letter("wechatwork", "issues", payload, Extras {}), "")?.body, "text/content")
@@ -135,6 +135,9 @@ test "what is said of a push, and never more than a service takes" {
 
 test "text and addresses are made harmless" {
     assert said("  a\r\n\tb\u{202e}c  ", 100) == "a b\u{fffd}c" && said("é".repeat(10), 5) == "éé…" && said("a@b", 10) == "a@\u{2060}b"
+    // Nothing that a program makes into a link or a command, and nothing else is changed.
+    assert said("https://evil.example/x www.evil.example evil。中国 http://10.0.0.1", 100) == "https:\u{2060}//evil.\u{2060}example/x www.\u{2060}evil.\u{2060}example evil。\u{2060}中国 http:\u{2060}//10.0.0.1"
+    assert said("mailto:x tg://x /start a/b", 100) == "mailto:\u{2060}x tg:\u{2060}//x /\u{2060}start a/b" && said("1.2.3: done. 5 / 6 …", 100) == "1.2.3: done. 5 / 6 …"
     assert linked("javascript:alert(1)") == "" && linked("https://x/${"a".repeat(600)}") == ""
     assert linked("https://x/a)b|c>\"é") == "https://x/a%29b%7Cc%3E%22%C3%A9"
 }
@@ -222,6 +225,8 @@ priv fn verdict(kind: str, status: i64, body: str) -> str {
     if a.problem is .Some(p) { "${if a.is_final { "never" } else { "again" }}: $p" } else { "ok" }
 }
 
+priv fn vec_of(codes: Vec<i64>) -> Vec<i64> { codes.clone() }
+
 test "an answer with 200 can still be a refusal, and what is refused for good is not tried again" {
     for (kind, body) in [
         ("slack", "ok"), ("slack", "{\"success\":true}"), ("discord", "{\"id\":\"99\",\"content\":\"x\"}"), ("discord", "{\"content\":\"${"x".repeat(9000)}"), ("telegram", "{\"ok\":true,\"result\":{}}"), ("telegram", "{\"ok\":true,\"result\":{\"text\":\"cut"), ("msteams", "1"), ("matrix", "{\"event_id\":\"$$1\"}"),
@@ -238,13 +243,20 @@ test "an answer with 200 can still be a refusal, and what is refused for good is
     }
     assert verdict("matrix", 200, "{\"event_id\":\"\"}").starts_with("never") && verdict("discord", 200, "{\"id\":null}").starts_with("never")
     assert verdict("msteams", 200, "Webhook message delivery failed with error: Microsoft Teams endpoint returned HTTP error 429").starts_with("never")
-    assert verdict("dingtalk", 200, "{\"errcode\":310000,\"errmsg\":\"sign not match\"}") == "again: The service refused it with the code 310000. It says: sign not match"
-    assert verdict("feishu", 200, "{\"code\":19021,\"msg\":\"bad\"}").starts_with("again: ") && verdict("wechatwork", 200, "<html>").starts_with("never: The answer does not say")
-    assert verdict("telegram", 400, "{\"ok\":false,\"description\":\"Bad Request: chat not found\"}") == "never: The answer had the status 400. It says: Bad Request: chat not found"
-    assert verdict("sourcehut_builds", 200, "{\"errors\":[{\"message\":\"no\"}]}") == "never: The service refused it. It says: no"
+    assert verdict("dingtalk", 200, "{\"errcode\":310000,\"errmsg\":\"sign not match\"}") == "never: The service refused it with the code 310000. The settings of the robot do not allow it: look at its keywords, its signature and its addresses."
+    for (kind, final, passes) in [
+        ("dingtalk", vec_of([300001, 300005, 310000]), vec_of([-1, 130101, 410100, 7])), ("wechatwork", vec_of([93000, 40008, 45002]), vec_of([-1, 45009, 45033, 7])),
+        ("feishu", vec_of([9499, 19001, 19021, 19022, 19024]), vec_of([11232, 7])),
+    ] {
+        let name = if kind == "feishu" { "code" } else { "errcode" }
+        for code in final { assert verdict(kind, 200, "{\"$name\":$code}").starts_with("never: The service refused it with the code $code. ") }
+        for code in passes { assert verdict(kind, 200, "{\"$name\":$code}") == "again: The service refused it with the code $code." }
+    }
+    assert verdict("packagist", 200, "{\"status\":\"error\",\"message\":\"x\"}") == "never: The service refused it."
+    assert verdict("dingtalk", 200, "{\"errcode\":7}").starts_with("again: ") && verdict("wechatwork", 200, "<html>").starts_with("never: The answer does not say")
+    assert verdict("telegram", 400, "{\"ok\":false,\"description\":\"Bad Request: chat not found\"}") == "never: The answer had the status 400."
+    assert verdict("sourcehut_builds", 200, "{\"errors\":[{\"message\":\"no\"}]}") == "never: The service refused it."
     assert verdict("slack", 404, "no_service").starts_with("never") && verdict("slack", 429, "").starts_with("again") && verdict("slack", 500, "").starts_with("again")
-    let shown = without_secrets(Answer { body: "no 12:ab here", headers: "x: 12%3Aab", problem: .Some("12:ab") }, ["12:ab", ""])
-    assert shown.body == "no (hidden) here" && shown.headers == "x: (hidden)" && shown.problem == .Some("(hidden)")
 }
 
 priv fn refused(before: Hook, w: Wish) -> str {
@@ -263,8 +275,8 @@ test "what each service needs" {
     assert refused(u, Wish { kind: .Some("slack"), url: .Some(IN), method: .Some("GET") }) == "format" && refused(u, Wish { kind: .Some("discord"), url: .Some(IN), content_type: .Some("form") }) == "format"
     assert refused(u, Wish { kind: .Some("discord"), url: .Some(IN), thread: .Some("a&b=c") }) == "thread" && refused(u, Wish { kind: .Some("discord"), url: .Some(IN), thread: .Some("9999999999999999999") }) == "thread"
     assert refused(u, Wish { kind: .Some("dingtalk"), url: .Some(IN), secret: .Some("s") }) == "no"
-    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5") }) == "token" && refused(u, Wish { kind: .Some("telegram"), secret: .Some("1:a") }) == "chat"
-    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a/../x") }) == "token" && refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a") }) == "no"
+    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5") }) == "bot-token" && refused(u, Wish { kind: .Some("telegram"), secret: .Some("1:a") }) == "chat"
+    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a/../x") }) == "bot-token" && refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a") }) == "no"
     assert refused(u, Wish { kind: .Some("matrix"), url: .Some(IN), target: .Some("#a:b"), secret: .Some("t") }) == "room"
     assert refused(u, Wish { kind: .Some("matrix"), url: .Some(IN), target: .Some("!a:b"), authorization: .Some("Bearer t") }) == "no"
     assert refused(u, Wish { kind: .Some("packagist"), secret: .Some("t") }) == "login" && refused(u, Wish { kind: .Some("packagist"), secret: .Some("t"), login: .Some("a"), events: ["issues"] }) == "events"
@@ -278,14 +290,39 @@ test "addresses in the form of Forgejo, and tokens that stay with their server" 
     assert w.url == .Some("https://api.telegram.org") && w.secret == .Some("12:Ab") && w.target == .Some("-5") && w.thread == .Some("9")
     let m = tidied("matrix", Wish { url: .Some("https://m.example.org/_matrix/client/r0/rooms/%21a%3Ab/send/m.room.message") })
     assert m.url == .Some("https://m.example.org") && m.target == .Some("!a:b")
+    // However it is written: otherwise the token would stay in the address, which everybody sees who sees the webhook.
+    let loud = tidied("telegram", Wish { url: .Some("https://API.telegram.org/BoT12:Ab/sendMessage") })
+    assert loud.url == .Some("https://API.telegram.org") && loud.secret == .Some("12:Ab")
+    let same = tidied("matrix", Wish { url: .Some("https://m.example.org/_MATRIX/client/r0/ROOMS/%21A%3Ab/send?access_token=s") })
+    assert same.url == .Some("https://m.example.org") && same.target == .Some("!A:b")
     assert tidied("slack", Wish { url: .Some("https://hooks.example.org/bot/") }).url == .Some("https://hooks.example.org/bot/")
 
     let there = wished(usual(), Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a") })?
     there.id = 1
     assert there.url == "https://api.telegram.org" && there.has_secret && there.extras().target == "5"
-    assert refused(there, Wish { url: .Some("https://other.example.org") }) == "token" && refused(there, Wish { url: .Some("https://api.telegram.org/") }) == "no"
-    assert refused(there, Wish { url: .Some("") }) == "no" && refused(there, Wish { secret: .Some("") }) == "token"
+    assert refused(there, Wish { url: .Some("https://other.example.org") }) == "bot-token" && refused(there, Wish { url: .Some("https://api.telegram.org/") }) == "no"
+    assert refused(there, Wish { url: .Some("") }) == "no" && refused(there, Wish { secret: .Some("") }) == "bot-token"
     let next = wished(there, Wish { kind: .Some("forgejo"), url: .Some("https://ci.example.org") })?
     assert !next.has_secret && next.options == "{}" && next.method == "POST"
     assert refused(there, Wish { kind: .Some("slack") }).contains("BadHookUrl")
+}
+
+test "a manifest of SourceHut has a limit as a file, with what its aliases repeat, and as it is sent" {
+    provide { copenssl.Sys } {
+        let l = letter("sourcehut_builds", "push", pushed("refs/heads/main", "1".repeat(40), "2".repeat(40), 1, 1), Extras { manifest: ".build.yml", visibility: "private" })
+        let line = "x".repeat(1000)
+        let many = "a: &a \"$line\"\nb: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\nc: [*b, *b, *b, *b, *b, *b, *b, *b]\n"
+        let large = "a: \"${"x".repeat(70_000)}\"\n"
+        // Each quote takes four characters in JSON inside of JSON.
+        let wide = "a: &a '${"\"".repeat(30_000)}'\nb: *a\nc: *a\n"
+        for (content, why) in [(many, "the aliases repeat too much text"), (large, "is too large: 700"), (wide, "is too large to be sent")] {
+            provide { OneFile(".build.yml", content) } {
+                match service_posting(l, read_url(l.url) ?? fail bs.work.Failure.NotFound, "tok", "", 1)? {
+                    .Never(said) => { if !said.contains(why) { std.test.fail_msg("$said instead of $why") } },
+                    _ => std.test.fail_msg("it was sent, and not: $why"),
+                }
+            }
+        }
+        provide { OneFile(".build.yml", "a: &a $line\nb: [*a, *a, *a]\n") } { assert posting(l, "tok")?.body.len() < MOST_ORDER }
+    }
 }

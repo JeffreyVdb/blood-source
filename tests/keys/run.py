@@ -151,7 +151,18 @@ class DeployKeys(Case):
         w.ask("bob", "PATCH", ONE, {"archived": True})
         w.git("ci", "ls-remote", url)
         self.assertIn("archived", w.git("ci", "push", url, "main:three", cwd=here, ok=False).stderr)
+        # What a key that got lost needs works there too, and nothing that opens anything.
+        self.assertEqual(json.loads(switch("bob", True)[1])["code"], "repository-archived")
+        self.assertFalse(json.loads(switch("bob", False)[1])["is_active"])
+        self.assertIn("Permission denied", w.git("ci", "ls-remote", url, ok=False).stderr)
+        self.assertEqual(json.loads(switch("bob", True)[1])["code"], "repository-archived")
+        self.assertEqual(switch("carol", False)[0], 403)
+        w.ask("carol", "DELETE", f"{ONE}/keys/{key['id']}", None, 403)
+        w.ask("bob", "DELETE", f"{ONE}/keys/{key['id']}", None, 204)
+        self.assertEqual(w.query("SELECT * FROM deploy_keys"), [])
+        self.assertEqual(w.ask("bob", "POST", f"{ONE}/keys", {"title": "x", "key": self.public(w, "late")}, 423)["code"], "repository-archived")
         w.ask("bob", "PATCH", ONE, {"archived": False})
+        w.ask("bob", "POST", f"{ONE}/keys", {"title": "ci", "key": Path(f"{w.key('ci')}.pub").read_text()}, 201)
         w.check(made)
         w.ask("bob", "DELETE", ONE, None, 204)
         self.assertIn(MISSING, self.said(w.git("ci", "ls-remote", url, ok=False)))
@@ -347,8 +358,8 @@ class ProtectedTags(Case):
         w = self.world(ssh=False)
         self.tool(w)
         tags = ["v1", "v1.2.3", "rel/1", "über", "a-b", "aab"]
-        for x in ("^a{02}$", "a{,3}", "a{", "a{1, 2}"):
-            # Text in Go, and a count elsewhere.
+        for x in ("^a{02}$", "a{,3}", "a{", "a{1, 2}", "a\u202eb", "\u2066"):
+            # Text in Go, and a count elsewhere. And what nobody could read as it is.
             self.assertEqual(self.protect(w, f"/{x}/", status=422)["code"], "bad-tag-pattern")
         expressions = [r"^v\d+(\.\d+){1,2}$", "^(rel|x)/?", r"^[^\w]", "^(a|ab)*$", "[a-c]-|^ü"]
         for x in expressions:

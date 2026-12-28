@@ -115,3 +115,117 @@ test "what is searched for hashes is everything" {
         }
     }
 }
+
+test "nothing goes from a repository while its objects are listed, and if it does, the list fails" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let hash = "ab".repeat(32)
+            let tip = commit_on(repo, .None, 1, "one", [write_file(path("long"), "${"x".repeat(5000)}$hash")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(tip))], "")?
+            let place = tmp.join("apart")?
+            std.sys.Fs.make_dir_all(place)?
+            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, -1)?
+            assert VersionControl.bring_packs(repo, place, made, false, [])? is .Sound { .. }
+            {
+                let list = list_objects(repo)?
+                defer close_objects(move list)
+                assert (try VersionControl.finish_packs(repo, made, false)) is .Err(.Watched)
+                assert VersionControl.count_objects(repo)?.loose > 0
+                while !list.ended { let _ = next_files(mut list, std.u64.MAX)? }
+            }
+            assert !is_watched(repo)
+            // Another file with the same name and the same bytes.
+            let there = "${repo.dir}/objects"
+            let some = [d.name.clone() for d in std.sys.Fs.list(there)? if is_loose_directory(d)]
+            for below in [some[0].clone(), "pack"] {
+                for e in std.sys.Fs.list("$there/$below")? {
+                    if below == "pack" && !e.name.ends_with(".pack") && !e.name.ends_with(".idx") { continue }
+                    let list = list_objects(repo)?
+                    defer close_objects(move list)
+                    copy_from("$there/$below/${e.name}", "$there/copy")?
+                    std.sys.Fs.rename("$there/copy", "$there/$below/${e.name}")?
+                    let failed = false
+                    while !list.ended && !failed { failed = (try next_files(mut list, std.u64.MAX)) is .Err(.Unsteady { .. }) }
+                    assert failed
+                }
+            }
+            // Now somebody does by hand what the server does not.
+            {
+                let list = list_objects(repo)?
+                defer close_objects(move list)
+                let _ = ask(repo, Command { args: ["prune-packed", "-q"] }, [])?
+                let failed = false
+                while !list.ended && !failed { failed = (try next_files(mut list, std.u64.MAX)) is .Err(.Unsteady { .. }) }
+                assert failed
+            }
+            VersionControl.finish_packs(repo, made, false)?
+            assert VersionControl.count_objects(repo)?.loose == 0 && VersionControl.look_through(repo, [hash])?.is_empty()
+            VersionControl.refuse_damage(repo, .Full)?
+        }
+    }
+}
+
+test "what Git may leave out of its list without a word makes it fail" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let tip = commit_on(repo, .None, 1, "one", [write_file(path("a"), "find a")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(tip))], "")?
+            let made = repack(repo, false, 0)?
+            let index = "${repo.dir}/objects/pack/${made.new[0]}.idx"
+            assert all_small(repo, "find")?.len() == 1
+            // Not to be opened, for root either.
+            std.sys.Fs.rename(index, "$index.away")?
+            assert (try all_small(repo, "find")) is .Err(.Unsteady { .. }) && (try VersionControl.look_through(repo, ["a1".repeat(32)])) is .Err(.Unsteady { .. })
+            std.sys.Fs.symlink(index, index)?
+            assert (try all_small(repo, "find")) is .Err(.System { .. }) && (try VersionControl.refuse_damage(repo, .Connectivity)) is .Err(.System { .. })
+            std.sys.Fs.rename("$index.away", index)?
+            let lent = "${repo.dir}/objects/info/alternates"
+            std.sys.Fs.write(lent, b"")?
+            assert (try all_small(repo, "find")) is .Err(.Borrows) && (try VersionControl.refuse_damage(repo, .Full)) is .Err(.Borrows)
+            std.sys.Fs.remove(lent)?
+            // That is damage, and nothing that changes by itself.
+            std.sys.Fs.rename("${repo.dir}/objects", "${repo.dir}/gone")?
+            assert (try all_small(repo, "find")) is .Err(.System { .. })
+            std.sys.Fs.rename("${repo.dir}/gone", "${repo.dir}/objects")?
+            assert all_small(repo, "find")?.len() == 1 && !is_watched(repo)
+        }
+    }
+}
+
+test "old packs go although no place is free to delete what is in packs as well" {
+    provide { TestMachine } {
+        let git = test_git()?
+        git.long = 1
+        provide { Engine.Of(git), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let last: Option<ObjectId> = .None
+            for i in 0u64..3 {
+                last = .Some(commit_on(repo, last, 0, "$i", [write_file(path("f$i"), "$i")])?)
+                VersionControl.change_refs(repo, [point(branch("main"), .Any, last)], "")?
+                if i < 2 { let _ = repack(repo, false, 0)? }
+            }
+            let place = tmp.join("apart")?
+            std.sys.Fs.make_dir_all(place)?
+            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, -1)?
+            assert !made.old.is_empty() && VersionControl.bring_packs(repo, place, made, false, [])? is .Sound { .. }
+            assert Engine.take(.Long, 0)
+            let done = try VersionControl.finish_packs(repo, made, false)
+            Engine.give_back(.Long)
+            assert done is .Ok(_)
+            let now = VersionControl.count_objects(repo)?
+            assert now.packs == made.new.len() + made.stay.len() && now.loose > 0 && !is_watched(repo)
+            // What is left goes the next time.
+            let _ = commit_on(repo, last, 0, "more", [write_file(path("more"), "more")])?
+            let _ = repack(repo, false, 0)?
+            assert VersionControl.count_objects(repo)?.loose == 0 && VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
