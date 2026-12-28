@@ -66,12 +66,13 @@ pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.
             .More
         },
         .No { status, body: said } => {
-            if status == 409 && number_in(said, "next") is .Some(next) {
+            if status == 409 && wanted_in(said) is .Some(next) {
                 s.went(next, .None)
                 // The same answer to the same batch would go on for ever.
                 return if next == batch.first { s.wait(0) } else { .More }
             }
-            if status == 413 {
+            // The log takes no more. The job goes on without it.
+            if status == 413 || text_of(said, "code") == "log-complete" {
                 s.is_full = true
                 return .More
             }
@@ -169,7 +170,7 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
             next = match s.server.post("jobs/${s.id}/finish", last, REQUEST_MS) {
                 .Good { .. } => return true,
                 .No { status, body } => {
-                    if status == 409 && number_in(body, "next") is .Some(want) && want < s.unsent.next {
+                    if status == 409 && wanted_in(body) is .Some(want) && want < s.unsent.next {
                         s.went(want, .None)
                         s.wait(0)
                     } else { .Unwanted }

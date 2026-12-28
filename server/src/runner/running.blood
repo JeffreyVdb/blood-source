@@ -119,7 +119,7 @@ priv fn work(c: Config, config_path: str, name: str, home: Home, podman: Podman,
     let masks = Masks.new()
     for (_, value) in given.secrets { masks.add(value) }
     masks.add(given.token)
-    if given.artifacts is .Some((_, token)) { masks.add(token) }
+    masks.add(runtime_token(given))
     let limit = std.num.min(given.timeout_ms, c.bounds.minutes * 60_000)
     let is_debug = text_in(given.contexts[1].1, "ACTIONS_STEP_DEBUG") == "true" || value_in(given.secrets, "ACTIONS_STEP_DEBUG") == "true"
     let spool = Spool.open("$place/lines", 0)?

@@ -6,10 +6,13 @@ misbehave on request: be away, cut a connection before or after it did what was 
 
 import base64
 import gzip
+import http.client
 import json
 import os
 import re
+import socket
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -18,12 +21,14 @@ from pathlib import Path
 
 SECRET = "bs_run_" + "r" * 43
 API = "/api/blood-source/v1/runner/"
+# What goes to a real server, if there is one behind this.
+PASSED_ON = ("/twirp/", "/api/blood-source/v1/artifacts/")
 
 
 class Job:
-    def __init__(self, number, given):
+    def __init__(self, number, given, token):
         self.id = number
-        self.token = "bs_job_" + uuid.uuid4().hex + "abcdefghijk"
+        self.token = token or "bs_job_" + uuid.uuid4().hex + "abcdefghijk"
         self.given = dict(given, id=number, token=self.token)
         self.claim = None
         self.starts = 0
@@ -34,6 +39,8 @@ class Job:
         self.finishes = 0
         self.cancel = False
         self.unwanted = False
+        # The log takes no more.
+        self.is_full = False
         self.beats = 0
 
     def text(self):
@@ -53,6 +60,8 @@ class FakeServer:
         self.wrong = []
         # What to do to requests whose path has this in it: a list of (pattern, how, count).
         self.troubles = []
+        # The address of a real server that keeps logs and artifacts, if there is one.
+        self.behind = None
         self.port = port
         self.http = None
         self.up()
@@ -72,7 +81,12 @@ class FakeServer:
                 owner.handle(self)
 
             def do_GET(self):
-                owner.serve_git(self, b"")
+                if owner.behind and self.path.startswith(PASSED_ON):
+                    owner.pass_on(self, b"")
+                else:
+                    owner.serve_git(self, b"")
+
+            do_PUT = do_POST
 
         for _ in range(100):
             try:
@@ -154,7 +168,7 @@ class FakeServer:
             return self.answer(call, 404, "")
         name = found[1]
         said = call.headers.get("Authorization", "")
-        secret = base64.b64decode(said[6:]).decode() if said.startswith("Basic ") else ""
+        secret = base64.b64decode(said[6:]).decode() if said[:6].lower() == "basic " else ""
         self.git_asked.append((name, found[2], secret))
         if name in self.private and secret not in [f"x-access-token:{j.token}" for j in self.jobs.values() if j.given.get("may_see") == name]:
             return self.answer(call, 401, "", {"WWW-Authenticate": "Basic"})
@@ -172,11 +186,30 @@ class FakeServer:
         call.end_headers()
         call.wfile.write(out)
 
+    def pass_on(self, call, body):
+        """Asks the real server the same, and answers what it says."""
+        link = http.client.HTTPConnection(self.behind, timeout=60)
+        try:
+            headers = {k: v for k, v in call.headers.items() if k.lower() not in ("connection", "transfer-encoding", "content-length")}
+            link.request(call.command, call.path, body=body, headers=headers)
+            got = link.getresponse()
+            text = got.read()
+            call.send_response(got.status)
+            for name, value in got.getheaders():
+                if name.lower() not in ("connection", "transfer-encoding", "content-length", "date", "server"):
+                    call.send_header(name, value)
+            call.send_header("Content-Length", str(len(text)))
+            call.end_headers()
+            call.wfile.write(text)
+            return got.status
+        finally:
+            link.close()
+
     # What tests ask
 
-    def add(self, given):
+    def add(self, given, token=None):
         with self.lock:
-            job = Job(len(self.jobs) + 1, given)
+            job = Job(len(self.jobs) + 1, given, token)
             self.jobs[job.id] = job
             self.waiting.append(job)
             self.lock.notify_all()
@@ -200,6 +233,19 @@ class FakeServer:
         body = call.rfile.read(length)
         if len(body) != length:
             call.close_connection = True
+            return
+        if self.behind and "chunked" in call.headers.get("Transfer-Encoding", ""):
+            while size := int(call.rfile.readline().split(b";")[0], 16):
+                body += call.rfile.read(size)
+                call.rfile.readline()
+            call.rfile.readline()
+        if self.behind and call.path.startswith(PASSED_ON):
+            self.pass_on(call, body)
+            return
+        if self.behind and call.path.endswith("/lines"):
+            # The real one says how it went. This one only wants to know them too.
+            if self.pass_on(call, body) == 200:
+                self.do(call.path, call.headers.get("Authorization", ""), json.loads(body))
             return
         if call.path.endswith("/git-upload-pack"):
             self.serve_git(call, body)
@@ -234,8 +280,8 @@ class FakeServer:
             pass
 
     @staticmethod
-    def no(status, code, **more):
-        return status, dict({"code": code, "message": code}, **more)
+    def no(status, code, **values):
+        return status, {"code": code, "message": code, "values": values}
 
     def do(self, path, secret, said):
         if not path.startswith(API):
@@ -246,14 +292,14 @@ class FakeServer:
             self.lock.notify_all()
             if path == "claim":
                 if secret != f"Bearer {SECRET}":
-                    return self.no(401, "NOT_SIGNED_IN")
+                    return self.no(401, "bad-credentials")
                 return self.do_claim(said)
             found = re.fullmatch(r"jobs/(\d+)/(\w+)", path)
             job = self.jobs.get(int(found[1])) if found else None
             if not job or secret != f"Bearer {job.token}":
-                return self.no(401, "NOT_SIGNED_IN")
+                return self.no(401, "bad-credentials")
             if job.unwanted:
-                return self.no(409, "JOB_DONE")
+                return self.no(401, "bad-credentials")
             if job.end is not None and found[2] != "finish":
                 self.wrong.append(f"{path} after finish")
                 return self.no(409, "JOB_DONE")
@@ -286,8 +332,10 @@ class FakeServer:
     def do_lines(self, job, said):
         first, lines = said["first"], said["lines"]
         have = len(job.lines)
+        if job.is_full:
+            return self.no(413, "log-full")
         if first > have:
-            return self.no(409, "LINES_MISSING", next=have)
+            return self.no(409, "log-gap", want=have)
         job.lines.extend(lines[have - first:])
         self.lock.notify_all()
         return 200, {"next": len(job.lines), "cancel": job.cancel}
@@ -305,7 +353,7 @@ class FakeServer:
 
     def do_finish(self, job, said):
         if said["lines"] != len(job.lines):
-            return self.no(409, "LINES_MISSING", next=len(job.lines))
+            return self.no(409, "log-gap", want=len(job.lines))
         job.finishes += 1
         if job.end is not None and job.end != said:
             self.wrong.append(f"job {job.id} finished in two ways")
@@ -314,3 +362,70 @@ class FakeServer:
             job.steps[step["number"]] = step
         self.lock.notify_all()
         return 200, {}
+
+
+# Containers cannot reach what listens on 127.0.0.1 of the machine, and nothing here should listen for the whole network.
+# So a program in the network of rootless Podman passes connections on, through a socket on the disk.
+
+FORWARD = "10.213.77.1"
+
+
+def pipe(one, other):
+    """Copies both ways until both ends are done."""
+    def copy(a, b):
+        try:
+            while piece := a.recv(65536):
+                b.sendall(piece)
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+    threads = [threading.Thread(target=copy, args=pair, daemon=True) for pair in ((one, other), (other, one))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    one.close()
+    other.close()
+
+
+def accept_all(listener, connect):
+    while True:
+        try:
+            link, _ = listener.accept()
+        except OSError:
+            return
+
+        def work(link=link):
+            try:
+                pipe(link, connect())
+            except OSError:
+                link.close()
+        threading.Thread(target=work, daemon=True).start()
+
+
+def bridge(path, port):
+    """On the machine: from the socket to the server. Answers what ends it."""
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen(64)
+    threading.Thread(target=accept_all, args=(listener, lambda: socket.create_connection(("127.0.0.1", port))), daemon=True).start()
+    return listener
+
+
+def forward(path, port):
+    """In the network of Podman: from there to the socket."""
+    subprocess.run(["ip", "address", "replace", FORWARD + "/32", "dev", "lo"], check=True)
+    listener = socket.create_server((FORWARD, port), backlog=64)
+
+    def connect():
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(path)
+        return s
+    print("ready", flush=True)
+    threading.Thread(target=accept_all, args=(listener, connect), daemon=True).start()
+    # Until the test closes this, or is gone.
+    sys.stdin.read()
+
+
+if __name__ == "__main__":
+    forward(sys.argv[1], int(sys.argv[2]))

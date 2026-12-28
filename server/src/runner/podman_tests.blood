@@ -19,7 +19,7 @@ test "a frame for the helper" {
 test "a job is read, and a wrong one is refused" {
     let g = read_given(r#"{"id":7,"token":"bs_job_x","name":"n","key":"k","labels":["a"],"timeout_ms":5000,"env":{"A":"1"},"defaults":{"shell":"sh"},
         "github":{"sha":"abc"},"secrets":{"S":"v"},"body":{"steps":[]},"cache":{"repository":"3","write":"w","read":["w","m"]}}"#)?
-    assert g.id == 7 && g.labels == ["a"] && g.env == [("A", "1")] && g.shell == "sh" && g.secrets == [("S", "v")] && g.artifacts is .None
+    assert g.id == 7 && g.labels == ["a"] && g.env == [("A", "1")] && g.shell == "sh" && g.secrets == [("S", "v")] && g.results_url == ""
     assert g.cache == .Some(CacheScope { repository: "3", write: "w", read: ["w", "m"] })
     for text in ["", "{}", "[]", "{\"id\":-1,\"token\":\"x\"}", "{\"id\":1}", "{\"id\":1,\"token\":\"a b\"}", "{\"id\":\"1\",\"token\":\"x\"}"] { assert (try read_given(text)).is_err() }
 }

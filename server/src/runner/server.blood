@@ -52,6 +52,15 @@ pub fn number_in(body: str, name: str) -> Option<u64> {
     let found: Option<Option<u64>> = try c.opt_u64(name)
     found ?? .None
 }
+/// Which line the server wants next, if it says that some are missing.
+pub fn wanted_in(body: str) -> Option<u64> {
+    let v: Option<workflow.Value> = try workflow.from_json(body)
+    if v is .Some(all) && all.get("values") is .Some(values) { whole(values.get("want")) } else { .None }
+}
+pub fn text_of(body: str, name: str) -> str {
+    let v: Option<workflow.Value> = try workflow.from_json(body)
+    if v is .Some(all) { text_in(all, name) } else { "" }
+}
 pub fn yes_in(body: str, name: str) -> bool {
     let c = std.json.Cursor.new(std.bytes.of_str(body))
     let found: Option<Option<bool>> = try c.opt_bool(name)

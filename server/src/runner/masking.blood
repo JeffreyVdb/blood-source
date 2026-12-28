@@ -106,10 +106,6 @@ priv fn in_address(value: str, small: bool, form: bool) -> str {
 /// `line` with everything hidden that is to be. What overlaps becomes one `***`.
 pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(line.len())
-    if m.longest == 0 {
-        out.push_bytes(line)
-        return out
-    }
     let at: u64 = 0
     // Everything before this belongs to something that is hidden.
     let until: u64 = 0
@@ -119,6 +115,7 @@ pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
             let n = form.len()
             if n > found && n <= line.len() - at && std.bytes.cmp(line[at..at + n], form.view_of()) == .Equal { found = n }
         }
+        found = std.num.max(found, if line[at] == 's' { signature_at(line, at) } else { 0 })
         if found > 0 {
             if at >= until { out.push_str(HIDDEN) }
             until = std.num.max(until, at + found)
@@ -127,6 +124,28 @@ pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
         at += 1
     }
     out
+}
+
+/// The length of `sig=` and what follows it, if that begins at `at`: addresses for artifacts have a secret there, ours and
+/// those of others.
+priv fn signature_at(line: [u8], at: u64) -> u64 {
+    // Not within a word, unless what is before it is \u0026 or %26.
+    let is_coded = at >= 5 && line[at - 5] == 'u' || at >= 3 && line[at - 3] == '%'
+    if at > 0 && !is_coded && (std.text.is_ascii_alnum(line[at - 1]) || line[at - 1] == '_') { return 0 }
+    let begin: u64 = 0
+    for front in ["sig=", "sig%3D", "sig%3d", "sig\\u003d"] {
+        let n = front.len()
+        if n <= line.len() - at && std.bytes.cmp(line[at..at + n], std.bytes.of_str(front)) == .Equal { begin = at + n }
+    }
+    if begin == 0 { return 0 }
+    let end = begin
+    while end < line.len() && (std.text.is_ascii_alnum(line[end]) || is_one_of(line[end], "-_%.~+/=")) { end += 1 }
+    if end - begin < 8 { 0 } else { end - at }
+}
+
+priv fn is_one_of(b: u8, all: str) -> bool {
+    for i in 0..all.len() { if all.byte(i) == b { return true } }
+    false
 }
 
 /// The same for text.

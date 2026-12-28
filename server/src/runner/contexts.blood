@@ -98,14 +98,19 @@ pub fn Job.own_variables(j: Job, f: Frame, m: Mailbox, is_action: bool, is_near:
     for (name, value) in j.runner_values() { out.set("RUNNER_${std.text.ascii_upper_str(name)}", value) }
     if !is_action { return out }
     // Only actions get these: whoever has them can write caches and artifacts of this job.
-    let token = "none"
-    if j.given.artifacts is .Some((url, one)) {
-        out.set("ACTIONS_RESULTS_URL", url)
-        token = one.clone()
-        // They refuse to work with a server that is not GitHub, and look at nothing but this. See docs/ACTIONS.md.
-        if f.action_repository == "actions/upload-artifact" || f.action_repository == "actions/download-artifact" { out.set("GITHUB_SERVER_URL", "https://github.com") }
-    }
-    out.set("ACTIONS_RUNTIME_TOKEN", token)
+    let url = if j.given.results_url == "" { j.config.server.clone() } else { j.given.results_url.clone() }
+    out.set("ACTIONS_RESULTS_URL", "${trimmed_url(url)}/")
+    out.set("ACTIONS_RUNTIME_TOKEN", runtime_token(j.given))
+    // They refuse to work with a server that is not GitHub, and look at nothing but this. See docs/ACTIONS.md.
+    if f.action_repository == "actions/upload-artifact" || f.action_repository == "actions/download-artifact" { out.set("GITHUB_SERVER_URL", "https://github.com") }
     if j.cache_url != "" { out.set("ACTIONS_CACHE_URL", if is_near { j.cache_url.clone() } else { j.cache_far_url.clone() }) }
     out
 }
+
+/// The token of the job in the form that the client for artifacts reads: three parts, of which the server looks at the last.
+pub fn runtime_token(g: Given) -> str {
+    let claims = "{\"scp\":\"Actions.Results:${text_in(g.contexts[0].1, "run_id")}:${g.id}\"}"
+    "${in_token("{\"alg\":\"none\",\"typ\":\"JWT\"}")}.${in_token(claims)}.${g.token}"
+}
+
+priv fn in_token(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .Url).replace("=", "") }

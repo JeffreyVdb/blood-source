@@ -31,15 +31,15 @@ pub struct Given {
     /// Name and expression.
     pub outputs: Vec<(str, str)>,
     pub cache: Option<CacheScope>,
-    /// Address and token for artifacts, if the server has a place for them.
-    pub artifacts: Option<(str, str)>,
+    /// Where artifacts go, if that is not the address that the runner itself uses for the server.
+    pub results_url: str,
 }
 
 /// The largest description of a job.
 pub const MOST_GIVEN: u64 = 33_554_432
 
 priv fn whole(v: Option<workflow.Value>) -> Option<u64> {
-    if v is .Some(.Number(n)) && n >= 0.0 && n <= 9_007_199_254_740_991.0 { .Some(n.to_u64()) } else { .None }
+    if v is .Some(.Number(n)) && n >= 0.0 && n <= 9_007_199_254_740_991.0 && n.to_u64().to_f64() == n { .Some(n.to_u64()) } else { .None }
 }
 priv fn text_in(v: workflow.Value, name: str) -> str { if v.get(name) is .Some(found) { found.as_text() } else { "" } }
 priv fn pairs_in(v: workflow.Value, name: str) -> Vec<(str, str)> {
@@ -63,11 +63,9 @@ pub fn read_given(source: str) -> Given fails { Trouble } {
     if v.get("cache") is .Some(c) && text_in(c, "repository") != "" {
         cache = .Some(CacheScope { repository: text_in(c, "repository"), write: text_in(c, "write"), read: texts_in(c, "read") })
     }
-    let artifacts: Option<(str, str)> = .None
-    if v.get("artifacts") is .Some(a) && text_in(a, "url") != "" { artifacts = .Some((text_in(a, "url"), text_in(a, "token"))) }
     Given {
         id, token, name: text_in(v, "name"), key: text_in(v, "key"), labels: texts_in(v, "labels"), timeout_ms: whole(v.get("timeout_ms")) ?? 21_600_000,
         body: v.get("body") ?? workflow.Value.Null, env: pairs_in(v, "env"), shell: text_in(defaults, "shell"), directory: text_in(defaults, "directory"),
-        contexts, secrets: pairs_in(v, "secrets"), outputs: pairs_in(v, "outputs"), cache, artifacts,
+        contexts, secrets: pairs_in(v, "secrets"), outputs: pairs_in(v, "outputs"), cache, results_url: text_in(v, "results_url"),
     }
 }

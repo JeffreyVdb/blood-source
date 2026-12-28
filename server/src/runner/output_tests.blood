@@ -123,3 +123,19 @@ test "commands can be stopped" {
     assert r.read("::a-word::") == .Ignored
     assert r.read("::error::one") != .Nothing
 }
+
+test "signatures in addresses are hidden" {
+    let masks = Masks.new()
+    assert masks.hide_text("PUT https://x/content?sig=abcDEF123_-%2B&comp=block") == "PUT https://x/content?***&comp=block"
+    assert masks.hide_text("{\"u\":\"https://x?a=1\\u0026sig=abcdefgh1\"}") == "{\"u\":\"https://x?a=1\\u0026***\"}"
+    assert masks.hide_text("u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1") != "u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1"
+    for text in ["sig=9", "design=abcdefghij", "a_sig=abcdefghij", "sig", "s", "the sig of abcdefghij"] { assert masks.hide_text(text) == text }
+}
+
+test "the token for artifacts" {
+    let g = read_given("{\"id\":7,\"token\":\"bs_job_x\",\"github\":{\"run_id\":\"3\"}}")?
+    let parts = runtime_token(g).split(".")
+    assert parts.len() == 3 && parts[2] == "bs_job_x"
+    // {"scp":"Actions.Results:3:7"}
+    assert parts[1] == "eyJzY3AiOiJBY3Rpb25zLlJlc3VsdHM6Mzo3In0"
+}

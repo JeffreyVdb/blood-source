@@ -106,3 +106,28 @@ size = "1g"
         assert e.all.len() == count
     }
 }
+
+test "lines that both sides lost leave a mark for each" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let s = Spool.open(t.path(), 0)?
+        defer Spool.close(move s)
+        for _ in 0u64..60 { s.add(1, 1, ["x".repeat(60_000)])? }
+        let u = Unsent.new(t.path(), 0)
+        while u.next < 60 {
+            let (b, at) = u.batch()?
+            u.sent(u.next + b.lines.len(), .Some(at))
+        }
+        // The server went back to line 3, and the first pieces are deleted.
+        u.sent(3, .None)
+        let (marks, whole) = (0u64, 0u64)
+        while u.next < 60 {
+            let (b, at) = u.batch()?
+            assert b.first == u.next && !b.lines.is_empty()
+            for line in b.lines { if line.len() < 1000 { marks += 1 } else { whole += 1 } }
+            u.sent(u.next + b.lines.len(), .Some(at))
+        }
+        assert marks > 0 && whole > 0 && marks + whole == 57
+    }
+}

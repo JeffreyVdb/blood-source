@@ -22,15 +22,21 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fake_server import SECRET, FakeServer  # noqa: E402
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from fake_server import FORWARD, SECRET, FakeServer, bridge  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
 PODMAN = shutil.which("podman") or ""
 NODE_IMAGE = "docker.io/library/node:24-bookworm"
 SMALL_IMAGE = "docker.io/library/alpine:3.22"
-# The real ones, by the hash of the commit, which Git checks. v6.1.0.
-ACTIONS = {"cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"}
+# The real ones, by the hash of the commit, which Git checks: v6.1.0, v7.0.1, v7.0.2 and v8.0.2.
+ACTIONS = {
+    "cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+    "checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+}
 # Kept between runs if somebody names a place, because fetching images takes longest.
 STORE = Path(os.environ.get("RUNNER_TEST_STORE") or "/nonexistent")
 WORLD = None
@@ -626,6 +632,22 @@ class Crashes(Ends):
         self.assertEqual(self.server.wrong, [])
         self.assert_clean()
 
+    def test_the_log_is_full(self):
+        job = self.running([step(self.COUNTING), step("echo to the end")])
+        job.is_full = True
+        self.done(job)
+        self.assertEqual(job.end["result"], "success")
+        self.assertEqual(job.end["lines"], len(job.lines))
+        self.assert_clean()
+
+    def test_the_server_lost_lines(self):
+        job = self.running([step(self.COUNTING), step("sleep 2; echo to the end")])
+        self.server.wait(lambda: len(job.lines) > 30, 60)
+        with self.server.lock:
+            del job.lines[5:]
+        self.done(job)
+        self.assert_counted(job)
+
     def test_server_away_for_a_while(self):
         job = self.running([step(self.COUNTING), step("echo done > /workspace/x; echo and on")])
         self.server.down()
@@ -726,6 +748,68 @@ class Caches(Case):
         self.assertNotIn("hit=[true]", self.cached(main, [main], repository="13").text())
         self.assertNotIn("hit=[true]", self.cached(outside, [outside], key="deps-2").text())
         self.assert_clean()
+
+
+class RealActions(Case):
+    """The actions that nearly every workflow uses, from GitHub, and a real server for logs and artifacts."""
+
+    def reach(self):
+        """Lets containers reach the server. Answers its address for them."""
+        path = self.directory / "way"
+        listener = bridge(path, self.server.port)
+        self.addCleanup(listener.close)
+        words = [PODMAN, *storage(), "unshare", "--rootless-netns", sys.executable, str(Path(__file__).with_name("fake_server.py")), str(path), str(self.server.port)]
+        there = subprocess.Popen(words, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+        self.addCleanup(there.communicate)
+        self.assertEqual(there.stdout.readline(), b"ready\n")
+        return f"http://{FORWARD}:{self.server.port}"
+
+    def test_checkout_and_artifacts(self):
+        from accounts import run as accounts
+        from logs.jobs import Jobs
+        accounts.BINARY = str(BINARY)
+        (self.directory / "real").mkdir()
+        real = Jobs(self.directory / "real")
+        self.addCleanup(real.close)
+        tokens = [job.token for job in real.furnish(2)]
+        real.start()
+        self.server.behind = real.server.address
+        address = self.reach()
+        for name in ("checkout", "upload-artifact", "download-artifact"):
+            self.server.use_repository(f"actions/{name}", WORLD.actions / name)
+        commit = self.server.add_repository("erin/orchard", {"trees.txt": "apple\n", "deep/er.txt": "pear\n"}, private=True)
+        more = {"labels": ("node",), "server_url": address, "results_url": address, "may_see": "erin/orchard",
+                "github": {"sha": commit, "run_id": "1", "retention_days": "90", "repository_id": "1"}}
+        checkout = {"uses": f"actions/checkout@{ACTIONS['checkout']}"}
+
+        first = self.done(self.server.add(given([
+            checkout, step("cat trees.txt; git log --format=%H; head -c 9000000 /dev/urandom > deep/large; sha256sum deep/large; echo $GITHUB_SERVER_URL"),
+            {"uses": f"actions/upload-artifact@{ACTIONS['upload-artifact']}", "id": "up", "with": {"name": "harvest", "path": "deep"}},
+            step("echo number=${{ steps.up.outputs.artifact-id }}"),
+        ], **more), tokens[0]))
+        self.assertEqual(first.end["result"], "success", first.text())
+        for wanted in ("\napple", commit, f"\n{address}\n"):
+            self.assertIn(wanted, first.text())
+        self.assertRegex(first.text(), r"number=\d")
+        second = self.done(self.server.add(given([
+            {"uses": f"actions/download-artifact@{ACTIONS['download-artifact']}", "with": {"name": "harvest", "path": "deep"}}, step("sha256sum deep/large; cat deep/er.txt"),
+        ], **more), tokens[1]))
+        self.assertEqual(second.end["result"], "success", second.text())
+        [large] = {line for line in first.text().splitlines() if line.endswith("  deep/large")}
+        self.assertIn(large, second.text())
+        self.assertIn("\npear", second.text())
+        for job in (first, second):
+            self.assertNotIn(job.token, job.text())
+            self.assertNotRegex(job.text(), r"sig=\w")
+            self.assertNotIn("Actions.Results", job.text())
+        # The real server has the same lines.
+        self.assertEqual([line[3] for line in real_log(real, 1)], [line[2] for line in first.lines])
+        self.assert_clean()
+
+
+def real_log(real, number):
+    from logs.jobs import Job
+    return Job(real, number, "x").log()
 
 
 def main():

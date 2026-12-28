@@ -68,6 +68,8 @@ pub const MOST_BATCH: u64 = 262_144
 @derive(Eq, Show)
 pub struct Batch { pub first: u64, pub lines: Vec<str> }
 
+priv const GONE: str = "[0,0,\"[The server lost this line, and the runner has deleted it already]\"]"
+
 /// The first numbers of all pieces, in order.
 priv fn pieces(directory: str) -> Vec<u64> needs { Host } fails { Trouble } {
     let out: Vec<u64> = []
@@ -100,7 +102,13 @@ pub fn Unsent.batch(mut u: Unsent) -> (Batch, u64) needs { Host } fails { Troubl
         u.at = 0
         for first in all { if first <= u.next { u.piece = .Some(first) } }
     }
-    let piece = u.piece ?? return nothing
+    let .Some(piece) = u.piece else {
+        if all.is_empty() { return nothing }
+        // The server lost lines after it said that it had them, as when somebody brings back an old backup. They are gone here
+        // too, and it takes nothing with a gap.
+        let count = std.num.min<u64>(all[0] - u.next, 2000)
+        return (Batch { first: u.next, lines: [GONE.clone() for _ in 0..count] }, 0)
+    }
     let first = if u.at == 0 { piece } else { u.next }
     let read = std.bytes.Bytes.new()
     try {
