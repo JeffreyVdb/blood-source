@@ -335,3 +335,27 @@ test "owners take turns, however many repositories one of them has" {
     }
     assert order == ["ann", "bob", "cyd", "ann", "bob", "ann", "ann", "ann"]
 }
+
+test "nothing is packed that could fill the disk, and all files of the repository count" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("room")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let repo = bs.vcs.Repository.at(l.repository("a".repeat(32)))
+        let objects = "${repo.dir}/objects"
+        for name in ["pack", "aa"] { std.sys.Fs.make_dir_all("$objects/$name")? }
+        // A file with a hole takes no space, and has a length that the disk could not hold.
+        let large = "${tmp.path()}/large"
+        let fd = std.sys.Fs.open(large, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, bs.ops.free_space(tmp.path())? + 1_000_000_000, b"x")?
+        // It is only a link that is in the repository.
+        std.sys.Fs.symlink(large, "$objects/aa/link")?
+        assert require_space(l, repo, .Full)? >= SMALL_PACK
+        std.sys.Fs.rename(large, "$objects/aa/loose")?
+        for kind in [Kind.Full, .Quick] {
+            let said = try require_space(l, repo, kind)
+            assert said is .Err(.Broken { reason }) && reason.contains("not enough space")
+        }
+    }
+}

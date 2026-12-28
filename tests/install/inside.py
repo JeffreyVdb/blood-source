@@ -638,7 +638,7 @@ if "pack-objects" in sys.argv:
     get_io = {"x86_64": 252, "aarch64": 31}[os.uname().machine]
     priority = ctypes.CDLL(None).syscall(get_io, 1, 0)
     with open("/var/lib/blood-source/priority", "a") as out:
-        print(os.getpriority(os.PRIO_PROCESS, 0), priority >> 13, resource.getrlimit(resource.RLIMIT_DATA)[0], file=out)
+        print(os.getpriority(os.PRIO_PROCESS, 0), priority >> 13, resource.getrlimit(resource.RLIMIT_DATA)[0], resource.getrlimit(resource.RLIMIT_CPU)[0], file=out)
 os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
 """)
     probe.chmod(0o755)
@@ -652,9 +652,9 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
     wait_until(lambda: served()[0] == 200)
     assert served("/api/v1/admin/cron/git_gc_repos", world.tokens["ada"], {})[0] == 204
     wait_until(lambda: result.exists() and result.read_text().strip())
-    nice, io, memory = map(int, result.read_text().splitlines()[0].split())
-    assert nice == 19 and io == 3 and 0 < memory <= 800 * 1024 * 1024, (nice, io, memory)
-    print(f"        packing under systemd: nice {nice}, I/O class {io}, data limit {memory}")
+    nice, io, memory, seconds = map(int, result.read_text().splitlines()[0].split())
+    assert nice == 19 and io == 3 and 0 < memory <= 800 * 1024 * 1024 and 0 < seconds <= 4 * 3600, (nice, io, memory, seconds)
+    print(f"        packing under systemd: nice {nice}, I/O class {io}, data limit {memory}, {seconds} s of processor time")
     CONFIG.write_text(before)
     limit.unlink()
     run("systemctl", "daemon-reload")
