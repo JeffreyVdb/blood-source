@@ -78,6 +78,7 @@ test "lines that are too short to be looked for" {
     for text in ["ab\ncd", "ab cd", "abcd", "ab\\ncd", "longer xy", "longerxy", "longer"] { assert masks.hide_text("<$text>") == "<***>" }
     // As lines of their own, if there is no longer one that would be hidden.
     assert shown(std.bytes.of_str("ab"), masks) == "***" && shown(std.bytes.of_str(" cd "), masks) == "***"
+    assert shown(std.bytes.of_str("        ab        "), masks) == "***"
     assert shown(std.bytes.of_str("xy"), masks) == "xy" && shown(std.bytes.of_str("abc"), masks) == "abc"
     // A word of a command is not a line of a log.
     assert !masks.is_in("ab")

@@ -310,7 +310,7 @@ pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
 
 /// The same for a whole line of a log, which can be a part of a secret that is too short to be looked for elsewhere.
 pub fn Masks.hide_line(m: Masks, line: [u8]) -> std.bytes.Bytes {
-    if !m.lone.is_empty() && line.len() < 16 && m.lone.contains(std.bytes.of_str(std.text.from_utf8_lossy(line).trim())) {
+    if !m.lone.is_empty() && m.lone.contains(std.bytes.of_str(std.text.from_utf8_lossy(line).trim())) {
         let out = std.bytes.Bytes.new()
         out.push_str(HIDDEN)
         return out

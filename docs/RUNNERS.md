@@ -243,6 +243,6 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 - A container is a wall with the kernel of the machine behind it. For code of strangers take a virtual machine that has nothing else on it.
 - Whoever can start a workflow can print the secrets that it gets. Masking is against accidents.
 - No secret is left out without a word. If a job has more than the runner can hide (4 million forms or 256 MiB, where each line of a secret has several), it fails before its first step. If it asks for too much with `::add-mask::` (200,000 forms or 32 MiB), it ends there.
-- A secret whose lines have only one or two characters is hidden as a whole, and where a line of the log is nothing but one of its lines. Inside of other lines they would hide half of the log.
+- A secret of one or two characters is not masked. A longer secret with several lines of only one or two characters each is hidden as a whole. Each such line is also hidden when it stands alone in the log, even with spaces around it.
 - Secrets reach a job through pipes. They stand in no argument and in no file, except the secrets that a workflow gives to a service: those are in the storage of Podman, which only the account can read, until the job is over.
 - The token of a job is in its directory until the server knows how the job ended. It works only for that job.
