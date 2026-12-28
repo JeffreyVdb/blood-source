@@ -138,7 +138,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     if r.state != "approved" { fail bs.web.refuse(403, .RunnerNotApproved) }
     // Before the body is read, so also for one that will not wait. Without a place it is answered at once, by the threads that answer pages.
     // There are as many places as threads, and it has its place before it goes there, so nobody stands in line for a thread.
-    let has_place = bs.runs.Waiting.enter(bs.web.from_work(try bs.runs.Desk.behind(r))?)
+    let has_place = bs.runs.Waiting.enter(bs.web.from_work(try bs.runs.Desk.behind(r))?, bs.signin.network(bs.web.client_of(call).address))
     defer if has_place { bs.runs.Waiting.leave(r.id) }
     if has_place { call.move_to(.Waiting)? }
     let b = bs.web.read_large_json<ClaimBody>(mut call, MOST_CLAIM)?

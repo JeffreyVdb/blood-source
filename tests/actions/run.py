@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -537,6 +538,27 @@ class Jobs(Case):
         r = subprocess.run(["git", "-C", str(self.dir), *words], env={**repos.GIT, "GIT_TERMINAL_PROMPT": "0"}, capture_output=True, timeout=30)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
         self.assertNotIn(self.token.encode(), r.stdout + r.stderr.replace(self.token.encode() + b"@", b""))
+
+    def test_who_may_not_send_hears_it_before_the_body_is_there(self):
+        """No body here is ever whole. An answer shows that nobody waits for the rest, or keeps it."""
+        self.claimed()
+        run = f"{OWN}/runner/jobs/{self.job}"
+        piece = b"10000\r\n" + b" " * 65_536 + b"\r\n"
+
+        def begins(method, path, length, token="x" * 43):
+            """The status of a request whose body only begins: with its length, or in pieces without an end."""
+            with socket.create_connection(self.server.address.rsplit(":", 1), timeout=30) as s:
+                head = f"{method} {path} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+                s.sendall(f"{head}Content-Length: {length}\r\n\r\n".encode() + b" " * 65_536 if length else f"{head}Transfer-Encoding: chunked\r\n\r\n".encode() + piece * 17)
+                return int(s.makefile("rb").readline().split()[1])
+
+        for length in (3_000_000, None):
+            for path in ("lines", "steps", "finish"):
+                self.assertEqual(begins("POST", f"{run}/{path}", length), 401, f"{path} {length}")
+            for query in ("", "&comp=block&blockid=MDA%3D", "&comp=blocklist"):
+                self.assertEqual(begins("PUT", f"{OWN}/artifacts/1/content?sig={'x' * 43}{query}", length), 403, f"{query} {length}")
+        # What is too long is refused while it comes, also from the machine itself.
+        self.assertEqual(begins("POST", f"{run}/lines", 5_000_000, self.token), 413)
 
     def test_git_with_the_token_of_a_job(self):
         self.create("private", private=True, auto_init=True)
