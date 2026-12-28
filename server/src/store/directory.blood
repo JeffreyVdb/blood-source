@@ -368,8 +368,8 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
         if first_entry(l.repositories, { _ => true })? is .Some(name) { return .Some("repositories/$name") }
     }
     if std.sys.Fs.exists(l.work)? {
-        // A worker can already be waiting there.
-        if first_entry(l.work, { name => name != WORKER_LOCK && name != WORKER_LEASH })? is .Some(name) { return .Some("work/$name") }
+        // A worker can already be waiting there, and it can be a disk of its own.
+        if first_entry(l.work, { name => name != WORKER_LOCK && name != WORKER_LEASH && name != "lost+found" })? is .Some(name) { return .Some("work/$name") }
     }
     if std.sys.Fs.exists(l.large_files)? {
         if first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(name) { return .Some("large-files/$name") }
