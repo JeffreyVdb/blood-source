@@ -19,7 +19,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 ## Runs, jobs and steps
 
-- An event becomes a run for each workflow whose `on` fits. The run keeps the commit, the ref, the event, who caused it, and the text of the workflow. What happens to the branch later changes nothing.
+- An event becomes a run for each workflow whose `on` fits. The run keeps the commit, the ref, the event, who caused it, and the text of the workflow. What happens to the branch later changes nothing. [Packing](GIT-AND-ACCOUNTS.md#maintenance) keeps the commit until the run is done. After that it stays only while a branch, a tag or a merge request leads to it, and 30 days longer. So an old run of a commit that a forced push replaced can be read for good, but running it again then fails when the job fetches the commit.
 - A thread follows `events`, as webhooks do. Its place moves in the transaction that writes the runs, so none is missed and none is there twice.
 - A run has attempts. Running it again makes new rows of jobs and keeps the old ones with their logs. How each earlier attempt ended, why, and when it began and ended is in `run_attempts`. One can run everything again, what did not pass, or one job. What needs those jobs runs again too, and everything else keeps its result. Of a matrix only the chosen entry runs again, whatever became of the others. A job inside a workflow that is called runs again with all of that call.
 - **States of a job:** `blocked` (its `needs` are not done, or the run waits for approval), `waiting` (a runner may take it), `running`, `done`. A job that is done has a result: `success`, `failure`, `cancelled` or `skipped`. The state of a run follows from its jobs.

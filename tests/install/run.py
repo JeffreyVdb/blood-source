@@ -43,7 +43,7 @@ SYSTEMS = {
     # The same as in .github/workflows/ci.yml.
     "alma": ("quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621", DNF),
 }
-GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "two-services", "keep", "settings", "ssh-killed"]
+GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "worker", "keep", "settings", "ssh-killed"]
 
 
 def script(name, *words):
@@ -173,16 +173,23 @@ def repacked(top, source, name, change):
     sign(out, top / "key")
 
 
-def with_a_second_service(top):
-    """What a later version will bring: one more service. Its script has it in the list, its archive the unit."""
+def without_the_worker(top):
+    """The old version as it was: with one service, which makes no directories for a second one, and with a script that
+    knows of one."""
+    def change(files):
+        (files / "blood-source-worker.service").unlink()
+        unit = files / "blood-source.service"
+        both = "StateDirectory=blood-source blood-source/work blood-source/repositories\n"
+        assert unit.read_text().count(both) == 1
+        unit.write_text(unit.read_text().replace(both, "StateDirectory=blood-source\n"))
+
     text = (ROOT / "install.sh").read_text()
-    assert text.count("UNITS=(blood-source.service)\n") == 1
-    (top / "install-two.sh").write_text(text.replace("UNITS=(blood-source.service)\n", "UNITS=(blood-source.service second-test.service)\n"))
-    # It notes which program it started with, and stays.
-    unit = ("[Unit]\nDescription=A second service for a test\n[Service]\n"
-            "ExecStart=/bin/sh -c 'sha256sum < /usr/bin/blood-source > /run/second-test; exec sleep infinity'\n[Install]\nWantedBy=multi-user.target\n")
-    for name, program in (("two", "new"), ("two-broken", "broken-late")):
-        repacked(top, program, name, lambda files: (files / "second-test.service").write_text(unit))
+    both = "UNITS=(blood-source.service blood-source-worker.service)\n"
+    assert text.count(both) == 1
+    (top / "install-old.sh").write_text(text.replace(both, "UNITS=(blood-source.service)\n"))
+    (top / "old").rename(top / "old-with-worker")
+    repacked(top, "old-with-worker", "old", change)
+    shutil.rmtree(top / "old-with-worker")
 
 
 def image(system):
@@ -239,7 +246,7 @@ def main():
         top = Path(out)
         top.chmod(0o755)
         make_releases(top, asked.binary, asked.old)
-        with_a_second_service(top)
+        without_the_worker(top)
         repacked(top, "new", "bad-snippet", lambda files: (files / "sshd/40-blood-source.conf").write_text("NoSuchSetting yes\n"))
         with concurrent.futures.ThreadPoolExecutor(asked.jobs) as pool:
             for _ in pool.map(image, [s for s in systems if s != "machine"]):

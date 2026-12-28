@@ -9,8 +9,7 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
             for hash in [HashKind.Sha1, HashKind.Sha256] {
                 let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
                 // An empty repository can be maintained too.
-                assert VersionControl.repack(repo)?.new.is_empty() && VersionControl.repack_all(repo, 0)?.new.is_empty()
-                VersionControl.write_commit_graph(repo, true)?
+                assert repack(repo, false, 0)?.new.is_empty() && repack(repo, true, 0)?.new.is_empty()
                 let main = branch("main")
                 let tip = commit_on(repo, .None, 0, "0", [write_file(path("f0"), "0")])?
                 for i in 1..6 { tip = commit_on(repo, .Some(tip), i.to_i64(), "$i", [write_file(path("f$i"), "$i")])? }
@@ -19,36 +18,75 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 VersionControl.change_refs(repo, [point(main, .Any, .Some(tip))], "")?
                 let loose = VersionControl.count_objects(repo)?
                 assert loose.loose > 15 && loose.packs == 0 && loose.bytes > 0
-                let first = VersionControl.repack(repo)?
-                assert first.old.is_empty() && first.new.len() == 1
-                VersionControl.drop_packed(repo)?
+                let first = repack(repo, false, 0)?
+                assert first.old.is_empty() && first.new.len() == 1 && first.stay.is_empty() && !first.index.is_empty() && !first.graph.is_empty()
                 assert VersionControl.count_objects(repo)?.loose == 0
-                VersionControl.write_commit_graph(repo, false)?
                 let packed = VersionControl.count_objects(repo)?
                 assert packed.packs >= 1 && packed.packed > 15
                 assert std.sys.Fs.exists("${repo.dir}/objects/pack/multi-pack-index")?
                 // The log of the branch still leads to it, and it is young.
-                let kept = VersionControl.repack_all(repo, 1_000_000_000)?
+                let kept = repack(repo, true, 1_000_000_000)?
                 assert kept.new.len() == 1 && !kept.old.contains(kept.new[0])
-                assert VersionControl.can_drop(repo, kept)?
-                VersionControl.drop_replaced(repo, kept)?
                 assert VersionControl.commits(repo, [lost])?.len() == 1
                 // Nothing is young enough. Git takes a time in the future for now, and its times are seconds.
                 let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
-                let less = VersionControl.repack_all(repo, 9_000_000_000)?
-                assert VersionControl.can_drop(repo, less)? && less.old == kept.new
+                let place = tmp.join("$hash.apart")?
+                std.sys.Fs.make_dir_all(place)?
+                let what = VersionControl.set_apart(repo, place, true, 9_000_000_000, [])?
+                assert what.seen == kept.new
+                let less = VersionControl.pack_apart(place, what, -1)?
+                // It is the same once more, after it was cut short, also with what is left of a pack.
+                std.sys.Fs.write("$place/git/objects/pack/tmp_pack_x", [])?
+                std.sys.Fs.write("$place/git/objects/pack/pack-${"0".repeat(40)}.idx", [])?
+                assert VersionControl.pack_apart(place, what, -1)?.new == less.new
+                assert less.old == kept.new
+                // Packs that are gone, or names that could lead elsewhere.
+                let other = Packed { old: ["pack-1"], new: ["pack-2"], ..less.clone() }
+                assert VersionControl.bring_packs(repo, place, other, true, [])? == .Unfit { fit: .Changed }
+                for bad in ["pack-../x", "pack-a/b", "x", "pack-a.idx", less.old[0].clone()] {
+                    assert VersionControl.bring_packs(repo, place, Packed { stay: [bad.clone()], ..less.clone() }, true, [])? is .Unsound { .. }
+                }
+                // What the database names is as good as a ref, and the new packs do not have it.
+                assert VersionControl.bring_packs(repo, place, less, true, [lost.hex()])? == .Unfit { fit: .Needed }
+                let .Sound { known } = VersionControl.bring_packs(repo, place, less, true, ["1".repeat(40), "x"])? else { return }
+                assert known.contains(tip.hex()) && !known.contains(lost.hex())
+                assert VersionControl.can_bring_in(repo, less, true, known, [])? == .Fits
+                assert VersionControl.can_bring_in(repo, less, true, known, [lost.hex()])? == .Needed
                 // A ref that leads to what would go is noticed.
                 VersionControl.change_refs(repo, [point(branch("found"), .Any, .Some(lost))], "")?
-                assert !VersionControl.can_drop(repo, less)?
+                assert VersionControl.can_bring_in(repo, less, true, known, [])? == .Needed
                 VersionControl.change_refs(repo, [point(branch("found"), .Any, .None)], "")?
                 let more = commit_on(repo, .Some(tip), 10, "more", [write_file(path("more"), "more")])?
                 VersionControl.change_refs(repo, [point(branch("more"), .Any, .Some(more))], "")?
-                assert VersionControl.can_drop(repo, less)?
-                VersionControl.write_commit_graph(repo, true)?
-                VersionControl.drop_replaced(repo, less)?
+                assert VersionControl.can_bring_in(repo, less, true, known, [])? == .Fits
+                // Somebody wants to have a pack as it is, since the work began.
+                let mark = "${repo.dir}/objects/pack/${less.old[0]}.keep"
+                std.sys.Fs.write(mark, b"mine")?
+                assert VersionControl.can_bring_in(repo, less, true, known, [])? == .Kept
+                std.sys.Fs.remove(mark)?
+                assert VersionControl.commits(repo, [lost])?.len() == 1
+                // Twice, as after a crash.
+                for _ in 0..2 {
+                    let .Sound { known } = VersionControl.bring_packs(repo, place, less, true, [])? else { return }
+                    assert VersionControl.can_bring_in(repo, less, true, known, [])? == .Fits
+                    VersionControl.finish_packs(repo, less, true)?
+                }
+                VersionControl.drop_taken(repo)?
+                assert !std.sys.Fs.list("${repo.dir}/objects")?.any({ e => e.name == TAKEN })
+                assert !std.sys.Fs.list("${repo.dir}/objects/pack")?.any({ e => e.name.starts_with("tmp_") })
+                // Somebody wrote a commit that was there already, and it went before the ref came.
+                let late: Option<()> = try VersionControl.change_refs(repo, [point(branch("late"), .Any, .Some(lost))], "")
+                assert late is .None
                 assert (try VersionControl.commits(repo, [lost])) is .Err(.NotFound)
                 assert VersionControl.count_commits(repo, tip, .None, .None, 99)?.number == 6
                 assert VersionControl.fsck(repo, .Full)?.is_empty() && VersionControl.fsck(repo, .Connectivity)?.is_empty()
+                // When nothing is left, the index over all packs and the graph would name what is gone.
+                for name in ["main", "more"] { VersionControl.change_refs(repo, [point(branch(name), .Any, .None)], "")? }
+                let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
+                let last = repack(repo, true, 9_000_000_000)?
+                assert last.new.is_empty() && last.index.is_empty() && !last.old.is_empty()
+                assert std.sys.Fs.list("${repo.dir}/objects/pack")?.is_empty()
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }
     }
@@ -67,10 +105,8 @@ test "small packs become one, and large ones stay" {
             for i in 0..12 {
                 tip = .Some(commit_on(repo, tip, i.to_i64(), "$i", [write_file(path("f$i"), "$i")])?)
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, tip)], "")?
-                let r = VersionControl.repack(repo)?
+                let r = repack(repo, false, 0)?
                 assert !r.new.is_empty() && !r.old.any({ name => r.new.contains(name) })
-                VersionControl.drop_replaced(repo, r)?
-                VersionControl.drop_packed(repo)?
                 dropped += r.old.len()
                 assert VersionControl.count_objects(repo)?.packs <= 5
             }
@@ -78,7 +114,7 @@ test "small packs become one, and large ones stay" {
             assert VersionControl.count_commits(repo, must(tip)?, .None, .None, 99)?.number == 12
             // The server stops: nothing more begins, and other work goes on.
             Engine.halt()
-            assert (try VersionControl.repack_all(repo, 0)) is .Err(.Halted)
+            assert (try pack_all(repo, 0)) is .Err(.Halted)
             assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
         }
     }
@@ -124,8 +160,7 @@ test "a pack that lost its index gets it back, and what is left of a deleted pac
                 let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
                 let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
-                VersionControl.drop_replaced(repo, VersionControl.repack(repo)?)?
-                VersionControl.drop_packed(repo)?
+                let _ = repack(repo, false, 0)?
                 let dir = "${repo.dir}/objects/pack"
                 let old = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 })
                 let pack = ""
@@ -211,12 +246,12 @@ test "a successful write that leaves a broken commit graph chain" {
                 let chain = "$dir/commit-graph-chain"
                 std.sys.Fs.make_dir_all(dir)?
                 std.sys.Fs.write(chain, std.bytes.of_str("${zero_id(hash).hex()}\n"))?
-                VersionControl.write_commit_graph(repo, false)?
+                graph_commits(repo, false)?
                 assert !std.sys.Fs.exists(chain)?
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
                 let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
-                VersionControl.write_commit_graph(repo, false)?
+                graph_commits(repo, false)?
                 assert std.sys.Fs.exists(chain)? && VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }
@@ -232,7 +267,7 @@ test "a commit graph with a file missing is no damage, and is written anew" {
                 let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
                 let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
-                VersionControl.write_commit_graph(repo, false)?
+                graph_commits(repo, false)?
                 let dir = "${repo.dir}/objects/info/commit-graphs"
                 for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".graph") { std.sys.Fs.remove("$dir/${e.name}")? } }
                 for kind in [FsckKind.Full, FsckKind.Connectivity] {
@@ -240,7 +275,7 @@ test "a commit graph with a file missing is no damage, and is written anew" {
                     assert !found.is_empty() && !found.any({ f => f.is_error })
                 }
                 assert !VersionControl.packed_refs(repo)?.is_empty() && VersionControl.is_reachable(repo, one)?
-                VersionControl.write_commit_graph(repo, false)?
+                graph_commits(repo, false)?
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }
@@ -270,6 +305,8 @@ test "a tag or a file is reachable only if a ref leads to itself" {
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
                 let who = Person { name: Text.of("t"), email: Text.of("t@example.org"), seconds: 1, zone: 0 }
                 let name = must(RefName.tag("v1"))?
+                VersionControl.hold(repo)
+                defer VersionControl.release(repo)
                 let tag = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one, kind: .Commit, tagger: who.clone(), message: "x" })?
                 let outer = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: tag, kind: .Tag, tagger: who, message: "y" })?
                 let file = VersionControl.directory(repo, one, TreePath.top(), 9)?.entries[0].id

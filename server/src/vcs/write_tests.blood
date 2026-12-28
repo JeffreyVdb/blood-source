@@ -8,6 +8,12 @@ priv fn listing(repo: Repository, at: ObjectId) -> str needs { Machine } fails {
 }
 
 priv fn problem(repo: Repository, on: Option<ObjectId>, move edits: Vec<Edit>) -> str needs { VersionControl } {
+    VersionControl.hold(repo)
+    defer VersionControl.release(repo)
+    problem_unheld(repo, on, move edits)
+}
+
+priv fn problem_unheld(repo: Repository, on: Option<ObjectId>, move edits: Vec<Edit>) -> str needs { VersionControl } {
     let who = someone()
     try { VersionControl.commit(repo, NewCommit { parent: on, edits: move edits, author: who.clone(), committer: who, message: "x" })? } catch {
         EditProblem.Exists { path } => return "Exists ${path.lossy()}",
@@ -92,6 +98,8 @@ test "strange authors do not break a commit" {
             let cases: Vec<(str, i32, str)> = [("", 0, "unknown"), ("...", 0 - 570, "unknown"), ("A <b>\nparent x", 840, "A b parent x"), ("山田", 0, "山田")]
             for (name, zone, want) in cases {
                 let who = Person { name: Text.of(name), email: Text.of("a@b\n>"), seconds: 1_600_000_000, zone }
+                VersionControl.hold(repo)
+                defer VersionControl.release(repo)
                 let made = VersionControl.commit(repo, NewCommit { parent: .None, edits: [], author: who.clone(), committer: who, message: "" })?
                 let read = VersionControl.commits(repo, [made.commit])?[0].author.clone()
                 assert read.name.lossy() == want && read.email.lossy() == "a@b" && read.zone == zone && read.seconds == 1_600_000_000
@@ -125,11 +133,53 @@ test "trees come in pages, and tags with a message" {
             assert (try VersionControl.list_tree(repo, one, TreeQuery { limit: MAX_IN_TREE + 1 })) is .Err(.TooLarge { .. })
 
             let name = must(RefName.tag("v/1"))?
+            VersionControl.hold(repo)
+            defer VersionControl.release(repo)
             let id = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one, kind: .Commit, tagger: someone(), message: "First\n\nwords" })?
             let tag = VersionControl.read_tag(repo, id)?
             assert tag.name.lossy() == "v/1" && tag.target == one && tag.message.lossy() == "First\n\nwords\n" && tag.tagger == .Some(someone())
             VersionControl.change_refs(repo, [point(name, .Missing, .Some(id)), point(branch("main"), .Missing, .Some(one))], "")?
             assert VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
+
+test "nothing is made in a repository that nobody holds, and nothing is deleted for good while somebody does" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let (repo, other) = (VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?, Repository.at(tmp.join("b.git")?))
+            assert problem_unheld(repo, .None, [write_file(path("a"), "1")]).contains("has to hold the repository")
+            VersionControl.hold(repo)
+            VersionControl.hold(repo)
+            VersionControl.release(repo)
+            // One of the two is still there. That is nothing to another repository.
+            assert !VersionControl.begin_deleting(repo) && VersionControl.begin_deleting(other)
+            VersionControl.end_deleting(other)
+            VersionControl.release(repo)
+            assert VersionControl.begin_deleting(repo) && !VersionControl.begin_deleting(repo)
+            VersionControl.end_deleting(repo)
+            VersionControl.hold(repo)
+            VersionControl.release(repo)
+        }
+    }
+}
+
+test "a commit is whole only with everything that it leads to" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            let two = commit_on(repo, .Some(one), 1, "two", [write_file(path("b"), "2")])?
+            assert VersionControl.is_whole(repo, [one, two])? && VersionControl.is_whole(repo, [])?
+            let file = must(VersionControl.find(repo, one, path("a"))?)?.id.hex()
+            // slice: an id has 40 digits.
+            std.sys.Fs.remove("${repo.dir}/objects/${file[0..2]}/${file[2..]}")?
+            assert !VersionControl.is_whole(repo, [one])? && !VersionControl.is_whole(repo, [two])?
+            assert !VersionControl.is_whole(repo, [must(ObjectId.parse("1".repeat(40)))?])?
         }
     }
 }

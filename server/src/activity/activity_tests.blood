@@ -64,6 +64,8 @@ priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, email: 
     let who = bs.vcs.Person { name: bs.vcs.Text.of("x"), email: bs.vcs.Text.of(email), seconds: NOON + (day - 1) * 86_400, zone: 0 }
     let name = if parent is .Some(p) { "f${p.hex()[0..12]}$day" } else { "first$day" }
     let edits: Vec<bs.vcs.Edit> = [.Create { path: bs.vcs.TreePath.of(name) ?? fail sql.Error.NotFound, content: std.bytes.of_str(email), kind: .File }]
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: "m" })?.commit
 }
 

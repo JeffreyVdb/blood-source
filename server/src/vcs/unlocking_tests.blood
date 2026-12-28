@@ -63,7 +63,7 @@ test "packing that was cut short leaves everything as it was, and does not hold 
             for i in 0u64..3 {
                 last = .Some(commit_on(repo, last, 0, "$i", [write_file(path("f$i"), "$i")])?)
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, last)], "")?
-                if i == 1 { let _ = VersionControl.repack(repo)? }
+                if i == 1 { let _ = repack(repo, false, 0)? }
             }
             before = names_below(repo)?
         }
@@ -71,7 +71,7 @@ test "packing that was cut short leaves everything as it was, and does not hold 
         let small = git.clone()
         small.large_room = 3 * MIB
         provide { Engine.Of(small), Git } {
-            assert (try VersionControl.repack_all(repo, 0)) is .Err(.NoRoom)
+            assert (try pack_all(repo, 0)) is .Err(.NoRoom)
             assert names_below(repo)? == before
             assert VersionControl.count_objects(repo)?.packs == 1
         }
@@ -83,12 +83,11 @@ test "packing that was cut short leaves everything as it was, and does not hold 
             for name in left { std.sys.Fs.write("${repo.dir}/$name", b"")? }
             // A fetch could be writing that pack.
             Engine.begin_change(repo.dir)
-            assert (try VersionControl.repack_all(repo, 0)) is .Err(_)
+            assert (try pack_all(repo, 0)) is .Err(_)
             for name in left { assert std.sys.Fs.exists("${repo.dir}/$name")? }
             Engine.end_change(repo.dir)
-            let replaced = VersionControl.repack_all(repo, 0)?
-            VersionControl.write_commit_graph(repo, true)?
-            VersionControl.drop_replaced(repo, replaced)?
+            let _ = pack_all(repo, 0)?
+            graph_commits(repo, true)?
             for name in left { assert !std.sys.Fs.exists("${repo.dir}/$name")? }
             assert VersionControl.fsck(repo, .Full)?.is_empty()
         }

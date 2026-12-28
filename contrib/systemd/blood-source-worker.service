@@ -1,0 +1,105 @@
+# The worker of Blood Source: packing repositories, and whatever else takes long, beside the server and not in it.
+# install.sh puts it into /usr/lib/systemd/system and replaces it on every upgrade. Do not change it there:
+# "systemctl edit blood-source-worker" keeps your own lines in a file beside it. docs/INSTALL.md says what each
+# part is for, and docs/BACKGROUND-WORK.md what the worker does.
+#
+# The server works without this service, too: then it starts a worker of its own, which ends with it.
+
+[Unit]
+Description=Worker of Blood Source
+Documentation=https://github.com/JeffreyVdb/blood-source
+# After the server, which prepares the data directory. It is not bound to it: when the server restarts, the work
+# goes on, and the server uses the result when it is back.
+After=network-online.target blood-source.service
+# It has to be there whenever the server looks for it, so systemd never gives up.
+StartLimitIntervalSec=0
+
+[Service]
+# "systemctl start" says so if the program could not even begin.
+Type=exec
+User=blood-source
+Group=blood-source
+ExecStart=/usr/bin/blood-source worker
+# It also ends by itself, without a mistake: if the program of the server is another version than its own, and if
+# it has not heard of a server for some minutes. Then it has to begin again, with the program that is there now.
+Restart=always
+RestartSec=5
+# A mistake in the settings does not go away by trying again.
+RestartPreventExitStatus=2
+
+# If one Git needs more memory than there is, only that one ends, and not the worker with it. The server then says
+# that the job failed, and tries again later.
+OOMPolicy=continue
+# The worker and its Gits together, of the memory of this machine. Git gets its limit from this number.
+MemoryMax=60%
+# If the machine runs out of memory, the kernel ends the work before the server, whose number is 0. A Git of the
+# worker has a higher one still.
+OOMScoreAdjust=300
+# Threads and processes. There are few: one Git at a time, with a thread for each processor.
+TasksMax=2048
+
+# The server and everybody else come first. These count only while there is not enough for all. 100 is what others have.
+CPUWeight=20
+IOWeight=20
+Nice=19
+IOSchedulingClass=idle
+
+# First the worker is told to stop and ends its Git. What it was doing begins again next time. This has to be longer
+# than the 30 seconds that it waits for that.
+KillMode=mixed
+TimeoutStopSec=45
+
+# It writes into /var/lib/blood-source/work and nowhere else, and reads the repositories. In the place of everything
+# else there it sees an empty directory: the database, its copies, the key for secrets, and whatever else will be
+# there one day are none of its business. The unit of the server makes the two directories. As long as they are
+# missing this does not start, and systemd tries again.
+# If "data" is another directory, install.sh adds these lines for that one at the end of this file. If you do it
+# by hand, "systemctl edit blood-source-worker" and put them there. The empty ones take away those for /var/lib,
+# and the second does so for both kinds:
+# [Service]
+# TemporaryFileSystem=
+# TemporaryFileSystem=/srv/blood-source:ro
+# BindPaths=
+# BindPaths=/srv/blood-source/work
+# BindReadOnlyPaths=/srv/blood-source/repositories
+ProtectSystem=strict
+TemporaryFileSystem=/var/lib/blood-source:ro
+BindPaths=/var/lib/blood-source/work
+BindReadOnlyPaths=/var/lib/blood-source/repositories
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# It gets no rights that an ordinary user does not have, and no program it starts can get any.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+
+# The rest of the machine is none of its business.
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+
+# The socket of the server, and what the C library asks the kernel about addresses. The worker listens nowhere.
+# The internet is here for mirrors: a repository that is copied from or to another server.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Every Git gets the lowest priority, and limits of its own.
+SystemCallFilter=setpriority ioprio_set prlimit64
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

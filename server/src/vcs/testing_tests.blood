@@ -21,7 +21,23 @@ priv fn write_file(at: TreePath, text: str) -> Edit { .Create { path: at.clone()
 priv fn commit_on(repo: Repository, parent: Option<ObjectId>, minute: i64, message: str, move edits: Vec<Edit>) -> ObjectId needs { VersionControl } fails { Error, EditProblem } {
     let who = someone()
     who.seconds += minute * 60
+    VersionControl.hold(repo)
+    defer VersionControl.release(repo)
     VersionControl.commit(repo, NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
+}
+
+/// Packs a repository beside it, and brings that in, as the maintenance does. `since` only counts if it is `full`.
+priv fn repack(repo: Repository, full: bool, since: i64) -> Packed needs { VersionControl, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let place = "${repo.dir}.work"
+    std.sys.Fs.remove_tree(place)?
+    std.sys.Fs.make_dir_all(place)?
+    let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, full, since, [])?, -1)?
+    let known = match VersionControl.bring_packs(repo, place, made, full, [])? { .Sound { known } => known.clone(), other => fail invalid("$other") }
+    if VersionControl.can_bring_in(repo, made, full, known, [])? != .Fits { fail invalid("It does not fit.") }
+    VersionControl.finish_packs(repo, made, full)?
+    VersionControl.drop_taken(repo)?
+    std.sys.Fs.remove_tree(place)?
+    made
 }
 
 /// A commit with these parents and the directory of the first.

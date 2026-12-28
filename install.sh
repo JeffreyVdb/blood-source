@@ -38,7 +38,8 @@ STAGED=/usr/bin/.blood-source.new
 UNIT_DIR=/usr/lib/systemd/system
 # The services, in the order in which they start. The first one is the server: it has to be ready before the
 # others start, and it stops last.
-UNITS=(blood-source.service)
+UNITS=(blood-source.service blood-source-worker.service)
+WORKER=blood-source-worker.service
 UNIT=$UNIT_DIR/${UNITS[0]}
 CONFIG=/etc/blood-source/config.toml
 # What this script keeps for itself: programs from before upgrades, and how far an upgrade came.
@@ -138,6 +139,11 @@ is_running() { systemctl is-active --quiet "${UNITS[0]}"; }
 are_running() {
     local name
     for name in "${UNITS[@]}"; do systemctl is-active --quiet "$name" || return 1; done
+}
+# Only the server. A worker goes on with what it does, for a server that comes soon.
+stop_server() {
+    systemctl stop "${UNITS[0]}"
+    ! is_running
 }
 stop_all() {
     local at name
@@ -506,7 +512,8 @@ keep_old_program() {
     install -d -m 0755 -o root -g root -- "$OWN" "$OWN/previous" "$PREVIOUS"
     place "$PROGRAM" "$PREVIOUS/blood-source" 0755
     for name in "${UNITS[@]}"; do
-        if [ -f "$UNIT_DIR/$name" ]; then place "$UNIT_DIR/$name" "$PREVIOUS/$name" 0644; fi
+        # An earlier try from the same version can have kept one that is not there now.
+        if [ -f "$UNIT_DIR/$name" ]; then place "$UNIT_DIR/$name" "$PREVIOUS/$name" 0644; else rm -f -- "${PREVIOUS:?}/$name"; fi
     done
 }
 
@@ -545,11 +552,12 @@ pick_up() {
 quoted() { printf '%q' "$1"; }
 
 how_to_go_back() {
-    local from previous backup data away="" stamp name said then=()
+    local from previous backup data away="" stamp name said then=() gone=()
     from=$(noted from_version) previous=$(noted previous) backup=$(noted backup) data=$(noted data)
-    # The version before may have had fewer services. Those that it did not have are not started for it.
+    # The version before may have had fewer services. Those that it did not have go: it could not run them, and the next
+    # upgrade would take them for its own.
     for name in "${UNITS[@]}"; do
-        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); fi
+        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); else gone+=("$UNIT_DIR/$name"); fi
     done
     say ""
     say "What is where:"
@@ -597,6 +605,7 @@ how_to_go_back() {
     for name in "${then[@]}"; do
         if [ -f "$previous/$name" ]; then say "  install -m 644 $(quoted "$previous/$name") $UNIT_DIR/$name"; fi
     done
+    if [ "${#gone[@]}" -gt 0 ]; then say "  rm -f ${gone[*]}"; fi
     say "  systemctl daemon-reload"
     say "  systemctl enable --now $(unit_names "${then[@]}")"
     say "  )"
@@ -631,9 +640,32 @@ make_config() {
     sync -- /etc/blood-source
 }
 
+# The unit of the worker names the data directory and two places in it. If that is another one, it needs them as well.
+name_places_for_worker() {
+    local place=$DATA name=$WORKER quote='"' whole
+    if [ "$place" = /var/lib/blood-source ] || [ ! -f "$FILES/$name" ]; then return; fi
+    # systemd takes the quotes off, and then reads a path that ends at a colon.
+    place=${place//\\/\\\\} place=${place//:/\\:} place=${place//%/%%}
+    if [[ $place == *\"* ]]; then quote=\' place=${place//\"/\\\"}; fi
+    # The first line loses a backslash more.
+    whole=${place//\\\\/\\\\\\\\}
+    cp -- "$FILES/$name" "$WORK/$name"
+    {
+        echo
+        echo "# From install.sh, for \"data\" in $CONFIG. Every run of it writes these lines again."
+        echo "[Service]"
+        # The empty ones take away those for /var/lib/blood-source. The second does so for both kinds.
+        printf 'TemporaryFileSystem=\nTemporaryFileSystem=%s\n' "$quote$whole:ro$quote"
+        printf 'BindPaths=\nBindPaths=%s\n' "$quote$place/work$quote"
+        printf 'BindReadOnlyPaths=%s\n' "$quote$place/repositories$quote"
+    } >> "$WORK/$name"
+    mv -fT -- "$WORK/$name" "$FILES/$name"
+}
+
 put_units() {
     local name
     UNITS_CHANGED=no
+    name_places_for_worker
     for name in "${UNITS[@]}"; do
         if [ ! -f "$UNIT_DIR/$name" ] || [ "$(sha_of "$FILES/$name")" != "$(sha_of "$UNIT_DIR/$name")" ]; then
             place "$FILES/$name" "$UNIT_DIR/$name" 0644
@@ -664,9 +696,12 @@ check_again() {
     local name
     if settings_are_the_same; then return 0; fi
     BRING_BACK=no
+    # Also the worker: it could be the wrong data for it, too.
+    stop_all || warn "The worker did not stop."
     if [ -n "$PREVIOUS" ]; then
         for name in "${UNITS[@]}"; do
-            if [ -f "$PREVIOUS/$name" ]; then place "$PREVIOUS/$name" "$UNIT_DIR/$name" 0644; fi
+            # One that the version before did not have goes away again.
+            if [ -f "$PREVIOUS/$name" ]; then place "$PREVIOUS/$name" "$UNIT_DIR/$name" 0644; else rm -f -- "$UNIT_DIR/$name"; fi
         done
         systemctl daemon-reload
     fi
@@ -719,7 +754,14 @@ start() {
     systemctl reset-failed "${UNITS[@]}" 2> /dev/null || true
     systemctl start "${UNITS[0]}" || true
     at started
-    if wait_until_ready && start_installed && are_running; then return; fi
+    if wait_until_ready; then
+        # The server does everything without the others, too, so they are no reason to say that this failed.
+        # A worker of the version before can end in just this moment.
+        if ! { start_installed && are_running; } && ! { sleep 1; start_installed && are_running; }; then
+            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") is not running, so the server will start its own worker when there is work. Check: journalctl -u $(unit_names "${UNITS[@]:1}")"
+        fi
+        return
+    fi
     printf 'error: Version %s is installed, but it is not ready after %s seconds.\n' "$VERSION" "$WAIT" >&2
     say "The end of its log (journalctl -u blood-source):"
     journalctl --quiet --no-pager --output cat --unit blood-source.service --lines 15 2> /dev/null | sed 's/^/  | /' || true
@@ -832,6 +874,7 @@ same_version() {
         # A process whose file is gone was started from the program before this one.
         if [ "$UNITS_CHANGED" = yes ] || [[ $(readlink "/proc/$(unit_value MainPID)/exe") == *' (deleted)' ]]; then
             step "Stopping the server, because its unit or program changed"
+            # A worker of the same version would go on with its old unit.
             stop_all || die "The server did not stop."
         elif is_ready && are_running; then
             return
@@ -879,7 +922,14 @@ upgrade() {
     step "Stopping the server"
     if [ -n "$(unit_value FragmentPath)" ]; then
         BRING_BACK=yes
-        stop_all || die "The server did not stop."
+        if [ -z "$OLD_VERSION" ] || [ "$OLD_VERSION" = "$VERSION" ]; then
+            # The new server could not tell the old worker from its own.
+            stop_all || die "The server did not stop."
+        else
+            # Packing can take hours. The new server uses what the old worker has done by then, and tells it to end after
+            # its job. systemd then starts the new one.
+            stop_server || die "The server did not stop."
+        fi
     fi
     at stopped
     if [ "$HAS_DATA" = yes ]; then
@@ -1076,6 +1126,8 @@ uninstall() {
         for name in "${UNITS[@]}"; do
             if [ -f "$UNIT_DIR/$name" ]; then systemctl disable --quiet "$name"; fi
         done
+        # Or systemd remembers one that failed, also without its unit.
+        systemctl reset-failed "${UNITS[@]}" 2> /dev/null || true
     fi
     step "Removing the program and its service"
     rm -f -- "${UNITS[@]/#/$UNIT_DIR/}" "$STAGED" "$PROGRAM" "$JOURNAL"
@@ -1117,6 +1169,7 @@ finish() {
             step "Starting the old version again"
             start_installed || warn "It does not start. Look at: journalctl -u blood-source"
         else
+            stop_all
             warn "The settings changed while this ran. $REASON $ADVICE The server is stopped, because with these settings it could start with the wrong data. Correct them, then run this script again."
         fi
     fi
