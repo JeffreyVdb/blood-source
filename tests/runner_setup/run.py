@@ -205,7 +205,11 @@ class Installer(accounts.Case):
         self.assertTrue(code.encode() not in done.stdout + done.stderr and code not in str(server.lines))
         self.assertEqual(json.loads(self.admin("runner", "list", "--json"))["runners"][0]["state"], "approved")
         self.assertEqual(server.ask("GET", base + "/binary/" + target, **headers)[0], 401)
-        self.assertEqual(sudo("sha256sum", f"{BASE}/program/blood-source", check=True).stdout.split()[0], hashlib.sha256(BINARY.read_bytes()).hexdigest())
+        installed = f"{BASE}/program/blood-source"
+        self.assertEqual(sudo("sha256sum", installed, check=True).stdout.split()[0], hashlib.sha256(BINARY.read_bytes()).hexdigest())
+        # The approved machine can check for updates with its saved secret after the code is spent.
+        checked = sudo(installed, "update", "--check", "--json", "--from-server", url, "--as-name", NAME, check=True)
+        self.assertFalse(json.loads(checked.stdout)["update_available"])
 
 
 class Words(unittest.TestCase):

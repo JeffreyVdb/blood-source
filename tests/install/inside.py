@@ -380,7 +380,8 @@ def wait_until(true, seconds=90):
 def refusals():
     standalone = WORK / "blood-source"
     shutil.copy(RELEASES / "new.bin", standalone)
-    for name, why in [("wrong-signer", "signature of this release is wrong"), ("unsigned", "SHA256SUMS.sig"),
+    wrong = "signature of this release is wrong"
+    for name, why in [("wrong-signer", wrong), ("changed-sums", wrong), ("unsigned", "SHA256SUMS.sig"),
                       ("damaged", "is damaged"), ("no-hash", "nothing for")]:
         said = install(name, ok=False)
         assert why in said and "Nothing was changed." in said, (name, said)

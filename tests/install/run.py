@@ -55,9 +55,11 @@ def make_releases(top, new, old):
     wrong.mkdir()
     script("pack-release", probe, TARGET, wrong)
     sign(wrong, top / "wrong")
-    for name in ("unsigned", "damaged", "no-hash"):
+    for name in ("unsigned", "changed-sums", "damaged", "no-hash"):
         shutil.copytree(wrong, top / name)
     (top / "unsigned/SHA256SUMS.sig").unlink()
+    # The right key signed a different file.
+    shutil.copy(top / "new/SHA256SUMS.sig", top / "changed-sums/SHA256SUMS.sig")
     for name in ("SHA256SUMS", "SHA256SUMS.sig"):
         shutil.copy(top / "new" / name, top / "damaged" / name)
     empty = top / "no-hash"
