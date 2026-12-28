@@ -239,7 +239,9 @@ def main():
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     failed = not tests
     desk = helper("link_desk")
-    started = subprocess.run([ENGINE, "run", "-d", "--rm", "--init", "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
+    # In a job of our own runner, containers have no processes of their own: contrib/ci/containers.conf.
+    init = [] if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else ["--init"]
+    started = subprocess.run([ENGINE, "run", "-d", "--rm", *init, "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
     CONTAINER = started.stdout.strip()
     try:
         prepare(os.path.abspath(sys.argv[1]), desk)

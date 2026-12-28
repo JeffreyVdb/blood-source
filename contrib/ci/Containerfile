@@ -1,0 +1,49 @@
+# What `runs-on: ubuntu-24.04` stands for on our own runner: what this project's workflows expect to find, and no more.
+# Built on the machine of the runner, by its account, from the root of the repository. docs/CI.md says how.
+#
+#   podman build --tag localhost/blood-source-ci --file contrib/ci/Containerfile .
+#
+# Of 2026-12-28. The index has x86-64 and arm64. Packages of Ubuntu are those of the day it is built.
+FROM docker.io/library/node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS node
+
+FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+
+# The list of packages is that of scripts/ci-prepare, so the two cannot differ.
+COPY scripts/ci-prepare /tmp/ci/scripts/
+COPY scripts/lib/common.sh /tmp/ci/scripts/lib/
+RUN CI=true /tmp/ci/scripts/ci-prepare --packages \
+    && apt-get install --quiet=2 --yes --no-install-recommends ca-certificates catatonit jq libcap2-bin make patch procps sudo tzdata unzip zip zstd \
+        libclang-rt-18-dev \
+        fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
+        libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
+        libxkbcommon0 libxrandr2 \
+    && rm -rf /tmp/ci /var/lib/apt/lists/*
+
+# Node.js, also where actions/setup-node looks before it fetches one.
+COPY --from=node /usr/local/ /usr/local/
+RUN set -eu; version=$(node --version); arch=$(node -p process.arch); place=/opt/hostedtoolcache/node/${version#v}/$arch; \
+    mkdir -p "$place/lib"; cp -a /usr/local/bin /usr/local/include /usr/local/share "$place/"; cp -a /usr/local/lib/node_modules "$place/lib/"; \
+    touch "$place.complete"
+
+# The browser for tests/web. There is none for arm64.
+RUN set -eu; [ "$(uname -m)" = x86_64 ] || exit 0; cd /opt; \
+    curl --fail --silent --show-error --location --retry 3 --output chrome.zip \
+        https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip; \
+    echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  chrome.zip" | sha256sum --check --strict; \
+    unzip -q chrome.zip; rm chrome.zip; ln -s /opt/chrome-linux64/chrome /usr/bin/google-chrome
+
+# Ubuntu's own ones have all rights of root and need more than a job has. These have one each, as those of Fedora.
+RUN chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap && setcap cap_setuid=ep /usr/bin/newuidmap && setcap cap_setgid=ep /usr/bin/newgidmap
+
+COPY contrib/ci/containers.conf contrib/ci/storage.conf /etc/containers/
+
+# Like the machines of GitHub: an account that is not root, because tests look at what that one may not do. Inside of its
+# container it can become root, which is nobody outside of it.
+RUN useradd --create-home --shell /bin/bash --uid 1001 runner \
+    && echo "runner ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/runner && chmod 440 /etc/sudoers.d/runner \
+    && echo runner:2000:60000 | tee /etc/subuid > /etc/subgid \
+    && chown -R runner /opt/hostedtoolcache
+# Building images with fewer rights: contrib/ci/containers.conf says which are missing.
+ENV BLOOD_SOURCE_CI_IMAGE=1 BUILDAH_ISOLATION=chroot
+USER runner
+WORKDIR /home/runner

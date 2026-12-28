@@ -69,7 +69,9 @@ def command(data, settings, *words):
     if options.container:
         platform = "linux/arm64" if "AArch64" in machine() else "linux/amd64"
         given = [f"--env={key}={value}" for key, value in settings.items()]
-        return [engine(), "run", "--rm", "--quiet", "--init", "--read-only", "--network=host", "--security-opt=label=disable",
+        # In a job of our own runner, containers cannot have processes of their own: contrib/ci/containers.conf. Then none is the first.
+        init = [] if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else ["--init"]
+        return [engine(), "run", "--rm", "--quiet", *init, "--read-only", "--network=host", "--security-opt=label=disable",
                 f"--platform={platform}", f"--volume={binary}:/usr/local/bin/blood-source:ro",
                 f"--volume={data}:{data}", *given, options.container, "/usr/local/bin/blood-source", *words]
     return [*shlex.split(options.under), str(binary), *words]

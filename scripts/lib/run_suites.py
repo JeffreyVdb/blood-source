@@ -33,6 +33,10 @@ ALONE = {
     "web": "has a browser, and limits on time",
 }
 
+if os.environ.get("BLOOD_SOURCE_CI_IMAGE"):
+    # A job of our own runner: contrib/ci/containers.conf.
+    ALONE["ssh"] = "ends every server that it sees, and its container sees the processes of the whole job"
+
 printing = threading.Lock()
 
 

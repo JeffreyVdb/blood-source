@@ -32,6 +32,8 @@ ARM64_STEPS = {"build", "binary", "smoke", EL9, "test"}
 ARM64_SUITES = {"httpd", "link", "ssh", "oidc", "store", "ops"}
 # There is no Chrome for Linux on arm64.
 ONLY_X64 = {"web"}
+# Our own server may have no machine for arm64. On GitHub this is always true, so such a job counts.
+WHERE_ARM64_IS = "github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'"
 # The only condition under which a cache may be written.
 ON_MAIN = ("github.event_name == 'push'", "github.ref == 'refs/heads/main'")
 
@@ -381,6 +383,8 @@ def check_job(where, job, project, notes):
         declared = env.get("TARGET") or row.get("target")
         if declared and declared != target:
             yield f"{where}: target {declared!r} does not match runner {machines[0]!r} ({target})"
+        if target == ARM64 and job.get("if") == WHERE_ARM64_IS:
+            job = {k: v for k, v in job.items() if k != "if"}
         for step in job.get("steps") or []:
             if not isinstance(step, dict) or "run" not in step:
                 continue

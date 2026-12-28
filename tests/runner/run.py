@@ -895,11 +895,20 @@ def real_log(real, number):
     return Job(real, number, "x").log()
 
 
+def skipped_in_a_job(why):
+    """In a job of our own runner some things cannot be tested without more rights than a job gets: docs/CI.md."""
+    what = f"{Path(sys.argv[0]).parent.name} was not tested in this job, because {why}. GitHub runs it"
+    print(f"SKIPPED: {what}\n::warning title=Not tested::{what}")
+    return 0
+
+
 def main():
     global BINARY, WORLD
     words = sys.argv[1:]
     if words and Path(words[0]).is_file():
         BINARY = Path(words.pop(0)).resolve()
+    if os.environ.get("BLOOD_SOURCE_CI_IMAGE"):
+        return skipped_in_a_job("it needs containers with networks and limits of their own")
     if not PODMAN:
         if os.environ.get("PODMAN") == "required":
             sys.exit("Podman is missing, and PODMAN=required")

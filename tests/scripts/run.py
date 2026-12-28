@@ -478,6 +478,10 @@ class CiWorkflow(Case):
         nowhere = "external suite 'git' (tests/git/run.py) does not run on linux-x64"
         self.broken("ci.yml", "    name: Git, crashes", "    if: github.actor == 'ada'\n    name: Git, crashes", nowhere)
         self.broken("ci.yml", "    name: Git, crashes", "    continue-on-error: true\n    name: Git, crashes", nowhere)
+        # Except for arm64 on a server that has no such machine, in exactly these words.
+        arm64 = "vars.HAS_ARM64_RUNNER == 'true'"
+        self.broken("ci.yml", arm64, "vars.OTHER == 'true'", "step 'test' does not run on linux-arm64")
+        self.broken("ci.yml", "    name: Git, crashes", f"    if: github.server_url == 'https://github.com' || {arm64}\n    name: Git, crashes", nowhere)
         self.broken("ci.yml", "      - run: scripts/check test\n", "      - if: github.actor == 'ada'\n        run: scripts/check test\n", "step 'test' does not run on linux-arm64")
         self.broken("ci.yml", "  pull_request:\n", "  pull_request:\n    paths: [server/**]\n", nowhere, "ci.yml has to run for every pull request")
         self.broken("ci.yml", "  push:\n    branches: [main]\n", "", "for every push to main")
