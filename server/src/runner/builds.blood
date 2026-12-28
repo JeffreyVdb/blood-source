@@ -20,8 +20,14 @@ priv struct Group {
 pub fn Job.build(mut j: Job, signs: Signs, image: str, source: str, root: str, below: str) needs { Host } fails { Trouble } {
     let b = j.config.bounds
     let auth = "${j.place}/auth.json"
+    // Rootless Podman cannot join a named network in a build. Join our helper's by path, with the same DNS.
+    let why = "The build cannot join the network of the job"
+    let format = "{{.NetworkSettings.SandboxKey}}\n{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}"
+    let network = j.podman.call(why, ["inspect", "--type=container", "--format=$format", j.podman.name(j.given.id, "router")], 60_000)?.split("\n")
+    if network.len() != 2 || !network[0].starts_with("/") || network[1] == "" || !only(network[1], ".") { fail Trouble { what: why } }
     let words = Words.of([
         "build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--layers=false", "--authfile=$auth", "--memory=${b.memory}", "--memory-swap=${b.memory}",
+        "--network=ns:${network[0]}", "--dns=${network[1]}",
         "--cpu-period=100000", "--cpu-quota=${std.num.max<u64>(b.processors * 100, 1000)}", "--add-host=${j.podman.name(j.given.id, "build")}:127.0.0.1",
     ])
     for l in j.podman.labels(j.given.id) { words.own([l.clone(), l.replace("--label=", "--layer-label=")]) }

@@ -66,14 +66,14 @@ Jobs run in containers without rights, of an account without rights. These are t
 
 - **The network.** Rules for the account and its subordinate ids refuse this machine at all its addresses, private, shared, link-local and multicast networks, their forms behind NAT64, and machines in the same network that have public addresses. Open are the internet, port 53 of the name servers in `/etc/resolv.conf`, and the address and port of the server. The rules are looked at before and after addresses are rewritten, so ports that Docker publishes are closed too. Images and actions are fetched by the same account, so `docker://10.0.0.1/x` is refused as well.
 - **No rules, no jobs.** `blood-source-runner-fence.service` loads them as root before the runner starts, reads them back, and stays. Five times a second it asks the kernel whether anything in nftables changed, and then compares its table with what it loaded. If any part is missing or different, the runner and all jobs stand still until the table is whole again, which usually takes less than a second. They are stopped at a control group that belongs to root, so the account cannot start them again. The same happens when this service stops or crashes: nobody watches, so nothing runs. `sudo systemctl start blood-source-runner-fence` lets the jobs go on.
-- **Between jobs.** Each job has a network of its own, which reaches the networks of other jobs no more than this machine.
+- **Between jobs.** Steps, services, builds and actions in containers share the network of their job. They reach services by name and can use the internet. Before any of them starts, the runner puts rules in the network namespace of rootless Podman that block traffic between bridges in both directions, for IPv4 and IPv6. If it cannot do that, the job fails.
 - **The files.** The service has a root directory of its own with `/usr` and `/etc` to read, and its two disks to write. `/home`, `/root`, `/run` with the sockets of Docker, Podman, D-Bus and Tailscale, and the rest of `/var` are not there. Of the resolver of systemd only the two files with name servers are. Processes of others cannot be seen.
 - **The disk.** Jobs fill `home` and nothing else. The lines of their logs are on `state`, so none is lost when `home` is full. `state` holds the logs of all jobs at their limit, and those of two jobs more. Its room is taken from the disk of the machine at setup and looked at again at every start, so a full machine does not lose logs. See [the disks](#the-disks).
 - **Crashes.** No process of the runner or of a job leaves a file with its memory (`LimitCORE=0`). A program of the machine that collects crashes, such as Apport or systemd-coredump, is still told about them by the kernel, and has to respect that limit itself.
 - **Limits** for all jobs together, on memory, processors and processes, and for each job inside of these. Processors and disk go to everybody else first.
 - **Rights.** The most that any program of the service can ever get is to change its user and group ids, which rootless Podman needs.
 
-`blood-source runner check` tries it all from inside of containers, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open.
+`blood-source runner check` tests what a container can reach on the machine and in private networks, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open. The rules between jobs are set up separately for each job.
 
 ## What does not
 
@@ -135,7 +135,7 @@ A runner that a full `home` has stopped (its log says "Podman does not work: …
 
 `blood-source runner run --config FILE` works without all of this, in a session or a unit of your own. Then nothing keeps a job away from the machine at `host.containers.internal` or from private networks, and only the limits of single jobs hold. Use it for jobs that you trust. A unit needs `KillMode=process` and `Delegate=cpu memory pids`.
 
-It needs Podman 4.9 or newer without root and with netavark, Git 2.32 or newer, and an account with subordinate ids. The usual image takes more than 1 GB, and images, actions and caches together up to 55 GB with the usual settings.
+It needs Podman 4.9 or newer without root and with netavark, `nft` (the package `nftables`) to keep jobs apart, Git 2.32 or newer, and an account with subordinate ids. The usual image takes more than 1 GB, and images, actions and caches together up to 55 GB with the usual settings.
 
 ## Settings
 
@@ -221,6 +221,7 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 |---|---|
 | `Podman cannot hold containers to their limits here` at the start, or `This machine does not enforce the limits of containers` in a job | The control groups are not delegated. After setup, run it again. Otherwise use `Delegate=` as above, or for a session `loginctl enable-linger`. `podman info --format '{{.Host.CgroupControllers}}'` has to name `cpu memory pids`. If it does and jobs still fail, set `podman.cgroup_manager` to what your system uses |
 | `netavark: No such file or directory` | Netavark is there, but `iptables` or `nft` is not |
+| `The network of the job cannot be kept apart from other jobs` | The runner needs `podman unshare --rootless-netns` and `nft` inside that namespace. The rest of the message says what failed. The rules go in `inet blood_source_jobs` there and disappear with the namespace |
 | `The isolation checks failed, so this machine cannot be a runner` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
 | `Another runner works in …` | Two services have the same `directory` |
 | `No jobs at the moment why=…` in the log | The server is away or refuses this runner. It asks again, more slowly each time, until it waits 30 seconds between two attempts |
