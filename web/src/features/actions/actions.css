@@ -1,0 +1,276 @@
+/* Actions: the list of runs, a run, its jobs, and what is said about them. */
+.act-wait .icon {
+  color: var(--muted);
+}
+.act-about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s3);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.act-about > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.act-about:empty {
+  display: none;
+}
+.rows .act-about a {
+  color: inherit;
+  font-weight: 400;
+}
+.rows .act-about > span > a {
+  text-decoration: underline;
+}
+.act-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  max-width: 26ch;
+}
+.act-ref .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.act-tools-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  margin-inline-start: auto;
+}
+.act-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.act-end {
+  display: grid;
+  justify-items: end;
+  font-size: var(--t-small);
+}
+.act-word {
+  color: var(--ink);
+  font-weight: 600;
+}
+.act-took::before {
+  content: '·';
+  padding-inline: 0.5em;
+}
+.act-example {
+  overflow-x: auto;
+  max-width: 100%;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+  font: 400 var(--t-code) / 1.6 var(--mono);
+  text-align: left;
+  direction: ltr;
+}
+
+/* The workflows, and when they run. */
+.act-file {
+  justify-self: start;
+  overflow-wrap: anywhere;
+}
+.rows .act-file {
+  color: var(--muted);
+  font-weight: 400;
+}
+.act-schedules {
+  display: grid;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.act-schedules > li {
+  display: flex;
+  gap: var(--s2);
+}
+.act-schedules .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+/* What a run or a job is. */
+.act-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.act-crumbs {
+  font-size: var(--t-body);
+  font-weight: 500;
+}
+.act-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--s2) var(--s4);
+}
+.act-title > h1 {
+  flex: 1 1 320px;
+  min-width: 0;
+  font: 650 1.75rem/1.25 var(--sans);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.act-number {
+  color: var(--muted);
+  font-weight: 450;
+}
+.act-title-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-inline-start: auto;
+}
+.act-facts {
+  gap: var(--s1) var(--s4);
+  font-size: var(--t-body);
+}
+.act-facts > [role='status'] {
+  display: inline-flex;
+}
+.act-facts .state {
+  color: var(--ink);
+}
+.act-attempts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 24px;
+}
+.act-attempts .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* What waits for somebody. */
+.act-paths {
+  display: grid;
+  gap: var(--s1);
+  margin-block-start: var(--s2);
+  overflow-wrap: anywhere;
+}
+.act-asks {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* The jobs. */
+.act-jobs > .inside {
+  padding-inline-start: calc(var(--s5) + 34px);
+}
+.act-needs {
+  display: inline-flex;
+  align-items: start;
+  gap: var(--s1);
+}
+.act-needs .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+}
+.act-message {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.act-remarks > li > .state {
+  min-width: 104px;
+}
+.act-summary + .act-summary {
+  border-top: 1px solid var(--line);
+}
+.act-summary > h3 {
+  margin-block-end: var(--s2);
+}
+.act-artifacts > li > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.act-artifacts > li {
+  flex-wrap: nowrap;
+}
+
+/* One job beside the others of its run. */
+.act-beside {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s5);
+}
+.act-others {
+  position: sticky;
+  top: var(--s4);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: calc(100vh - var(--s6));
+  overflow-y: auto;
+}
+.act-others > a {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--control);
+  padding-inline: var(--s3);
+  border-radius: var(--r-control);
+  color: var(--ink);
+  text-decoration: none;
+}
+.act-others > a:hover {
+  background: var(--hover);
+}
+.act-others > a[aria-current] {
+  background: var(--hover);
+  font-weight: 650;
+}
+.act-others > .act-whole {
+  color: var(--muted);
+  font-size: var(--t-small);
+  text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+  .act-beside {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+  }
+  /* Side by side they take one line, and the log is what one came for. */
+  .act-others {
+    position: static;
+    display: flex;
+    overflow-x: auto;
+    padding-block: 3px;
+  }
+  .act-others > a {
+    flex: none;
+    max-width: 240px;
+  }
+}
+@media (max-width: 640px) {
+  .act-end {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--s3);
+  }
+  .act-jobs > .inside {
+    padding-inline-start: calc(var(--s4) + 24px);
+  }
+  .act-title-end {
+    margin-inline-start: 0;
+  }
+  .act-remarks > li > .state {
+    flex-basis: 100%;
+  }
+}
