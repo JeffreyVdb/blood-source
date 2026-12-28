@@ -1,0 +1,186 @@
+/// Telling the server: lines, steps, and that the job is still there. It works from what is on the disk, so it does
+/// not matter who wrote that, or when.
+namespace bs.runner
+
+/// What the thread that sends and the one that does the steps know of each other.
+pub struct Signs {
+    /// 1 when somebody cancelled the job, 2 when the server does not want it any more.
+    pub cancel: std.sync.Atomic<u64>,
+    /// Goes up when steps.json was written anew.
+    pub steps: std.sync.Atomic<u64>,
+    /// 1 when the job is over and nothing more comes.
+    pub over: std.sync.Atomic<u64>,
+}
+
+pub fn Signs.new() -> Signs { Signs { cancel: std.sync.Atomic.new(0u64), steps: std.sync.Atomic.new(0u64), over: std.sync.Atomic.new(0u64) } }
+
+pub const CANCELLED: u64 = 1
+pub const UNWANTED: u64 = 2
+
+/// How often lines go to the server, and how often it hears something when there are none.
+priv const BATCH_MS: u64 = 1000
+priv const BEAT_MS: u64 = 20_000
+priv const REQUEST_MS: u32 = 60_000
+
+/// What was sent so far.
+pub struct Sender {
+    priv server: Server,
+    priv job: str,
+    priv id: u64,
+    priv unsent: Unsent,
+    priv steps_seen: u64 = 0,
+    priv heard_at: u64 = 0,
+    priv patience: Patience,
+    /// The server takes no more lines. The rest stays here and is dropped with the job.
+    priv is_full: bool = false,
+}
+
+pub fn Sender.new(server: Server, job: str, id: u64) -> Sender needs { std.sys.Fs } {
+    Sender { server: Server { site: server.site.clone(), ca_file: server.ca_file.clone(), token: server.token.clone() }, job: job.clone(), id, unsent: Unsent.new("$job/lines", read_sent(job)), patience: Patience.new() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sent {
+    /// The server has everything that was there.
+    All,
+    /// There is more. Go on at once.
+    More,
+    /// The server is away. Wait this long.
+    Later { ms: u64 },
+    Unwanted,
+}
+
+/// Sends one batch of lines.
+pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.Sys } fails { Trouble } {
+    if s.is_full { return .All }
+    let (batch, at) = s.unsent.batch()?
+    if batch.lines.is_empty() { return .All }
+    let body = "{\"first\":${batch.first},\"lines\":[${std.text.join(batch.lines, ",")}]}"
+    match s.server.post("jobs/${s.id}/lines", body, REQUEST_MS) {
+        .Good { body: said, .. } => {
+            s.good(said, signs)
+            let end = batch.first + batch.lines.len()
+            let next = number_in(said, "next") ?? end
+            // A server that lost lines after it said that it has them asks for some that are gone. It gets what is there.
+            s.went(next, if next == end { .Some(at) } else { .None })
+            .More
+        },
+        .No { status, body: said } => {
+            if status == 409 && number_in(said, "next") is .Some(next) {
+                s.went(next, .None)
+                // The same answer to the same batch would go on for ever.
+                return if next == batch.first { s.wait(0) } else { .More }
+            }
+            if status == 413 {
+                s.is_full = true
+                return .More
+            }
+            if status == 400 || status == 422 { return s.wait(0) }
+            .Unwanted
+        },
+        .Away { wait_ms, .. } => s.wait(wait_ms),
+    }
+}
+
+priv fn Sender.went(mut s: Sender, next: u64, at: Option<u64>) needs { Host } {
+    // First the note, then the deletion: after a crash in between, lines are sent twice and not missed.
+    let fresh = "${s.job}/sent.new"
+    try {
+        std.sys.write_text(fresh, "$next\n")?
+        std.sys.Fs.rename(fresh, "${s.job}/sent")?
+    } catch { std.sys.IoError { .. } => () }
+    s.unsent.sent(next, at)
+}
+
+priv fn Sender.good(mut s: Sender, body: str, signs: Signs) {
+    s.heard_at = now_ms()
+    s.patience.reset()
+    if yes_in(body, "cancel") { let _ = signs.cancel.compare_exchange(0, CANCELLED, .SeqCst, .SeqCst) }
+}
+
+priv fn Sender.wait(mut s: Sender, asked: u64) -> Sent needs { Host } { .Later { ms: s.patience.wait_ms(asked, 30_000) } }
+
+/// Sends the state of the steps if it changed, or a sign of life if it is time.
+pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.Sys } {
+    let now = signs.steps.load(.SeqCst)
+    let (path, body) = if now != s.steps_seen {
+        ("steps", std.sys.Fs.read_text("${s.job}/steps.json") ?? "")
+    } else if now_ms() - s.heard_at >= BEAT_MS { ("beat", "{}") } else { return .All }
+    if body == "" { return .All }
+    match s.server.post("jobs/${s.id}/$path", body, REQUEST_MS) {
+        .Good { body: said, .. } => {
+            s.good(said, signs)
+            if path == "steps" { s.steps_seen = now }
+            .All
+        },
+        .No { status, .. } => {
+            // Something in it that this server does not take. How the steps ended comes with `finish` once more.
+            if status == 400 || status == 413 || status == 422 {
+                s.steps_seen = now
+                return .All
+            }
+            .Unwanted
+        },
+        .Away { wait_ms, .. } => s.wait(wait_ms),
+    }
+}
+
+/// The thread that sends while the job goes on. Ends when the job is over, or when the server does not want it.
+pub fn send_along(mut s: Sender, signs: Signs) needs { Host, copenssl.Sys, std.tasks.Tasks } {
+    s.heard_at = now_ms()
+    while signs.over.load(.SeqCst) == 0 {
+        let went: Option<Sent> = try s.lines(signs)
+        let next = went ?? Sent.All
+        if next is .All { next = s.others(signs) }
+        match next {
+            .Unwanted => {
+                signs.cancel.store(UNWANTED, .SeqCst)
+                return
+            },
+            .More => (),
+            .All => nap(BATCH_MS, signs),
+            .Later { ms } => nap(ms, signs),
+        }
+    }
+}
+
+/// Waits, but not after the job is over.
+priv fn nap(ms: u64, signs: Signs) needs { std.tasks.Tasks } {
+    let until = now_ms() + ms
+    while signs.over.load(.SeqCst) == 0 {
+        let now = now_ms()
+        if now >= until { return }
+        std.tasks.sleep(std.time.millis(std.num.min<u64>(until - now, 100).to_i64())) ?? ()
+    }
+}
+
+/// How long a runner tries to deliver the end of a job. The server counts it as lost long before that, but it still
+/// wants its lines if it was only away itself.
+priv const DELIVER_MS: u64 = 86_400_000
+
+/// Sends everything that is left, and then how the job ended. Answers whether the server took it.
+pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } fails { Trouble } {
+    let until = now_ms() + DELIVER_MS
+    while now_ms() < until {
+        let next = s.lines(signs)?
+        if next is .All {
+            let last = End { lines: if s.is_full { s.unsent.next } else { end.lines }, result: end.result.clone(), reason: end.reason.clone(), outputs: end.outputs.clone(), steps: end.steps.clone(), annotations: end.annotations.clone() }
+            next = match s.server.post("jobs/${s.id}/finish", std.json.encode<End>(last), REQUEST_MS) {
+                .Good { .. } => return true,
+                .No { status, body } => {
+                    if status == 409 && number_in(body, "next") is .Some(want) && want < s.unsent.next {
+                        s.went(want, .None)
+                        s.wait(0)
+                    } else { .Unwanted }
+                },
+                .Away { wait_ms, .. } => s.wait(wait_ms),
+            }
+        }
+        match next {
+            .Unwanted => return false,
+            .Later { ms } => std.tasks.sleep(std.time.millis(ms.to_i64())) ?? (),
+            _ => (),
+        }
+    }
+    false
+}

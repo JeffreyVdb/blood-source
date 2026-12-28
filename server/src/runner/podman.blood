@@ -16,7 +16,7 @@ priv const LABEL_JOB: str = "org.blood-source.job"
 
 /// `owner` is the identity of this runner, `job` the directory for its temporary files.
 pub fn Podman.new(c: Config, owner: str, temporary: str) -> Podman needs { std.sys.Env } {
-    let words = [c.podman.clone(), "--events-backend=none"]
+    let words: Vec<str> = [c.podman.clone(), "--events-backend=none"]
     if c.podman_root != "" { words.push("--root=${c.podman_root}") }
     if c.podman_runroot != "" { words.push("--runroot=${c.podman_runroot}") }
     if c.cgroup_manager != "" { words.push("--cgroup-manager=${c.cgroup_manager}") }
@@ -25,7 +25,7 @@ pub fn Podman.new(c: Config, owner: str, temporary: str) -> Podman needs { std.s
 
 /// What a program of the machine gets to see of the environment of the runner.
 pub fn own_environment(temporary: str) -> Vec<str> needs { std.sys.Env } {
-    let out = ["LANG=C.UTF-8", "TMPDIR=$temporary"]
+    let out: Vec<str> = ["LANG=C.UTF-8", "TMPDIR=$temporary"]
     // Podman finds its storage, and systemd for limits, with these.
     for name in ["HOME", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF"] {
         if std.sys.Env.var(name) is .Some(value) && value != "" { out.push("$name=$value") }

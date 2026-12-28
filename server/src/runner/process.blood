@@ -236,7 +236,6 @@ pub fn Running.end(move r: Running) needs { Host } {
 }
 
 /// How a program went that was waited for.
-@derive(Eq, Show)
 pub struct Outcome { pub code: u32, pub output: std.bytes.Bytes, pub errors: str, pub is_late: bool = false }
 
 pub fn Outcome.text(o: Outcome) -> str { std.text.from_utf8_lossy(o.output).trim().clone() }

@@ -33,7 +33,8 @@ pub fn Server.post(s: Server, path: str, body: str, limit_ms: u32) -> Answer nee
     if r.status >= 200 && r.status < 300 { return .Good { status: r.status, body: text } }
     // Only our own server says no in our own words. A proxy whose server is away answers 404 or 403 at times,
     // and that must not end a job.
-    if [400u64, 401, 403, 404, 409, 410, 413, 422].contains(r.status) && has_code(text) { return .No { status: r.status, body: text } }
+    let is_no = match r.status { 400 | 401 | 403 | 404 | 409 | 410 | 413 | 422 => true, _ => false }
+    if is_no && has_code(text) { return .No { status: r.status, body: text } }
     let asked: Option<u64> = if r.header("retry-after") is .Some(t) { try std.num.parse_u64(t) } else { .None }
     .Away { why: "it answered ${r.status}", wait_ms: std.num.min<u64>(asked ?? 0, 600) * 1000 }
 }
