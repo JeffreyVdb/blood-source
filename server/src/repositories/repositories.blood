@@ -333,6 +333,7 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
         write({ tx => provide { sql.InTx(tx) } { rename_in(who, id, name)? } })?
     }
     fn transfer(who: bs.access.Subject, id: i64, receiver: str, teams: Vec<i64>) -> Transferred fails { Failure } {
+        expire_offers() catch { e => fail Failure.Database(e) }
         write({ tx => provide { sql.InTx(tx) } { transfer_in(who, id, receiver, teams)? } })?
     }
     fn offer(who: bs.access.Subject, id: i64) -> Option<Offer> fails { Failure } {
@@ -342,12 +343,15 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     fn offers(who: bs.access.Subject) -> Vec<Offer> fails { Failure } { list_offers(who)? }
     fn offered(owner: str, name: str) -> Option<i64> fails { Failure } { offered_as(owner, name)? }
     fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure } {
+        expire_offers() catch { e => fail Failure.Database(e) }
         write({ tx => provide { sql.InTx(tx) } { accept_in(who, id)? } })?
     }
     fn refuse(who: bs.access.Subject, id: i64) -> i64 fails { Failure } {
+        expire_offers() catch { e => fail Failure.Database(e) }
         write({ tx => provide { sql.InTx(tx) } { refuse_in(who, id)? } })?
     }
     fn take_back(who: bs.access.Subject, id: i64, offer: i64) fails { Failure } {
+        expire_offers() catch { e => fail Failure.Database(e) }
         write({ tx => provide { sql.InTx(tx) } { take_back_in(who, id, offer)? } })?
     }
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }

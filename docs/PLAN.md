@@ -211,7 +211,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 *Transfers*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
 
 - **An offer changes nothing,** also not who may read. Forgejo and Gitea give the receiver the right to read while they decide. Here somebody who types a wrong name has shown nothing but the name of the repository.
-- **It ends after 14 days.** An offer that nobody answers must not give the repository away a year later, when nobody thinks of it.
+- **It ends after 14 days by a reliable clock.** An offer that nobody answers must not give the repository away a year later, when nobody thinks of it.
 - **Accepting asks again** whether the sender may still give it away, and whether the receiver may have one more. Between the two everything can have changed.
 - **Two answers of the API, as in Forgejo:** 202 if it happened, 201 if it waits.
 

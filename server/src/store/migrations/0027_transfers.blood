@@ -2,7 +2,7 @@
 namespace bs.store
 
 priv const M0027: str = r#"
--- The repository stays with its owner until the receiver accepts. A row that has ended counts as none.
+-- The repository stays with its owner until the receiver accepts. An offer ends when its row goes.
 CREATE TABLE transfers (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id INTEGER NOT NULL UNIQUE REFERENCES repositories (id) ON DELETE CASCADE,
@@ -13,5 +13,6 @@ CREATE TABLE transfers (
     ends_at       INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX transfers_by_receiver ON transfers (receiver_id);
+CREATE INDEX transfers_by_end ON transfers (ends_at);
 CREATE INDEX transfers_by_sender ON transfers (sender_id);
 "#

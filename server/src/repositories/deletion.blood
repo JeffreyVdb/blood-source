@@ -74,7 +74,7 @@ priv struct Due { id: i64, storage_key: str }
 /// a crash cuts short, `purges` still names the directory, and the next call goes on from there.
 priv fn purge_all() -> Purged needs { sql.Db, Storage, Locks, std.sys.Clock } fails { Failure } {
     let (at, over) = (now(), bs.db.aged_or_error(GRACE_DAYS * DAY_MS) catch { e => fail Failure.Database(e) })
-    let _ = run(sql"DELETE FROM transfers WHERE ends_at <= $at")?
+    expire_offers() catch { e => fail Failure.Database(e) }
     let due = sql"SELECT id, storage_key FROM repositories WHERE deleted_at IS NOT NULL AND purge_after <= $over ORDER BY id".query_as<Due>() catch {
         e => fail Failure.Database(e),
     }

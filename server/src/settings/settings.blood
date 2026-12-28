@@ -191,7 +191,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.wo
         // Names that begin with it, as a range, so that the index is enough.
         branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
         offer: bs.work.first<Offered>(sql"SELECT t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver FROM transfers t
-            JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id AND t.ends_at > ${bs.db.now()}")?,
+            JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id")?,
     }
 }
 

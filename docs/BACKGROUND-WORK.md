@@ -143,12 +143,13 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 - **If the clock goes back,** things only wait longer.
 - **A number in the table that is no time** ends no wait: everything begins to wait anew.
 - **A new installation begins with that wait.** So does an upgrade to this version, unless the schedules say that the server ran until less than a day before it. Then the clock counts as right.
-- **A wait begins no earlier than the time last written down before the clock went back** (`bs.db.waits_from`). The server remembers that time across restarts, separately from the lower reading it needs to detect a jump back to the right time. If even the last jump is more than a day in the future, the server starts over. The hourly record can be up to an hour behind. That holds for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
+- **A wait begins no earlier than the time last written down before the clock went back** (`bs.db.waits_from`). The server remembers that time across restarts, separately from the lower reading it needs to detect a jump back to the right time. If even the last jump is more than a day in the future, the server starts over. The hourly record can be up to an hour behind. That holds for offers of a repository, for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
 - Whatever waits can be brought back for as long as it is there, also after its date.
 
 | By this rule | Wait |
 |---|---|
 | Objects that no ref leads to, refs that keep what was replaced, entries in the logs of refs | 30 days |
+| Offers of a repository | 14 days. The server removes the offer when it checks the clock or before an answer. Setting the clock back cannot bring it back. |
 | Deleted repositories, and what was kept of deleted accounts | 30 days |
 | Deleted issues, comments, reviews and their versions, and line comments | 30 days |
 | Attachments that were deleted, and those that nothing names | 30 days, and 7 |
@@ -160,7 +161,7 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | Logs of jobs, and artifacts whose time is over | As long as [the settings](CONFIGURATION.md#settings) say, and the clock has to have been right for the last 30 days, or 7 for artifacts |
 | Artifacts that were never complete | 1 day |
 
-**What only ends goes by the clock as it is:** a session or an invitation is not valid after its time, whatever the clock did. Caches are not covered, because they can be made again, and neither is `backup --keep`, which counts and does not look at dates.
+**Sessions and invitations** are no longer valid after their time, whatever the clock did. Caches are not covered, because they can be made again, and neither is `backup --keep`, which counts and does not look at dates.
 
 **Git compares dates too.** It reads a time of 0 as "now", so with a clock near 1970 it would take every object for old. The server never gives it such a time.
 

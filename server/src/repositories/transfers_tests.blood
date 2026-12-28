@@ -88,7 +88,8 @@ test "what happens meanwhile ends an offer, or goes with it" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { std.sys.Clock.Test, std.Log.Null, PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            bs.fixtures.pass(1_790_000_000)
             let (ann, bob, eve) = (person(1), person(2), person(3))
             let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
             // Another name goes with it, and the old one is no address of an offer.
@@ -115,10 +116,23 @@ test "what happens meanwhile ends an offer, or goes with it" {
             let _ = Repositories.archive(bob, id, true)?
             let _ = Repositories.transfer(bob, id, "eve", [])?
             let expired = Repositories.offered("bob", "two")? ?? fail Failure.NotFound
-            // It ends by itself.
-            let _ = sql"UPDATE transfers SET ends_at = 1".exec()?
+            // A jump ends nothing. Only after 14 days without another jump is the offer gone for good.
+            std.sys.Clock.TestControl.advance(std.time.seconds(20 * 86_400))
+            let _ = Repositories.purge()?
+            bs.tasks.look_at_clock(0)?
+            for _ in 0..14 {
+                assert offered_to(eve)? == ["bob/two"]
+                std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+                bs.tasks.look_at_clock(0)?
+            }
+            assert sql"SELECT count(*) FROM transfers".scalar<i64>()? == 0
+            // A clock set back below the date cannot bring the offer back or shorten the next wait.
+            let later = now() + DAY_MS
+            let _ = sql"UPDATE clock SET seen_at = $later".exec()?
             assert offered_to(eve)?.is_empty() && (try Repositories.accept(eve, expired)).err() == .Some(Failure.NotFound) && Repositories.offered("bob", "two")? is .None
             assert Repositories.transfer(bob, id, "eve", [])?.is_offered
+            let again = Repositories.offer(bob, id)? ?? fail Failure.NotFound
+            assert again.ends_at == later + 14 * DAY_MS
             let _ = sql"UPDATE transfers SET ends_at = 1".exec()?
             let _ = Repositories.purge()?
             assert sql"SELECT count(*) FROM transfers".scalar<i64>()? == 0

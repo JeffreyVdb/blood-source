@@ -34,19 +34,28 @@ pub struct Transferred {
     pub is_offered: bool,
 }
 
-/// Those that did not end. A condition follows it.
-priv fn select_offers() -> sql.Query needs { std.sys.Clock } {
+/// End offers for good, even if the clock goes back later. The scheduler calls this when it checks the clock,
+/// and an answer checks again before its transaction, so refusing a late answer cannot roll expiry back.
+pub fn expire_offers() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let over = bs.db.aged_or_error(OFFER_DAYS * DAY_MS)?
+    if over > 0 && sql"SELECT EXISTS (SELECT 1 FROM transfers WHERE ends_at <= $over)".scalar<i64>()? == 1 {
+        let _ = sql"DELETE FROM transfers WHERE ends_at <= $over".exec()?
+    }
+}
+
+/// A row is an offer that can still be answered. A condition follows it.
+priv fn select_offers() -> sql.Query {
     sql"SELECT t.id, t.repository_id, o.name AS owner, r.name, r.is_private, t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver, t.created_at, t.ends_at
         FROM transfers t JOIN repositories r ON r.id = t.repository_id JOIN accounts o ON o.id = r.owner_id
         JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id
-        WHERE r.deleted_at IS NULL AND t.ends_at > ${now()}"
+        WHERE r.deleted_at IS NULL"
 }
 
-priv fn offer_on(id: i64) -> Option<Offer> needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn offer_on(id: i64) -> Option<Offer> needs { sql.Db } fails { Failure } {
     sql"${select_offers()} AND r.id = $id".query_opt<Offer>() catch { e => fail Failure.Database(e) }
 }
 
-priv fn offered_as(owner: str, name: str) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn offered_as(owner: str, name: str) -> Option<i64> needs { sql.Db } fails { Failure } {
     let found = sql"${select_offers()} AND o.name_key = ${bs.names.key(owner)} AND r.name_key = ${bs.names.key(name)}".query_opt<Offer>() catch { e => fail Failure.Database(e) }
     if found is .Some(o) { .Some(o.id) } else { .None }
 }
@@ -68,11 +77,10 @@ priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str, teams: Vec<i
     if !teams.is_empty() { fail Failure.NoTeams }
     let .Some(sender) = doer(who) else { fail Failure.Refused(.Permission) }
     let (to, at) = (owner.id, now())
-    // Ended ones do not count, and go now or with the next clean-up.
-    let _ = run(sql"DELETE FROM transfers WHERE repository_id = $id")?
-    if count(sql"SELECT count(*) FROM transfers WHERE sender_id = $sender AND ends_at > $at")? >= MOST_FROM_ONE { fail Failure.TooManyOffers { most: MOST_FROM_ONE.to_u64() } }
-    if count(sql"SELECT count(*) FROM transfers WHERE receiver_id = $to AND ends_at > $at")? >= MOST_FOR_ONE { fail Failure.TooManyOffers { most: MOST_FOR_ONE.to_u64() } }
-    let _ = run(sql"INSERT INTO transfers (repository_id, receiver_id, sender_id, created_at, ends_at) VALUES ($id, $to, $sender, $at, ${at + OFFER_DAYS * DAY_MS})")?
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    if count(sql"SELECT count(*) FROM transfers WHERE sender_id = $sender")? >= MOST_FROM_ONE { fail Failure.TooManyOffers { most: MOST_FROM_ONE.to_u64() } }
+    if count(sql"SELECT count(*) FROM transfers WHERE receiver_id = $to")? >= MOST_FOR_ONE { fail Failure.TooManyOffers { most: MOST_FOR_ONE.to_u64() } }
+    let _ = run(sql"INSERT INTO transfers (repository_id, receiver_id, sender_id, created_at, ends_at) VALUES ($id, $to, $sender, $at, ${from + OFFER_DAYS * DAY_MS})")?
     note("offered", id, who, std.json.encode(Offered { receiver: to }))?
     Transferred { repository: before, is_offered: true }
 }
@@ -118,7 +126,7 @@ priv fn receiver_of(who: bs.access.Subject, o: Offer) -> Option<Owner> needs { s
 
 /// The offer that `who` may answer, and the repository as its sender may still give it away. Fails as if there were none, unless
 /// `who` owns the repository and knows of the offer anyway.
-priv fn to_answer(who: bs.access.Subject, id: i64) -> (Offer, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn to_answer(who: bs.access.Subject, id: i64) -> (Offer, Repository) needs { sql.Db } fails { Failure } {
     let found = sql"${select_offers()} AND t.id = $id".query_opt<Offer>() catch { e => fail Failure.Database(e) }
     let .Some(o) = found else { fail Failure.NotFound }
     if receiver_of(who, o)? is .None {
@@ -166,7 +174,7 @@ priv fn end_offer(who: bs.access.Subject, o: Offer, kind: str) needs { sql.Db, s
 
 /// What waits for an answer of `who`: offers to them, to the agents they look after, and to organisations where they may create
 /// repositories.
-priv fn list_offers(who: bs.access.Subject) -> Vec<Offer> needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn list_offers(who: bs.access.Subject) -> Vec<Offer> needs { sql.Db } fails { Failure } {
     let .Some(me) = doer(who) else { return [] }
     let rows = sql"${select_offers()} AND (t.receiver_id = $me OR a.owner_id = $me
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = t.receiver_id AND m.account_id = $me AND m.role IN ('owner', 'writer')))
