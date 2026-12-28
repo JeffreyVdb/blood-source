@@ -111,17 +111,10 @@ priv struct BinaryTargetShape { target: str, sha256: str, size: u64 }
 @derive(std.Json)
 priv struct BinariesShape { version: str, commit: str, targets: Vec<BinaryTargetShape> }
 
-priv fn binary_still_matches(b: bs.web.SelfBinary) -> bool needs { std.sys.Fs } {
-    let fd = (try std.sys.Fs.open(b.path, .ReadNonBlockNoFollow)).ok() ?? return false
-    defer std.sys.Fs.close_quiet(move fd)
-    let st = (try std.sys.Fs.stat_fd(fd)).ok() ?? return false
-    (st.kind is .File) && st.len == b.size && st.dev == b.dev && st.inode == b.ino
-}
-
 priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     runner_or_code(call)?
     let targets: Vec<BinaryTargetShape> = []
-    if bs.web.Front.self_binary() is .Some(b) && binary_still_matches(b) {
+    if bs.web.Front.self_binary() is .Some(b) {
         targets.push(BinaryTargetShape { target: b.target.clone(), sha256: b.sha256.clone(), size: b.size })
     }
     bs.web.reply_json(mut call, 200, BinariesShape {
@@ -138,23 +131,8 @@ priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     let .Some(b) = bs.web.Front.self_binary() else { fail bs.web.missing() }
     if b.target != target { fail bs.web.missing() }
     bs.web.leave_pages(mut call, .Some(b.size))?
-    let fd = std.sys.Fs.open(b.path, .ReadNonBlockNoFollow) catch {
-        e => {
-            std.Log.log(.Warn, "runner", "could not open server binary", [.Str("path", b.path), .Str("reason", e.kind.message())])
-            fail bs.web.missing()
-        },
-    }
+    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
     defer std.sys.Fs.close_quiet(move fd)
-    let st = std.sys.Fs.stat_fd(fd) catch {
-        e => {
-            std.Log.log(.Warn, "runner", "could not stat server binary", [.Str("path", b.path), .Str("reason", e.kind.message())])
-            fail bs.web.missing()
-        },
-    }
-    if !(st.kind is .File) || st.len != b.size || st.dev != b.dev || st.inode != b.ino {
-        std.Log.log(.Warn, "runner", "server binary changed on disk since startup", [.Str("path", b.path)])
-        fail bs.web.missing()
-    }
     let headers = http.HeaderBuf.new()
     let _ = headers.set("Content-Type", "application/octet-stream")
     let _ = headers.set("Content-Disposition", "attachment; filename=\"blood-source\"")

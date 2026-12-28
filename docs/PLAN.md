@@ -68,7 +68,7 @@ This project stands on open source, so it follows the licences of what it uses. 
 | Bagel Fat One, Hanken Grotesk, Commit Mono (two of them reduced to fewer characters; none reserves its name) | OFL 1.1 |
 | Start-up code of GCC and glibc, as in every C program | With exceptions that ask nothing of the program |
 
-OpenSSL and Git are programs of the system and not part of ours. The examples of the CommonMark and GitHub specifications (CC BY-SA 4.0, BSD) are in the repository for tests only, with their notices beside them.
+OpenSSL and Git are programs of the system and not part of ours.
 
 ## Phases
 
@@ -84,7 +84,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors. Also the first part of easy runners: adding one with one command, and finding machines through Tailscale. **It ends with a live test:** a real machine beside the deployed server is found through Tailscale, becomes a runner, and runs this project's own workflow for x86-64.
    **5b. Speed and memory.** After 4b and 5, before 6 (asked for by the user on 2026-12-28). Everything in [BENCHMARK.md](BENCHMARK.md) where Blood Source is behind: the first visit in a browser, pages that nothing was kept for, memory under load and idle, pushes, and what travels. Goal: ahead of both others wherever that is possible without weakening durability, security or what a page shows; where it is not, say why with a measurement.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI moves over for good: a job leaves GitHub once it has passed on both for a while, and arm64 stays there until a runner with that architecture exists. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
-7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
+7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server. The search is built on a [rewrite of Zoekt in Blood](AGENT-ACCESS.md#the-rewrite-of-zoekt) that exists already, and not written anew (decided by the user on 2026-12-28).
    **7b. Packages.** Container images and generic files first, on the store for large files. Others by demand.
 8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture.
 
@@ -129,7 +129,7 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 
 - **One question for each page.** A page asks the server once, at an address of its own, and the answer has everything that is in the first picture. What takes long is left out after a set time and fetched afterwards, so that a page never waits for it.
 - **Pages are fetched before the click**, when the pointer rests on a link, and are kept in memory. The server answers with an ETag.
-- **A budget for each page**, checked by the build, and limits on time that CI tests in Chrome: [PERFORMANCE.md](PERFORMANCE.md).
+- **Page budgets and browser measurements** run by hand. See [PERFORMANCE.md](PERFORMANCE.md).
 - **Highlighting and Markdown** are packages of our own in `pkg/`, and work on the server. No code runs in the browser for them. [HIGHLIGHTING.md](HIGHLIGHTING.md) has the choice.
 - **Pictures and badges of other hosts** in a README become links. Loading them would tell the other host who reads the page.
 - **Licences** are recognised from the texts of SPDX. A text that differs is a "Custom licence": it never guesses. [LICENCES.md](LICENCES.md).
@@ -271,7 +271,7 @@ The interface is built for many languages and ships in English (`en-GB`) only. A
 - **What stays English.** API answers, webhooks, logs, the command line and what `git push` prints. Tools and agents read those. Every API error has a stable code beside its English message, and the interface picks its own text by that code.
 - **The server.** It writes no text for people beyond that yet. E-mails will be the first; then `scripts/pack-i18n` also writes Blood functions from the same catalogues. Not before.
 - **Choosing a language.** Account setting, then a cookie, then `Accept-Language`, then English. Built with the second language; until then there is no menu with one entry. Page answers stay free of language, so that their caches and ETags do not split.
-- **Checks.** `scripts/check` fails on missing, unused or malformed messages, on placeholders that differ between languages, and on text written straight into a component (also in `title`, `aria-label`, `placeholder` and `alt`). A made-up language, `en-XA`, with accents and longer texts is generated for tests only and runs through the browser tests, once also from right to left. Code, hashes and paths always run from left to right.
+- **Checks.** `scripts/check` fails on missing, unused or malformed messages, on placeholders that differ between languages, and on text written straight into a component (also in `title`, `aria-label`, `placeholder` and `alt`). For manual layout checks, `scripts/pack-i18n --made-up` generates `en-XA` with accents and longer texts. Code, hashes and paths always run from left to right.
 - **Fonts.** The shipped files cover Western European languages. Others need more of the font, loaded by `unicode-range`, or the system font. To solve with the first such language.
 - **Contributed translations** are under MIT like the rest, and the contributing file says so.
 

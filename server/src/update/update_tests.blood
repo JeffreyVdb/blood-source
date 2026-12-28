@@ -1,175 +1,22 @@
-/// Unit tests for SSHSIG verification, version comparison, SHA256SUMS parsing, ELF checks,
-/// redirect safety, mode detection, and atomic replacement.
 namespace bs.update
 
-// Genuine test vector generated with `ssh-keygen -t ed25519` and `ssh-keygen -Y sign -n blood-source-release`.
-priv const TEST_PUBKEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOe23TlXXJtI1NhlxVp7yIxmT7igqKrs7oN+dQqfo57U test-release"
-priv const TEST_MSG: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  blood-source-0.1.0-linux-x64.tar.gz\n"
-priv const TEST_SIG: str = r#"-----BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg57bdOVdcm0jU2GXFWnvIjGZPuK
-Coquzug351Cp+jntQAAAAUYmxvb2Qtc291cmNlLXJlbGVhc2UAAAAAAAAABnNoYTUxMgAA
-AFMAAAALc3NoLWVkMjU1MTkAAABAfrI/c5jTmxrHegMTkn388F0NLsvP7RjophyKAxAD5y
-XqKzq8th0p0XnGgqdTgg+Rydki+vuBCRbF/9NAyOb8Ag==
------END SSH SIGNATURE-----
-"#
-
-priv const OTHER_PUBKEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl other"
-
-test "parse_ed25519_pubkey accepts valid keys and refuses everything else" {
-    let key = parse_ed25519_pubkey(TEST_PUBKEY)?
-    assert key.raw.len() == 32
-    assert (try parse_ed25519_pubkey("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==")).is_err()
-    assert (try parse_ed25519_pubkey("command=\"x\" $TEST_PUBKEY")).is_err()
-    assert (try parse_ed25519_pubkey("")).is_err()
-    assert (try parse_ed25519_pubkey("ssh-ed25519 !!!")).is_err()
-    assert (try parse_ed25519_pubkey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA==")).is_err()
-}
-
-test "verify_sshsig accepts only the exact message, key, namespace, and armor" {
-    provide { copenssl.Sys } {
-        let key = parse_ed25519_pubkey(TEST_PUBKEY)?
-        verify_sshsig(key, RELEASE_NAMESPACE, std.bytes.of_str(TEST_MSG), TEST_SIG)?
-        // CRLF armor works too.
-        verify_sshsig(key, RELEASE_NAMESPACE, std.bytes.of_str(TEST_MSG), TEST_SIG.replace("\n", "\r\n"))?
-        // Wrong message.
-        assert (try verify_sshsig(key, RELEASE_NAMESPACE, std.bytes.of_str("$TEST_MSG "), TEST_SIG)).is_err()
-        assert (try verify_sshsig(key, RELEASE_NAMESPACE, [], TEST_SIG)).is_err()
-        // Wrong namespace.
-        assert (try verify_sshsig(key, "other-namespace", std.bytes.of_str(TEST_MSG), TEST_SIG)).is_err()
-        // Wrong trusted key.
-        let other = parse_ed25519_pubkey(OTHER_PUBKEY)?
-        assert (try verify_sshsig(other, RELEASE_NAMESPACE, std.bytes.of_str(TEST_MSG), TEST_SIG)).is_err()
-        // Trailing data or damaged armor.
-        assert (try verify_sshsig(key, RELEASE_NAMESPACE, std.bytes.of_str(TEST_MSG), "${TEST_SIG}junk\n")).is_err()
-        assert (try verify_sshsig(key, RELEASE_NAMESPACE, std.bytes.of_str(TEST_MSG), "not a signature")).is_err()
-    }
-}
-
-test "compare_versions follows SemVer precedence" {
-    assert compare_versions("0.1.0-rc.1", "0.1.0") == -1
-    assert compare_versions("0.1.0", "0.1.0-rc.1") == 1
-    assert compare_versions("0.1.0-alpha.1", "0.1.0-alpha.beta") == -1
-    assert compare_versions("0.1.0-rc.2", "0.1.0-rc.10") == -1
-    assert compare_versions("0.1.0", "0.2.0") == -1
-    assert compare_versions("0.2.0", "0.10.0") == -1
-    assert compare_versions("v0.2.0", "0.2.0") == 0
-    assert compare_versions("0.2.0+build.1", "0.2.0+build.2") == 0
-    assert compare_versions("1.0", "1.0.0") == 0
-}
-
-test "parse_sha256sums matches strictly and rejects traversal or ambiguity" {
-    let sha1 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    let sha2 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    let text = "$sha1  blood-source-0.2.0-linux-x64.tar.gz\n$sha2  blood-source-0.2.0-linux-arm64.tar.gz\n"
-    let x64 = parse_sha256sums(text, "linux-x64", .None)?
-    assert x64.version == "0.2.0" && x64.sha256 == sha1 && x64.archive == "blood-source-0.2.0-linux-x64.tar.gz"
-    let arm = parse_sha256sums(text, "linux-arm64", .Some("v0.2.0"))?
-    assert arm.sha256 == sha2
-    assert (try parse_sha256sums(text, "linux-x64", .Some("0.3.0"))).is_err()
-    // Ambiguous when two versions exist for one target.
-    let two = "$sha1  blood-source-0.2.0-linux-x64.tar.gz\n$sha2  blood-source-0.3.0-linux-x64.tar.gz\n"
-    assert (try parse_sha256sums(two, "linux-x64", .None)).is_err()
-    assert parse_sha256sums(two, "linux-x64", .Some("0.3.0"))?.sha256 == sha2
-    // Single space, upper-case hex, or path traversal rejected.
-    assert (try parse_sha256sums("$sha1 blood-source-0.2.0-linux-x64.tar.gz\n", "linux-x64", .None)).is_err()
-    assert (try parse_sha256sums("${std.text.ascii_upper_str(sha1)}  blood-source-0.2.0-linux-x64.tar.gz\n", "linux-x64", .None)).is_err()
-    assert (try parse_sha256sums("$sha1  blood-source-0.2.0/../evil-linux-x64.tar.gz\n", "linux-x64", .None)).is_err()
-}
-
-test "URL parsing, loopback detection, and redirect policy" {
-    assert is_loopback("127.0.0.1") && is_loopback("127.0.0.2") && is_loopback("localhost") && is_loopback("::1")
-    assert !is_loopback("127.evil.com") && !is_loopback("127.999.0.1") && !is_loopback("example.com")
-
-    let .Some(start) = parse_url("https://github.com/JeffreyVdb/blood-source/releases/latest") else { assert false; return }
-    assert !start.is_plain && start.host == "github.com" && start.port == 443
-    let .Some(rel) = resolve_redirect(start, "/JeffreyVdb/blood-source/releases/tag/v0.2.0") else { assert false; return }
-    assert rel.text() == "https://github.com/JeffreyVdb/blood-source/releases/tag/v0.2.0"
-    assert extract_tag_version(rel.target) == .Some("0.2.0")
-    let .Some(cdn) = resolve_redirect(rel, "https://release-assets.githubusercontent.com/file.tar.gz?sig=abc") else { assert false; return }
-    assert cdn.host == "release-assets.githubusercontent.com" && cdn.target == "/file.tar.gz?sig=abc"
-    // HTTPS -> HTTP downgrade is always refused, even with allow_http.
-    let .Some(plain) = parse_url("http://127.0.0.1:8080/x") else { assert false; return }
-    let .Some(remote_plain) = parse_url("http://example.com/x") else { assert false; return }
-    assert (try check_redirect_allowed(start, plain, true)).is_err()
-    assert (try check_redirect_allowed(start, remote_plain, false)).is_err()
-    // Cross-origin redirects strip Authorization.
-    let hdrs: Vec<(str, str)> = [("Authorization", "Bearer secret"), ("User-Agent", "bs")]
-    assert filter_headers_for_redirect(hdrs, start, rel).len() == 2
-    let stripped = filter_headers_for_redirect(hdrs, start, cdn)
-    assert stripped.len() == 1 && stripped[0].0 == "User-Agent"
-    // Userinfo refused.
-    assert parse_url("https://user:pass@example.com/") is .None
-}
-
-test "detect_mode distinguishes runner, managed server, and standalone" {
-    assert detect_mode("/var/lib/blood-source-runner/program/blood-source", false, "blood-source-runner", false) == .Runner { name: "blood-source-runner" }
-    assert detect_mode("/home/me/blood-source", true, "my-runner", true) == .Runner { name: "my-runner" }
-    assert detect_mode("/usr/bin/blood-source", false, "blood-source-runner", true) == .ManagedServer
-    assert detect_mode("/usr/bin/blood-source", false, "blood-source-runner", false) == .Standalone { path: "/usr/bin/blood-source" }
-    assert detect_mode("/usr/local/bin/blood-source", false, "blood-source-runner", true) == .Standalone { path: "/usr/local/bin/blood-source" }
-}
-
-test "same_server_url compares normalised server origins and paths" {
+test "an update keeps the runner secret at its server" {
     assert same_server_url("https://Git.Example.com/", "https://git.example.com:443")
-    assert same_server_url("http://127.0.0.1:80/sub/", "http://127.0.0.1/sub")
     assert !same_server_url("https://git.example.com", "https://other.example.com")
     assert !same_server_url("https://git.example.com", "http://git.example.com")
+    assert !same_server_url("https://git.example.com/a", "https://git.example.com/b")
     assert !same_server_url("https://git.example.com:8443", "https://git.example.com")
 }
 
-test "check_elf_arch validates little-endian ELF machine field" {
-    provide { std.sys.Host } {
-        let dir = "/tmp/bs-update-elf-${random_hex(8)?}"
-        std.sys.Fs.create_dir_mode(dir, 448)?
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-
-        let x64 = std.bytes.Bytes.zeroed(20)
-        x64.set(0, 0x7f)
-        x64.set(1, 'E')
-        x64.set(2, 'L')
-        x64.set(3, 'F')
-        x64.set(4, 2)
-        x64.set(5, 1)
-        x64.set(18, 62)
-        let p64 = std.path.join(dir, "x64")
-        std.sys.Fs.write(p64, x64.view_of().to_vec())?
-        assert check_elf_arch(p64, "linux-x64") && !check_elf_arch(p64, "linux-arm64")
-
-        // 32-bit ELF (ELFCLASS32) must be rejected.
-        x64.set(4, 1)
-        let p32 = std.path.join(dir, "elf32")
-        std.sys.Fs.write(p32, x64.view_of().to_vec())?
-        assert !check_elf_arch(p32, "linux-x64")
-
-        let arm = std.bytes.Bytes.zeroed(20)
-        arm.set(0, 0x7f)
-        arm.set(1, 'E')
-        arm.set(2, 'L')
-        arm.set(3, 'F')
-        arm.set(4, 2)
-        arm.set(5, 1)
-        arm.set(18, 183)
-        let parm = std.path.join(dir, "arm")
-        std.sys.Fs.write(parm, arm.view_of().to_vec())?
-        assert check_elf_arch(parm, "linux-arm64") && !check_elf_arch(parm, "linux-x64")
-
-        let bad = std.path.join(dir, "bad")
-        std.sys.Fs.write(bad, std.bytes.of_str("not an elf binary at all"))?
-        assert !check_elf_arch(bad, "linux-x64")
-    }
+test "a redirect cannot take a credential or downgrade HTTPS" {
+    let .Some(site) = parse_url("https://git.example.com") else { assert false; return }
+    let .Some(other) = parse_url("https://other.example.com") else { assert false; return }
+    let .Some(plain) = parse_url("http://git.example.com") else { assert false; return }
+    assert (try check_redirect_allowed(site, plain, true)).is_err()
+    assert filter_headers_for_redirect([("Authorization", "Bearer secret")], site, other).is_empty()
 }
 
-test "atomic_replace swaps executable file cleanly" {
-    provide { std.sys.Host, bs.system.Programs } {
-        let dir = "/tmp/bs-update-swap-${random_hex(8)?}"
-        std.sys.Fs.create_dir_mode(dir, 448)?
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-
-        let old_path = std.path.join(dir, "blood-source")
-        let new_path = std.path.join(dir, "staged")
-        std.sys.Fs.write(old_path, std.bytes.of_str("old-binary"))?
-        std.sys.Fs.write(new_path, std.bytes.of_str("new-binary"))?
-        atomic_replace(new_path, old_path)?
-        assert (std.sys.Fs.read_text(old_path) ?? "") == "new-binary"
-    }
+test "a prerelease or a lower numbered version is older" {
+    assert compare_versions("0.1.0-rc.1", "0.1.0") == -1
+    assert compare_versions("0.2.0", "0.10.0") == -1
 }

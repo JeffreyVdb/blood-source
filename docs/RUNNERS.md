@@ -4,12 +4,14 @@ A runner is a machine that does the jobs of Actions. This page is for whoever se
 
 ## Setting up
 
-Download the installer from the server, read it if you like, and run it with `--runner`:
+Only use a server you trust with root access. The server supplies the script and, for a direct download, both the program and its checksum. HTTPS authenticates the server. An unencrypted connection lets others read the code and replace the program and checksum.
+
+In a directory only you can write to, download the installer and read it. Run it with `--runner` and paste the code at the prompt so it stays out of the shell history and process list.
 
 ```sh
-curl -fsSLO https://git.example.com/api/blood-source/v1/runner/install.sh
+curl -qfsS --proto '=https' https://git.example.com/api/blood-source/v1/runner/install.sh -o install.sh
 less install.sh
-sudo bash install.sh --runner --server https://git.example.com --code CODE
+sudo bash install.sh --runner --server https://git.example.com --code-file -
 ```
 
 `install.sh --runner` needs a Linux machine and gets `blood-source` in one of three ways:
@@ -18,7 +20,7 @@ sudo bash install.sh --runner --server https://git.example.com --code CODE
 - from `--from DIR` on a machine without internet, checking `SHA256SUMS` and `SHA256SUMS.sig`, or
 - directly from the Blood Source server (`--from-server`, also used automatically when no release is published yet), over HTTPS (or loopback HTTP for local testing) with SHA-256 verification when the server has the same architecture.
 
-Downloading directly from the server requires `--code`, `--code-file FILE`, `--code-file -`, or an existing runner secret for that server. With a signed release or `--from DIR`, omitting the code lets the runner wait for an administrator to approve it. The script passes the setup options below to `blood-source runner setup`.
+Downloading directly from the server requires `--code`, `--code-file FILE`, `--code-file -`, or an existing runner secret for that server. With a signed release or `--from DIR`, omitting the code lets the runner wait for an administrator to approve it. Use `--version VERSION` to explicitly select an older version. The script passes the setup options below to `blood-source runner setup`.
 
 ### With the binary directly
 

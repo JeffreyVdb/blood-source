@@ -4,6 +4,7 @@ import * as t from '#texts/runners';
 import { change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
+import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
 import { inText, Name } from '../../design/Name';
@@ -317,7 +318,7 @@ function Stands(props: { of: Machine }) {
 /** Setup puts the program there, and nowhere in the PATH. */
 const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
 
-/** Makes a code, and shows the one command with it. */
+/** Paste the code at the prompt so it stays out of shell history and process lists. */
 function Add(props: { place: Place; site: string }) {
   const { run, busy, error } = createAct();
   const [code, setCode] = createSignal<string>();
@@ -328,28 +329,43 @@ function Add(props: { place: Place; site: string }) {
       setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
     });
   };
-  const site = () => props.site || window.location.origin;
-  const command = (code: string) =>
-    `curl -fsSLO ${site()}/api/blood-source/v1/runner/install.sh && sudo bash install.sh --runner --server ${site()} --code ${code}`;
+  const site = () => new URL(props.site || window.location.origin);
+  const local = () => ['localhost', '127.0.0.1', '[::1]'].includes(site().hostname);
+  const command = () => {
+    const origin = site().origin;
+    const protocol = local() ? "--noproxy '*'" : "--proto '=https'";
+    return `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${origin}' --code-file /dev/tty`;
+  };
   return (
     <>
-      <Show when={code()} keyed>
-        {(code) => (
-          <ShownOnce
-            title={t.pasteThis}
-            about={t.pasteAbout}
-            text={command(code)}
-            copy={t.copyCommand}
-          />
-        )}
-      </Show>
-      <FormError text={error()} />
-      <ActButton busy={busy('code')} onClick={() => void make()}>
-        <Show when={!busy('code')}>
-          <Icon name="plus" />
+      <Show
+        when={site().protocol === 'https:' || local()}
+        fallback={<NotOffered>{t.needHttps}</NotOffered>}
+      >
+        <Show when={code()} keyed>
+          {(code) => (
+            <>
+              <ShownOnce
+                title={t.pasteThis}
+                about={t.pasteAbout}
+                text={command()}
+                copy={t.copyCommand}
+              />
+              <div class="shown-once-line">
+                <code>{code}</code>
+                <CopyButton text={code} label={t.copyCode} />
+              </div>
+            </>
+          )}
         </Show>
-        {code() ? t.anotherCommand : t.showCommand}
-      </ActButton>
+        <FormError text={error()} />
+        <ActButton busy={busy('code')} onClick={() => void make()}>
+          <Show when={!busy('code')}>
+            <Icon name="plus" />
+          </Show>
+          {code() ? t.anotherCommand : t.showCommand}
+        </ActButton>
+      </Show>
     </>
   );
 }

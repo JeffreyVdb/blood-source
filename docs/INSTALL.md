@@ -277,13 +277,15 @@ To upgrade: `backup` and `backup verify` with the old program, stop both service
 
 ## Command line only
 
-To install only the `blood-source` program, without systemd or root:
+In a directory only you can write to, download the script from a server you trust. Paste the code when asked. This installs only the program, without systemd or root.
 
 ```sh
-curl -fsSLO https://git.example.com/api/blood-source/v1/runner/install.sh
+curl -qfsS --proto '=https' https://git.example.com/api/blood-source/v1/runner/install.sh -o install.sh
 less install.sh
-bash install.sh --binary --from-server --server https://git.example.com --code CODE
+bash install.sh --binary --from-server --server https://git.example.com --code-file -
 ```
+
+For a direct download you trust the server for both the program and the checksum. Anyone on the way over plain HTTP can read the code and replace both. Use HTTPS outside loopback. Keep the code out of shell history and process lists with `--code-file -`.
 
 It installs into `~/.local/bin`, or `/usr/local/bin` when run as root, or `--dir DIR`.
 
@@ -309,5 +311,6 @@ Options: `--check`, `--version VERSION`, `--from DIR`, `--from-server URL`, `--c
 
 - For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. There is no published signed release yet.
 - For `--from-server URL`, it downloads over HTTPS (or loopback HTTP for local testing) and verifies the SHA-256.
-- It swaps the program atomically.
+- It swaps the program atomically. Keep the program and its directory writable only by the installing user.
+- Updating or installing an older command-line program or runner requires `--version VERSION`. The `--force` option only reinstalls the same version.
 - It **refuses** to overwrite a systemd-managed server (`/usr/bin/blood-source` with `blood-source.service`), because upgrading the server needs the two-backup procedure in `install.sh`. Use [Upgrade with the script](#upgrade-with-the-script) for the server.

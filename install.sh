@@ -101,7 +101,7 @@ Binary options (with --binary):
                         $HOME/.local/bin]
   --server URL          the Blood Source server (used with --from-server, or to match its version)
   --from-server         download the binary directly from --server instead of GitHub Releases
-  --code CODE           a runner code, for downloading from --server
+  --code CODE           visible in the process list. Prefer --code-file -
   --code-file FILE      read the runner code from FILE, or from standard input with -
   --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
   --allow-http          allow plain http:// for --from-server on non-loopback hosts
@@ -109,7 +109,7 @@ Binary options (with --binary):
 Runner options (with --runner):
   --server URL          the address of the Blood Source server
   --from-server         download the binary directly from --server instead of GitHub Releases
-  --code CODE           a code from an administrator
+  --code CODE           visible in the process list. Prefer --code-file -
   --code-file FILE      read the code from FILE, or from standard input with -
   --name NAME           what this machine is called on the server [default: its host name]
   --disk SIZE           the disk for jobs, such as 60g
@@ -311,7 +311,7 @@ get() { # name
         [ -f "$FROM/$1" ] || die "$FROM has no file $1. Nothing was changed."
         cp -- "$FROM/$1" "$WORK/release/$1"
     else
-        curl --fail --silent --show-error --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
+        curl -q --globoff --fail --silent --show-error --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
             --max-filesize "$limit" --retry 3 --connect-timeout 20 \
             --output "$WORK/release/$1" -- "$SOURCE/releases/download/v$VERSION/$1" ||
             die "Could not download $1 of version $VERSION. Nothing was changed."
@@ -360,6 +360,11 @@ read_token_file() { # file
 
 save_code() {
     local size
+    if [ "$CODE_FILE" = /dev/tty ] || { [ "$CODE_FILE" = - ] && [ -t 0 ]; }; then
+        IFS= read -rs -p "Runner code: " CODE < /dev/tty || die "Could not read the runner code."
+        printf '\n' >&2
+        [ -n "$CODE" ] || die "The code is empty. Nothing was changed."
+    fi
     if [ -n "$CODE" ]; then
         (
             umask 077
@@ -443,6 +448,7 @@ detect_server_version() {
         proto="=https"
     elif is_loopback_http "$SERVER_URL" || [ "$ALLOW_HTTP" = yes ]; then
         proto="=http,https"
+        cfg+=(--noproxy '*')
     else
         return 0
     fi
@@ -451,9 +457,9 @@ detect_server_version() {
             umask 077
             printf 'cacert = "%s"\n' "$(curl_escape "$CA_FILE")" > "$WORK/status.cfg"
         )
-        cfg=(--config "$WORK/status.cfg")
+        cfg+=(--config "$WORK/status.cfg")
     fi
-    answered=$(curl --fail --silent --proto "$proto" --max-filesize 1048576 \
+    answered=$(curl -q --globoff --fail --silent --proto "$proto" --max-filesize 1048576 \
         --max-time 15 "${cfg[@]}" -- "$SERVER_URL/api/blood-source/v1/status" < /dev/null 2> /dev/null) || {
         warn "Could not read the version from $SERVER_URL. Fetching the newest release instead."
         return 0
@@ -468,15 +474,15 @@ detect_server_version() {
 }
 
 fetch_from_server() { # allow_runner_secret: yes|no
-    local allow_secret=$1 proto token="" as_name secret_file saved_server http_code compact server_version
+    local allow_secret=$1 proto direct=() token="" as_name secret_file saved_server http_code compact server_version
     local targets_json entry t_name t_sha offered=() offered_list expected_sha="" actual_sha actual_version
     if [[ $SERVER_URL == https://* ]]; then
         proto="=https"
     elif is_loopback_http "$SERVER_URL"; then
         proto="=http,https"
+        direct=(--noproxy '*')
     elif [ "$ALLOW_HTTP" = yes ]; then
         proto="=http,https"
-        warn "Downloading the binary from $SERVER_URL over plain HTTP because --allow-http was set. Do not use this on an untrusted network."
     else
         die "Refusing to download a binary over plain HTTP from $SERVER_URL. Nothing was changed." \
             "Use https://, or pass --allow-http only if you trust the network between this machine and the server."
@@ -489,6 +495,7 @@ fetch_from_server() { # allow_runner_secret: yes|no
         as_name=${RUNNER_AS_NAME:-blood-source-runner}
         secret_file=/etc/$as_name/secret
         # Only send the runner's saved secret to the server it was configured for.
+        check_path "/etc/$as_name"
         if [ -r "$secret_file" ] && saved_server=$(runner_setup_server "$as_name") &&
             [ "$(normalize_server_url "$SERVER_URL")" = "$(normalize_server_url "$saved_server")" ]; then
             token=$(read_token_file "$secret_file") ||
@@ -515,7 +522,7 @@ fetch_from_server() { # allow_runner_secret: yes|no
 
     # Blood Source binary endpoints never redirect; refusing redirects prevents scheme downgrades
     # and keeps Authorization from being forwarded across origins on older curl versions.
-    http_code=$(curl --silent --show-error --proto "$proto" --max-filesize 1048576 \
+    http_code=$(curl -q --globoff "${direct[@]}" --silent --show-error --proto "$proto" --max-filesize 1048576 \
         --retry 3 --connect-timeout 20 --max-time 30 --config "$WORK/curl.cfg" \
         --output "$WORK/binary.json" --write-out '%{http_code}' \
         -- "$SERVER_URL/api/blood-source/v1/runner/binary" < /dev/null) ||
@@ -564,7 +571,7 @@ fetch_from_server() { # allow_runner_secret: yes|no
             "You need a matching release (--from DIR) or binary for $TARGET."
     fi
 
-    http_code=$(curl --silent --show-error --proto "$proto" --max-filesize 536870912 \
+    http_code=$(curl -q --globoff "${direct[@]}" --silent --show-error --proto "$proto" --max-filesize 536870912 \
         --retry 3 --connect-timeout 20 --max-time 600 --config "$WORK/curl.cfg" \
         --output "$WORK/blood-source" --write-out '%{http_code}' \
         -- "$SERVER_URL/api/blood-source/v1/runner/binary/$TARGET" < /dev/null) ||
@@ -620,7 +627,7 @@ find_version() {
     [ -z "$VERSION" ] || return 0
     # The address without a version leads to the newest one. From here on only that one counts, so
     # that a release that appears meanwhile cannot mix its files with these.
-    place=$(curl --silent --show-error --head --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
+    place=$(curl -q --globoff --silent --show-error --head --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
         --retry 3 --connect-timeout 20 \
         --output /dev/null --write-out '%{http_code} %{url_effective}' -- "$SOURCE/releases/latest") ||
         die "Could not ask $SOURCE for the newest release. Nothing was changed."
@@ -1113,7 +1120,7 @@ address() {
 is_ready() {
     local where
     is_running && where=$(address) &&
-        curl --fail --silent --noproxy '*' --max-time 5 --output /dev/null -- "http://$where/readyz"
+        curl -q --globoff --fail --silent --noproxy '*' --max-time 5 --output /dev/null -- "http://$where/readyz"
 }
 
 wait_until_ready() {
@@ -1342,7 +1349,7 @@ with_socket() { # file
 is_offered() { # socket
     local code=0
     [ -S "$1" ] || return 1
-    curl --silent --max-time 5 --output /dev/null --unix-socket "$1" http://localhost/ 2> /dev/null || code=$?
+    curl -q --globoff --silent --max-time 5 --output /dev/null --unix-socket "$1" http://localhost/ 2> /dev/null || code=$?
     [ "$code" -ne 7 ]
 }
 
@@ -1553,6 +1560,36 @@ refuse_managed_server_target() { # target_path
     fi
 }
 
+# Only trust a program or a staging directory whose name and contents other users cannot change.
+# A sticky directory such as /tmp is suitable above a private directory, not for staging itself.
+check_path() {
+    local path=$1 owner mode
+    while [ "$path" != / ]; do
+        [ ! -L "$path" ] || die "$path is a symbolic link. Nothing was changed."
+        if [ -e "$path" ]; then
+            read -r owner mode < <(stat -c '%u %a' -- "$path")
+            if (( (owner != 0 && owner != EUID) || ((8#$mode & 022) && !(8#$mode & 01000)) )) ||
+                { [ "$path" = "$1" ] && (( 8#$mode & 022 )); }; then
+                die "Another user can change $path. Nothing was changed."
+            fi
+        fi
+        path=$(dirname -- "$path")
+    done
+}
+
+check_installed_version() {
+    local installed=$1 previous
+    [ -e "$installed" ] || return 0
+    check_path "$installed"
+    [ -f "$installed" ] || die "$installed is not a regular file. Nothing was changed."
+    previous=$(version_of "$installed") || die "Cannot read the installed version at $installed. Nothing was changed."
+    if ! at_least "$VERSION" "$previous"; then
+        [ "$requested_version" = "$VERSION" ] ||
+            die "Version $previous is installed, and $VERSION is older. Nothing was changed." "To install it explicitly, pass --version $VERSION."
+        warn "Installing the older version $VERSION over $previous."
+    fi
+}
+
 check_bin_dir() {
     local probe=$BIN_DIR target=${BIN_DIR%/}/blood-source
     if [ -e "$BIN_DIR" ] && [ ! -d "$BIN_DIR" ]; then
@@ -1562,6 +1599,7 @@ check_bin_dir() {
         die "$target exists and is not a regular file. Nothing was changed."
     fi
     refuse_managed_server_target "$target"
+    check_path "$BIN_DIR"
     while [ ! -e "$probe" ] && [ "$probe" != / ]; do
         probe=$(dirname -- "$probe")
     done
@@ -1579,8 +1617,10 @@ install_binary() {
     check_bin_dir
     step "Getting Blood Source"
     acquire_binary no
+    check_installed_version "$target"
     step "Installing $target"
     mkdir -p -- "$BIN_DIR" || die "Could not create $BIN_DIR. Nothing was changed."
+    check_path "$BIN_DIR"
     BIN_STAGED=$(mktemp -- "${BIN_DIR%/}/.blood-source.new.XXXXXXXXXX") ||
         die "Could not create a temporary file in $BIN_DIR. Nothing was changed."
     if ! { install -m 0755 -- "$BIN" "$BIN_STAGED" &&
@@ -1618,6 +1658,7 @@ uninstall_binary() {
         die "$target is not a regular file. Nothing was changed."
     fi
     refuse_managed_server_target "$target"
+    check_path "$BIN_DIR"
     rm -f -- "$target" || die "Could not remove $target."
     sync -- "$BIN_DIR" || true
     say "Removed $target."
@@ -1644,6 +1685,7 @@ install_runner() {
     check_binary_machine
     step "Getting Blood Source"
     acquire_binary yes
+    check_installed_version "/var/lib/${RUNNER_AS_NAME:-blood-source-runner}/program/blood-source"
     [ -z "$SERVER_URL" ] || args+=(--server "$SERVER_URL")
     [ -z "$CODE_WORK_FILE" ] || args+=(--code-file "$CODE_WORK_FILE")
     [ -z "$RUNNER_NAME" ] || args+=(--name "$RUNNER_NAME")
@@ -1665,6 +1707,7 @@ uninstall_runner() {
     local as_name=${RUNNER_AS_NAME:-blood-source-runner}
     local bin=/var/lib/$as_name/program/blood-source
     local args=(runner remove) status=0
+    check_path "$bin"
     [ ! -L "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || die "No runner program was found at $bin. Nothing was changed."
     [ "$RUNNER_YES" = no ] || args+=(--yes)
     [ -z "$RUNNER_AS_NAME" ] || args+=(--as-name "$RUNNER_AS_NAME")
@@ -1712,7 +1755,7 @@ main() {
     [ -t 0 ] && STDIN_WAS_TTY=yes
     PATH=/usr/sbin:/usr/bin:/sbin:/bin
     export PATH LC_ALL=C.UTF-8
-    unset CDPATH GREP_OPTIONS TMPDIR
+    unset CDPATH GREP_OPTIONS TMPDIR TAR_OPTIONS GZIP CODE
     umask 022
 
     FROM="" VERSION="" PUBLIC_URL="" WITH_SSH=no WAIT=120 BACKUPS=/var/backups/blood-source
@@ -1767,6 +1810,7 @@ main() {
         shift
     done
 
+    local requested_version=$VERSION
     case $mode_kind:$want_uninstall in
         server:no) mode=install ;;
         server:yes) mode=uninstall ;;
@@ -1819,6 +1863,10 @@ main() {
         [[ $SERVER_URL =~ ^https?://[][A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]] ||
             die "--server needs an address such as https://git.example.com."
     fi
+    if [[ $SERVER_URL == http://* ]] && ! is_loopback_http "$SERVER_URL"; then
+        [ "$ALLOW_HTTP" = yes ] || die "Use HTTPS for the server. Plain HTTP needs --allow-http."
+        warn "With plain HTTP, others on the network can read the code and replace the program and its checksum."
+    fi
     if [ -n "$CA_FILE" ]; then
         [ -f "$CA_FILE" ] && [ -r "$CA_FILE" ] || die "Could not read --ca-file $CA_FILE."
         case $CA_FILE in *[[:cntrl:]]*) die "--ca-file has invalid characters." ;; esac
@@ -1848,7 +1896,9 @@ main() {
     trap 'warn "install.sh ended early, at line $LINENO"' ERR
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
-    WORK=$(mktemp -d /tmp/blood-source-install.XXXXXXXXXX)
+    local base=/tmp
+    if [ "$EUID" -eq 0 ]; then base=/var/lib; fi
+    WORK=$(mktemp -d "$base/blood-source-install.XXXXXXXXXX")
 
     case $mode in
         install)

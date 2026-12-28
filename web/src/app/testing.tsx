@@ -45,7 +45,10 @@ export function shut() {
 }
 
 export const text = () => document.querySelector('main')?.textContent ?? '';
-export const shows = (words: string) => vi.waitFor(() => expect(text()).toContain(words));
+// Lazy pages may have to be compiled on their first request.
+export const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 30_000 });
+
+export const shows = (words: string) => waitFor(() => expect(text()).toContain(words));
 
 /** The button or link with these words. */
 export function control(words: string): HTMLElement {

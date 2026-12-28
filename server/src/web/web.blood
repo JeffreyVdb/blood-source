@@ -145,12 +145,9 @@ pub struct Setup {
 /// The running server binary, measured at startup so runners can bootstrap or upgrade from it.
 @derive(Eq, Show)
 pub struct SelfBinary {
-    pub path: str,
     pub target: str,
     pub sha256: str,
     pub size: u64,
-    pub dev: u64,
-    pub ino: u64,
 }
 
 @derive(Eq, Show)

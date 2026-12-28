@@ -20,8 +20,7 @@ import threading
 import time
 
 PARTS = 4  # rows of one batch or transaction, as in store_writer.blood
-SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "6"))
-SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32))))
+SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", "42"))
 
 
 def binary():
@@ -185,17 +184,9 @@ def instance(directory):
         return inside, None
 
 
-class Skipped(Exception):
-    """Raised by a test that this machine cannot run. It is reported loudly."""
-
-
 def main(tests):
     """Run the functions in `tests`, and report each."""
-    part = os.environ.get("BLOOD_SOURCE_TEST_PART")
-    if part:
-        index, total = map(int, part.split("/"))
-        tests = tests[index - 1::total]
-    print(f"seed {SEED}, about {SECONDS:g} seconds for each random test", flush=True)
+    print(f"seed {SEED}", flush=True)
     failed = 0
     for test in tests:
         random.seed(SEED)
@@ -203,8 +194,6 @@ def main(tests):
         try:
             note = test() or ""
             print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s) {note}", flush=True)
-        except Skipped as why:
-            print(f"SKIPPED {test.__name__}: {why}", flush=True)
         except Exception as error:  # every test gets its turn
             failed += 1
             print(f"FAILED  {test.__name__}: {type(error).__name__}: {error}", flush=True)

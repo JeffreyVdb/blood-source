@@ -15637,12 +15637,22 @@ msgstr ""
 
 #. After “Paste this on the machine.” install.sh is the name of the installer script.
 msgctxt "runners.pasteAbout"
-msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself. Download install.sh on its own first if you want to read it before running it."
+msgid "Run the command, then paste the code when asked. Keep it private. It works once and expires in an hour. Only run install.sh if you trust this server with root access."
 msgstr ""
 
 #. On a button.
 msgctxt "runners.copyCommand"
 msgid "Copy the command"
+msgstr ""
+
+#. On the button beside a runner code.
+msgctxt "runners.copyCode"
+msgid "Copy the code"
+msgstr ""
+
+#. Downloading the installer needs a secure connection.
+msgctxt "runners.needHttps"
+msgid "Set up HTTPS before downloading a program that runs as root. Over HTTP anyone on the way can replace it."
 msgstr ""
 
 #. In place of a button.

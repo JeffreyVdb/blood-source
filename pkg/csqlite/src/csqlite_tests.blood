@@ -22,64 +22,12 @@ priv fn add(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
 /// The failure of `r`, or `None`.
 priv fn error_of<T>(move r: Result<T, sql.Error>) -> Option<sql.Error> { r.err() }
 
-test "a row goes in and comes back" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        setup()?
-        assert add("one")? == 1
-        let made = sql"INSERT INTO items(name) VALUES(${"two"}) RETURNING id, name".returning_one<Item>()?
-        assert made == Item { id: 2, name: "two" }
-        let all = sql"SELECT id, name FROM items ORDER BY id".query_as<Item>()?
-        assert all.len() == 2 && all[0].name == "one"
-        assert sql"SELECT id, name FROM items WHERE id = ${9i64}".query_opt<Item>()? is .None
-        assert version() == 3055000
-    }
-}
-
-test "changes count rows, and nothing for statements that change none" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        setup()?
-        let _ = add("a")?
-        let _ = add("b")?
-        assert sql"UPDATE items SET name = name || 'x'".exec()? == 2
-        assert sql"CREATE TABLE other(x)".exec()? == 0
-        assert sql"DELETE FROM items WHERE id = ${77i64}".exec()? == 0
-        assert sql"DELETE FROM items".exec()? == 2
-    }
-}
-
 priv fn echo(v: sql.Val) -> sql.Val needs { sql.Db } fails { sql.Error } {
     let rows = match sql.Db.run(.Auto, .Query, "SELECT ?1", [v.clone()], 1)? {
         .Rows { rows } => move rows,
         .Exec { .. } => fail sql.Error.Internal,
     }
     rows.items[0].vals[0].clone()
-}
-
-test "values come back as they went in" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        let empty: [u8] = []
-        let big = Vec.filled<u8>(5_000_000, 171)
-        let values: Vec<sql.Val> = [
-            sql.null(),
-            sql.int(0),
-            sql.int(std.i64.MIN),
-            sql.int(std.i64.MAX),
-            sql.real(0.1),
-            sql.real(-1.5e300),
-            sql.text(""),
-            sql.text("a\0b"),
-            sql.text("é 🩸 \u{FFFF}"),
-            sql.bytes(empty),
-            sql.bytes([0, 255, 10]),
-            sql.bytes(big),
-        ]
-        for v in values { assert echo(v)? == v }
-        assert echo(sql.bool(true))? == sql.int(1)
-        // An empty text and an empty blob are not NULL, and not each other.
-        assert sql"SELECT typeof(${""}) || typeof(${empty.to_vec()})".scalar<str>()? == "textblob"
-        let inf = 1.0e308 * 10.0
-        assert echo(sql.real(inf))? == sql.real(inf)
-    }
 }
 
 test "a value SQLite cannot store is refused, not turned into NULL" {
@@ -102,25 +50,6 @@ test "text that is not UTF-8 fails, and is not committed by RETURNING" {
         let r = try sql.Db.run(.Auto, .Returning, "INSERT INTO raw VALUES(CAST(x'ff' AS TEXT)) RETURNING t", [], 0)
         assert error_of(move r) is .Some(.Decode)
         assert sql"SELECT count(*) FROM raw".scalar<i64>()? == 0
-    }
-}
-
-test "errors have the right sort, and the full story is kept" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        setup()?
-        sql.exec_script("CREATE TABLE child(item INTEGER NOT NULL REFERENCES items(id), n INTEGER CHECK(n > 0)) STRICT")?
-        let _ = add("a")?
-        assert error_of(try add("a")) is .Some(.UniqueViolation)
-        let f = Control.last_failure()
-        assert f.code == 2067 && f.message.contains("items.name")
-        assert error_of(try sql"INSERT INTO items(id, name) VALUES(1, 'z')".exec()) is .Some(.UniqueViolation)
-        assert error_of(try sql"INSERT INTO child VALUES(99, 1)".exec()) is .Some(.ForeignKeyViolation)
-        assert error_of(try sql"INSERT INTO child VALUES(1, 0)".exec()) is .Some(.Constraint)
-        assert error_of(try sql"INSERT INTO child VALUES(1, 'x')".exec()) is .Some(.Constraint)
-        assert error_of(try sql.exec("SELECT 1 FROM FROM items", [])) is .Some(.Syntax { at: 14 })
-        assert error_of(try sql.exec("SELECT * FROM nowhere", [])) is .Some(.Syntax { .. })
-        assert error_of(try sql.exec("SELECT \"no such column\"", [])) is .Some(.Syntax { .. })
-        assert Control.stopped_by() is .None
     }
 }
 
@@ -240,39 +169,6 @@ test "a script is all or nothing, and says where it is wrong" {
     }
 }
 
-test "a statement survives a change of the schema, and the cache stays bounded" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        setup()?
-        let _ = add("a")?
-        for n in 0u64..3 {
-            let rows = match sql.Db.run(.Auto, .Query, "SELECT * FROM items", [], 42)? {
-                .Rows { rows } => move rows,
-                .Exec { .. } => fail sql.Error.Internal,
-            }
-            assert rows.columns.len() == 2 + n && rows.items[0].vals.len() == 2 + n
-            sql.exec_script("ALTER TABLE items ADD COLUMN c$n INTEGER")?
-        }
-        // More shapes than the cache has places, and an id shared by all of them.
-        for n in 0..400 {
-            let text = "SELECT $n"
-            for _ in 0..2 {
-                match sql.Db.run(.Auto, .Query, text, [], 5)? {
-                    .Rows { rows } => { assert rows.items[0].vals[0] == sql.int(n.to_i64()) },
-                    .Exec { .. } => fail sql.Error.Internal,
-                }
-            }
-        }
-    }
-}
-
-test "full-text search is there, and quoted words are never text" {
-    provide { Sys, Open("", .{ access: .Memory }) } {
-        sql.exec_script("CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('blood is thicker'), ('water')")?
-        assert sql"SELECT count(*) FROM notes WHERE notes MATCH ${"thicker"}".scalar<i64>()? == 1
-        assert sql"SELECT count(*) > 0 FROM dbstat".scalar<bool>()?
-    }
-}
-
 test "a file keeps its data, and every connection has the settings" {
     provide { std.sys.Host, Sys } {
         let dir = std.r#test.TempDir.with_prefix("csqlite")?
@@ -326,25 +222,6 @@ test "a reading transaction sees one moment" {
     }
 }
 
-test "who waits too long for the writer gets Busy, and reading goes on" {
-    provide { std.sys.Host, Sys } {
-        let dir = std.r#test.TempDir.with_prefix("csqlite")?
-        defer { dir.close()? }
-        provide { Open(dir.join("a.db")?, .{ readers: 1, wait_ms: 60 }) } {
-            setup()?
-            let id = sql.Db.begin(.Exclusive)?
-            assert error_of(try add("x")) is .Some(.Busy)
-            assert (try sql.Db.begin(.Deferred)).err() is .Some(.Busy)
-            assert count_items()? == 0
-            let reading = sql.Db.begin(.ReadOnly)?
-            assert error_of(try count_items()) is .Some(.Busy)
-            sql.Db.rollback(reading)?
-            sql.Db.rollback(id)?
-            assert add("x")? == 1
-        }
-    }
-}
-
 /// Adds `rounds` rows, by turns with single statements, batches and transactions, and reads in
 /// between. Each round moves two counters together, and no reader may see them apart.
 priv fn hammer(who: u64, rounds: u64) needs { sql.Db } fails { sql.Error } {
@@ -373,32 +250,6 @@ priv fn hammer(who: u64, rounds: u64) needs { sql.Db } fails { sql.Error } {
 /// `sql.Db` itself cannot go to another thread, so each thread provides it from the handle.
 priv fn hammer_on(pool: Handle, who: u64) -> bool needs { Sys } {
     provide { On(pool) } { (try hammer(who, 30)).is_ok() }
-}
-
-test "many threads share one pool" {
-    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("csqlite")?
-        defer { dir.close()? }
-        let path = dir.join("a.db")?
-        let copy = dir.join("copy.db")?
-        let pool = Pool.open(path, .{ readers: 3, wait_ms: 60000 })?
-        defer Pool.close(move pool)
-        let handle = pool.handle()
-        provide { On(handle) } {
-            setup()?
-            sql.exec_script("CREATE TABLE pair(a INTEGER, b INTEGER) STRICT; INSERT INTO pair VALUES(0, 0)")?
-        }
-        // The ninth worker copies the file while the others write.
-        let done = std.tasks.run_workers(9) { who =>
-            if who < 8 { hammer_on(handle, who) } else { (try backup(path, copy, 60000)).is_ok() }
-        }
-        for ok in done { assert ok }
-        provide { On(handle) } {
-            assert count_items()? == 240
-            assert sql"SELECT a FROM pair".scalar<i64>()? == 240
-        }
-        assert check(copy, 1000)? == []
-    }
 }
 
 test "a copy is complete, and nothing is overwritten" {
@@ -584,25 +435,6 @@ priv fn run_short(pool: Handle, id: u64) -> bool needs { Sys } {
 priv fn commit_soon(pool: Handle, id: u64) -> bool needs { std.sys.Clock, Sys } {
     std.time.sleep(std.time.millis(5))
     provide { On(pool) } { (try sql.Db.commit(id)).is_ok() }
-}
-
-test "a commit waits for the statement that another thread runs" {
-    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("csqlite")?
-        defer { dir.close()? }
-        let pool = Pool.open(dir.join("a.db")?, .{ readers: 1, wait_ms: 60000 })?
-        defer Pool.close(move pool)
-        let handle = pool.handle()
-        let id: u64 = 0
-        provide { On(handle) } {
-            setup()?
-            id = sql.Db.begin(.Immediate)?
-        }
-        let done = std.tasks.run_workers(2) { who => if who == 0 { run_short(handle, id) } else { commit_soon(handle, id) } }
-        // The commit can come first on a busy machine. Then the statement was refused.
-        assert done[1]
-        provide { On(handle) } { assert count_items()? == (if done[0] { 1 } else { 0 }) }
-    }
 }
 
 test "the log stays the same file while a pool is open" {

@@ -11,7 +11,7 @@ pub struct UpdateArguments {
     pub from: Option<str>,
     @cli.Command(value_name: "URL", help: "Download the binary from a Blood Source server instead of GitHub releases")
     pub from_server: Option<str>,
-    @cli.Command(value_name: "CODE", help: "Runner join code or secret for --from-server")
+    @cli.Command(value_name: "CODE", help: "Visible in the process list. Prefer --code-file for the runner code or secret")
     pub code: Option<str>,
     @cli.Command(value_name: "FILE", help: "Read the code or secret for --from-server from FILE, or standard input with -")
     pub code_file: Option<str>,
@@ -81,6 +81,9 @@ pub fn update(a: UpdateArguments) -> Exit needs { Machine } fails { Problem } {
         test_key_file: a.test_key.clone(),
         test_source: a.test_source.clone(),
         allow_http: a.allow_http,
+    }
+    if a.allow_http {
+        warn("Plain HTTP lets others read the code and replace the program and its checksum. Use HTTPS on a network you do not control.")
     }
     let (p, warnings) = bs.update.plan(opts) catch { t => fail update_trouble(t) }
     for w in warnings { warn(w) }

@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { forgetAllAtOnce } from '../../api/page';
 import type { WaysInData } from '../../api/shapes-settings';
-import { control, field, open, problem, serve, shows, shut, text } from '../../app/testing';
+import {
+  control,
+  field,
+  open,
+  problem,
+  serve,
+  shows,
+  shut,
+  text,
+  waitFor,
+} from '../../app/testing';
 
 // The browser tests have no identity provider. tests/signin/run.py has one, without a browser.
 
@@ -57,9 +67,7 @@ test('connecting asks for the password, says when it is wrong, and goes to the p
   control('Connect: Sign in with Example').click();
   await shows('This is not your password.');
   control('Connect: Sign in with Example').click();
-  await vi.waitFor(() =>
-    expect(leaveTo).toHaveBeenCalledWith('https://id.example/authorize?state=1'),
-  );
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('https://id.example/authorize?state=1'));
   expect(sent[1]).toEqual({ password: 'secret words' });
 });
 

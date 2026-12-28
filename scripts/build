@@ -144,4 +144,4 @@ unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELO
 export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
 cd "$root"
 blood --frozen --db "$build_dir/db/$name" build --target "$target" "--$mode" "$entry" -o "$out"
-say "$out ($(stat -c %s "$out") bytes, $cpu)"
+say "$out ($cpu)"

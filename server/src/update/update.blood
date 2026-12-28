@@ -182,7 +182,6 @@ pub struct Plan {
     pub explicit_version: bool,
     archive: Option<ArchiveEntry>,
     server_sha256: str,
-    pubkey: Option<Ed25519Key>,
 }
 
 pub fn Plan.to_check(p: Plan) -> CheckResult {
@@ -199,7 +198,7 @@ pub fn Plan.to_check(p: Plan) -> CheckResult {
 
 /// Resolves mode, source, and verified release metadata without modifying the installation.
 /// Returns any non-fatal warnings in the second element.
-pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, copenssl.Sys, bs.system.Programs } fails { Trouble } {
+pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, std.os.Libc, copenssl.Sys, bs.system.Programs } fails { Trouble } {
     let warnings: Vec<str> = []
     let target = bs.system.target()
     let exe = match opts.target_path {
@@ -213,8 +212,9 @@ pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, copenssl.Sys,
     if !opts.check_only {
         check_install_prerequisites(mode)?
     }
-    let current_version = bs.build_info.VERSION
-    let current_commit = bs.build_info.COMMIT
+    let installed = installed_version(mode)?
+    let current_version = installed.version
+    let current_commit = installed.commit
     let explicit_version = opts.version is .Some(_)
 
     let (source, ca_file, pubkey) = resolve_source(opts, mode, mut warnings)?
@@ -237,12 +237,12 @@ pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, copenssl.Sys,
 }
 
 /// Downloads, verifies, validates, and installs the binary described by `p`.
-pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.sys.Env, std.sys.Random, copenssl.Sys, bs.system.Programs } fails { Trouble } {
+pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.os.Libc, std.sys.Random, copenssl.Sys, bs.system.Programs } fails { Trouble } {
     if p.mode is .ManagedServer {
         fail managed_server_refusal()
     }
     let cmp = compare_versions(p.available_version, p.current_version)
-    if !p.explicit_version && cmp < 0 && p.mode is .Standalone { .. } {
+    if !p.explicit_version && cmp < 0 {
         fail Trouble {
             what: "Version ${p.current_version} is installed, and ${p.available_version} is older.",
             next: "Downgrades are refused unless you pass --version ${p.available_version}. Nothing was changed.",
@@ -326,6 +326,10 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.s
         },
     }
 
+    let installed = installed_version(p.mode)?
+    if installed.version != p.current_version || installed.commit != p.current_commit {
+        fail Trouble { what: "The installed program changed during the update.", next: "Check the installed version and run the update again." }
+    }
     match p.mode {
         .ManagedServer => fail managed_server_refusal(),
         .Runner { name } => install_runner(staged, name)?,
@@ -342,6 +346,49 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.s
         source: p.source_label.clone(),
         target: p.target.clone(),
     }
+}
+
+/// A temporary file beside the old program is safe only while nobody else can change its name.
+/// Check each component, including the program itself before asking it for its version.
+priv fn trusted_program(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let user = std.os.current_euid() ?? return false
+    if !path.starts_with("/") { return false }
+    let here = ""
+    for part in path.split("/") {
+        if part == "" { continue }
+        if part == "." || part == ".." { return false }
+        here.push("/$part")
+        let fd = std.sys.Fs.open(here, .ReadNonBlockNoFollow) ?? return false
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd) ?? return false
+        let owner = std.sys.stat_uid(fd.fstat() ?? return false)
+        if owner != user && owner != 0 { return false }
+        let mode = st.mode.to_u32()
+        if here == path { return st.kind == .File && mode & 18 == 0 }
+        if !(st.kind is .Dir) { return false }
+        // A sticky directory such as /tmp protects a private subdirectory, not our staging area.
+        if mode & 18 != 0 && (mode & 512 == 0 || (std.path.parent(path) ?? "") == here) { return false }
+    }
+    false
+}
+
+/// With --runner the command can be run from a different, older copy of the program.
+priv fn installed_version(mode: Mode) -> BinaryVersion needs { std.sys.Fs, std.os.Libc, bs.system.Programs } fails { Trouble } {
+    let current = BinaryVersion { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT }
+    let path = match mode {
+        .ManagedServer => return current,
+        .Runner { name } => "/var/lib/$name/program/blood-source",
+        .Standalone { path } => path.clone(),
+    }
+    if !trusted_program(path) {
+        fail Trouble { what: "Cannot safely update $path.", next: "Check that the program and its directories belong to you or root and nobody else can write to them.", kind: .NotAllowed }
+    }
+    if bs.system.file_identity("/proc/self/exe") is .Some(running) && bs.system.file_identity(path) == .Some(running) { return current }
+    let said = bs.system.run_program([path.clone(), "version", "--json"], 30_000, 16_384)
+    if said is .Some(r) && r.code == 0 {
+        if (try std.json.decode<BinaryVersion>(r.out)) is .Ok(v) && is_valid_version(v.version) { return v }
+    }
+    fail Trouble { what: "Could not read the installed version at $path.", next: "Nothing was changed." }
 }
 
 priv fn check_install_prerequisites(mode: Mode) needs { std.sys.Fs } fails { Trouble } {
@@ -579,7 +626,6 @@ priv fn plan_from_server(
         explicit_version,
         archive: .None,
         server_sha256: found.sha256.clone(),
-        pubkey: .None,
     }
 }
 
@@ -617,7 +663,6 @@ priv fn plan_from_directory(
         explicit_version,
         archive: .Some(entry),
         server_sha256: "",
-        pubkey: .Some(pubkey.clone()),
     }
 }
 
@@ -678,7 +723,6 @@ priv fn plan_from_github(
         explicit_version,
         archive: .Some(entry),
         server_sha256: "",
-        pubkey: .Some(pubkey.clone()),
     }
 }
 
@@ -885,11 +929,8 @@ priv fn make_executable(path: str) needs { bs.system.Programs } fails { Trouble 
     }
 }
 
-priv fn make_temp_dir() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Trouble } {
-    let base = match std.sys.Env.var("TMPDIR") {
-        .Some(t) => if t != "" { t.clone() } else { "/tmp" },
-        .None => "/tmp",
-    }
+priv fn make_temp_dir() -> str needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { Trouble } {
+    let base = if (std.os.current_euid() ?? 0) == 0 { "/var/lib" } else { "/tmp" }
     let dir = std.path.join(base, "blood-source-update-${random_hex(12)?}")
     std.sys.Fs.create_dir_mode(dir, 448) catch { e => fail io_trouble("Could not create temporary directory $dir", e) }
     dir
