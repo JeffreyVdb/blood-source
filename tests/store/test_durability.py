@@ -155,11 +155,23 @@ def after_a_failed_sync(end):
         open(fail, "w").close()
         w.wait_for(lambda lines: any("stopped=true" in line for line in lines), 40)
         at = next(i for i, line in enumerate(w.lines) if "stopped=true" in line)
-        w.wait_for(lambda lines: len(lines) >= at + 7)
+        # Each writer prints its result before attempting the next write.
+        # Another writer can print one earlier commit after the stop, however
+        # many lines the writer that saw the failure has printed meanwhile.
+        def writer(line):
+            return line.split()[1].rsplit("-", 1)[0]
+
+        first = writer(w.lines[at])
+        w.wait_for(lambda lines: sum("stopped=true" in line and writer(line) == first for line in lines[at:]) >= 4, 60)
         w.kill()
-        # A commit that had returned before may still get its line printed after.
-        late = [line for line in w.lines[at + 3:] if line[:2] in ("S ", "B ", "T ")]
-        assert not late, f"it went on writing: {late[:3]}"
+        seen = set()
+        for line in w.lines[at:]:
+            if line[:2] not in ("S ", "B ", "T ", "E "):
+                continue
+            who = writer(line)
+            if who in seen:
+                assert line.startswith("E ") and "stopped=true" in line, f"{who} wrote after the stop: {w.lines[at:at+20]}"
+            seen.add(who)
         acked = h.acknowledged(w.lines)
         h.check_ledger(data, acked)
         status, lines = h.run("write", data, "b", 1, 9)

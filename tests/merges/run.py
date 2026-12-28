@@ -596,36 +596,46 @@ def orders_end_with_their_token(w):
         n = p.open(branch, **more)["number"]
         p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
         with_token(w, token or w.tokens[who], "POST", f"{p.path}/pulls/{n}/merge", {"Do": "merge", "merge_when_checks_succeed": True}, 201)
+        # Let the initial attempt finish with the check still pending.
+        settled(w)
         return n, head
 
-    def passes(n, head):
+    def finish(n, head, expected):
+        before = p.tip()
         p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
         wait(lambda: p.kinds(n)[-1] in ("merged", "auto-merge-ended"))
-        return p.timeline(n)[-1][2].get("reason", "merged")
+        kind, _, detail = p.timeline(n)[-1]
+        reason = detail.get("reason", kind)
+        if expected != "merged":
+            merged, after = p.pull(n)["merged"], p.tip()
+            assert kind == "auto-merge-ended" and not merged and before == after, (n, kind, reason, merged, before, after)
+        assert not w.query("SELECT 1 FROM auto_merges"), (n, reason, "order still active")
+        assert reason == expected, (n, expected, reason)
 
     token, _ = make_token(w, "carol")
-    assert passes(*ordered(token)) == "merged"
+    finish(*ordered(token), expected="merged")
     token, number = make_token(w, "carol")
     order = ordered(token)
-    execute(w, "DELETE FROM tokens WHERE id = ?", number)
-    assert passes(*order) == "token"
+    status, body, _ = w.raw("DELETE", f"/api/v1/users/carol/tokens/{number}", Authorization=accounts.basic("carol"))
+    assert status == 204, (status, body)
+    finish(*order, expected="token")
     token, number = make_token(w, "carol")
     order = ordered(token)
     execute(w, "UPDATE tokens SET expires_at = 1 WHERE id = ?", number)
-    assert passes(*order) == "token"
+    finish(*order, expected="token")
     token, number = make_token(w, "carol", only=[p.id])
-    assert passes(*ordered(token)) == "merged"
+    finish(*ordered(token), expected="merged")
     order = ordered(token)
     execute(w, "DELETE FROM token_repositories WHERE token_id = ?", number)
-    assert passes(*order) == "rights"
+    finish(*order, expected="rights")
     token, number = make_token(w, "carol")
     order = ordered(token)
     execute(w, "UPDATE tokens SET scopes = 'read:repository' WHERE id = ?", number)
-    assert passes(*order) == "rights"
+    finish(*order, expected="rights")
     token, _ = make_token(w, "carol")
     order = ordered(token)
     w.admin("person", "disable", "carol")
-    assert passes(*order) == "rights"
+    finish(*order, expected="rights")
     w.admin("person", "enable", "carol")
     assert w.query("SELECT count(*) FROM auto_merges") == [(0,)]
     p.check()
@@ -872,7 +882,7 @@ def main():
         place = top / str(number)
         place.mkdir()
         begin = time.monotonic()
-        w = World(place, people=("ada", "bob", "carol"))
+        w = World(place, people=("ada", "bob", "carol"), passwords=test == orders_end_with_their_token)
         try:
             w.start()
             test(w)
