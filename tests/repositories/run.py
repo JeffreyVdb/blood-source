@@ -13,6 +13,7 @@ BLOOD_SOURCE_TEST_SECONDS    how long the random kills go on, 10 by default
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run
 """
 
+import collections
 import concurrent.futures
 import os
 import random
@@ -28,6 +29,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+import waiting  # noqa: E402
 from programs import helper  # noqa: E402
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "10"))
 SIDE_BY_SIDE = 4
@@ -35,7 +37,7 @@ SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32
 GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def run_and_kill(binary, data, threads, after, rng):
+def run_and_kill(binary, data, threads, after, rng, missing=None):
     """The whole lines that the program printed, killed `after` seconds after its start was over."""
     # A group of its own, so that git dies with it, as it does with the server.
     p = subprocess.Popen([binary, "work", data, str(threads)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -44,22 +46,35 @@ def run_and_kill(binary, data, threads, after, rng):
     def read():
         for raw in p.stdout:
             if raw.endswith(b"\n"):
-                lines.append(raw.decode(errors="replace").rstrip("\n"))
-                ready.set()
+                line = raw.decode(errors="replace").rstrip("\n")
+                lines.append(line)
+                if missing and line[:1] in missing:
+                    missing[line[0]] -= 1
+                    if not missing[line[0]]:
+                        del missing[line[0]]
+                if not missing:
+                    ready.set()
+        ready.set()  # An unexpected exit should report what the program said.
 
     reader = threading.Thread(target=read)
     reader.start()
-    if after is not None:
-        assert ready.wait(30), "the program does not start"
-        time.sleep(after)
-    else:
-        time.sleep(rng.random() * 0.2)
-    os.killpg(p.pid, signal.SIGKILL)
-    p.wait()
-    reader.join()
-    p.stdout.close()
+    try:
+        if missing is not None:
+            assert ready.wait(60), f"still waiting for {missing}\n{waiting.state(data, p)}"
+        elif after is not None:
+            assert ready.wait(30), f"the program does not start\n{waiting.state(data, p)}"
+            time.sleep(after)
+        else:
+            time.sleep(rng.random() * 0.2)
+    finally:
+        if p.returncode is None:
+            os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        reader.join()
+        p.stdout.close()
     wrong = [line for line in lines if not re.match(r"ready$|[CARDPd] ", line)]
     assert not wrong, wrong[:3]
+    assert not missing, f"writer ended before {missing}"
     return lines
 
 
@@ -125,11 +140,16 @@ def torment(binary, top, number):
     data = f"{top}/{number}"
     acked, doomed, kills, left = [], set(), 0, 0
     end = time.monotonic() + SECONDS
-    # A busy machine takes longer to get to a few of each kind.
-    while time.monotonic() < end or (any(sum(line[0] == kind for line in acked) < 4 for kind in "CAPRD") and time.monotonic() < end + 60):
+    # After the random kills, let a slow writer finish the operations that were always cut short.
+    while True:
+        missing = None
+        if time.monotonic() >= end:
+            missing = collections.Counter("CAPRD" * 4) - collections.Counter(line[0] for line in acked)
+            if not missing:
+                break
         # Now and then the kill hits the start, with its repairs.
         after = None if kills % 5 == 4 else rng.random() * 1.2
-        lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng)
+        lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng, missing)
         kills += 1
         doomed |= {int(line.split(" ")[1]) for line in lines if line.startswith("d ")}
         acked += [line for line in lines if line[0] in "CARDP"]
