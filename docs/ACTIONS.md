@@ -222,4 +222,4 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 ## Built so far
 
 - **`bs.logs` and `bs.artifacts`**, with their addresses, backup, `doctor` and expiry. `tests/logs/run.py` kills the server while lines and artifacts arrive, makes a backup in between, and fills the disk. Until `bs.identify` knows the token of a job, `bs.web.job_of` looks it up.
-- Not there: one archive with all logs of a run, and `Range` for logs and artifacts.
+- Not there: one archive with all logs of a run (`/actions/runs/{run_id}/logs` in Forgejo's API), and `Range` for logs and artifacts.
