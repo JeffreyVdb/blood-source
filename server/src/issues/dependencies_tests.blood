@@ -106,6 +106,51 @@ test "a dependency tells nobody of an issue that they may not read" {
     }
 }
 
+test "a circle through something deleted is refused, and one that is there holds nothing up for good" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["one", "two", "three", "four"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), true)?
+            let _ = Issues.link(ann(), 1, 2, .WaitsFor, at(1, 3), true)?
+            Issues.delete(ann(), 1, 2)?
+            for who in [ann(), bob()] { assert refused(try Issues.link(who, 1, 3, .WaitsFor, at(1, 1), true)) == .Bad(.DependencyCircle) }
+            let _ = Issues.undelete(ann(), 1, 2)?
+            assert ends(ann(), 1, 3, .WaitsFor)?.is_empty() && ends(ann(), 1, 2, .WaitsFor)? == ["three"]
+
+            // One can come about all the same, through what somebody may not read. Everything ends with it.
+            let _ = sql"INSERT INTO issue_dependencies (issue_id, blocker_id, created_by, created_at) SELECT a.id, b.id, 1, 1 FROM issues a, issues b
+                WHERE a.number = 3 AND b.number = 1".exec()?
+            assert refused(try Issues.link(ann(), 1, 4, .Blocks, at(1, 4), true)) == .Bad(.DependencyCircle)
+            assert Issues.link(ann(), 1, 4, .WaitsFor, at(1, 1), true)?.title == "four"
+            for number in [1i64, 2, 3] { assert refused(try Issues.change(ann(), 1, number, done())) == .Conflict(.DependenciesOpen { count: 1 }) }
+            // Whoever closes one by hand can say that nobody is going to do it, or take one link away.
+            assert Issues.change(ann(), 1, 1, Change { is_closed: .Some(true), reason: .Some(.NotPlanned) })?.closed_at is .Some(_)
+            for number in [3i64, 2, 4] { assert Issues.change(ann(), 1, number, done())?.closed_at is .Some(_) }
+            let _ = Issues.link(ann(), 1, 3, .WaitsFor, at(1, 1), false)?
+            assert refused(try Issues.link(ann(), 1, 3, .WaitsFor, at(1, 1), true)) == .Bad(.DependencyCircle)
+        }
+    }
+}
+
+test "a link to something of another kind changes no date that is seen" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["issue", "other issue", "merge request"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            // A team can have the right to read issues and not merge requests.
+            let _ = sql"UPDATE issues SET is_merge = 1 WHERE number = 3".exec()?
+            let _ = sql"UPDATE issues SET updated_at = 1".exec()?
+            for is_there in [true, false] {
+                let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 3), is_there)?
+                assert sql"SELECT count(*) FROM issues WHERE updated_at = 1".scalar<i64>()? == 3
+            }
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), true)?
+            assert sql"SELECT count(*) FROM issues WHERE updated_at = 1".scalar<i64>()? == 1
+        }
+    }
+}
+
 test "one issue waits for only so many" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         prepare()?
