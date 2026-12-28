@@ -222,12 +222,21 @@ class Previews(Case):
         """Stops a process that makes a picture small, so that it goes on only when it is told to. Its number, or `None` if none was caught."""
         for pid in self.at_work(w):
             try:
-                os.kill(pid, signal.SIGSTOP)
+                process = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                # The number may belong to somebody else by now, but the open process stays the same.
+                if pid not in self.at_work(w):
+                    continue
+                signal.pidfd_send_signal(process, signal.SIGSTOP)
                 until(lambda pid=pid: self.is_stopped(pid) or not self.is_running(pid), 10)
                 if self.is_stopped(pid):
                     return pid
             except ProcessLookupError:
                 pass
+            finally:
+                os.close(process)
         return None
 
     def is_stopped(self, pid):
