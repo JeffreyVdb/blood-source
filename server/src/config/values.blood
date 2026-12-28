@@ -83,6 +83,10 @@ priv fn read_program(text: str) -> Result<str, str> {
     .Ok(text.clone())
 }
 
+/// A level or a format from elsewhere than the settings, such as an option of `blood-source worker`.
+pub fn log_level(text: str) -> Result<std.log.Level, str> { read_level(text) }
+pub fn log_format(text: str) -> Result<bs.system.LogFormat, str> { read_format(text) }
+
 priv fn read_level(text: str) -> Result<std.log.Level, str> {
     for level in [std.log.Level.Trace, .Debug, .Info, .Warn, .Error] {
         if text == level.as_str() { return .Ok(level) }

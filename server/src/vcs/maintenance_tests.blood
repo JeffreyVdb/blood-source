@@ -34,18 +34,27 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 std.sys.Fs.make_dir_all(place)?
                 let what = VersionControl.set_apart(repo, place, true, 9_000_000_000, [])?
                 assert what.seen == kept.new
-                let less = VersionControl.pack_apart(place, what, -1)?
-                // It is the same once more, after it was cut short, also with what is left of a pack.
-                std.sys.Fs.write("$place/git/objects/pack/tmp_pack_x", [])?
-                std.sys.Fs.write("$place/git/objects/pack/pack-${"0".repeat(40)}.idx", [])?
-                assert VersionControl.pack_apart(place, what, -1)?.new == less.new
+                let less = VersionControl.pack_apart(place, what, 0)?
                 assert less.old == kept.new
                 // Packs that are gone, or names that could lead elsewhere.
-                let other = Packed { old: ["pack-1"], new: ["pack-2"], ..less.clone() }
+                let digits = "1".repeat(if hash is .Sha256 { 64 } else { 40 })
+                let other = Packed { old: ["pack-1"], new: ["pack-$digits"], ..less.clone() }
                 assert VersionControl.bring_packs(repo, place, other, true, [])? == .Unfit { fit: .Changed }
                 for bad in ["pack-../x", "pack-a/b", "x", "pack-a.idx", less.old[0].clone()] {
                     assert VersionControl.bring_packs(repo, place, Packed { stay: [bad.clone()], ..less.clone() }, true, [])? is .Unsound { .. }
                 }
+                for bad in ["pack-1", "pack-${digits}0", "pack-$digits.keep", "$digits"] { assert !(Packed { new: [bad.clone()], ..less.clone() }).is_sound() }
+                for bad in [["multi-pack-index-$digits.bitmap"].to_vec(), [INDEX.clone(), INDEX.clone()].to_vec(), ["multi-pack-index-$digits", INDEX.clone()].to_vec(), ["multi-pack-index/../../HEAD", INDEX.clone()].to_vec()] {
+                    assert !(Packed { index: bad.clone(), ..less.clone() }).is_sound()
+                }
+                for bad in [["graph-$digits.graph"].to_vec(), ["graph-1.graph", CHAIN.clone()].to_vec(), ["../packs", CHAIN.clone()].to_vec(), ["graph-\n", CHAIN.clone()].to_vec()] {
+                    assert !(Packed { graph: bad.clone(), ..less.clone() }).is_sound()
+                }
+                // A pack that would become too large is given up, and Git says nothing about it.
+                let small = tmp.join("$hash.small")?
+                std.sys.Fs.make_dir_all(small)?
+                let cut = try VersionControl.pack_apart(small, VersionControl.set_apart(repo, small, true, 0, [])?, 100)
+                assert cut is .Err(.Git { detail, .. }) && detail.contains("larger than it may")
                 // What the database names is as good as a ref, and the new packs do not have it.
                 assert VersionControl.bring_packs(repo, place, less, true, [lost.hex()])? == .Unfit { fit: .Needed }
                 let .Sound { known } = VersionControl.bring_packs(repo, place, less, true, ["1".repeat(40), "x"])? else { return }
@@ -114,7 +123,7 @@ test "small packs become one, and large ones stay" {
             assert VersionControl.count_commits(repo, must(tip)?, .None, .None, 99)?.number == 12
             // The server stops: nothing more begins, and other work goes on.
             Engine.halt()
-            assert (try pack_all(repo, 0)) is .Err(.Halted)
+            assert (try pack_all(repo, 0, 0)) is .Err(.Halted)
             assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
         }
     }

@@ -3,29 +3,29 @@
 /// 1. Whatever a crash left goes, if it is older than two days.
 /// 2. Before a full one: kept refs older than 30 days go, so that nothing leads to their objects. What the database
 ///    names of merge requests and of runs that are not done stays all the same.
-/// 3. Everything is linked into a job, see `bs.worker`, and a process of its own makes new packs there. That can
-///    take hours. The repository is not touched meanwhile, and the server can end and begin again.
-/// 4. The server takes the new packs out of the job, and looks whether they are sound and have what they have to have. It
-///    believes nothing that the job says: see [[bs.vcs.VersionControl.bring_packs]].
+/// 3. Everything is linked into a directory beside, see [[pack]], and Git makes new packs there, behind all other work. That
+///    can take hours. The repository is not touched meanwhile.
+/// 4. The new packs are looked at: whether they are sound and have what they have to have, see
+///    [[bs.vcs.VersionControl.bring_packs]].
 /// 5. Their index comes in, and the old packs are deleted, while no backup copies them. After a full one also only while
 ///    no push is under way and nothing leads to an object that was left out.
 ///
 /// Whatever stops this in between leaves more files than needed, and never fewer. Steps 4 and 5 can be done again from
-/// their beginning. While there is a job for a repository, nobody makes another one.
+/// their beginning, also by the next server.
 namespace bs.maintenance
 
 /// What the work needs.
 pub bundle Parts = {
     sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, bs.repositories.Storage, bs.repositories.Locks, bs.pushes.Underway,
-    std.sys.Fs, std.sys.Clock, std.Log, bs.ops.Disk, bs.browse.Reading, bs.vcs.Sys, bs.worker.Builder,
+    std.sys.Fs, std.sys.Clock, std.Log, bs.ops.Disk, bs.browse.Reading, bs.vcs.Sys, bs.worker.Rights,
 }
 
 /// Why a repository was not maintained.
 @derive(Eq, Show)
 priv enum Trouble {
-    /// Something is in the way that passes. A job is given up.
+    /// Something is in the way that passes. New packs are given up.
     Later { reason: str },
-    /// The same, and what the job made can be used then.
+    /// The same, and the new packs can be used then.
     Waiting { reason: str },
     /// Trying again soon does not help.
     Broken { reason: str },
@@ -51,18 +51,18 @@ priv const MOMENT_MS: u64 = 60_000
 priv const PAUSE_MS: i64 = 100
 
 /// Maintains one repository and writes down how it went. `None` if the server stops first, or if the
-/// repository was purged. A job that is there already comes first, and is enough if it was what is wanted. With `now`,
-/// it also has to have everything that is in the repository.
+/// repository was purged. Packs that are ready already come first, and are enough if they are what is wanted. With `now`,
+/// they also have to have everything that is in the repository.
 priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind, now: bool) -> Option<Report> needs { Parts } {
     let begin = std.sys.Clock.now()
     let repo = bs.vcs.Repository.at(l.repository(c.storage_key))
     let report = Report {
         repository: title_of(c), kind, result: .Done, bytes_before: 0, bytes_after: 0, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "",
     }
-    let job = job_of(l, c)
-    let is_earlier = job is .Some(_)
+    let ready = ready_for(l, c)
+    let is_earlier = ready is .Some(_)
     let is_all = true
-    let done = try work(l, repo, c, mut job, kind, mut report, mut is_all)
+    let done = try work(l, repo, c, mut ready, kind, mut report, mut is_all)
     report.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
     match done {
         .Ok(_) => prepare_pages(repo, c),
@@ -70,12 +70,11 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind, now: bool) -> Opt
         .Err(.Later { reason }) | .Err(.Waiting { reason }) => { report.result = .Postponed; report.reason = reason.clone() },
         .Err(.Broken { reason }) => { report.result = .Failed; report.reason = reason.clone() },
     }
-    let written = try write_down(c, report, job)
+    let written = try write_down(c, report, ready)
     // Last: if the server ends before, the same is brought in and written down once more, which changes nothing.
-    if job is .Some(j) && (!(done is .Err(.Waiting { .. })) || written is .Ok(false)) {
-        // The next one for this repository tries again.
+    if !(done is .Err(.Waiting { .. })) || written is .Ok(false) {
         let _ = (try bs.vcs.VersionControl.drop_taken(repo)).is_ok()
-        bs.worker.discard(l, j.name)
+        discard(l, c.storage_key)
     }
     match written {
         .Ok(there) => if !there { return .None },
@@ -85,20 +84,12 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind, now: bool) -> Opt
         },
     }
     if done.is_ok() && ((kind == .Full && report.kind == .Quick) || (now && is_earlier && !is_all)) {
-        // What was written down just now counts for the next job.
+        // What was written down just now counts for the next time.
         let again = candidates(.Some(c.id)) ?? Vec<Candidate>.new()
         if !again.is_empty() { return maintain(l, again[0], kind, now) }
     }
     .Some(report)
 }
-
-/// The job of a repository that an earlier server or an earlier try left.
-priv fn job_of(l: bs.store.Layout, c: Candidate) -> Option<bs.worker.Open> needs { std.sys.Fs } {
-    for j in bs.worker.open_jobs(l) { if j.job.repository == c.id && j.job.storage_key == c.storage_key { return .Some(j.clone()) } }
-    .None
-}
-
-priv fn kind_of(j: bs.worker.Open) -> Kind { if j.job.pack is .Some(p) && p.full { .Full } else { .Quick } }
 
 /// After a push, the first page of a large repository is ready before somebody asks. It is only a help,
 /// so a failure is not one of the maintenance.
@@ -109,37 +100,20 @@ priv fn prepare_pages(repo: bs.vcs.Repository, c: Candidate) needs { Parts } {
     }
 }
 
-priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut job: Option<bs.worker.Open>, kind: Kind, mut report: Report, mut is_all: bool) needs { Parts } fails { Trouble } {
+priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut ready: Option<Ready>, kind: Kind, mut report: Report, mut is_all: bool) needs { Parts } fails { Trouble } {
     try {
         let before = bs.vcs.VersionControl.count_objects(repo)?
         note_size(mut report, before)
         report.bytes_before = before.bytes
         report.packs_before = before.packs
-        if job is .None { job = .Some(prepare(l, repo, c, kind)?) }
-        let .Some(j) = job else { return }
-        report.kind = kind_of(j)
-        // It is not this server that works now, so it is not to blame if it ends.
-        let _ = (try bs.tasks.pause("maintenance", c.id)).is_ok()
-        let ended = bs.worker.Builder.finish(l, j.name)
-        // Once there is something to look at, it is this one again.
-        if ended is .Done { enter_again(c.id)? }
-        match ended {
-            .Done => (),
-            .Stopping => fail Trouble.Stopping,
-            .Nobody { reason } => fail Trouble.Later { reason },
-        }
-        let out = bs.worker.read_outcome(l, j.name) ?? fail Trouble.Later { reason: "Another version of Blood Source did the work, so it is done again." }
-        if out.failed is .Some(reason) {
-            // What it links to can have gone, if somebody else packed the repository.
-            if !has_packs_of(repo, j) { require_fit(.Changed)? }
-            if out.again { fail Trouble.Later { reason } } else { fail Trouble.Broken { reason } }
-        }
-        let made = out.packed ?? fail Trouble.Broken { reason: "The work was done, and there is no result." }
-        bring_in(l, repo, c.id, bs.worker.place_of(l, j.name), made, report.kind == .Full)?
+        if ready is .None { ready = .Some(prepare(l, repo, c, kind)?) }
+        let .Some(r) = ready else { return }
+        report.kind = if r.full { .Full } else { .Quick }
+        bring_in(l, repo, c.id, c.storage_key, place_of(l, c.storage_key), r.packed, r.full)?
         let after = bs.vcs.VersionControl.count_objects(repo)?
         note_size(mut report, after)
-        // These are all there now, so any other pack or file came after the job was made.
-        is_all = after.loose == 0 && after.packs == made.new.len() + made.stay.len()
+        // These are all there now, so any other pack or file came after the new ones were begun.
+        is_all = after.loose == 0 && after.packs == r.packed.new.len() + r.packed.stay.len()
     } catch {
         Trouble.Later { reason } => fail Trouble.Later { reason },
         Trouble.Waiting { reason } => fail Trouble.Waiting { reason },
@@ -149,33 +123,8 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut job:
     }
 }
 
-/// Says that this server works at it again, after the worker did. Until it may, nothing is brought in, and the result stays
-/// for another time.
-priv fn enter_again(id: i64) needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { Trouble } {
-    let until = std.sys.Clock.now() + MOMENT_MS * 1_000_000
-    loop {
-        match try bs.tasks.enter("maintenance", id) {
-            .Ok(.Go) => return,
-            // Mostly something else that ended the server is being done again, and has to be alone.
-            .Ok(.Wait(ms)) => {
-                if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
-                if std.sys.Clock.now() > until { fail Trouble.Waiting { reason: "It has to rest, because it ended the server before, or something else did. The new packs are ready." } }
-                std.time.sleep(std.time.millis(std.num.clamp<i64>(ms, 1, PAUSE_MS)))
-            },
-            .Ok(.Over) | .Ok(.Out) => fail Trouble.Waiting { reason: "It ended the server too often, so it is left out for now. The new packs are ready." },
-            .Err(e) => fail Trouble.Waiting { reason: "The database could not note that it begins: ${bs.accounts.Problem.Database(e).message()} The new packs are ready." },
-        }
-    }
-}
-
-/// Whether the packs are still there that the repository had when the job was made.
-priv fn has_packs_of(repo: bs.vcs.Repository, j: bs.worker.Open) -> bool needs { std.sys.Fs } {
-    let .Some(p) = j.job.pack else { return true }
-    p.seen.all({ name => std.sys.Fs.exists("${repo.dir}/objects/pack/$name.pack") ?? false })
-}
-
-/// What has to happen here before the packs are made, and the job for that.
-priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind) -> bs.worker.Open needs { Parts } fails { bs.vcs.Error, Trouble } {
+/// Makes the new packs, and does before what has to happen here first.
+priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind) -> Ready needs { Parts } fails { bs.vcs.Error, Trouble } {
     // While a backup copies repositories, nothing could be deleted at the end.
     let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup or a fork is copying repositories." }
     std.sys.Fs.close_quiet(move free)
@@ -183,13 +132,10 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
     for name in bs.vcs.VersionControl.remove_stale(repo, LEFTOVER_SECONDS)? {
         std.Log.log(.Info, "maintenance", "removed what a crash had left", [.Str("repository", title_of(c)), .Str("file", name)])
     }
-    // There is no job, so nobody uses what one of them left.
+    // Nothing is ready, so nobody uses these.
     bs.vcs.VersionControl.drop_taken(repo)?
-    bs.worker.need_directory(l) catch { e => fail from_system("make ${l.work}", e) }
-    require_space(l, repo, kind)?
-    if !bs.worker.can_make() {
-        fail Trouble.Broken { reason: "/proc/sys/kernel/random/boot_id cannot be read. Without it, nobody could tell whether a power cut has damaged the work." }
-    }
+    discard(l, c.storage_key)
+    let most_file = require_space(l, repo, kind)?
     let since = bs.db.now() - KEEP_DAYS * bs.db.DAY
     let needed: Vec<str> = []
     if kind == .Full {
@@ -197,10 +143,7 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
         needed = needed_in(c.id)?
         drop_kept(repo, since, needed)?
     }
-    bs.worker.make(l, c.id, c.storage_key, c.pushes_since, { place => try bs.vcs.VersionControl.set_apart(repo, place, kind == .Full, since / 1000, needed) }) catch {
-        std.sys.IoError { kind: why, path } => fail from_system("make a directory for new packs", std.sys.io(why, path)),
-        e => fail e,
-    }
+    pack(l, repo, c, kind, since, needed, most_file)?
 }
 
 /// The commits that the database names, so that nothing of them is left out. Mostly refs lead to them as well. But a server
@@ -289,7 +232,7 @@ priv fn kept_at(name: str) -> Option<i64> {
 /// Brings the new packs in, and deletes the old ones. What no ref leads to and is old was left out of a full one,
 /// so that needs a moment in which no push is under way and nobody holds the repository: somebody could be about to make
 /// a ref for it. Whoever comes then waits for that moment, which takes as long as linking and deleting a few files.
-priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: str, made: bs.vcs.Packed, full: bool) needs { Parts } fails { bs.vcs.Error, Trouble } {
+priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, key: str, place: str, made: bs.vcs.Packed, full: bool) needs { Parts } fails { bs.vcs.Error, Trouble } {
     require_room(repo, place, made)?
     // This is what takes long, and nobody waits for it.
     let known = match bs.vcs.VersionControl.bring_packs(repo, place, made, full, if full { needed_in(id)? } else { Vec<str>.new() })? {
@@ -297,6 +240,8 @@ priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: st
         .Unsound { reason } => fail Trouble.Broken { reason: "The new packs cannot be used, so the old ones stay. $reason" },
         .Unfit { fit } => { require_fit(fit)?; return },
     }
+    // The old packs go in a moment, and a worker that reads the repository has to find the new ones.
+    bs.worker.open_again(l, key)
     let until = std.sys.Clock.now() + MOMENT_MS * 1_000_000
     loop {
         if try_finish(l, repo, id, made, full, known)? { return }
@@ -309,7 +254,7 @@ priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: st
 }
 
 /// Whether the new packs have replaced the old ones. `false` if somebody is in the way. Hours or days can have passed since
-/// the job was made, so everything that allows deleting is looked at again here, while it cannot change. What `known` leads
+/// they were begun, so everything that allows deleting is looked at again here, while it cannot change. What `known` leads
 /// to has been found in the new packs.
 priv fn try_finish(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, made: bs.vcs.Packed, full: bool, known: Vec<str>) -> bool needs { Parts } fails { bs.vcs.Error, Trouble } {
     // The new packs of a quick one have all that was in the old ones, so nobody can miss anything.
@@ -356,42 +301,59 @@ priv fn lock_files(l: bs.store.Layout) -> Option<std.os.Fd> needs { std.sys.Fs }
 priv const SPARE: u64 = 100_000_000
 
 /// The new packs exist beside the old ones for a while. A full disk would keep everybody from
-/// pushing, so nothing begins that could fill it. Jobs that wait take their space already.
-priv fn require_space(l: bs.store.Layout, repo: bs.vcs.Repository, kind: Kind) needs { std.sys.Fs, bs.ops.Disk } fails { Trouble } {
-    let dir = "${repo.dir}/objects/pack"
+/// pushing, so nothing begins that could fill it. Answers how large one new file may become.
+priv fn require_space(l: bs.store.Layout, repo: bs.vcs.Repository, kind: Kind) -> u64 needs { std.sys.Fs, bs.ops.Disk } fails { Trouble } {
+    let dir = "${repo.dir}/objects"
     try {
-        let (all, largest): (u64, u64) = (0, 0)
-        for e in std.sys.Fs.list(dir)? {
-            if !e.name.ends_with(".pack") { continue }
-            let size = std.sys.Fs.stat("$dir/${e.name}")?.len
-            all += size
-            largest = std.num.max(largest, size)
-        }
+        let all = bytes_below(dir)?
+        let largest: u64 = 0
+        for e in std.sys.Fs.list("$dir/pack")? { if e.name.ends_with(".pack") && e.kind is .File { largest = std.num.max(largest, std.sys.Fs.stat("$dir/pack/${e.name}")?.len) } }
         // A quick one leaves the largest pack alone, unless the others are as large together.
-        let need = if kind == .Full || all - largest > largest / 2 { all } else { all - largest }
+        let rest = std.u64.saturating_sub(all, largest)
+        let need = if kind == .Full || rest > largest / 2 { all } else { rest }
         // They are made in one of these and end up in the other, which can be on another disk.
-        require_free(l.work, need)?
-        require_free(dir, need)?
+        if !std.sys.Fs.exists(l.packing)? { std.sys.Fs.create_dir_mode(l.packing, PRIVATE)? }
+        let free = std.num.min(require_free(l.packing, need)?, require_free(dir, need)?)
+        // New packs are mostly smaller than the old ones, and never many times as large.
+        std.num.clamp(std.u64.saturating_add(std.u64.saturating_mul(all, 4), SMALL_PACK), SMALL_PACK, std.num.max(free, SMALL_PACK))
     } catch {
         std.sys.IoError { kind: why, path } => fail from_system("look at the packs in $dir", std.sys.io(why, path)),
         e => fail e,
     }
 }
 
-priv fn require_free(dir: str, need: u64) needs { std.sys.Fs, bs.ops.Disk } fails { std.sys.IoError, Trouble } {
-    let (all, free) = (SPARE + need, bs.ops.free_space(dir)?)
-    if free < all { fail Trouble.Broken { reason: "There is not enough space to pack it: that can take ${bs.ops.size_text(all)}, and ${bs.ops.size_text(free)} is free." } }
+/// What a new pack may have in any case.
+priv const SMALL_PACK: u64 = 100_000_000
+
+/// What all files in a directory take, however deep. Links count as links, wherever they lead. What goes meanwhile is not counted.
+priv fn bytes_below(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    let there = std.sys.Fs.list(dir) catch { e => if e.kind is .NotFound { return 0 } else { fail e } }
+    for e in there {
+        if e.kind is .Dir { sum = std.u64.saturating_add(sum, bytes_below("$dir/${e.name}")?); continue }
+        let st = std.sys.Fs.stat("$dir/${e.name}") catch { e => if e.kind is .NotFound { continue } else { fail e } }
+        // The same as a file system takes, about: a small file has a whole block.
+        sum = std.u64.saturating_add(sum, std.u64.saturating_add(st.len, 4095) / 4096 * 4096)
+    }
+    sum
 }
 
-/// New packs that were made on another disk are copied, so they need their space once more. Those that were taken out of
-/// the job before are not there any more.
+/// Answers how much may be written there.
+priv fn require_free(dir: str, need: u64) -> u64 needs { std.sys.Fs, bs.ops.Disk } fails { std.sys.IoError, Trouble } {
+    let (all, free) = (SPARE + need, bs.ops.free_space(dir)?)
+    if free < all { fail Trouble.Broken { reason: "There is not enough space to pack it: that can take ${bs.ops.size_text(all)}, and ${bs.ops.size_text(free)} is free." } }
+    free - SPARE
+}
+
+/// New packs that were made on another disk are copied, so they need their space once more. Those that were taken before
+/// are not there any more.
 priv fn require_room(repo: bs.vcs.Repository, place: str, made: bs.vcs.Packed) needs { std.sys.Fs, bs.ops.Disk } fails { Trouble } {
     let (from, to) = ("$place/git/objects/pack", "${repo.dir}/objects/pack")
     try {
         if !std.sys.Fs.exists(from)? || std.sys.Fs.stat(from)?.dev == std.sys.Fs.stat(to)?.dev { return }
         let need: u64 = 0
         for name in made.new { if std.sys.Fs.exists("$from/$name.pack")? { need += std.sys.Fs.stat("$from/$name.pack")?.len } }
-        if need > 0 { require_free(to, need)? }
+        if need > 0 { let _ = require_free(to, need)? }
     } catch {
         std.sys.IoError { kind: why, path } => fail from_system("look at the new packs in $from", std.sys.io(why, path)),
         e => fail e,
@@ -399,11 +361,11 @@ priv fn require_room(repo: bs.vcs.Repository, place: str, made: bs.vcs.Packed) n
 }
 
 /// Writes down what was done. `false` if the repository is gone.
-priv fn write_down(c: Candidate, r: Report, job: Option<bs.worker.Open>) -> bool needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+priv fn write_down(c: Candidate, r: Report, ready: Option<Ready>) -> bool needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
     let (id, now, size) = (c.id, bs.db.now(), r.bytes_after.to_i64())
-    // What came after the job was made is not in its packs. When it was made is also what tells it from the other jobs of
-    // this repository: if a server ended after this and before the job was deleted, the same is written down again.
-    let (at, seen) = if job is .Some(j) { (j.job.made_at, j.job.pushes) } else { (now, 0i64) }
+    // What came after they were begun is not in the new packs. That time also tells them from others for this repository: if
+    // a server ended after this and before they were deleted, the same is written down again.
+    let (at, seen) = if ready is .Some(p) { (p.made_at, p.pushes) } else { (now, 0i64) }
     let full: Option<i64> = if r.kind == .Full { .Some(at) } else { .None }
     let reason = r.reason.clone()
     let there = bs.db.write(|tx: u64| -> bool {

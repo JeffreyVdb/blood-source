@@ -1,0 +1,117 @@
+/// Where a repository is packed, before anything of it changes.
+///
+/// `<data>/packing/<storage key>/` belongs to the server alone. No other process may read or write there, least of all a
+/// worker, see `bs.worker`. In it are:
+///
+/// - `git`: links to all that the repository has, and the new packs, see `bs.vcs`,
+/// - `done`: what came of it. It is written last, and when everything that it speaks of is on the disk.
+///
+/// With `done`, the next server goes on where this one ended, so hours of work are not lost with a restart. Without it,
+/// nobody knows what is whole, and the work is done again.
+namespace bs.maintenance
+
+/// The version of `done`. Another one is not used.
+priv const DONE_FORMAT: i64 = 1
+
+/// New packs that are ready to come into a repository.
+@derive(Eq, Show, std.Json)
+priv struct Ready {
+    format: i64,
+    repository: i64,
+    storage_key: str,
+    /// When it began. What came later is not in it.
+    made_at: i64,
+    /// How many pushes it takes care of.
+    pushes: i64,
+    full: bool,
+    packed: bs.vcs.Packed,
+}
+
+priv const DONE: str = "done"
+priv const PRIVATE: u32 = 448 // 0700
+
+priv fn place_of(l: bs.store.Layout, key: str) -> str { "${l.packing}/$key" }
+
+/// What is ready for a repository, or `None`.
+priv fn ready_for(l: bs.store.Layout, c: Candidate) -> Option<Ready> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("${place_of(l, c.storage_key)}/$DONE")
+    let found: Option<Ready> = try std.json.decode<Ready>(read?)
+    let r = found?
+    if r.format != DONE_FORMAT || r.repository != c.id || r.storage_key != c.storage_key || !r.packed.is_sound() { return .None }
+    .Some(r)
+}
+
+/// Deletes what was made for a repository. What says that it can be used goes first.
+priv fn discard(l: bs.store.Layout, key: str) needs { std.sys.Fs } {
+    let place = place_of(l, key)
+    let _ = (try std.sys.Fs.remove("$place/$DONE")).is_ok()
+    // What cannot be deleted now is tried again before the next packing, and at the next start.
+    let _ = (try std.sys.Fs.remove_tree(place)).is_ok()
+}
+
+/// Makes the new packs of a repository. That can take hours. What stops it leaves nothing that counts. No pack gets more
+/// than `most_file` bytes.
+priv fn pack(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, since: i64, needed: Vec<str>, most_file: u64) -> Ready needs { Parts } fails { bs.vcs.Error, Trouble } {
+    let made_at = bs.db.now()
+    let place = place_of(l, c.storage_key)
+    try {
+        // Somebody can have deleted it while the server runs.
+        if !std.sys.Fs.exists(l.packing)? { std.sys.Fs.create_dir_mode(l.packing, PRIVATE)? }
+        std.sys.Fs.remove_tree(place)?
+        std.sys.Fs.create_dir_mode(place, PRIVATE)?
+    } catch {
+        e => fail from_system("make a directory for new packs", e),
+    }
+    // If the disk is full, this is what makes room again.
+    errdefer discard(l, c.storage_key)
+    let what = bs.vcs.VersionControl.set_apart(repo, place, kind == .Full, since / 1000, needed)?
+    let packed = match try bs.vcs.VersionControl.pack_apart(place, what, most_file) {
+        .Ok(p) => p.clone(),
+        .Err(e) => {
+            // If somebody else packed the repository, what the links led to is gone.
+            let has_all = what.seen.all({ name => std.sys.Fs.exists("${repo.dir}/objects/pack/$name.pack") ?? false })
+            if !(e is .Halted) && !has_all { require_fit(.Changed)? }
+            fail e.clone()
+        },
+    }
+    if !packed.is_sound() { fail Trouble.Broken { reason: "Git gave the new packs names that are not known here." } }
+    let out = Ready { format: DONE_FORMAT, repository: c.id, storage_key: c.storage_key.clone(), made_at, pushes: c.pushes_since, full: kind == .Full, packed }
+    write_done(place, out) catch { e => fail from_system("write down that new packs are ready", e) }
+    out
+}
+
+/// What it speaks of is on the disk already.
+priv fn write_done(place: str, r: Ready) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fresh = "$place/$DONE.new"
+    let fd = std.sys.Fs.open(fresh, .Truncate)?
+    let written = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(std.json.encode(r)))?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e.clone() }
+    sync_dir(place)?
+    std.sys.Fs.rename(fresh, "$place/$DONE")?
+    sync_dir(place)?
+    sync_dir(std.path.parent(place) ?? "/")?
+}
+
+priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }
+
+/// Deletes what an earlier server left and nobody can use: what it had not finished, and what belongs to no repository of
+/// this database. Leaves alone what has another name than a repository.
+priv fn clear_packing(l: bs.store.Layout) needs { House } {
+    let .Ok(all) = try candidates(.None) else { return }
+    let useful: std.Set<str> = std.Set.new()
+    for c in all {
+        if ready_for(l, c) is .Some(_) { useful.insert(c.storage_key.clone()); continue }
+        // What was taken out of work that is gone takes as much space as the repository.
+        let _ = (try bs.vcs.VersionControl.drop_taken(bs.vcs.Repository.at(l.repository(c.storage_key)))).is_ok()
+    }
+    for e in std.sys.Fs.list(l.packing) ?? [] {
+        if !bs.store.is_storage_key(e.name) || useful.contains(e.name) { continue }
+        discard(l, e.name)
+        let directory = "${l.packing}/${e.name}"
+        std.Log.log(.Info, "maintenance", "deleted unfinished packs, which are made again", [.Str("directory", directory)])
+    }
+}

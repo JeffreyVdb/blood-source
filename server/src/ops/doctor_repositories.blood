@@ -95,11 +95,11 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
         out.append_move(check_locks(l, known, running)?)
         out.append_move(check_settings(l, known))
         for f in known.failing {
-            out.push(problem(name, "The maintenance of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, the repository takes more space and gets slower.",
+            out.push(problem(name, "The maintenance of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${bs.system.plain_line(f.last_error ?? "unknown")} Until it works, the repository takes more space and gets slower.",
                 "Remove the reason, then run: blood-source maintenance run ${f.owner}/${f.name}"))
         }
         for f in known.uncounted {
-            out.push(problem(name, "Counting the commits of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, its newest commits are missing on profiles.",
+            out.push(problem(name, "Counting the commits of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${bs.system.plain_line(f.last_error ?? "unknown")} Until it works, its newest commits are missing on profiles.",
                 "Remove the reason, then run: blood-source activity rebuild ${f.owner}/${f.name}"))
         }
         if known.never_counted > 0 {

@@ -54,6 +54,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
         Setting { key: "lfs.locks", default: "10000", about: "How many locks one repository may have, from 1 to 1000000." },
         Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
+        Setting { key: "worker.user", about: "The user of this machine that the worker runs as, if it is a service of its own. Only for blood-source.service, which sets it." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -76,6 +77,8 @@ pub struct Config {
     pub lfs: LfsConfig,
     /// Where webhooks may go although it is internal.
     pub allowed_hosts: Hosts,
+    /// The user of the worker. `None` if the worker is started by the server, as the same user.
+    pub worker_user: Option<str>,
     pub log: LogConfig,
 }
 
@@ -216,6 +219,7 @@ priv fn read_config(mut r: Reader) -> Config {
             batch: take(mut r, "lfs.batch", { text => read_number(text, 1, 10_000) }) ?? 1,
             locks: take(mut r, "lfs.locks", { text => read_number(text, 1, 1_000_000) }) ?? 1,
         },
+        worker_user: take(mut r, "worker.user", { text => if text == "" { .Ok(Option<str>.None) } else { read_user(text).map({ move u => Option.Some(u) }) } }) ?? .None,
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,

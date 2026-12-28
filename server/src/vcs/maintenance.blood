@@ -21,7 +21,12 @@ priv const LONG_MS: u64 = 21_600_000
 ///
 /// Not for what holds a lock: the logs of the refs, and what runs while the old packs go. A push or a
 /// backup waits for these, and behind everybody else they could take very long on a busy machine.
-priv fn slow(move args: Vec<str>) -> Command { Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true, steps_back: true } }
+priv fn slow(move args: Vec<str>) -> Command { Command { args, slot: .Long, limit_ms: SLOW_MS, cpu_s: SLOW_CPU_S, stoppable: true, steps_back: true } }
+
+/// How long one of these commands may take. Whoever made a repository on which Git never ends keeps the others waiting for no
+/// longer than this, and less if several cores work: see docs/BACKGROUND-WORK.md.
+priv const SLOW_MS: u64 = 10_800_000
+priv const SLOW_CPU_S: u64 = 14_400
 
 /// Half of the cores, so that pages have the others, but not more than this.
 priv const MOST_PACK_THREADS: u64 = 4
@@ -60,7 +65,7 @@ priv struct Pack {
 
 /// Puts new objects into packs so that each pack has at least twice as many as the next, and writes
 /// an index over all packs with a bitmap. Quick, because it leaves large packs alone. Drops nothing.
-priv fn pack_new(repo: Repository) -> Replaced needs { Machine } fails { Error } {
+priv fn pack_new(repo: Repository, most_file: u64) -> Replaced needs { Machine } fails { Error } {
     clear_unfinished(repo)?
     // Before the packs are listed, so that they have all that these lead to.
     let tips = tips_of(repo)?
@@ -72,7 +77,7 @@ priv fn pack_new(repo: Repository) -> Replaced needs { Machine } fails { Error }
     if small > 0 || has_loose(repo)? {
         let input = ""
         for i in 0..plain.len() { input.push(if i < small { "${plain[i].name}.pack\n" } else { "^${plain[i].name}.pack\n" }) }
-        out.new = make_packs(repo, ["--stdin-packs", "--unpacked"], input)?
+        out.new = make_packs(repo, ["--stdin-packs", "--unpacked"], input, most_file)?
         for i in 0..small { if !out.new.contains(plain[i].name) { out.old.push(plain[i].name.clone()) } }
     }
     index_packs(repo, out)?
@@ -99,28 +104,28 @@ priv fn small_packs(sizes: Vec<u64>) -> u64 {
 /// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
 /// before `keep_since` (seconds since 1970) are left out. The logs of the refs hold them, so what is older
 /// has to be gone from there: see [[link_apart]].
-priv fn pack_all(repo: Repository, keep_since: i64) -> Replaced needs { Machine } fails { Error } {
+priv fn pack_all(repo: Repository, keep_since: i64, most_file: u64) -> Replaced needs { Machine } fails { Error } {
     let since = "@${std.num.max<i64>(keep_since, 0)}"
     clear_unfinished(repo)?
     let tips = tips_of(repo)?
     let before = packs_in(repo)?
-    let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "")?, tips }
+    let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "", most_file)?, tips }
     // Git leaves packs alone that are in neither list, because they came in the meantime.
     let input = ""
     for name in out.new { input.push("$name.pack\n") }
     for p in before { if !out.new.contains(p.name) { input.push(if p.kept { "${p.name}.pack\n" } else { "-${p.name}.pack\n" }) } }
-    for name in make_packs(repo, ["--cruft", "--cruft-expiration=$since", "--honor-pack-keep"], input)? { if !out.new.contains(name) { out.new.push(name.clone()) } }
+    for name in make_packs(repo, ["--cruft", "--cruft-expiration=$since", "--honor-pack-keep"], input, most_file)? { if !out.new.contains(name) { out.new.push(name.clone()) } }
     for p in before { if !p.kept && !out.new.contains(p.name) { out.old.push(p.name.clone()) } }
     index_packs(repo, out)?
     out
 }
 
 /// Runs `git pack-objects` and answers the names of what it made. They are on disk.
-priv fn make_packs(repo: Repository, how: Vec<str>, input: str) -> Vec<str> needs { Machine } fails { Error } {
+priv fn make_packs(repo: Repository, how: Vec<str>, input: str, most_file: u64) -> Vec<str> needs { Machine } fails { Error } {
     let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset"]
     for a in how { args.push(a.clone()) }
     args.push("${repo.dir}/objects/pack/pack")
-    let said = ask(repo, Command { settings: pack_limits(), ..slow(args) }, std.bytes.of_str(input))?
+    let said = ask(repo, Command { settings: pack_limits(), most_file, ..slow(args) }, std.bytes.of_str(input))?
     sync_objects(repo)?
     let out: Vec<str> = []
     for line in split_bytes(said, '\n') {

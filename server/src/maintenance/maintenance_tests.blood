@@ -1,7 +1,7 @@
 /// When maintenance is due, what it keeps, and what goes.
 namespace bs.maintenance
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, bs.ops.Disk, std.Log.Null }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, bs.ops.Disk, std.Log.Null, bs.worker.Rights }
 
 priv const DAY: i64 = bs.db.DAY
 
@@ -125,7 +125,7 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
         provide { Ahead(days) } {
             provide {
                 bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here,
+                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }),
                 NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
             } {
                 let _ = sql.migrate(bs.store.migrations())?
@@ -171,18 +171,17 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 // What is kept beside repositories goes with them. That of the one that is there stays.
                 assert [e.name.clone() for e in std.sys.Fs.list(l.answers())?] == [c.storage_key.clone()].to_vec()
                 // A push is under way, and then it makes a ref for what was about to go.
-                let job = prepare(l, repo, c, .Full)?
-                assert bs.worker.open_jobs(l) == [job.clone()].to_vec() && bs.worker.has_work(l)
-                assert bs.worker.Builder.finish(l, job.name) == .Done && !bs.worker.has_work(l)
-                let (place, made) = (bs.worker.place_of(l, job.name), must_have(must_have(bs.worker.read_outcome(l, job.name))?.packed)?)
+                let ready = prepare(l, repo, c, .Full)?
+                assert ready_for(l, c) == .Some(ready.clone()) && ready.full
+                let (place, made) = (place_of(l, c.storage_key), ready.packed.clone())
                 let known = match bs.vcs.VersionControl.bring_packs(repo, place, made, true, [])? { .Sound { known } => known.clone(), _ => fail Absent {} }
                 bs.pushes.Underway.add(bs.pushes.Running { push: 5, repository: 1, who: .Stranger, secret: "" })
                 assert !try_finish(l, repo, 1, made, true, known)? && has(repo, never)
                 let _ = bs.pushes.Underway.remove(5)
                 point(repo, "refs/heads/found", .Some(never))?
-                // Maintenance finds that job, and gives it up.
+                // Maintenance finds these packs, and gives them up.
                 let kept = must_have(maintain(l, c, .Full, false))?
-                assert kept.result == .Postponed && has(repo, never) && has(repo, gone) && bs.worker.names(l).is_empty()
+                assert kept.result == .Postponed && has(repo, never) && has(repo, gone) && !std.sys.Fs.exists(place)?
                 // The next time sees that ref.
                 assert must_have(maintain(l, c, .Full, false))?.result == .Done
                 assert has(repo, never) && !has(repo, gone) && !has_old(repo.dir)
@@ -203,7 +202,7 @@ test "kept pages follow a push, without a whole maintenance" {
         let l = bs.store.Layout.new(tmp.path())
         provide {
             bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here, NoSecrets,
+            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), NoSecrets,
             bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
         } {
             let _ = sql.migrate(bs.store.migrations())?
@@ -250,7 +249,7 @@ test "a failure is written down once more each time, and forgotten when it works
         let l = bs.store.Layout.new(tmp.path())
         provide {
             bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-            bs.browse.Answers.Nowhere, bs.worker.Builder.Here,
+            bs.browse.Answers.Nowhere,
             NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
         } {
             let _ = sql.migrate(bs.store.migrations())?

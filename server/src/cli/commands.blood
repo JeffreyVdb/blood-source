@@ -158,7 +158,7 @@ Nobody types this command. Git runs it while the server sends an archive."#)
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
-    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More,
+    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More, bs.worker.Rights,
     bs.hooks.Pace,
 }
 

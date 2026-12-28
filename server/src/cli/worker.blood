@@ -16,17 +16,41 @@ priv const POST_NS: u64 = 2_000_000_000
 /// How long the work may take to end when this process is told to.
 priv const REST_MS: i64 = 30_000
 
+/// Only `data` counts of the settings, and with `--data` they are not read at all: the user of the worker may not read the
+/// file, which has secrets in it. The rest comes from the server.
 priv fn worker(globals: Globals, a: WorkerArguments) -> Exit needs { Machine } fails { Problem } {
-    let config = configure(globals, log_flags(a.log_level, a.log_format))?.config
-    provide { bs.system.LogOutput(config.log.level, bs.system.log_shape(config.log.format)) } { run_worker(config, a.child)? }
+    let data = if globals.data is .Some(given) { std.sys.Fs.resolve(given) ?? given.clone() } else { configure(globals, [])?.config.data.clone() }
+    // Its memory has what a job was told, such as how to sign in elsewhere.
+    bs.worker.hide()
+    let l = bs.store.Layout.new(data)
+    let said = false
+    let settings = loop {
+        if bs.worker.read_settings(l) is .Some(s) { break s }
+        if a.child { return .Fine }
+        let reason = "there are no settings for a worker in ${l.work}"
+        if !said { std.Log.log(.Info, "worker", "waiting for the server to prepare the data directory", [.Str("reason", reason)]) }
+        said = true
+        std.time.sleep(std.time.millis(2000))
+    }
+    let level = read_flag(a.log_level ?? settings.log_level, "--log-level", bs.config.log_level)?
+    let format = read_flag(a.log_format ?? settings.log_format, "--log-format", bs.config.log_format)?
+    provide { bs.system.LogOutput(level, bs.system.log_shape(format)), bs.worker.Trade.None } { run_worker(data, settings, a.child)? }
 }
 
-priv fn run_worker(config: bs.config.Config, is_child: bool) -> Exit needs { Machine } fails { Problem } {
-    let git = bs.vcs.find_git(git_options(config)) catch { e => fail Problem { what: e.what(), next: e.next() } }
+priv fn read_flag<T>(text: str, option: str, read: str -> Result<T, str>) -> T fails { Problem } {
+    match read(text) {
+        .Ok(value) => value,
+        .Err(help) => fail Problem { what: "$option ${bs.system.quoted(text)} is not valid. $help", next: "Correct it and run the command again.", exit: .Misused },
+    }
+}
+
+priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> Exit needs { Machine, bs.worker.Trade } fails { Problem } {
+    let options = bs.vcs.EngineOptions { program: settings.git_program.clone(), processes: settings.git_processes, memory_mb: settings.git_memory_mb }
+    let git = bs.vcs.find_git(options) catch { e => fail Problem { what: e.what(), next: e.next() } }
     // Before there is a thread, so that they all leave SIGINT and SIGTERM to this one.
     let signals = std.sys.Signals.open([.Int, .Term]) catch { e => fail Problem { what: "Could not listen for signals: ${e.kind.message()}.", next: "Try again." } }
     defer signals.close() ?? ()
-    let l = bs.store.Layout.new(config.data)
+    let l = bs.store.Layout.new(data)
     let said = ""
     let post = loop {
         match move try bs.worker.take_post(l) {
@@ -42,11 +66,11 @@ priv fn run_worker(config: bs.config.Config, is_child: bool) -> Exit needs { Mac
         if is_told(signals, POST_NS) { return .Fine }
     }
     git.leash = post.leash_end()
-    std.Log.log(.Info, "worker", "ready", [.Str("version", bs.build_info.VERSION), .Str("data", config.data), .Int("memory_mb", (git.large_room / 1_048_576).to_i64())])
+    std.Log.log(.Info, "worker", "ready", [.Str("version", bs.build_info.VERSION), .Str("data", data), .Int("memory_mb", (git.large_room / 1_048_576).to_i64())])
     provide { bs.vcs.Engine.Of(git), bs.vcs.Git } {
         scope {
             let work = fork {
-                bs.worker.work_until_told(l, bs.link.worker_socket(config.data), is_child)
+                bs.worker.work_until_told(l, bs.link.worker_socket(data), is_child, std.json.encode(settings))
                 // The other thread waits for a signal, which nothing else can end.
                 if !bs.vcs.Engine.is_halted() {
                     std.Log.log(.Info, "worker", "stopped, because it is not needed here any more")
@@ -66,7 +90,7 @@ priv fn run_worker(config: bs.config.Config, is_child: bool) -> Exit needs { Mac
 }
 
 /// Until no job is being done. The other thread may still wait for the server, which nobody has to wait for.
-priv fn wait_for_work(l: bs.store.Layout) needs { std.sys.Fs, std.sys.Clock } {
+priv fn wait_for_work(l: bs.store.Layout) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
     let left = REST_MS
     while left > 0 && bs.worker.is_busy(l) {
         std.time.sleep(std.time.millis(20))
@@ -81,7 +105,7 @@ priv fn is_told(signals: std.sys.SignalWatcher, ns: u64) -> bool needs { std.sys
 
 priv fn why_no_post(e: bs.worker.PostError) -> (str, str) {
     match e {
-        .Taken => ("another worker is there, so this one waits", "work/worker.lock is locked"),
+        .Taken => ("another worker is there, so this one waits", "work/results/worker.lock is locked"),
         .NoDirectory { path } => ("waiting for the server to prepare the data directory", "$path is missing"),
         .Leash { reason } => {
             let p = no_leash(reason)

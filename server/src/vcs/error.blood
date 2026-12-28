@@ -68,7 +68,7 @@ priv fn invalid(what: str) -> Error { .Invalid { what: what.clone() } }
 
 /// What Git wrote to its errors, for a log: on one line, and not too long.
 priv fn detail_of(errors: [u8]) -> str {
-    let text = bs.system.without_hazards(std.text.from_utf8_lossy(errors))
+    let text = bs.system.plain_text(std.text.from_utf8_lossy(errors))
     let out = ""
     for line in text.lines() {
         let line = line.trim()
@@ -86,6 +86,7 @@ priv fn git_failure(command: str, code: u32, errors: [u8], dir: str) -> Error {
     let detail = detail_of(errors)
     // First, because Git goes on about what it could not read then, as if that were damaged.
     if is_out_of_memory(detail) { return .NoRoom }
+    if ended_for(code) is .Some(reason) { return .Git { command: command.clone(), code, detail: reason } }
     if detail.contains("not a git repository") || detail.contains("does not appear to be a git repository") {
         return .NoRepository { dir: dir.clone() }
     }
@@ -96,6 +97,13 @@ priv fn git_failure(command: str, code: u32, errors: [u8], dir: str) -> Error {
         if detail.contains(sign) { return .NotFound }
     }
     .Git { command: command.clone(), code, detail }
+}
+
+/// Which limit ended a process, if one did. It has not said anything about it itself.
+priv fn ended_for(code: u32) -> Option<str> {
+    if code == 256 + SIGNAL_CPU { return .Some("it took more time of the processor than it may, and was ended") }
+    if code == 256 + SIGNAL_FILE { return .Some("a file became larger than it may, and so it was ended") }
+    .None
 }
 
 /// Whether Git, zlib or the C library asked for memory in vain.

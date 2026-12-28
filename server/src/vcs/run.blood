@@ -35,6 +35,8 @@ priv struct Command {
     priv limit_ms: u64 = QUICK_MS,
     /// The most seconds of the processor, for it and for each process that it starts. 0 for no limit.
     priv cpu_s: u64 = 0,
+    /// The most bytes of one file that it writes. 0 for no limit.
+    priv most_file: u64 = 0,
     /// When it has to be over, on the clock of `now_ns`, with the wait for a slot. For [[Effort]].
     priv until: Option<u64> = .None,
     priv slot: Slot = Slot.Short,
@@ -47,6 +49,8 @@ priv struct Command {
     priv only_new: bool = false,
     /// Nobody waits for it, so it leaves the processor and the disk to those that somebody waits for.
     priv steps_back: bool = false,
+    /// It starts this very program, as [[OWN_PROGRAM]].
+    priv starts_own: bool = false,
     /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
     priv is_fsck: bool = false,
     /// What it may take while somebody waits for its answer, if a repository decides how much that is.
@@ -100,6 +104,20 @@ priv const SETTINGS: [str; 29] = [
     "tar.tgz.command=git archive gzip",
 ]
 
+/// This very program for a Git with [[Command.starts_own]], also right after an update has put another one in its place. It
+/// is an open file that Git inherits: a server that hides from others of its user cannot be found by them in /proc.
+priv const OWN_PROGRAM: str = "/proc/self/fd/4"
+
+/// The open file of this program, with a number that a child can inherit. Whoever asks closes it.
+priv fn own_program() -> i32 needs { Machine } fails { Error } {
+    let path = "/proc/self/exe"
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail system("open this program", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let copy = Sys.keep(fd.borrow().raw_fd())
+    if copy < 0 { fail system("open this program", std.sys.io_of(0 - copy, path)) }
+    copy
+}
+
 /// Starts Git. The child holds a slot until it is ended.
 priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machine } fails { Error } {
     let words = Words {}
@@ -146,10 +164,13 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     let slot = slot_of(repo, cmd)
     let may = Engine.found().allowance(slot)
     may.seconds = cmd.cpu_s
+    may.file = cmd.most_file
+    let own = if cmd.starts_own { own_program()? } else { -1 }
+    defer { if own >= 0 { std.sys.close_raw(own) } }
     take_slot(cmd, slot)?
     let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
     if changed is .Some(dir) { Engine.begin_change(dir) }
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if repo is .Some(r) { r.claim } else { -1 }) catch {
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if own >= 0 { own } else if repo is .Some(r) { r.claim } else { -1 }) catch {
         e => {
             if changed is .Some(dir) { Engine.end_change(dir) }
             fail e

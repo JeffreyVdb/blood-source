@@ -1,0 +1,136 @@
+/// Who may read what of the data directory, if the worker has a Linux user of its own.
+///
+/// The worker is not trusted. Of the data it sees, by the rights of files alone:
+///
+/// - `work/` and `work/orders/`: it can read there, and only the server writes,
+/// - `work/results/`: there it writes,
+/// - a repository, for as long as there is a job about it. It can read it and nothing else.
+///
+/// Everything else in the data directory belongs to the server and has no rights for others. The group of `work/orders`
+/// says who the worker is, so there is one place for that. Without a user for the worker, nobody but the server can enter
+/// any of these, and a worker that the server starts can do whatever the server can.
+///
+/// A repository is opened when a job for it is made, and not before: an installation with thousands of repositories does not
+/// have to go through all of them at an upgrade, and what was made anew, restored or copied since is no special case.
+namespace bs.worker
+
+/// The calls in share.c. Paths end with NUL.
+pub shareable extern service Rights {
+    priv fn group_of(path: [u8]) -> i64 = "bs_worker_group_of"
+    priv fn open_directory(path: [u8], group: u32, mode: u32) -> i32 = "bs_worker_open_directory"
+    priv fn open_all(path: [u8], group: u32) -> i32 = "bs_worker_open_all"
+    priv fn close_directory(path: [u8]) -> i32 = "bs_worker_close_directory"
+    priv fn open_file(path: [u8], group: u32) -> i32 = "bs_worker_open_file"
+    priv fn open_socket(path: [u8], group: u32) -> i32 = "bs_worker_open_socket"
+    priv fn hide() -> i32 = "bs_worker_hide"
+}
+
+priv const PRIVATE: u32 = 448 // 0700
+priv const SEEN: u32 = 488 // 0750
+priv const WRITTEN: u32 = 504 // 0770
+priv const PASSED: u32 = 456 // 0710
+
+priv fn c_path(path: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(path)
+    out.push_byte(0)
+    out.into_vec()
+}
+
+priv fn checked(code: i32, path: str) fails { std.sys.IoError } { if code != 0 { fail std.sys.io_of(code, path) } }
+
+/// Keeps other processes of the same user, such as a worker that the server started, from reading the memory of this one.
+/// It also means that the system writes no core of it. Call it before there are secrets.
+pub fn hide() needs { Rights } { let _ = Rights.hide() }
+
+/// Makes the directories for jobs. With `group`, the worker has that group and a user of its own. Only for the server, once
+/// it has the lock of the data. What older versions left there goes, unread.
+pub fn prepare(l: bs.store.Layout, group: Option<u32>) needs { std.sys.Fs, Rights } fails { std.sys.IoError } {
+    for path in [l.work.clone(), orders_in(l), results_in(l)] {
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
+        if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+    }
+    for e in std.sys.Fs.list(l.work)? {
+        let path = "${l.work}/${e.name}"
+        if e.kind is .Dir && is_ours(e.name) { let _ = (try std.sys.Fs.remove_tree(path)).is_ok() }
+        if e.kind is .File && (e.name == bs.store.WORKER_LOCK || e.name == bs.store.WORKER_LEASH) { std.sys.Fs.remove(path) ?? () }
+    }
+    match group {
+        .Some(g) => {
+            // The outer one last, so that nobody sees one that is not ready.
+            checked(Rights.open_directory(c_path(results_in(l)), g, WRITTEN), results_in(l))?
+            checked(Rights.open_directory(c_path(orders_in(l)), g, SEEN), orders_in(l))?
+            checked(Rights.open_directory(c_path(l.work), g, SEEN), l.work)?
+        },
+        .None => for path in [l.work.clone(), orders_in(l), results_in(l)] { checked(Rights.close_directory(c_path(path)), path)? },
+    }
+}
+
+/// Lets the worker connect to the socket that the server has made for it.
+pub fn share_socket(path: str, group: u32) needs { Rights } fails { std.sys.IoError } { checked(Rights.open_socket(c_path(path), group), path)? }
+
+/// The group of the worker, or `None` if it has no user of its own.
+priv fn worker_group(l: bs.store.Layout) -> Option<u32> needs { Rights } {
+    let found = Rights.group_of(c_path(orders_in(l)))
+    if found < 0 { .None } else { .Some(std.num.clamp<i64>(found, 0, 4_294_967_295).to_u32()) }
+}
+
+/// Whether the worker is another user, whose files the server must not trust, nor walk through to delete them.
+priv fn is_apart(l: bs.store.Layout) -> bool needs { Rights } { worker_group(l) is .Some(_) }
+
+/// Lets the worker read this repository. Takes as long as looking at each of its files. What Git makes there afterwards
+/// cannot be read, so call it again when something was packed: see [[open_again]].
+priv fn open_repository(l: bs.store.Layout, key: str) needs { Rights } fails { std.sys.IoError } {
+    let .Some(group) = worker_group(l) else { return }
+    let dir = l.repository(key)
+    checked(Rights.open_all(c_path(dir), group), dir)?
+    for above in [std.path.parent(dir) ?? l.repositories.clone(), l.repositories.clone()] { checked(Rights.open_directory(c_path(above), group, PASSED), above)? }
+}
+
+/// For the time in which jobs are made or deleted, so that nobody closes a repository for which another thread is just
+/// making one.
+priv const RIGHTS_LOCK: str = "lock"
+priv const RIGHTS_PAUSE_MS: i64 = 5
+priv const RIGHTS_TRIES: u64 = 12_000
+
+priv fn lock_rights(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let path = "${orders_in(l)}/$RIGHTS_LOCK"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let tries: u64 = 0
+    while (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() {
+        tries += 1
+        if tries > RIGHTS_TRIES { fail std.sys.io(.WouldBlock, path) }
+        std.time.sleep(std.time.millis(RIGHTS_PAUSE_MS))
+    }
+    fd
+}
+
+/// Closes a repository again if no job is about it. Only while [[lock_rights]] is held.
+priv fn close_if_idle(l: bs.store.Layout, key: str) needs { std.sys.Fs, Rights } {
+    if open_jobs(l).any({ j => j.job.storage_key == key }) { return }
+    let _ = Rights.close_directory(c_path(l.repository(key)))
+}
+
+/// After new packs came into a repository, and before the old ones go: a job that reads it goes on.
+pub fn open_again(l: bs.store.Layout, key: str) needs { std.sys.Fs, std.sys.Clock, Rights } {
+    if !is_apart(l) || !open_jobs(l).any({ j => j.job.storage_key == key }) { return }
+    let fd = lock_rights(l) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    // If it does not work, the job fails and the repository does not.
+    if open_jobs(l).any({ j => j.job.storage_key == key }) { let _ = (try open_repository(l, key)).is_ok() }
+}
+
+/// Closes every repository that no job is about. Something was cut short, or whoever made the files allowed others to read them.
+priv fn close_repositories(l: bs.store.Layout) needs { std.sys.Fs, Rights } {
+    let busy: std.Set<str> = std.Set.new()
+    for j in open_jobs(l) { busy.insert(j.job.storage_key.clone()) }
+    for pair in std.sys.Fs.list(l.repositories) ?? [] {
+        if !(pair.kind is .Dir) || pair.name.len() != 2 { continue }
+        for e in std.sys.Fs.list("${l.repositories}/${pair.name}") ?? [] {
+            if !(e.kind is .Dir) || !e.name.ends_with(".git") { continue }
+            // slice: it ends with ".git".
+            if !busy.contains(e.name[0..e.name.len() - 4].clone()) { let _ = Rights.close_directory(c_path("${l.repositories}/${pair.name}/${e.name}")) }
+        }
+    }
+}
