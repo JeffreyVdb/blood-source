@@ -1,4 +1,8 @@
 /* The log of a job. A row is as high as LINE in design/lines.ts, because script counts with it. */
+/* `clip` and not `hidden`, or the tools would not stay at the top of the window. */
+.sheet.act-log {
+  overflow: clip;
+}
 .act-log-tools {
   position: sticky;
   top: 0;
@@ -26,6 +30,7 @@
 }
 .act-search > .input {
   width: 100%;
+  font-weight: 400;
   padding-inline-start: 40px;
 }
 .act-counted {
@@ -135,17 +140,17 @@
 .act-line:hover {
   background: var(--hover);
 }
-.act-line.error {
+.act-line.act-is-error {
   background: var(--removed);
   color: var(--ink);
 }
-.act-line.debug {
+.act-line.act-is-debug {
   color: var(--muted);
 }
 .act-line.marked {
   background: var(--added);
 }
-.act-line.at {
+.act-line.act-hit {
   box-shadow: inset 3px 0 var(--ink);
 }
 .act-n {
@@ -160,7 +165,7 @@
   text-align: right;
   text-decoration: none;
 }
-.act-line:is(:hover, .marked, .error) > .act-n {
+.act-line:is(:hover, .marked, .act-is-error) > .act-n {
   background: inherit;
   color: var(--ink);
 }
@@ -205,6 +210,7 @@
 .act-group > .act-text {
   padding-inline-end: 0;
 }
+/* The mark of an error is its word. */
 .act-kind::after {
   content: ': ';
 }
@@ -212,7 +218,7 @@
   background: var(--plasma);
   color: var(--clot);
 }
-.act-line.at mark {
+.act-line.act-hit mark {
   outline: 2px solid var(--clot);
 }
 .act-log-end:not(:empty) {
@@ -303,7 +309,7 @@
 
 @media (max-width: 640px) {
   .act-search {
-    flex-basis: 100%;
+    flex-basis: 140px;
     max-width: none;
   }
   .act-n {
@@ -315,7 +321,7 @@
   }
 }
 @media (forced-colors: active) {
-  .act-line.at {
+  .act-line.act-hit {
     outline: 2px solid;
   }
 }

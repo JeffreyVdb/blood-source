@@ -299,6 +299,8 @@ priv fn run_at(call: httpd.Call, s: bs.web.page.Shown) -> (RunLine, i64, bs.acti
         line.started_at = bs.web.time_or_none(old.started_at)
         line.finished_at = bs.web.time_or_none(old.finished_at)
     }
+    // The present attempt is not among those that ended, and whoever looks at an older one needs the way to it.
+    setting.attempts.push(bs.actions.Attempt { attempt: r.attempt, result: r.result.clone() ?? "", mistake: r.mistake.clone(), started_at: r.started_at, finished_at: r.finished_at })
     (line, attempt, setting)
 }
 

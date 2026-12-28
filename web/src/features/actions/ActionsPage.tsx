@@ -23,7 +23,14 @@ import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
 import { useLookingAgain, useSeconds } from './look-again';
 import { Cause, StateMark } from './parts';
-import { actionsAddress, EXAMPLE_FILE, fileName, runAddress, workflowsAddress } from './places';
+import {
+  actionsAddress,
+  EXAMPLE_FILE,
+  fileName,
+  flowName,
+  runAddress,
+  workflowsAddress,
+} from './places';
 import { eventInWords, lookOfRun, tookInWords } from './words';
 import './actions.css';
 
@@ -167,12 +174,12 @@ function RunRow(props: { repo: Repo; run: RunLine; now: number }) {
       <div class="entry">
         <p class="entry-name">
           <a href={runAddress(props.repo, run().number)} dir="auto">
-            {run().title || run().workflow}
+            {run().title || flowName(run().workflow, run().path)}
           </a>
         </p>
         <p class="act-about">
           <span class="num">#{run().number}</span>
-          <span dir="auto">{run().workflow || fileName(run().path)}</span>
+          <span dir="auto">{flowName(run().workflow, run().path)}</span>
           <Cause repo={props.repo} run={run()} />
           <Show when={run().by}>{(by) => <span dir="auto">{nameOf(by())}</span>}</Show>
           <Show when={run().attempt > 1}>
@@ -229,7 +236,10 @@ function Filters(props: { data: ActionsOn }) {
         options={having(
           t.allWorkflows,
           asked().workflow,
-          props.data.workflows.map(({ path, name }) => ({ value: path, words: name })),
+          props.data.workflows.map(({ path, name }) => ({
+            value: path,
+            words: flowName(name, path),
+          })),
           fileName(asked().workflow),
         )}
       />

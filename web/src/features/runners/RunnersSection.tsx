@@ -67,14 +67,12 @@ export default function RunnersSection(props: { data: RunnersData }) {
                     <Labels of={one()} />
                   </div>
                   <div class="thing-ends">
-                    <button
-                      class="button"
-                      type="button"
-                      aria-label={t.letInOne({ name: one().name })}
+                    <ActButton
+                      label={t.letInOne({ name: one().name })}
                       onClick={() => setAdmitting(one())}
                     >
                       {t.letIn}
-                    </button>
+                    </ActButton>
                     <ActButton
                       busy={busy(`refuse ${one().id}`)}
                       label={t.refuseOne({ name: one().name })}
@@ -206,8 +204,8 @@ function MachineRow(props: {
       <div class="thing">
         <span class="thing-name">
           <bdi>{one().name}</bdi>
-          <Show when={one().takes_outside}>
-            <span class="label">{t.takesOutside}</span>
+          <Show when={!one().takes_outside}>
+            <span class="label">{t.notOutside}</span>
           </Show>
         </span>
         <Show when={one().description}>

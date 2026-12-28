@@ -62,6 +62,8 @@ export class Log {
   /** The number of lines without the signal, which tells its readers later. */
   private known: number;
   private wake?: () => void;
+  /** Ends the request that waits for new lines. */
+  private present = new AbortController();
 
   constructor(
     private readonly ask: Ask,
@@ -195,9 +197,11 @@ export class Log {
         continue;
       }
       const began = Date.now();
+      this.present = new AbortController();
+      const signal = AbortSignal.any([this.over.signal, this.present.signal]);
       try {
         const query = { from: this.known, limit: 1000, wait: WAIT_S };
-        const answer = await this.ask(query, this.over.signal);
+        const answer = await this.ask(query, signal);
         if (this.over.signal.aborted) return;
         tries = 0;
         this.take(answer);
@@ -208,6 +212,11 @@ export class Log {
         if (wait) await this.rest(wait);
       } catch (error) {
         if (this.over.signal.aborted) return;
+        if (this.present.signal.aborted) {
+          this.setFollowing('lost');
+          await this.rest(LONGEST_MS);
+          continue;
+        }
         if (!(error instanceof ApiError)) throw error;
         if (error.status === 410) return this.setFollowing('gone');
         // It may not be seen any more, or is gone altogether. The page says so.
@@ -240,6 +249,11 @@ export class Log {
       this.wake = resolve;
       void this.pace.sleep(ms).then(resolve);
     });
+  }
+
+  /** The network is gone. A request that waits would notice it only much later. */
+  cut() {
+    this.present.abort();
   }
 
   hurry() {

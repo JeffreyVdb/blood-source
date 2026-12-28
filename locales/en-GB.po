@@ -13226,7 +13226,7 @@ msgstr ""
 
 #. For screen readers, on a button. “Run” is a verb. {name} is a workflow.
 msgctxt "actions.startOne"
-msgid "Run {name}"
+msgid "Run workflow {name}"
 msgstr ""
 
 #. A link and the heading of a page: the files that say what runs and when.
@@ -14040,12 +14040,12 @@ msgstr ""
 
 #. On a button: give a secret another value.
 msgctxt "secrets.setAnew"
-msgid "Set anew"
+msgid "Replace"
 msgstr ""
 
 #. For screen readers on a button, and the title of a window. {name} is the name of a secret.
 msgctxt "secrets.setAnewOne"
-msgid "Set {name} anew"
+msgid "Replace {name}"
 msgstr ""
 
 #. On a button.
@@ -14225,7 +14225,7 @@ msgstr ""
 
 #. For screen readers, on a button. {name} is a machine.
 msgctxt "runners.letInOne"
-msgid "Let {name} in"
+msgid "Let it in: {name}"
 msgstr ""
 
 #. The title of a window. {name} is a machine.
@@ -14283,9 +14283,9 @@ msgctxt "runners.outsideHint"
 msgid "From merge requests of people who may not write in a repository. They wait for an approval first, unless somebody trusts the person."
 msgstr ""
 
-#. At a machine: it takes jobs of people who may not write in the repository.
-msgctxt "runners.takesOutside"
-msgid "Also from outside"
+#. At a machine: it takes no jobs of people who may not write in the repository.
+msgctxt "runners.notOutside"
+msgid "Nothing from outside"
 msgstr ""
 
 #. The state of a machine: it asks for jobs.
@@ -14372,7 +14372,7 @@ msgstr ""
 
 #. For screen readers, on a button. {name} is a machine.
 msgctxt "runners.goOnOne"
-msgid "Let {name} go on"
+msgid "Go on: {name}"
 msgstr ""
 
 #. Said for a moment. {name} is a machine.

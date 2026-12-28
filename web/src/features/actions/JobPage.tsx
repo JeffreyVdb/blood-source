@@ -64,45 +64,47 @@ function Job(props: { data: JobData }) {
     return act('cancel', () => changeRuns(here, 'POST', at), t.stops);
   };
 
+  const Do = () => (
+    <Show when={mayWrite()}>
+      <Show
+        when={isOpen()}
+        fallback={
+          <Show when={run().state === 'done' && attempt() === undefined}>
+            <ActButton busy={busy('again')} onClick={() => void again()}>
+              <Icon name="run" />
+              {t.againOne}
+            </ActButton>
+          </Show>
+        }
+      >
+        <Show when={!job().ending}>
+          <ActButton busy={busy('cancel')} onClick={() => void cancel()}>
+            {t.cancelJob}
+          </ActButton>
+        </Show>
+      </Show>
+    </Show>
+  );
+
   return (
     <Page title={t.jobTitle({ job: job().name, number: String(run().number) })} heading="own">
-      <RunHead data={props.data} now={now()} job={job()} />
-      <div class="act-about act-facts">
-        <span role="status">
-          <StateMark look={lookOfJob(job())} />
-        </span>
-        <Show when={tookInWords(job(), now())}>
-          {(took) => <span class="num">{(isOpen() ? t.takes : t.took)({ time: took() })}</span>}
-        </Show>
-        <Show when={job().started_at}>{(at) => <Time at={at()} />}</Show>
-        <Show when={job().runner}>
-          {(name) => <span>{t.on({ runner: () => <bdi>{name()}</bdi> })}</span>}
-        </Show>
-        <Show when={job().kept}>
-          <span>{t.kept}</span>
-        </Show>
-        <Show when={mayWrite()}>
-          <span class="act-title-end">
-            <Show
-              when={isOpen()}
-              fallback={
-                <Show when={run().state === 'done' && attempt() === undefined}>
-                  <ActButton busy={busy('again')} onClick={() => void again()}>
-                    <Icon name="run" />
-                    {t.againOne}
-                  </ActButton>
-                </Show>
-              }
-            >
-              <Show when={!job().ending}>
-                <ActButton busy={busy('cancel')} onClick={() => void cancel()}>
-                  {t.cancelJob}
-                </ActButton>
-              </Show>
-            </Show>
+      <RunHead data={props.data} now={now()} job={job()} end={<Do />}>
+        <div class="act-about act-facts">
+          <span role="status">
+            <StateMark look={lookOfJob(job())} />
           </span>
-        </Show>
-      </div>
+          <Show when={tookInWords(job(), now())}>
+            {(took) => <span class="num">{(isOpen() ? t.takes : t.took)({ time: took() })}</span>}
+          </Show>
+          <Show when={job().started_at}>{(at) => <Time at={at()} />}</Show>
+          <Show when={job().runner}>
+            {(name) => <span>{t.on({ runner: () => <bdi>{name()}</bdi> })}</span>}
+          </Show>
+          <Show when={job().kept}>
+            <span>{t.kept}</span>
+          </Show>
+        </div>
+      </RunHead>
       <FormError text={error()} />
       <Show when={job().reason}>
         {(reason) => (

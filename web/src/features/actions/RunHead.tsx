@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { useLocation, useNavigate } from '@solidjs/router';
 import { createSignal, For, Show } from 'solid-js';
 import * as t from '#texts/run';
@@ -15,7 +16,7 @@ import { Person } from '../discussion/Person';
 import { createAct } from '../settings/act';
 import { ActButton, Confirm } from '../settings/parts';
 import { Cause, StateMark } from './parts';
-import { actionsAddress, changeRuns, fileName, runAddress, theirs } from './places';
+import { actionsAddress, changeRuns, flowName, runAddress, theirs } from './places';
 import { lookOfAttempt, lookOfRun, tookInWords } from './words';
 
 interface Data {
@@ -27,7 +28,15 @@ interface Data {
 }
 
 /** What a run is, how it stands, and what can be done with it. On the page of a job, that comes below. */
-export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
+export function RunHead(props: {
+  data: Data;
+  now: number;
+  job?: JobLine;
+  /** What can be done with the job. */
+  end?: JSX.Element;
+  /** What is known about the job. */
+  children?: JSX.Element;
+}) {
   const { run: act, busy, error } = createAct();
   const [deleting, setDeleting] = createSignal(false);
   const navigate = useNavigate();
@@ -59,7 +68,7 @@ export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
         <a href={actionsAddress(repo())}>{t.actions}</a>
         <span class="crumb-slash">/</span>
         <a href={`${actionsAddress(repo())}?workflow=${encodeURIComponent(run().path)}`} dir="auto">
-          {run().workflow || fileName(run().path)}
+          {flowName(run().workflow, run().path)}
         </a>
         <Show when={props.job}>
           <span class="crumb-slash">/</span>
@@ -73,7 +82,7 @@ export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
           when={props.job}
           fallback={
             <Heading class="page-title">
-              <span dir="auto">{run().title || run().workflow}</span>{' '}
+              <span dir="auto">{run().title || flowName(run().workflow, run().path)}</span>{' '}
               <span class="act-number num">#{run().number}</span>
             </Heading>
           }
@@ -83,6 +92,9 @@ export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
               <span dir="auto">{job().name}</span>
             </Heading>
           )}
+        </Show>
+        <Show when={props.job}>
+          <div class="act-title-end">{props.end}</div>
         </Show>
         <Show when={mayWrite() && !props.job}>
           <div class="act-title-end">
@@ -150,6 +162,7 @@ export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
           </div>
         </Show>
       </div>
+      {props.children}
       <Show when={!props.job}>
         <div class="act-about act-facts">
           <StateMark look={lookOfRun(run())} />
@@ -200,7 +213,7 @@ export function RunHead(props: { data: Data; now: number; job?: JobLine }) {
   );
 }
 
-/** The earlier attempts of a run that ran more than once. */
+/** All attempts of a run that ran more than once, the last one first. */
 function Attempts(props: { data: Data }) {
   const location = useLocation();
   return (

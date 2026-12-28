@@ -320,7 +320,7 @@ jobs:
           - half: 1
             files: board.mjs history.mjs hooks.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
           - half: 2
-            files: issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs
+            files: actions.mjs issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs
     env:
       EXTERNAL_SUITES: web
       WEB_FILES: ${{ matrix.files }}

@@ -104,6 +104,22 @@ describe('following a log', () => {
     expect([log.total(), log.following(), log.firstOf(1)]).toEqual([5, 'over', 2]);
   });
 
+  it('notices at once that the network is gone, and goes on when it is back', async () => {
+    let turn = 0;
+    const ask = vi.fn<Ask>((_, signal) => {
+      turn += 1;
+      if (turn > 1) return Promise.resolve(answer({ next: 0, is_complete: true }));
+      return new Promise((_, reject) => {
+        signal!.addEventListener('abort', () => reject(new DOMException('x', 'AbortError')));
+      });
+    });
+    const { log, slept } = make(ask, 0);
+    const done = log.follow();
+    log.cut();
+    await done;
+    expect([turn, slept]).toEqual([2, [15_000]]);
+  });
+
   it('asks again as late as the server says when it has no place', async () => {
     const steps = [answer({ next: 0, again_ms: 3000 }), answer({ next: 0, is_complete: true })];
     const { log, slept } = make(() => Promise.resolve(steps.shift()!), 0);

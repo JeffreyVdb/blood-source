@@ -29,6 +29,7 @@
   cursor: pointer;
 }
 .checks > summary > .state {
+  vertical-align: middle;
   white-space: normal;
 }
 .checks[open] > .merge-checks {

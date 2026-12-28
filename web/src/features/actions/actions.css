@@ -67,6 +67,7 @@
   padding: var(--s3) var(--s4);
   border: 1px solid var(--line);
   border-radius: var(--r-control);
+  background: var(--sheet);
   font: 400 var(--t-code) / 1.6 var(--mono);
   text-align: left;
   direction: ltr;
@@ -135,6 +136,9 @@
   gap: var(--s1) var(--s4);
   font-size: var(--t-body);
 }
+.act-facts > [role='status'] {
+  display: inline-flex;
+}
 .act-facts .state {
   color: var(--ink);
 }
@@ -156,15 +160,10 @@
   margin-block-start: var(--s2);
   overflow-wrap: anywhere;
 }
-.act-approval > header > .icon {
-  flex: none;
-}
-.sheet.act-approval > header > h2 {
-  margin-inline-start: 0;
-}
-.act-touched {
-  padding: 0;
-  border-top: 1px solid var(--line);
+.act-asks {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
 }
 
 /* The jobs. */

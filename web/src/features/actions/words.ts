@@ -34,7 +34,10 @@ export function lookOfJob(job: JobLine): Look {
 }
 
 export const lookOfAttempt = (one: Attempt): Look =>
-  lookOf({ state: one.finished_at ? 'done' : 'running', result: one.result });
+  lookOf({
+    state: one.finished_at ? 'done' : one.started_at ? 'running' : 'waiting',
+    result: one.result,
+  });
 
 const EVENTS: Record<string, string> = {
   push: t.eventPush,

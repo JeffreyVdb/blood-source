@@ -4,8 +4,8 @@
 Every .mjs here with tests in it is run: pages.mjs, and one for each part of the interface.
 history.mjs has a server of its own, with the repositories of example_history.py, patience.mjs has one
 with a slow Git, see patience.py, board.mjs has one with boards, see board.py, tasks.mjs one with
-work in the background, see tasks.py, merges.mjs one with merge requests, see merges.py, and hooks.mjs
-one with webhooks and what receives them, see hooks.py. setup.mjs has a new one, without anybody. They run beside the others. speed.mjs follows
+work in the background, see tasks.py, merges.mjs one with merge requests, see merges.py, hooks.mjs
+one with webhooks and what receives them, see hooks.py, and actions.mjs one with runs and their machines, see actions.py. setup.mjs has a new one, without anybody. They run beside the others. speed.mjs follows
 alone, because it measures. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere else a missing browser is an error: set CHROME to one that is not in a usual
 place. Names after BINARY, such as people.mjs, run only those files.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import board, example, history, hooks, merges, new_server, patience, tasks  # noqa: E402
+from web import actions, board, example, history, hooks, merges, new_server, patience, tasks  # noqa: E402
 
 FIND = "import { findChrome } from './browser.mjs'; console.log(findChrome() ?? '')"
 
@@ -33,8 +33,9 @@ BOARD = str(HERE / "board.mjs")
 TASKS = str(HERE / "tasks.mjs")
 MERGES = str(HERE / "merges.mjs")
 HOOKS = str(HERE / "hooks.mjs")
+ACTIONS = str(HERE / "actions.mjs")
 SETUP = str(HERE / "setup.mjs")
-TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, SETUP})
+TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, ACTIONS, SETUP})
 
 
 # Not --test-name-pattern: a file in which it leaves no test never ends, because Node skips the `after`.
@@ -50,7 +51,7 @@ def main():
     found = subprocess.run(["node", "--input-type=module", "-e", FIND], cwd=HERE, stdout=subprocess.PIPE, encoding="utf-8", check=True)
     if not found.stdout.strip():
         sys.exit("No Chrome found. Install google-chrome-stable, or set CHROME to the path of one.")
-    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, SETUP, SPEED]}
+    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, ACTIONS, SETUP, SPEED]}
     if not set(ONLY) <= known:
         sys.exit(f"There are only these files with tests: {', '.join(sorted(known))}.")
     example.accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -65,6 +66,7 @@ def main():
             pool.submit(on_an_example, [[TASKS]], None, None, tasks.Working),
             pool.submit(on_an_example, [[MERGES]], None, None, merges.Merges),
             pool.submit(on_an_example, [[HOOKS]], None, None, hooks.Hooked),
+            pool.submit(on_an_example, [[ACTIONS]], None, None, actions.Acting),
         ]
         # Machines of CI have four cores. A browser and a server more would only make everything wait.
         if (os.cpu_count() or 1) < 8:

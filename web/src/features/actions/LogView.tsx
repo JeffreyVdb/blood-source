@@ -72,11 +72,14 @@ export function LogView(props: { data: JobData; job: number; now: number }) {
   onSettled(() => {
     const seen = () => !document.hidden && log.hurry();
     const back = () => log.hurry();
+    const cut = () => log.cut();
     document.addEventListener('visibilitychange', seen);
     window.addEventListener('online', back);
+    window.addEventListener('offline', cut);
     return () => {
       document.removeEventListener('visibilitychange', seen);
       window.removeEventListener('online', back);
+      window.removeEventListener('offline', cut);
     };
   });
 

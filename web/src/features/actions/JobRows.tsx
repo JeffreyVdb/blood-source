@@ -7,8 +7,21 @@ import { StateMark, Waiting } from './parts';
 import { jobAddress } from './places';
 import { lookOfJob, reasonInWords, tookInWords } from './words';
 
+/** Each after all that it needs, and otherwise as they are in the file. */
+function afterNeeds(jobs: JobLine[]): JobLine[] {
+  const left = [...jobs];
+  const out: JobLine[] = [];
+  while (left.length > 0) {
+    const free = left.findIndex(({ needs }) => !left.some(({ place }) => needs.includes(place)));
+    // None is free if they wait for each other. The server starts no such run.
+    out.push(...left.splice(Math.max(free, 0), 1));
+  }
+  return out;
+}
+
 /** Those that a job calls stand below it. All others stay in the order in which they can run. */
-export function inOrder(jobs: JobLine[]): { job: JobLine; depth: number }[] {
+export function inOrder(all: JobLine[]): { job: JobLine; depth: number }[] {
+  const jobs = afterNeeds(all);
   const out: { job: JobLine; depth: number }[] = [];
   const known = new Set(jobs.map(({ place }) => place));
   const add = (parent: number | null, depth: number) => {

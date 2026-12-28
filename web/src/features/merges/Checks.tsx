@@ -54,8 +54,9 @@ export function CheckLines(props: { items: Check[] }) {
 export const webAddress = (url: string) => {
   try {
     const { protocol, href, origin, pathname, search, hash } = new URL(url, window.location.origin);
-    // One of our own stays in this page.
-    if (origin === window.location.origin) return pathname + search + hash;
+    // One of our own stays in this page. Two slashes at the front would lead to another server.
+    if (origin === window.location.origin && !pathname.startsWith('//'))
+      return pathname + search + hash;
     return protocol === 'https:' || protocol === 'http:' ? href : undefined;
   } catch {
     return undefined;

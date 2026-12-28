@@ -221,10 +221,18 @@ function Row(props: {
   const shown = () => props.line + 1;
   const text = () => <Text of={painted()} />;
   return (
-    <div class={['act-line', painted()?.kind, { marked: props.isMarked, at: props.isHit }]}>
+    <div
+      class={[
+        'act-line',
+        painted() && `act-is-${painted()!.kind}`,
+        { marked: props.isMarked, 'act-hit': props.isHit },
+      ]}
+    >
       <a
         class="act-n num"
         href={`#L${shown()}`}
+        // The router would say of each that one is there.
+        aria-current={props.isMarked ? 'true' : 'false'}
         aria-label={t.line({ number: shown() })}
         onClick={(event) => {
           if (event.ctrlKey || event.metaKey || event.button > 0) return;

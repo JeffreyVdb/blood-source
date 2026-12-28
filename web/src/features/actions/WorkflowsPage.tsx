@@ -17,7 +17,7 @@ import {
   EXAMPLE_FILE,
   FOLDER,
   fileAddress,
-  fileName,
+  flowName,
   theirs,
 } from './places';
 import './actions.css';
@@ -40,8 +40,9 @@ function Workflows(props: { data: WorkflowsData }) {
   const repo = () => props.data.repo;
   const mayChange = () => props.data.may.change && !repo().archived;
 
-  const turn = ({ path, on, name }: Workflow) => {
+  const turn = ({ path, on, ...flow }: Workflow) => {
     const here = repo();
+    const name = flowName(flow.name, path);
     const at = `${theirs(here)}/workflows/${encodeURIComponent(path)}/${on ? 'disable' : 'enable'}`;
     return run(path, () => changeRuns(here, 'PUT', at), on ? t.isOff({ name }) : t.isOn({ name }));
   };
@@ -73,7 +74,7 @@ function Workflows(props: { data: WorkflowsData }) {
                       href={`${actionsAddress(repo())}?workflow=${encodeURIComponent(flow().path)}`}
                       dir="auto"
                     >
-                      {flow().name || fileName(flow().path)}
+                      {flowName(flow().name, flow().path)}
                     </a>
                     <Show when={!flow().on}>
                       <span class="label">{t.off}</span>
@@ -102,7 +103,7 @@ function Workflows(props: { data: WorkflowsData }) {
                   <div class="thing-ends">
                     <Show when={flow().by_hand && flow().on}>
                       <ActButton
-                        label={t.startOne({ name: flow().name })}
+                        label={t.startOne({ name: flowName(flow().name, flow().path) })}
                         onClick={() => setStarting(flow().path)}
                       >
                         <Icon name="play" />
@@ -111,7 +112,9 @@ function Workflows(props: { data: WorkflowsData }) {
                     </Show>
                     <ActButton
                       busy={busy(flow().path)}
-                      label={(flow().on ? t.switchOffOne : t.switchOnOne)({ name: flow().name })}
+                      label={(flow().on ? t.switchOffOne : t.switchOnOne)({
+                        name: flowName(flow().name, flow().path),
+                      })}
                       onClick={() => void turn(flow())}
                     >
                       {flow().on ? t.switchOff : t.switchOn}

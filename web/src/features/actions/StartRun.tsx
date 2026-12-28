@@ -11,7 +11,7 @@ import { createForm } from '../../app/form';
 import { Dialog } from '../../design/Dialog';
 import { FormError, SelectField, SendButton, TextField } from '../../design/Field';
 import { toast } from '../../design/toast';
-import { changeRuns, fileName, ours, runAddress, theirs } from './places';
+import { changeRuns, fileName, flowName, ours, runAddress, theirs } from './places';
 
 const INPUT = 'input-';
 /** Two words of the language of workflows. */
@@ -130,7 +130,7 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
                 value={path()}
                 options={(flows() ?? []).map((flow) => ({
                   value: flow.path,
-                  words: flow.name || fileName(flow.path),
+                  words: flowName(flow.name, flow.path),
                 }))}
               />
             </div>

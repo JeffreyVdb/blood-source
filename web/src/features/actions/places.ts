@@ -20,6 +20,9 @@ export const fileAddress = (repo: Repo, path: string, commit?: string) =>
 
 /** `test.yml` of `.forgejo/workflows/test.yml`. */
 export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+/** What a workflow is called. The server gives the path of one that has no name of its own. */
+export const flowName = (name: string, path: string) =>
+  name && name !== path ? name : fileName(path);
 
 /** The API of Forgejo and Gitea, which counts runs by `id`. */
 export const theirs = (repo: Named) => `/api/v1/repos${repoAddress(repo)}/actions`;
