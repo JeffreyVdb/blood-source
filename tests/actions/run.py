@@ -9,6 +9,7 @@ BLOOD_SOURCE_TEST_SECONDS    how long the server is killed again and again, 10 b
 The shapes are in tests/repos/shapes.json. Python's standard library and git only.
 """
 
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -26,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from lfs import world as lfs  # noqa: E402
 from lfs.pictures import png  # noqa: E402
 from repos import run as repos  # noqa: E402
 
@@ -638,6 +640,82 @@ class Jobs(Case):
                 end()
                 self.assertEqual({p: self.raw(self.token, "GET", p)[0] for p in places}, dict.fromkeys(places, 401))
                 self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "failure", "lines": 0}, self.token)
+
+    def test_git_lfs_with_the_token_of_a_job(self):
+        """The real git-lfs, with the token as the password: it gets what the job may read, and brings what it may write."""
+        lfs.need_git_lfs()
+        first, second, secret = (word * 20_000 for word in (b"first ", b"second ", b"secret "))
+        for repo in ("tool", "private"):
+            if repo == "private":
+                self.create(repo, private=True, auto_init=True)
+            data = secret if repo == "private" else first
+            self.assertEqual(self.raw("bob", "PUT", f"/bob/{repo}.git/info/lfs/objects/{lfs.sha(data)}/{len(data)}", data, Content_Type="application/octet-stream")[0], 200)
+            self.write(".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n", "bob", f"bob/{repo}")
+            self.write("a.blob", lfs.pointer(data), "bob", f"bob/{repo}")
+        home = self.dir / "home"
+        home.mkdir()
+        env = {**repos.GIT, "PATH": f"{lfs.CLIENTS}:{os.environ['PATH']}", "HOME": str(home), "GIT_CONFIG_GLOBAL": str(home / "config"), "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+        here = self.dir / "here"
+        at = lambda name="tool": f"http://x:{self.token}@{self.server.address}/bob/{name}.git"
+
+        def git(*words, ok=True):
+            r = subprocess.run(["git", *words], cwd=here if here.exists() else self.dir, env=env, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+            return (r.stdout + r.stderr).decode()
+
+        def asked(name, data):
+            """What the server says to a client that wants this file with the token as its password."""
+            basic = "Basic " + base64.b64encode(f"x:{self.token}".encode()).decode()
+            body = {"operation": "download", "transfers": ["basic"], "objects": [{"oid": lfs.sha(data), "size": len(data)}]}
+            status, text, _ = self.raw(None, "POST", f"/bob/{name}.git/info/lfs/objects/batch", body, Authorization=basic, Content_Type=lfs.KIND)
+            # Each answer has a number of its own.
+            return status, {k: v for k, v in json.loads(text).items() if k != "request_id"}
+
+        def forget():
+            """As a fresh clone without the file."""
+            for path in (here / ".git/lfs/objects").glob("*/*/*"):
+                path.unlink()
+            (here / "a.blob").unlink()
+            git("checkout", "a.blob")
+            self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+
+        stored = lambda: self.rows("SELECT count(*) FROM lfs_files WHERE repository_id = ? AND sha256 = ?", self.repository, lfs.sha(second))[0][0]
+        git("lfs", "install", "--skip-repo")
+
+        self.claimed(permissions={"contents": "read"})
+        git("clone", "-q", at(), here)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        # A job that only reads brings no file, neither alone nor with its commit.
+        (here / "b.blob").write_bytes(second)
+        git("add", "b.blob")
+        git("commit", "-qm", "Second")
+        git("lfs", "push", "--all", "origin", ok=False)
+        git("push", "-q", "origin", "HEAD:refs/heads/new", ok=False)
+        self.assertEqual(stored(), 0)
+        # Another repository says the same as one that is not there.
+        said = [git("-c", f"lfs.url={at(name)}/info/lfs", "lfs", "fetch", "--refetch", ok=False).replace(name, "NAME") for name in ("private", "missing")]
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(asked("private", secret), asked("missing", secret))
+        self.assertEqual(asked("private", secret)[0], 404)
+        self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)
+
+        self.claimed(permissions={"contents": "write"})
+        git("remote", "set-url", "origin", at())
+        git("push", "-q", "origin", "HEAD:refs/heads/new")
+        self.assertEqual(stored(), 1)
+        self.assertEqual(self.raw("bob", "GET", f"/bob/tool.git/info/lfs/objects/{lfs.sha(second)}")[1], second)
+        forget()
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        self.assertEqual(asked("tool", first)[0], 200)
+        # The runner has not ended it yet.
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
+        forget()
+        git("lfs", "pull", ok=False)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        self.assertEqual(asked("tool", first)[0], 401)
 
     def test_where_actions_are_off_there_is_nothing(self):
         self.claimed()

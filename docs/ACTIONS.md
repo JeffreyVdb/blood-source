@@ -63,7 +63,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - **It ends with the request to end the job**, not when the runner is done with it. That goes for cancelling, a repository that is transferred, archived, deleted or made private, Actions that are switched off, a runner that is removed, and a job that is over or lost. The runner still has 10 minutes to say how the job ended, at its own addresses, which take the token for nothing else.
 - **Somebody has to stand behind it.** Whoever caused the run, approved it or ran it again last must still have the right to do that. For a push, a start by hand, an approval or a new attempt that is write access, and being trusted is not enough. If they are disabled, deleted, removed or may only read, the token ends, the runner hears `cancel` with its next sign, and what waits is cancelled. After approval, the stranger who caused the run must still be able to read the repository. A run that a job or `workflow_run` started stands and falls with the one it came from. Nobody has to stand behind a schedule.
 - All of this is looked up for each request as it is now, and once more in the transaction that changes something, so a request that began before does not slip through.
-- It works for the API, and for Git over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
+- It works for the API, and for Git and Git LFS over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
 - Addresses for artifacts take it too, and only for its own run.
 
 ## Secrets and variables

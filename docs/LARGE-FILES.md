@@ -94,7 +94,7 @@ Without a limit, the search costs a small push nothing that could be measured: 4
 
 At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs finds it: `objects/batch` with the transfer `basic`, `objects/verify`, and `locks`. The [description of git-lfs](https://github.com/git-lfs/git-lfs/tree/main/docs/api) says what these do. Repositories with SHA-1 and with SHA-256 work the same. Files always have SHA-256.
 
-- **Signing in** needs a token with `read:repository` or `write:repository`, as the password with any username, or in `Authorization: Bearer`. Passwords are not accepted. A public repository can be read without a token.
+- **Signing in** needs a token with `read:repository` or `write:repository`, as the password with any username, or in `Authorization: Bearer`. [The token of a job](ACTIONS.md#the-token-of-a-job) works in the same way, for what the job may do with `contents`. Passwords are not accepted. A public repository can be read without a token.
 - **Over SSH** git-lfs asks `git-lfs-authenticate` for a credential and then uses HTTP. The credential is for one repository, for reading or for writing, and for 30 minutes. It works only while the SSH key exists, and its owner's permissions are checked at every request and once more at the end of an upload. It opens nothing else, neither the API nor Git. The server needs `public_url` for this, to name its address.
 - **A proxy** in front of the server has to let bodies of this size through, and should not collect them first. Caddy as in [INSTALL.md](INSTALL.md#https-with-a-proxy) has no limit unless one is set.
 - **`git-lfs-transfer`**, which would send the files through SSH itself, is not there. git-lfs notices and goes on as above.
