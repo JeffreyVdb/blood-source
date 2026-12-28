@@ -1,0 +1,37 @@
+/// Looking for a server in the private network, for `runner setup`.
+namespace bs.tailnet
+
+/// A server that answered.
+@derive(Eq, Show)
+pub struct Offer {
+    pub which: Which,
+    /// The machine that answered, as Tailscale calls it.
+    pub machine: str,
+    pub owner: str,
+    /// Where it answered.
+    pub address: str,
+}
+
+/// Every server on a machine of the network that listens at [[PORT]]. What they say about themselves is a claim: a person has
+/// to look at it.
+pub fn find_servers() -> Vec<Offer> needs { Tailscale, bs.system.Programs, bs.runner.setup.Sys, copenssl.Sys } {
+    let all = [m.clone() for m in machines() if m.is_online]
+    let places = ["${m.addresses[0]}@$PORT" for m in all]
+    let open = bs.runner.setup.answering(places) ?? []
+    let out: Vec<Offer> = []
+    for i in 0..all.len() {
+        if !open.contains(places[i]) || out.len() >= 20 { continue }
+        if ask_which(all[i].addresses[0]) is .Some(which) { out.push(Offer { which, machine: all[i].name.clone(), owner: all[i].owner.clone(), address: all[i].addresses[0].clone() }) }
+    }
+    out
+}
+
+priv fn ask_which(address: str) -> Option<Which> needs { copenssl.Sys } {
+    let request = copenssl.Request { method: .Get, secure: false, host: address.clone(), port: PORT.to_u16(), target: WHICH_PATH, headers: [("User-Agent", "blood-source-runner")], body: "" }
+    let r = (try copenssl.send(request, .None, copenssl.Limits { time_ms: 5_000, max_body: 4096 })).ok()?
+    if r.status != 200 { return .None }
+    let w = (try std.json.decode<Which>(std.text.from_utf8_lossy(r.body))).ok()?
+    // An address that is none, or that has more than an address in it, is of no use.
+    let site = bs.cli.read_site(w.url)?
+    .Some(Which { name: plain(w.name), url: site.text(), version: plain(w.version) })
+}

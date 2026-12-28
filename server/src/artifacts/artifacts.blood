@@ -1,0 +1,228 @@
+/// Files that jobs leave behind.
+///
+/// An artifact has a row, and one file with the number of that row as its name: names from outside are never part of
+/// a path. The row is there first and says what the file is worth. A file that is in its place without a row
+/// that says so is worth nothing and is written again.
+///
+/// It arrives in blocks, as the client of GitHub sends it. Each is reserved in the database before the first byte is
+/// written, so no number of uploads at once can pass a limit or fill the disk. Then a list of blocks makes one file
+/// of them, and at last the job says how large it has to be and which hash it has.
+namespace bs.artifacts
+
+/// The job that asks, once its token was checked.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Job { pub id: i64, pub run: i64, pub repository: i64, pub attempt: i64 }
+
+/// One that is ready, or was.
+@derive(Eq, Show, sql.Row)
+pub struct Artifact {
+    pub id: i64,
+    pub run: i64,
+    /// The number of the run in its repository.
+    pub run_number: i64,
+    pub job: i64,
+    pub name: str,
+    pub media_type: str,
+    pub size: i64,
+    pub sha256: Vec<u8>,
+    pub created_at: i64,
+    pub finished_at: i64,
+    pub expires_at: i64,
+    pub is_gone: bool,
+}
+
+pub fn Artifact.is_zip(a: Artifact) -> bool { a.media_type == ZIP }
+
+/// The name of the file for whoever saves it.
+pub fn Artifact.file_name(a: Artifact) -> str { if a.is_zip() && !a.name.ends_with(".zip") { "${a.name}.zip" } else { a.name.clone() } }
+
+pub const ZIP: str = "application/zip"
+
+/// An address that opens one artifact for one thing. The secret is shown this once.
+pub struct Address { pub artifact: i64, pub name: str, pub secret: str }
+
+@derive(Copy, Eq, Show)
+pub enum Use { Read, Write }
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// There is none, or whoever asks may not know of it.
+    NotFound,
+    /// The address is wrong, over, or for something else. Nobody is told which.
+    Closed,
+    /// This run has one with that name.
+    Exists,
+    /// The request makes no sense. The sentence is for whoever wrote the workflow.
+    Bad { why: str },
+    /// One artifact has too much, a run has too many, or the repository has no room left.
+    TooMuch { why: str },
+    /// The disk has no room.
+    DiskFull,
+    /// Its file is not what it was. The reason is for the log.
+    Broken { reason: str },
+    Work(bs.work.Failure),
+}
+
+/// In words, for whoever sent the request or for the log.
+pub fn Failure.message(f: Failure) -> str {
+    match f {
+        .NotFound => "There is no such artifact.",
+        .Closed => "This address is wrong, or it is no longer valid.",
+        .Exists => "This run has an artifact with this name already.",
+        .Bad { why } | .TooMuch { why } => why.clone(),
+        .DiskFull => "The disk of the server has no room for this.",
+        .Broken { reason } => reason.clone(),
+        .Work(w) => w.code().said().message.clone(),
+    }
+}
+
+/// What the settings say.
+@derive(Copy, Eq, Show)
+pub struct Rules {
+    /// How many days an artifact stays, and the most that a workflow can ask for.
+    pub artifact_days: i64 = 90,
+    pub log_days: i64 = 365,
+    /// Bytes for all artifacts of one repository.
+    pub total: i64 = 10_737_418_240,
+}
+
+pub const LARGEST: i64 = 2_147_483_648
+pub const MOST_IN_RUN: i64 = 100
+/// With those that were deleted. Rows stay, so this is what keeps a job from making them without end.
+priv const MOST_ROWS: i64 = 1000
+/// 8 MiB each is usual, which makes 256.
+pub const MOST_BLOCKS: i64 = 1000
+/// What stays free on the disk for everybody else.
+pub const SPARE: u64 = 200_000_000
+
+/// A block on its way to the disk.
+pub linear struct Upload { priv fd: std.os.Fd, priv artifact: i64, priv block: i64, priv size: i64, priv written: i64 }
+
+/// An artifact on its way to somebody. Deleting it meanwhile does not disturb this.
+pub linear struct Reading { priv fd: std.os.Fd, priv artifact: i64, priv size: u64, priv at: u64, priv hash: std.crypto.Sha256, priv sha256: Vec<u8> }
+
+pub fn Reading.size(r: Reading) -> u64 { r.size }
+
+pub service Artifacts {
+    // For the job that runs, about its own run
+
+    /// Begins one, and answers where to send it.
+    fn create(job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address fails { Failure };
+    /// Says that all of it was sent. From now on it is there. `sha256` is hexadecimal. Doing it twice does no harm.
+    fn finalize(job: Job, name: str, size: i64, sha256: Option<str>) -> i64 fails { Failure };
+    /// Those of all attempts, for each name the newest.
+    fn of_run(job: Job, name: Option<str>, id: Option<i64>) -> Vec<Artifact> fails { Failure };
+    /// Where to read it.
+    fn address(job: Job, name: str) -> Address fails { Failure };
+    fn delete_own(job: Job, name: str) -> i64 fails { Failure };
+
+    // For whoever has an address
+
+    /// Fails unless this address may send now. Ask before the body is read: [[begin]] and [[join]] ask again for themselves.
+    fn need_open(secret: str, artifact: i64) fails { Failure };
+    /// Reserves room for a block of `size` bytes. Then [[write]] all of it, and [[finish]] or [[abandon]].
+    fn begin(secret: str, artifact: i64, block: str, size: i64) -> Upload fails { Failure };
+    fn write(mut u: Upload, bytes: [u8]) fails { Failure };
+    /// Answers when the block is on the disk.
+    fn finish(move u: Upload) fails { Failure };
+    fn abandon(move u: Upload);
+    /// Makes one file of these blocks, in this order. Answers when it is on the disk.
+    fn join(secret: str, artifact: i64, blocks: Vec<str>) fails { Failure };
+    /// The artifact that this address may read.
+    fn addressed(secret: str, artifact: i64) -> Artifact fails { Failure };
+
+    // For people
+
+    /// Of a repository or of one of its runs, the newest first.
+    fn list(who: bs.access.Subject, repository: i64, run: Option<i64>, name: Option<str>, page: bs.db.Page) -> bs.db.Listed<Artifact> fails { Failure };
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Artifact fails { Failure };
+    /// The newest with this name in the run with this number.
+    fn named(who: bs.access.Subject, repository: i64, run_number: i64, name: str) -> Artifact fails { Failure };
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { Failure };
+
+    // For whoever got one from above
+
+    fn open(a: Artifact) -> Reading fails { Failure };
+    /// The next piece, and 0 at the end. The last one comes only if the whole file is what it was.
+    fn read(mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 fails { Failure };
+    fn close(move r: Reading);
+
+    // For the server itself
+
+    /// Forgets what a server that was killed had begun to write. Before anybody can send something.
+    fn recover() fails { Failure };
+    /// Ends what is over, artifacts and logs, and deletes the files that nobody needs any more.
+    fn clean() -> Cleaned fails { Failure };
+}
+
+/// What [[Artifacts.clean]] did.
+@derive(Eq, Show)
+pub struct Cleaned {
+    pub artifacts: i64 = 0,
+    pub logs: i64 = 0,
+    /// Files that a backup holds.
+    pub waiting: u64 = 0,
+    pub problems: Vec<str> = [],
+}
+
+/// The files below `<data>/artifacts/`.
+pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk, Turns, bs.logs.Logs,
+} {
+    fn create(job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address fails { Failure } { create_one(rules, job, name, media_type, expires_at)? }
+    fn finalize(job: Job, name: str, size: i64, sha256: Option<str>) -> i64 fails { Failure } { finalize_one(l, job, name, size, sha256)? }
+    fn of_run(job: Job, name: Option<str>, id: Option<i64>) -> Vec<Artifact> fails { Failure } { newest_of_run(job.run, name, id)? }
+    fn address(job: Job, name: str) -> Address fails { Failure } { address_for(job, name)? }
+    fn delete_own(job: Job, name: str) -> i64 fails { Failure } { delete_named(job, name)? }
+
+    fn need_open(secret: str, artifact: i64) fails { Failure } { if !is_open_for(secret, artifact, .Write)? { fail Failure.Closed } }
+    fn begin(secret: str, artifact: i64, block: str, size: i64) -> Upload fails { Failure } { begin_block(l, rules, secret, artifact, block, size)? }
+    fn write(mut u: Upload, bytes: [u8]) fails { Failure } { write_piece(mut u, bytes)? }
+    fn finish(move u: Upload) fails { Failure } { finish_block(l, move u)? }
+    fn abandon(move u: Upload) { abandon_block(l, move u) }
+    fn join(secret: str, artifact: i64, blocks: Vec<str>) fails { Failure } { join_blocks(l, secret, artifact, blocks)? }
+    fn addressed(secret: str, artifact: i64) -> Artifact fails { Failure } { readable_at(secret, artifact)? }
+
+    fn list(who: bs.access.Subject, repository: i64, run: Option<i64>, name: Option<str>, page: bs.db.Page) -> bs.db.Listed<Artifact> fails { Failure } {
+        list_for(who, repository, run, name, page)?
+    }
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Artifact fails { Failure } { get_for(who, repository, id)? }
+    fn named(who: bs.access.Subject, repository: i64, run_number: i64, name: str) -> Artifact fails { Failure } { named_for(who, repository, run_number, name)? }
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { Failure } { delete_for(who, repository, id)? }
+
+    fn open(a: Artifact) -> Reading fails { Failure } { open_file(l, a)? }
+    fn read(mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 fails { Failure } { read_piece(l, mut r, mut into, most)? }
+    fn close(move r: Reading) { close_file(move r) }
+
+    fn recover() fails { Failure } { forget_begun()? }
+    fn clean() -> Cleaned fails { Failure } { clean_all(l, rules)? }
+}
+
+/// One at a time joins or deletes the files of an artifact, in the whole server.
+pub shareable service Turns {
+    fn enter(artifact: i64);
+    fn leave(artifact: i64);
+}
+
+pub layer Turns.Live: Turns needs { std.sys.Clock } {
+    let taken: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_taken()
+    defer drop_taken(move taken)
+
+    fn enter(artifact: i64) {
+        while !taken.with_mutex({ mut ids => take(mut ids, artifact) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
+    }
+    fn leave(artifact: i64) { taken.with_mutex({ mut ids => ids.retain({ id => id != artifact }) }) }
+}
+
+/// The one before can be at it for seconds.
+priv const PAUSE_MS: i64 = 10
+
+priv fn take(mut ids: Vec<i64>, id: i64) -> bool {
+    if ids.contains(id) { return false }
+    ids.push(id)
+    true
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_taken() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
+priv fn drop_taken(move t: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move t) }

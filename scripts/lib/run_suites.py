@@ -19,12 +19,16 @@ SIDE_BY_SIDE = 2
 
 # Suites that nothing may run beside. Everything else mostly waits: for kills, time limits and its own server.
 ALONE = {
+    "actions_whole": "has eight jobs in containers at a time, kills everything, and has to get enough done meanwhile",
     "answers": "kills without a pause, and counts what it got done",
     "crash": "commits and kills without a pause, and counts what it got done",
     "git": "moves hundreds of megabytes, and has limits on time and memory",
     "httpd": "opens a thousand connections and measures",
+    "logs": "kills while lines and artifacts are synced without a pause, fills a disk, and counts what it got done",
     "merges": "kills hundreds of times, fills a disk, and counts what it got done",
     "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
+    "runner": "has four jobs in containers at a time, and limits on time",
+    "runner_setup": "changes the firewall and units of the machine, fills a disk, and measures what containers reach",
     "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",
     "web": "has a browser, and limits on time",
 }

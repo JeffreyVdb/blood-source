@@ -1,7 +1,7 @@
 /// Deploy keys: SSH keys that open one repository and belong to nobody. docs/SSH.md says what they may do.
 namespace bs.store
 
-priv const M0016: str = r#"
+priv const M0017: str = r#"
 CREATE TABLE deploy_keys (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,

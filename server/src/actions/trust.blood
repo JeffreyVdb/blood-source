@@ -20,6 +20,10 @@ priv struct People {
     pusher: Option<i64> = .None,
 }
 
+/// Whether trust is enough in place of write access. It is for people from outside: whoever proposes a branch of the repository itself could push
+/// to it, and the run has secrets for that reason. Without write access there is none.
+priv fn is_trust_enough(event: str, is_outside: bool) -> bool { !needs_no_asking(event) && (is_outside || !runs_proposed(event)) }
+
 /// Whether the run may begin without being approved. `is_known` answers for an account whether it may write there or is trusted.
 priv fn is_free(event: str, is_outside: bool, p: People, is_known: |i64| -> bool from { is_known }) -> bool {
     if needs_no_asking(event) { return true }
@@ -51,7 +55,7 @@ priv fn may_write_in(repository: i64, account: i64, or_trust: bool) -> bool need
 
 priv fn is_approved_already(repository: i64, event: str, is_outside: bool, p: People) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let known: Vec<i64> = []
-    for one in [p.actor, p.author, p.pusher] { if one is .Some(id) && is_known_in(repository, id)? { known.push(id) } }
+    for one in [p.actor, p.author, p.pusher] { if one is .Some(id) && may_write_in(repository, id, is_trust_enough(event, is_outside))? { known.push(id) } }
     is_free(event, is_outside, p, { id => known.contains(id) })
 }
 
@@ -117,7 +121,7 @@ priv fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Fa
 @derive(sql.Row)
 priv struct Backing {
     repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64>,
-    deploy_key_id: Option<i64>,
+    is_outside: bool, deploy_key_id: Option<i64>,
 }
 
 /// The deploy key that stands behind a push. `None` if an account does, or nobody, as for a schedule.
@@ -139,13 +143,13 @@ priv fn does_key_stand(key: Option<i64>, repository: i64) -> bool needs { sql.Db
 }
 
 /// Whether somebody who may do so still stands behind a run, as things are now: whoever ran it again, or else whoever approved it, or else
-/// whoever caused it, which for a deploy key is the key itself. What only somebody with write access can do needs that still, and trust is not enough for it.
+/// whoever caused it, which for a deploy key is the key itself. What only somebody with write access can do needs that still ([[is_trust_enough]]).
 /// A run that another one started stands and falls with that one. Nobody has to stand behind what the clock started.
 priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let at = run
     // As long as a chain can be, and one more for what began it.
     for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
-        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, deploy_key_id FROM runs WHERE id = $at")?
+        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, is_outside, deploy_key_id FROM runs WHERE id = $at")?
         let .Some(r) = found else { return false }
         if r.rerun_by is .Some(person) { return may_write_in(r.repository_id, person, false)? }
         if r.approved_by is .Some(person) { return may_write_in(r.repository_id, person, false)? && may_still_look(r.repository_id, r.actor_id)? }
@@ -154,7 +158,7 @@ priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
             at = r.caused_by ?? return false
             continue
         }
-        return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, !needs_no_asking(r.event))? } else {
+        return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, is_trust_enough(r.event, r.is_outside))? } else {
             does_key_stand(r.deploy_key_id, r.repository_id)?
         }
     }

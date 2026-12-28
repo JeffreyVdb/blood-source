@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -116,7 +117,9 @@ class Case(repos.Case):
         """What `look` answers once that is something."""
         end = time.monotonic() + seconds
         while not (found := look()):
-            self.assertLess(time.monotonic(), end, why)
+            if time.monotonic() >= end:
+                reason = why() if callable(why) else why
+                self.fail(f"{reason}\n{self.server.state()}")
             time.sleep(0.02)
         return found
 
@@ -495,15 +498,34 @@ class Jobs(Case):
         self.assertEqual(job("steps", {"steps": [step]})[0], 200)
         self.assertEqual(self.rows("SELECT count(*) FROM annotations"), [(50,)])
 
+        lines = {"first": 0, "lines": [[now, 0, "one"], [now, 0, "two"]]}
+        for _ in range(2):
+            self.assertEqual(job("lines", lines), (200, {"next": 2, "cancel": False}))
         self.assertEqual(job("beat"), (200, {"cancel": False}))
         self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
         self.assertEqual(job("beat"), (200, {"cancel": True}))
-        end = {"result": "cancelled", "reason": "", "summary": "", "annotations": [], "outputs": {"Version": "1.0", "empty": ""}, "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 0}
+        end = {"result": "cancelled", "reason": "", "summary": "", "annotations": [], "outputs": {"Version": "1.0", "empty": ""}, "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 2}
+        # Not before all lines are there.
+        status, said = job("finish", {**end, "lines": 3})
+        self.assertEqual((status, said["code"], said["values"]), (409, "log-gap", {"want": 2}))
+        self.assertEqual(job("beat")[0], 200)
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual(json.loads(self.database().execute("SELECT outputs FROM jobs WHERE id = ?", (self.job,)).fetchone()[0]), {"Version": "1.0", "empty": ""})
         # The answer may have been lost. After that, only this address knows the token.
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual((job("beat")[0], job("beat")[1]["code"]), (409, "job-done"))
+        self.assertEqual((job("lines", lines)[0], job("lines", lines)[1]["code"]), (409, "job-done"))
+        self.assertEqual(self.rows("SELECT log_lines FROM jobs WHERE id = ?", self.job), [(2,)])
+        shown = self.ours("bob", "GET", f"{ONE}/actions/jobs/{self.job}/lines")
+        self.assertEqual(([one["text"] for one in shown["lines"]], shown["is_complete"]), (["one", "two"], True))
+
+        # A job whose runner goes keeps the lines that it had.
+        gone = lambda what, body: self.machine.call("POST", f"jobs/{other}/{what}", body, second["token"])
+        self.assertEqual(gone("lines", lines)[0], 200)
+        [(two,)] = self.rows("SELECT id FROM runners WHERE name = 'two'")
+        self.ours("ada", "DELETE", f"admin/runners/{two}", want=204)
+        self.assertIn(gone("lines", lines)[0], (401, 409))
+        self.assertEqual(self.rows("SELECT state, reason, log_lines FROM jobs WHERE id = ?", other), [("done", "lost", 2)])
         self.assertEqual(self.as_job("GET", ONE), 401)
         # The run ends when the server has read that its last job did, a moment later.
         self.until(lambda: self.rows("SELECT count(*) FROM runs WHERE id = ? AND state = 'done'", self.run_id) == [(1,)], "the run did not end")
@@ -517,6 +539,27 @@ class Jobs(Case):
         r = subprocess.run(["git", "-C", str(self.dir), *words], env={**repos.GIT, "GIT_TERMINAL_PROMPT": "0"}, capture_output=True, timeout=30)
         self.assertEqual(r.returncode == 0, ok, r.stderr)
         self.assertNotIn(self.token.encode(), r.stdout + r.stderr.replace(self.token.encode() + b"@", b""))
+
+    def test_who_may_not_send_hears_it_before_the_body_is_there(self):
+        """No body here is ever whole. An answer shows that nobody waits for the rest, or keeps it."""
+        self.claimed()
+        run = f"{OWN}/runner/jobs/{self.job}"
+        piece = b"10000\r\n" + b" " * 65_536 + b"\r\n"
+
+        def begins(method, path, length, token="x" * 43):
+            """The status of a request whose body only begins: with its length, or in pieces without an end."""
+            with socket.create_connection(self.server.address.rsplit(":", 1), timeout=30) as s:
+                head = f"{method} {path} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+                s.sendall(f"{head}Content-Length: {length}\r\n\r\n".encode() + b" " * 65_536 if length else f"{head}Transfer-Encoding: chunked\r\n\r\n".encode() + piece * 17)
+                return int(s.makefile("rb").readline().split()[1])
+
+        for length in (3_000_000, None):
+            for path in ("lines", "steps", "finish"):
+                self.assertEqual(begins("POST", f"{run}/{path}", length), 401, f"{path} {length}")
+            for query in ("", "&comp=block&blockid=MDA%3D", "&comp=blocklist"):
+                self.assertEqual(begins("PUT", f"{OWN}/artifacts/1/content?sig={'x' * 43}{query}", length), 403, f"{query} {length}")
+        # What is too long is refused while it comes, also from the machine itself.
+        self.assertEqual(begins("POST", f"{run}/lines", 5_000_000, self.token), 413)
 
     def test_git_with_the_token_of_a_job(self):
         self.create("private", private=True, auto_init=True)
@@ -769,11 +812,14 @@ class Jobs(Case):
                 self.assertEqual(self.rows("SELECT count(*) FROM refs WHERE repository_id = ? AND name LIKE '%late'", repository), [(0,)])
                 # What the machine says of the job still counts, and nothing else does.
                 self.assertEqual(self.machine.call("POST", f"jobs/{job}/beat", {}, self.token), (200, {"cancel": True}))
-                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 0}, self.token)[0], 200)
+                last = {"first": 0, "lines": [[int(time.time() * 1000), 0, "tidied up"]]}
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", last, self.token), (200, {"next": 1, "cancel": True}))
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 1}, self.token)[0], 200)
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", {**last, "first": 1}, self.token)[0], 409)
                 self.assertEqual(self.rows("SELECT state, result FROM jobs WHERE id = ?", job), [("done", "cancelled")])
 
     def test_what_is_not_there_yet(self):
-        for path in ("artifacts", f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1/zip"):
+        for path in (f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1", "artifacts/1/zip"):
             self.ask("bob", "GET", f"{ONE}/actions/{path}", want=404)
 
 
@@ -963,6 +1009,7 @@ class Life(Case):
         self.assertNotIn("a secret of bob", json.dumps(given))
         self.assertEqual((given["vars"], given["github"]["sha"]), ({"V": "seen"}, head))
         self.assertTrue(given["cache"]["write"].startswith("outside/"), given["cache"])
+        self.assertEqual(given["results_url"], "")
         as_job = lambda method, path, body=None: self.raw(given["token"], method, f"/api/v1/{ONE}{path}", body)[0]
         self.assertEqual(as_job("GET", ""), 200)
         for path, body in [("/contents/new", {"content": "eA=="}), ("/issues", {"title": "x"}), ("/branches", {"new_branch_name": "x"}), (f"/statuses/{head}", {"state": "success", "context": "x"}),

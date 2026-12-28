@@ -41,6 +41,7 @@ priv fn set(mut c: httpd.Config, arg: str) -> bool {
         "downloads" => c.downloads = n,
         "uploads" => c.uploads = n,
         "costly" => c.costly = n,
+        "waiting" => c.waiting = n,
         "place_ms" => c.place_ms = n,
         "max_behind" => c.max_behind = n,
         "max_held" => c.max_held = n,
@@ -162,7 +163,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 call.reply(http.Response.text(200, "slept\n"))?
             },
             EVENTS => {
-                call.move_to(.Exchange)?
+                call.move_to(if call.query("lane") == .Some("waiting") { .Waiting } else { .Exchange })?
                 call.start_events()?
                 let n: u64 = 0
                 let out = std.bytes.Bytes.new()

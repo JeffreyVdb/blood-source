@@ -35,6 +35,7 @@ esac
 
 use_blood
 write_build_info
+"$root/scripts/pack-helper"
 # server/src/assets/embedded.c includes web.inc, though none of the test helpers serves the web UI.
 if [ ! -f "$root/server/generated/web.inc" ]; then
     "$root/scripts/pack-web" --empty

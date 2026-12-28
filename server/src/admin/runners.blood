@@ -20,7 +20,7 @@ priv fn show_runner(r: bs.runners.Runner) -> Runner needs { sql.Db, std.sys.Cloc
     }
     Runner {
         id: r.id, name: r.name.clone(), state: r.state.clone(), whose, is_paused: r.is_paused, is_online: r.is_online(bs.db.now()), labels: r.label_list(),
-        system: r.system.clone(), processor: r.processor.clone(), version: r.version.clone(), address: r.address.clone(), tailnet_name: r.tailnet_name.clone(),
+        system: r.system.clone(), processor: r.processor.clone(), version: r.version.clone(), uuid: r.uuid.clone(), address: r.address.clone(), tailnet_name: r.tailnet_name.clone(),
         created_at: time_text(r.created_at), last_seen_at: if r.last_seen_at is .Some(at) { .Some(time_text(at)) } else { .None },
     }
 }

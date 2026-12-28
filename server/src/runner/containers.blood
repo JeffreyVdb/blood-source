@@ -1,0 +1,330 @@
+/// The containers of a job: its own, and one for each service.
+namespace bs.runner
+
+/// Services of a job. Each may use as much as the job itself has, divided by how many there are.
+priv const MOST_SERVICES: u64 = 16
+/// The most time that a service gets to become healthy, whatever its own numbers say.
+priv const HEALTHY_MS: u64 = 600_000
+priv const START_MS: u64 = 120_000
+
+/// The processor, as `RUNNER_ARCH` names it. The helper is built for the same one, and the head of its file says which.
+pub fn architecture() -> str needs { Sys } {
+    let head: [u8; 20] = [0; 20]
+    let _ = Sys.helper(0, mut head)
+    if head[18] == 0xb7 { "ARM64" } else { "X64" }
+}
+
+/// Makes what the containers see of the runner, before the first one starts.
+pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble } {
+    let box = "${j.room}/box"
+    make_dir(box, PROGRAM_FILE)?
+    for (name, mode) in [("files", OPEN_DIRECTORY), ("temp", OPEN_DIRECTORY), ("actions", OPEN_DIRECTORY), ("room", PROGRAM_FILE), ("node", PROGRAM_FILE)] { make_dir("$box/$name", mode)? }
+    let whole = std.bytes.Bytes.new()
+    let piece: [u8; 4096] = [0; 4096]
+    while true {
+        let got = Sys.helper(whole.len(), mut piece)
+        if got == 0 { break }
+        // slice: never more than the size of the piece.
+        whole.push_bytes(piece[0..std.num.min<u64>(got, 4096)])
+    }
+    write_new(box, "helper", whole, PROGRAM_FILE)?
+    let event = j.given.contexts[0].1.get("event") ?? workflow.Value.Map([])
+    write_new(box, "room/event.json", workflow.to_json(event), READABLE_FILE)?
+    make_dir("${j.room}/work", OPEN_DIRECTORY)?
+    let at = "${j.room}/work"
+    // slice: behind the directory that it begins with.
+    for part in workspace[IN_WORK.len() + 1..workspace.len()].clone().split("/") {
+        at = "$at/$part"
+        make_dir(at, OPEN_DIRECTORY)?
+    }
+}
+
+/// What every container of the job sees of the machine. The first one, which steps run in, gives the workspace to the
+/// user of its image: Git does not touch a repository whose directory belongs to somebody else.
+pub fn Job.mounts(j: Job, is_first: bool) -> Vec<str> {
+    let box = "${j.room}/box"
+    let owner = if is_first { ",U" } else { "" }
+    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.room}/work:$IN_WORK:rw,z$owner"]
+}
+
+/// Makes the volumes that containers name, and answers the arguments that mount them. The same name is the same volume in
+/// all containers of the job, and in no other job.
+priv fn Job.volumes(mut j: Job, volumes: Vec<str>) -> Vec<str> needs { Host } fails { Trouble } {
+    let out: Vec<str> = []
+    for text in volumes {
+        let v = read_volume(text) catch { m => fail Trouble { what: m.what } }
+        let name = if v.name == "" {
+            j.count += 1
+            "v${j.count}"
+        } else { "n${v.name}" }
+        let full = j.podman.name(j.given.id, name)
+        if j.podman.ask(["volume", "exists", full.clone()], START_MS)?.code != 0 {
+            let words: Vec<str> = ["volume", "create"]
+            for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
+            words.push(full.clone())
+            let _ = j.podman.call("A volume could not be made", words, START_MS)?
+        }
+        out.push("--volume=$full:${v.path}${if v.read_only { ":ro" } else { "" }}")
+    }
+    out
+}
+
+/// The options of a container, checked. What podman gets as an argument can be read by others on the machine, so secrets
+/// are refused there.
+priv fn Job.wishes(j: Job, options: str) -> Wishes fails { Trouble } {
+    let w = read_options(options) catch { m => fail Trouble { what: m.what } }
+    for a in w.arguments { if j.masks.is_in(a) { fail Trouble { what: "There is a secret in the options of a container, where others on the machine could read it. Use \"env:\"." } } }
+    w
+}
+
+pub fn Job.whole_image(j: Job, text: str) -> str fails { Trouble } {
+    let name = image_name(text) catch { m => fail Trouble { what: m.what } }
+    if j.masks.is_in(name) { fail Trouble { what: "There is a secret in the name of an image, where others on the machine could read it." } }
+    name
+}
+
+pub fn Job.make_network(mut j: Job) needs { Host } fails { Trouble } {
+    let words: Vec<str> = ["network", "create"]
+    for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
+    words.push(j.network.clone())
+    let _ = j.podman.call("The network of the job could not be made", words, START_MS)?
+}
+
+/// Starts the container that steps run in, and finds out what is in it.
+pub fn Job.start_container(mut j: Job, signs: Signs, c: Option<workflow.Container>, needs_node: u64) needs { Host } fails { Trouble } {
+    let image = ""
+    let more: Vec<str> = []
+    let wishes = Wishes {}
+    if c is .Some(own) {
+        image = j.whole_image(own.image)?
+        wishes = j.wishes(own.options)?
+        j.fetch_image(signs, image, own.username, own.password)?
+        for a in wishes.arguments { more.push(a.clone()) }
+        for v in j.volumes(own.volumes)? { more.push(v.clone()) }
+        for (name, value) in own.env { j.container_env.set(name, value) }
+        for (name, value) in wishes.variables { j.container_env.set(name, value) }
+        if !own.ports.is_empty() { j.say("The ports of the container are not opened on the machine. Services reach it on every port.")? }
+    } else {
+        image = j.config.image_for(j.given.labels) ?? fail Trouble { what: "This runner has no image for ${std.text.join(j.given.labels, ", ")}." }
+        j.fetch_own_image(signs, image)?
+    }
+    j.say("Image: $image")?
+    j.start_with(image, more, wishes)?
+    if needs_node == 0 { return j.look_inside(0)? }
+    j.look_inside(needs_node)?
+    if !j.node.is_empty() { return }
+    // The image has no Node.js that is new enough. That of another image is put beside it, which needs a new container.
+    j.say("The image has no Node.js ${needs_node} or newer, so the one of $USUAL_IMAGE is mounted.")?
+    j.fetch_own_image(signs, USUAL_IMAGE)?
+    let _ = j.podman.call("The container could not be removed", ["rm", "--force", "--volumes", "--time=0", j.container.clone()], START_MS)?
+    more.push("--mount=type=image,source=$USUAL_IMAGE,destination=$IN_NODE")
+    j.start_with(image, more, wishes)?
+    j.look_inside(needs_node)?
+    if j.node.is_empty() { fail Trouble { what: "Node.js runs neither from the image $image nor beside it, and an action needs it." } }
+}
+
+priv fn Job.start_with(mut j: Job, image: str, more: Vec<str>, w: Wishes) needs { Host } fails { Trouble } {
+    let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=${j.container}", "--network=${j.network}", "--log-driver=none", "--entrypoint=$IN_HELPER"]
+    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, w), j.mounts(true), more.clone()] { for a in part { words.push(a.clone()) } }
+    words.push(image.clone())
+    words.push("init")
+    let _ = j.podman.call("The container of the job could not be started", words, START_MS)?
+    if j.config.bounds.is_enforced && !j.podman.is_held(j.container, j.config.bounds)? {
+        fail Trouble { what: "This machine does not enforce the limits of containers, so this job does not run. The administrator of the runner finds help in docs/RUNNERS.md." }
+    }
+    j.address = j.address_of(j.container)?
+}
+
+/// The address of a container in the network of the job.
+priv fn Job.address_of(j: Job, container: str) -> str needs { Host } fails { Trouble } {
+    let text = j.podman.call("The address of a container cannot be found out", ["inspect", "--type=container", "--format={{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", container.clone()], START_MS)?
+    let first = text.split(" ")[0].trim().clone()
+    if first == "" || !only(first, ".") { fail Trouble { what: "A container has no address in the network of the job." } }
+    first
+}
+
+/// Runs something short in the container of the job, for the runner itself.
+pub fn Job.ask_inside(j: Job, argv: Vec<str>) -> (u32, str) needs { Host } fails { Trouble } {
+    let p = j.podman.program(["exec", "--interactive", j.container.clone(), IN_HELPER, "exec"])
+    p.input = frame(argv, Variables.new(), [], "/")?
+    let o = run_program(p, START_MS, 1_048_576)?
+    let text = o.text()
+    // Behind the line with the number of the process.
+    let end = text.find("\n") ?? text.len()
+    (o.code, text[end..text.len()].trim().clone())
+}
+
+/// Which shell there is, and a Node.js that is at least `needs_node`.
+priv fn Job.look_inside(mut j: Job, needs_node: u64) needs { Host } fails { Trouble } {
+    j.has_bash = j.ask_inside(["bash", "-c", ":"])?.0 == 0
+    j.node = []
+    if needs_node == 0 { return }
+    let lib = if architecture() == "X64" { "x86_64-linux-gnu" } else { "aarch64-linux-gnu" }
+    let loader = if architecture() == "X64" { "ld-linux-x86-64.so.2" } else { "ld-linux-aarch64.so.1" }
+    let ways: Vec<Vec<str>> = [
+        ["node"],
+        ["$IN_NODE/usr/local/bin/node"],
+        // Where the image has another C library, or an older one: the program with its own.
+        ["$IN_NODE/usr/lib/$lib/$loader", "--library-path", "$IN_NODE/usr/lib/$lib", "$IN_NODE/usr/local/bin/node"],
+    ]
+    for way in ways {
+        let words = way.clone()
+        words.push("--version")
+        let (code, text) = j.ask_inside(words)?
+        if code != 0 || !text.starts_with("v") { continue }
+        let major = std.num.parse_u64(text[1..text.find(".") ?? text.len()].clone()) ?? continue
+        if major < needs_node { continue }
+        j.node = way.clone()
+        return
+    }
+}
+
+// Services
+
+pub fn Job.start_services(mut j: Job, signs: Signs, all: Vec<(str, workflow.Container)>) needs { Host } fails { Trouble } {
+    let wanted: Vec<(str, workflow.Container)> = []
+    for (id, c) in all { if c.image != "" { wanted.push((id.clone(), c.clone())) } }
+    if wanted.len() > MOST_SERVICES { fail Trouble { what: "A job can have $MOST_SERVICES services, and this one has ${wanted.len()}." } }
+    for (i, (id, c)) in with_numbers(wanted) {
+        if signs.cancel.load(.SeqCst) != 0 { return }
+        j.start_service(signs, i, id, c, wanted.len())?
+    }
+}
+
+priv fn with_numbers(all: Vec<(str, workflow.Container)>) -> Vec<(u64, (str, workflow.Container))> { [(i, all[i].clone()) for i in 0..all.len()] }
+
+priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: workflow.Container, count: u64) needs { Host } fails { Trouble } {
+    let image = j.whole_image(c.image)?
+    let w = j.wishes(c.options)?
+    let ports: Vec<Port> = []
+    for text in c.ports { ports.push(read_port(text) catch { m => fail Trouble { what: m.what } }) }
+    j.fetch_image(signs, image, c.username, c.password)?
+    let name = j.podman.name(j.given.id, "s$place")
+    let b = j.config.bounds
+    let part = Bounds { memory: b.memory / count, processors: std.num.max<u64>(b.processors / count, 100), processes: std.num.max<u64>(b.processes / count, 64) }
+    let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--network-alias=${std.text.ascii_lower_str(id)}", "--log-driver=k8s-file", "--log-opt=max-size=10mb"]
+    if id != std.text.ascii_lower_str(id) { words.push("--network-alias=$id") }
+    for list in [j.podman.labels(j.given.id), limits_of(part, w), w.arguments.clone(), j.volumes(c.volumes)?] { for a in list { words.push(a.clone()) } }
+    let env = Variables.new()
+    for (key, value) in c.env { env.set(key, value) }
+    for (key, value) in w.variables { env.set(key, value) }
+    // They go with everything else of the job: checks of the health may need them again.
+    let secrets: u64 = 0
+    for (key, value) in env.all {
+        // Podman splits at commas here, and its arguments can be read by others.
+        if !is_variable(key, value) || !only(key, "_.-") { fail Trouble { what: "The service $id cannot have a variable with the name ${bs.system.quoted(key)}." } }
+        if value == "" {
+            words.push("--env=$key=")
+            continue
+        }
+        let secret = j.podman.name(j.given.id, "e$place-$secrets")
+        let make = j.podman.program(["secret", "create", secret.clone(), "-"])
+        make.input.push_str(value)
+        let o = run_program(make, START_MS, 65_536)?
+        if o.code != 0 { fail Trouble { what: "A variable of the service $id could not be passed on: ${last_line(o.errors)}" } }
+        secrets += 1
+        words.push("--secret=$secret,type=env,target=$key")
+    }
+    if c.init != "" && c.init != "false" { words.push("--init") }
+    let after: Vec<str> = []
+    if c.entrypoint is .Some(e) && !e.is_empty() {
+        words.push("--entrypoint=${e[0]}")
+        for i in 1..e.len() { after.push(e[i].clone()) }
+    }
+    for a in c.command { after.push(a.clone()) }
+    for a in after { if j.masks.is_in(a) { fail Trouble { what: "There is a secret in the command of the service $id, where others on the machine could read it. Use \"env:\"." } } }
+    words.push(image.clone())
+    for a in after { words.push(a.clone()) }
+    let _ = j.podman.call("The service $id could not be started", words, START_MS)?
+    let one = Companion { id: id.clone(), container: name.clone(), address: "", ports }
+    one.address = j.address_of(name) catch {
+        e => {
+            // One that ended at once has none, and what it printed says more.
+            if !j.is_alive(one)? { j.show_end_of(one)? }
+            fail e
+        },
+    }
+    j.companions.push(one)
+    j.say("The service $id runs.")?
+}
+
+/// Waits until every service that can say so is healthy, and opens their ports on the `localhost` of the job.
+pub fn Job.wait_for_services(mut j: Job, signs: Signs) needs { Host } fails { Trouble } {
+    for c in [one.copy_of() for one in j.companions] {
+        j.wait_until_healthy(signs, c)?
+        for p in c.ports {
+            if p.is_udp {
+                j.warn("The port ${p.there}/udp of ${c.id} is not opened on localhost. Use the name ${c.id} instead.")?
+                continue
+            }
+            j.open_relay(p.here.to_u64(), "${c.address}:${p.there}") catch { _ => fail Trouble { what: "The port ${p.here} for the service ${c.id} is taken." } }
+        }
+    }
+}
+
+pub fn Companion.copy_of(c: Companion) -> Companion { Companion { id: c.id.clone(), container: c.container.clone(), address: c.address.clone(), ports: c.ports.clone() } }
+
+/// Passes a port of the job's container on, for as long as that lives.
+pub fn Job.open_relay(mut j: Job, port: u64, target: str) needs { Host } fails { Trouble } {
+    // It is the runner's own, so it may take any port, whoever the user of the image is.
+    let _ = j.podman.call("A port could not be opened", ["exec", "--user=0", j.container.clone(), IN_HELPER, "relay", "$port", target.clone()], START_MS)?
+}
+
+priv fn Job.wait_until_healthy(mut j: Job, signs: Signs, c: Companion) needs { Host } fails { Trouble } {
+    let text = j.podman.call("The service ${c.id} cannot be looked at", ["inspect", "--type=container", "--format={{json .Config.Healthcheck}}", c.container.clone()], START_MS)?
+    let check = workflow.from_json(text) ?? workflow.Value.Null
+    let how = words_in(check, "Test")
+    if !how.is_empty() && how[0] != "NONE" {
+        let until = now_ms() + healthy_ms(check)
+        // Podman runs these checks with timers of systemd, which this account may not have. So the runner does it, and
+        // more often than the workflow says, but it gives up no earlier.
+        while j.podman.ask(["healthcheck", "run", c.container.clone()], START_MS)?.code != 0 {
+            let _ = j.look(signs)
+            if j.is_cancelled() { fail Trouble { what: "The job ended while it waited for the service ${c.id}." } }
+            if !j.is_alive(c)? { return j.show_end_of(c)? }
+            if now_ms() > until {
+                j.show_log_of(c)?
+                fail Trouble { what: "The service ${c.id} did not become healthy. What it printed is above." }
+            }
+            pause(1000)
+        }
+    }
+    if !j.is_alive(c)? { j.show_end_of(c)? }
+}
+
+priv fn number_of(v: workflow.Value, name: str) -> f64 { if v.get(name) is .Some(.Number(n)) && n >= 0.0 && n <= 1.0e15 { n } else { 0.0 } }
+
+/// How long a service may take, by its own numbers, which are in nanoseconds.
+priv fn healthy_ms(check: workflow.Value) -> u64 {
+    let interval = number_of(check, "Interval")
+    let tries = number_of(check, "Retries")
+    let all = number_of(check, "StartPeriod") + (if interval > 0.0 { interval } else { 30.0e9 }) * (if tries > 0.0 { tries } else { 3.0 }) + number_of(check, "Timeout")
+    std.num.clamp<f64>(all / 1.0e6, 60_000.0, HEALTHY_MS.to_f64()).to_u64()
+}
+
+priv fn pause(ms: u64) needs { Host } {
+    // Nothing answers on this one, so it only waits.
+    let nobody = std.sys.Poll.open() ?? return
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut nobody, mut events, .Some(ms * 1_000_000)) ?? 0
+    std.sys.Poll.close(mut nobody) ?? ()
+}
+
+priv fn Job.is_alive(j: Job, c: Companion) -> bool needs { Host } fails { Trouble } {
+    j.podman.call("The service ${c.id} cannot be looked at", ["inspect", "--type=container", "--format={{.State.Running}}", c.container.clone()], START_MS)? == "true"
+}
+priv fn Job.show_end_of(mut j: Job, c: Companion) needs { Host } fails { Trouble } {
+    j.show_log_of(c)?
+    fail Trouble { what: "The service ${c.id} ended by itself. What it printed is above." }
+}
+
+/// The last lines that a service printed.
+pub fn Job.show_log_of(mut j: Job, c: Companion) needs { Host } fails { Trouble } {
+    j.say("##[group]What the service ${c.id} printed")?
+    let p = j.podman.program(["logs", "--tail=200", c.container.clone()])
+    p.is_merged = true
+    let o = run_program(p, START_MS, 4_194_304)?
+    j.hear(o.output, true)?
+    j.hear_rest(true)?
+    j.say("##[endgroup]")?
+}

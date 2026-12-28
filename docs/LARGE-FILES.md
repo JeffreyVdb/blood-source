@@ -164,7 +164,7 @@ The settings show how many files nothing in Git points to, and whoever administe
 
 `doctor` finds files that are missing, have the wrong size or belong to nobody. With `--full` it reads all of them and compares the hashes. A missing or damaged file heals when anybody who has it uploads it again: `git lfs push --all origin`.
 
-Backups use format 4 since large files were added. Older ones can still be restored.
+Backups include large files since backup format 4. Older ones can still be restored.
 
 ## Measured
 On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and server on the machine that [PERFORMANCE.md](PERFORMANCE.md) describes, so without a network between them:

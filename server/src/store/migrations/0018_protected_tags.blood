@@ -1,7 +1,7 @@
 /// Rules for tags, and who they let through.
 namespace bs.store
 
-priv const M0017: str = r#"
+priv const M0018: str = r#"
 CREATE TABLE protected_tags (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,

@@ -1,0 +1,104 @@
+/// The addresses that a job uses, as its runner and the client of GitHub use them. The real client is in tests/logs.
+namespace bs.web
+
+priv const SERVICE: str = "/twirp/github.actions.results.api.v1.ArtifactService"
+
+/// What an address of the server has after its beginning.
+priv fn path_in(json: str, name: str) -> str {
+    let url = field(json, name)
+    let at = url.find("/api/blood-source/") ?? url.len()
+    // slice: from a find on, or nothing.
+    url[at..url.len()].clone()
+}
+
+/// The value of `ACTIONS_RUNTIME_TOKEN`. The client of GitHub takes it for a JWT and reads the numbers of the run and
+/// of the job from it. The part for the signature is the token of the job, and the server looks at nothing else.
+priv fn runtime_token(run: i64, job: i64, token: str) -> str {
+    let head = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"none\",\"typ\":\"JWT\"}"), .UrlNoPad)
+    let claims = std.enc.base64_str(std.bytes.of_str("{\"scp\":\"Actions.Results:$run:$job\"}"), .UrlNoPad)
+    "$head.$claims.$token"
+}
+
+test "a job sends lines and an artifact, and people get them" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let (id, _) = ids_in(t, "vault")
+        let token = "bs_job_${bs.secrets.new_text()}"
+        provide { bs.store.Database(t.db) } {
+            let _ = sql"UPDATE jobs SET token_hash = ${bs.secrets.stored(token)} WHERE id = $id".exec()?
+            let _ = sql"UPDATE repositories SET has_actions = 1 WHERE id = $id".exec()?
+        }
+        let job = Who { header: "Authorization", value: "Bearer ${runtime_token(id, id, token)}" }
+
+        // Lines, with the token as the runner has it.
+        let send_to = "/api/blood-source/v1/runner/jobs/$id/lines"
+        let plain_token = Who { header: "Authorization", value: "Bearer $token" }
+        assert expect(t, plain_token, "POST", send_to, r#"{"first":1,"lines":[[5,2,"\u001b]0;title\u0007two\u202e"],[6,2,"\u001b[31m\u001b[2Jthree"]]}"#, 200)? == r#"{"next":3,"cancel":false}"#
+        assert expect(t, plain_token, "POST", send_to, r#"{"first":0,"lines":[[1,0,"other"],[5,2,"other"]]}"#, 200)? == r#"{"next":3,"cancel":false}"#
+        assert field(expect(t, plain_token, "POST", send_to, r#"{"first":4,"lines":[[1,0,"x"]]}"#, 409)?, "want") == "3"
+        for bad in [r#"{"first":3,"lines":[[1,0]]}"#, r#"{"first":3,"lines":[["1",0,"x"]]}"#, r#"{"first":3,"lines":[[1,0,2]]}"#, r#"{"first":-1,"lines":[[1,0,"x"]]}"#, r#"{"first":3}"#] {
+            assert send(t, plain_token, "POST", send_to, bad)?.status == 422
+        }
+        let _ = expect(t, plain_token, "POST", "/api/blood-source/v1/runner/jobs/${id + 1}/lines", r#"{"first":0,"lines":[]}"#, 401)?
+        let logs = "/api/v1/repos/bob/vault/actions/jobs/$id/logs"
+        let time = "1970-01-01T00:00:00"
+        assert expect(t, t.bob, "GET", logs, "", 200)?.replace(".000Z", "Z").replace("$time.005Z", "5").replace("$time.006Z", "6").replace("$time.001Z", "1") == "1 one\n5 two\u{fffd}\n6 three\n"
+        for (query, want) in [("from=2", "three"), ("tail=1", "three"), ("step=0", "one"), ("q=WO&qi=true", "two\u{fffd}"), ("from=1&q=two", "two\u{fffd}"), ("from=3", ""), ("q=TWO", "")] {
+            let got = expect(t, t.bob, "GET", "$logs?$query", "", 200)?
+            if (want == "" && got != "") || !got.trim().ends_with(want) || got.split("\n").len() > 2 { std.test.fail_msg("$query gives $got") }
+        }
+        assert expect(t, t.bob, "GET", "$logs?format=ndjson&from=2", "", 200)?.contains(r#""content":"three"}"#)
+        let lines = expect(t, t.bob, "GET", "/api/blood-source/v1/repos/bob/vault/actions/jobs/$id/lines?from=1&limit=5", "", 200)?
+        assert lines.contains(r#""text":"\u001b[31mthree""#) && lines.contains(r#""next":3,"is_complete":false"#) && !lines.contains("title") && !lines.contains("[2J")
+
+        // An artifact in two blocks. The numbers that the client believes in mean nothing.
+        let ids = r#""workflow_run_backend_id":"999","workflow_job_run_backend_id":"999""#
+        let made = expect(t, job, "POST", "$SERVICE/CreateArtifact", "{$ids,\"name\":\"é 'b\",\"version\":7,\"mime_type\":\"text/html\"}", 200)?
+        let place = path_in(made, "signed_upload_url")
+        assert place.contains("/content?sig=")
+        for (name, body) in [("Mg==", "world"), ("MQ==", "hello ")] { let _ = expect(t, stranger(), "PUT", "$place&comp=block&blockid=${name.replace("=", "%3D")}", body, 201)? }
+        for bad in ["", "<BlockList>", "</BlockList><BlockList>", "<BlockList><Latest>NA==</Latest></BlockList>", "<BlockList><Latest>MQ==</Latest><Latest>MQ==</Latest></BlockList>",
+            "<BlockList><Committed>MQ==</Committed></BlockList>", "<BlockList><Latest></Latest></BlockList>", "<BlockList><Latest"] {
+            let got = send(t, stranger(), "PUT", "$place&comp=blocklist", bad)?
+            if got.status != 400 { std.test.fail_msg("${got.status} for $bad") }
+        }
+        let list = "<?xml version=\"1.0\"?><BlockList><Latest>MQ==</Latest><Latest>Mg==</Latest></BlockList>"
+        let _ = expect(t, stranger(), "PUT", "$place&comp=blocklist", list, 201)?
+        for bad in ["comp=appendblock", "comp=block"] { let _ = expect(t, stranger(), "PUT", "$place&$bad", "x", 400)? }
+        // An address for sending does not read.
+        let _ = expect(t, stranger(), "GET", place, "", 403)?
+        let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("hello world")))
+        let all = "$ids,\"name\":\"é 'b\",\"size\":\"11\",\"hash\""
+        let _ = expect(t, job, "POST", "$SERVICE/FinalizeArtifact", "{$all:\"sha256:${"0".repeat(64)}\"}", 400)?
+        let artifact = field(expect(t, job, "POST", "$SERVICE/FinalizeArtifact", "{$all:\"sha256:$hash\"}", 200)?, "artifact_id")
+        assert expect(t, job, "POST", "$SERVICE/ListArtifacts", "{$ids,\"id_filter\":\"$artifact\"}", 200)?.contains("sha256:$hash")
+        assert field(expect(t, job, "POST", "$SERVICE/ListArtifacts", "{$ids,\"name_filter\":\"none\"}", 200)?, "artifacts") == "[]"
+        let again = expect(t, job, "POST", "$SERVICE/CreateArtifact", "{$ids,\"name\":\"é 'b\"}", 409)?
+        assert field(again, "code") == "already_exists"
+        let read = path_in(expect(t, job, "POST", "$SERVICE/GetSignedArtifactURL", "{$ids,\"name\":\"é 'b\"}", 200)?, "signed_url")
+        let _ = expect(t, stranger(), "PUT", "$read&comp=block&blockid=x", "x", 403)?
+
+        // Whatever the job calls it, it is a file to be saved.
+        for (who, path) in [(stranger(), read.clone()), (t.bob.clone(), "/api/v1/repos/bob/vault/actions/artifacts/$artifact/zip"), (t.bob.clone(), "/bob/vault/actions/runs/1/artifacts/%C3%A9%20%27b")] {
+            let got = send(t, who, "GET", path, "")?
+            if got.status != 200 || got.text() != "hello world" { std.test.fail_msg("$path answers ${got.status} ${got.text()}") }
+            assert got.header("Content-Type") == .Some("application/octet-stream") && got.header("X-Content-Type-Options") == .Some("nosniff")
+            assert (got.header("Content-Disposition") ?? "").starts_with("attachment") && (got.header("Content-Security-Policy") ?? "").contains("sandbox")
+        }
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault/actions/artifacts/$artifact", "", 204)?
+        let _ = expect(t, stranger(), "GET", read, "", 403)?
+
+        // Once the job is over, its token opens nothing.
+        provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET state = 'done', result = 'success' WHERE id = $id".exec()? }
+        let _ = expect(t, plain_token, "POST", send_to, r#"{"first":3,"lines":[[1,0,"x"]]}"#, 409)?
+        let _ = expect(t, job, "POST", "$SERVICE/ListArtifacts", "{$ids}", 401)?
+        assert expect(t, t.bob, "GET", "/api/blood-source/v1/repos/bob/vault/actions/jobs/$id/lines?from=3&wait=20", "", 200)?.contains(r#""is_complete":true"#)
+        provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET log_gone_at = 1 WHERE id = $id".exec()? }
+        let _ = expect(t, t.bob, "GET", logs, "", 410)?
+        let _ = expect(t, t.carol, "GET", logs, "", 404)?
+    }
+}

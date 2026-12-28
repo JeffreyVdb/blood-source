@@ -1,0 +1,20 @@
+/// Where things are inside the containers of a job.
+namespace bs.runner
+
+/// The workspace is `/workspace/<owner>/<name>`.
+pub const IN_WORK: str = "/workspace"
+/// Everything of the runner. Read only, except for the directories below.
+pub const IN_RUNNER: str = "/blood-source"
+pub const IN_HELPER: str = "/blood-source/helper"
+/// `RUNNER_TEMP`.
+pub const IN_TEMP: str = "/blood-source/temp"
+/// The files that steps write for the runner, and the scripts of `run`.
+pub const IN_FILES: str = "/blood-source/files"
+/// Copies of the actions that this job uses. It may change them, as they are its own.
+pub const IN_ACTIONS: str = "/blood-source/actions"
+/// The socket of the cache, and the event.
+pub const IN_ROOM: str = "/blood-source/room"
+/// `RUNNER_TOOL_CACHE`. A directory of the image, if it has it.
+pub const IN_TOOLS: str = "/opt/hostedtoolcache"
+/// Node.js for images that have none: another image, mounted. Has to be a directory that is there or can be made.
+pub const IN_NODE: str = "/blood-source/node"

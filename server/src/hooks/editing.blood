@@ -92,7 +92,7 @@ priv fn check_place(url: str, who: bs.access.Subject) needs { Wire, sql.Db } fai
     }
 }
 
-/// What stands in the columns `kind` and `service` for a kind. The first knows only three, see the migration 18.
+/// What stands in the columns `kind` and `service` for a kind. The first knows only three, see the migration 19.
 priv fn columns_of(kind: str) -> (str, Option<str>) { if is_service(kind) { ("gitea", .Some(kind.clone())) } else { (kind.clone(), .None) } }
 
 priv fn secret_of(id: i64) -> str { "webhook/$id/secret" }

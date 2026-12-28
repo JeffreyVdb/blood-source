@@ -25,6 +25,10 @@ pub struct Layout {
     /// Copies of what can be computed again, see `bs.browse.Answers`. It is made when it is needed, and
     /// can be missing or go at any time.
     pub cache: str,
+    /// What jobs printed. See [[Layout.log]].
+    pub logs: str,
+    /// What jobs left behind. See [[Layout.artifact]].
+    pub artifacts: str,
     /// Jobs for a process of its own, see `bs.worker`. All of it can be missing or go: then they are done again.
     pub work: str,
 }
@@ -43,6 +47,8 @@ pub fn Layout.new(dir: str) -> Layout {
         large_files: std.path.join(dir, "large-files"),
         leash: std.path.join(dir, "git.lock"),
         cache: std.path.join(dir, "cache"),
+        logs: std.path.join(dir, "logs"),
+        artifacts: std.path.join(dir, "artifacts"),
         work: std.path.join(dir, "work"),
     }
 }
@@ -179,7 +185,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
         let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let owner = owner_of(fd, l.root)?
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone(), l.new_large_files()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.new_large_files()] {
             if !std.sys.Fs.exists(path)? { continue }
             if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
             refuse_unsafe(path, .Some(owner))?
@@ -285,7 +291,7 @@ pub fn remove_new_repositories(l: Layout) -> u64 needs { std.sys.Fs } fails { st
 /// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone()] {
             if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
         }
         let arriving = l.new_large_files()
@@ -332,7 +338,9 @@ priv fn has_content(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoEr
 priv fn find_trace(l: Layout, blank: bool) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(l.identity)? { return .Some(l.identity.clone()) }
     if list_snapshots(l)?.len() > 0 { return .Some(l.snapshots.clone()) }
-    if std.sys.Fs.exists(l.repositories)? && first_entry(l.repositories, { _ => true })? is .Some(_) { return .Some(l.repositories.clone()) }
+    for path in [l.repositories.clone(), l.logs.clone(), l.artifacts.clone()] {
+        if std.sys.Fs.exists(path)? && first_entry(path, { _ => true })? is .Some(_) { return .Some(path.clone()) }
+    }
     if std.sys.Fs.exists(l.large_files)? && first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(_) { return .Some(l.large_files.clone()) }
     if blank { return .None }
     for trace in ["${l.database}-wal", "${l.database}-journal"] {
@@ -350,7 +358,7 @@ priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Er
 }
 
 priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone(), l.database.clone()]
+    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.database.clone()]
     for end in BESIDE { ours.push("${l.database}$end") }
     let lock = lock_file(l)?
     if !(lock is .Foreign) { ours.push(l.lock.clone()) }
@@ -364,8 +372,10 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
     if std.sys.Fs.exists(l.snapshots)? {
         if first_entry(l.snapshots, { _ => true })? is .Some(name) { return .Some("snapshots/$name") }
     }
-    if std.sys.Fs.exists(l.repositories)? {
-        if first_entry(l.repositories, { _ => true })? is .Some(name) { return .Some("repositories/$name") }
+    for (path, title) in [(l.repositories.clone(), "repositories"), (l.logs.clone(), "logs"), (l.artifacts.clone(), "artifacts")] {
+        if std.sys.Fs.exists(path)? {
+            if first_entry(path, { _ => true })? is .Some(name) { return .Some("$title/$name") }
+        }
     }
     if std.sys.Fs.exists(l.work)? {
         // A worker can already be waiting there, and it can be a disk of its own.

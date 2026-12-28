@@ -1,0 +1,80 @@
+/// Files: those of the runner, which have to survive a power cut, and those that a job can write to, where a name
+/// can lead anywhere.
+namespace bs.runner
+
+pub const PRIVATE_FILE: u32 = 384 // 0600
+pub const PRIVATE_DIRECTORY: u32 = 448 // 0700
+pub const OPEN_FILE: u32 = 438 // 0666
+pub const READABLE_FILE: u32 = 420 // 0644
+pub const PROGRAM_FILE: u32 = 493 // 0755
+pub const OPEN_DIRECTORY: u32 = 511 // 0777
+
+priv fn ended(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out.push_byte(0)
+    out
+}
+
+/// Opens an ordinary file below `root`. With `links`, those that stay below it are followed.
+pub fn open_below(root: str, path: str, links: bool) -> std.os.Fd needs { Host } fails { Trouble } {
+    if path.contains("\u{0}") || path == "" { fail Trouble { what: "this is no path" } }
+    let fd = Sys.open(ended(root), ended(path), 0, if links { 1 } else { 0 }, 0)
+    if fd < 0 { fail trouble_of_code("${bs.system.quoted(path)} cannot be read", fd.to_i64()) }
+    std.os.from_raw(fd)
+}
+
+/// The content of a file below `root`, if it has at most `most` bytes.
+pub fn read_bytes_below(root: str, path: str, most: u64, links: bool) -> std.bytes.Bytes needs { Host } fails { Trouble } {
+    let fd = open_below(root, path, links)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    while out.len() <= most {
+        let got = std.sys.Fs.read_some_max(fd, mut out, 65_536) catch { e => fail trouble_of("${bs.system.quoted(path)} cannot be read", e) }
+        if got == 0 { return out }
+    }
+    fail Trouble { what: "${bs.system.quoted(path)} is larger than $most bytes" }
+}
+
+/// The same as text. What is no text is replaced.
+pub fn read_below(root: str, path: str, most: u64, links: bool) -> str needs { Host } fails { Trouble } {
+    std.text.from_utf8_lossy(read_bytes_below(root, path, most, links)?)
+}
+
+/// Makes a file below `root` that must not be there, whatever a job put in its place.
+pub fn write_new(root: str, path: str, text: [u8], mode: u32) needs { Host } fails { Trouble } {
+    let fd = Sys.open(ended(root), ended(path), 1, 0, mode)
+    if fd < 0 { fail trouble_of_code("${bs.system.quoted(path)} cannot be written", fd.to_i64()) }
+    let file = std.os.from_raw(fd)
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text) catch { e => fail trouble_of("${bs.system.quoted(path)} cannot be written", e) }
+}
+
+/// Replaces a file of the runner. Afterwards it is on the disk, the old one or the new one, and never half.
+pub fn write_durable(path: str, text: str) needs { Host } fails { Trouble } {
+    let fresh = "$path.new"
+    try {
+        if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove(fresh)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, PRIVATE_FILE)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, text)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.rename(fresh, path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(path) ?? "."))?
+    } catch {
+        std.sys.IoError { path: at, kind } => fail trouble_of("$path cannot be written", std.sys.IoError { path: at, kind }),
+    }
+}
+
+/// Makes a directory if it is not there.
+pub fn make_dir(path: str, mode: u32) needs { Host } fails { Trouble } {
+    try {
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, mode)? }
+        // What the umask took away.
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, mode)?
+    } catch { std.sys.IoError { path: at, kind } => fail trouble_of("The directory $path cannot be made", std.sys.IoError { path: at, kind }) }
+}
