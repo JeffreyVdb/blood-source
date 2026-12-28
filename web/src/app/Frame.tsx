@@ -16,6 +16,7 @@ import { Icon } from '../design/Icon';
 import { Toasts } from '../design/toast';
 import { AccountMenu, CreateMenu } from './AccountMenu';
 import { keyCaps, listenForKeys, useActions, type Action } from './actions';
+import { checkPictures } from './avatars';
 import { overlay, setOverlay } from './overlay';
 import { navigated, PRODUCT } from './Page';
 import { PageError } from './PageError';
@@ -41,6 +42,7 @@ export function Frame(props: ParentProps) {
     (now, before) => {
       if (!before) return;
       navigated();
+      checkPictures();
       // Whoever goes through a tree of files goes on there. It says itself which file it is at.
       const inTree = document.activeElement?.closest('[role=tree]');
       if (now.path !== before.path && !inTree) {

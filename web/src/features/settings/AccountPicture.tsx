@@ -1,5 +1,5 @@
 import { avatarOf } from '../../app/avatars';
-import { load } from '../../app/load-avatars';
+import { changedPicture } from '../../app/load-avatars';
 import { Avatar } from '../../design/Avatar';
 import { PictureForm } from './PictureForm';
 
@@ -10,7 +10,7 @@ export function AccountPicture(props: { account: string; name: string; api: stri
       api={props.api}
       has={avatarOf(props.account) !== undefined}
       forget={[]}
-      changed={() => load([props.account])}
+      changed={() => changedPicture(props.account)}
     >
       <Avatar account={props.account} name={props.name} large />
     </PictureForm>
