@@ -1,0 +1,114 @@
+namespace bs.runner
+
+bundle Real = { std.sys.Host, std.os.Libc, Sys }
+
+fn entry(id: u64, scope: str, key: str, made_at: i64) -> Entry { Entry { id, scope: scope.clone(), key: key.clone(), version: "v", size: 1, made_at } }
+
+fn found(scopes: Vec<str>, keys: Vec<str>) -> u64 {
+    let all = [entry(1, "main", "npm-a", 10), entry(2, "main", "npm-b", 20), entry(3, "mine", "npm-c", 5), entry(4, "other", "npm-a", 99), entry(5, "main", "go", 1)]
+    if best_entry(all, scopes, keys, "v") is .Some(e) { e.id } else { 0 }
+}
+
+test "which cache a job gets" {
+    // The whole key anywhere comes before a beginning, and the own ref before the others.
+    assert found(["mine", "main"], ["npm-a"]) == 1
+    assert found(["mine", "main"], ["npm-"]) == 3
+    assert found(["main"], ["npm-"]) == 2
+    assert found(["mine", "main"], ["x", "g", "npm-"]) == 5
+    // Never one of a ref that the server did not name.
+    assert found(["mine"], ["npm-a"]) == 0 && found([], ["npm-a"]) == 0 && found(["mine"], []) == 0
+    assert best_entry([entry(1, "main", "a", 1)], ["main"], ["a"], "w") is .None
+}
+
+test "caches that were not used for longest go first" {
+    let all: Vec<(i64, u64, u64)> = [(30, 0, 5), (10, 1, 5), (20, 2, 5)]
+    assert too_many(all, 15).is_empty()
+    assert too_many(all, 14) == [1]
+    assert too_many(all, 5) == [1, 2]
+    assert too_many(all, 0) == [1, 2, 0]
+    assert too_many([(1, 0, std.u64.MAX), (2, 1, std.u64.MAX)], 1) == [0, 1]
+}
+
+test "parts of a cache in any order" {
+    let parts: Vec<(u64, u64)> = []
+    parts = with_part(parts, 10, 20)
+    parts = with_part(parts, 0, 5)
+    assert parts == [(0, 5), (10, 20)]
+    parts = with_part(parts, 5, 10)
+    assert parts == [(0, 20)]
+    assert with_part(parts, 3, 7) == [(0, 20)]
+    assert read_content_range("bytes 0-199/*") == .Some((0, 200)) && read_content_range(" bytes 5-5/9") == .Some((5, 6))
+    for text in ["", "bytes", "bytes ", "bytes -5/*", "bytes 5-/*", "bytes 5-4/*", "bytes 0/1-2", "0-1/*", "bytes 0-18446744073709551615/*", "bytes 0-99999999999999999999/*"] {
+        assert read_content_range(text) is .None
+    }
+}
+
+fn used(text: str) -> Used fails { Trouble } { read_uses(text, "https://github.com", "https://git.example.com/forge/") }
+
+test "where an action is" {
+    let hub = "https://github.com"
+    assert used("actions/checkout@v7")? == Used.Remote { url: "$hub/actions/checkout", name: "actions/checkout", path: "", ref: "v7" }
+    assert used("a/b/c/d@feature/x")? == Used.Remote { url: "$hub/a/b", name: "a/b", path: "c/d", ref: "feature/x" }
+    assert used("https://Example.com/a/b/c@v1")? == Used.Remote { url: "https://example.com/a/b", name: "a/b", path: "c", ref: "v1" }
+    assert used("https://git.example.com/forge/a/b/c@v1")? == Used.Remote { url: "https://git.example.com/forge/a/b", name: "a/b", path: "c", ref: "v1" }
+    assert used("./a//b/")? == Used.Here { path: "a/b" } && used("./")? == Used.Here { path: "" }
+    assert used("docker://alpine:3.22")? == Used.Image { name: "docker.io/library/alpine:3.22" }
+    for text in [
+        "", "a/b", "a@v1", "a/b@", "a/b@-/../x", "a/b@x..y", "a/b@a b", "a/../b@v1", "../a/b@v1", "/a/b@v1", "./../x", "./a/../../x", "a/b/@v1", "file:///etc/x/y@v1", "http://example.com/a/b@v1",
+        "ssh://git@example.com/a/b@v1", "https://me:x@example.com/a/b@v1", "https://example.com@v1", "https:///a/b@v1", "a/b;c@v1", "a/b\n@v1", "a/b@v1\n", "docker://-v", "ext::sh/x@v1", "a/b@x.lock",
+    ] { assert (try used(text)).is_err() }
+}
+
+test "the commit of a tag comes before that of a branch" {
+    let (one, two, three) = ("1".repeat(40), "2".repeat(40), "3".repeat(40))
+    assert commit_in("$one\trefs/heads/v1\n$two\trefs/tags/v1\n$three\trefs/tags/v1^{}\n", "v1") == .Some(three)
+    assert commit_in("$one\trefs/heads/v1\n$two\trefs/tags/v1\n", "v1") == .Some(two)
+    assert commit_in("$one\trefs/heads/v1\n", "v1") == .Some(one)
+    assert commit_in("$one\trefs/heads/x/v1\n\nzz\trefs/heads/v1\n--upload-pack\trefs/tags/v1", "v1") is .None
+}
+
+test "a Dockerfile takes no image from the disk" {
+    refuse_transports("FROM node:24 AS a\nARG BASE=alpine:3.22\nFROM $$BASE\nCOPY --from=a /x /dir:y\nRUN echo dir: x\n")?
+    for text in ["FROM dir:/etc", "from\tOCI:/x", "FROM \\\n  dir:/etc", "ARG A=dir:/etc\nFROM $$A", "FROM $${A:-dir:/etc}", "COPY --from=docker-archive:/x a b", "RUN --mount=type=bind,from=oci-archive:/x ls", "FROM 'dir:/x'"] {
+        assert (try refuse_transports(text)).is_err()
+    }
+}
+
+const JOB: str = "{\"id\":7,\"token\":\"bsj_x\",\"key\":\"build\",\"labels\":[\"docker\"],\"env\":{\"A\":\"1\",\"N\":2},\"github\":{\"repository\":\"me/it\",\"sha\":\"abc\"},\"cache\":{\"repository\":\"3\",\"write\":\"refs/heads/x\",\"read\":[\"refs/heads/x\",\"refs/heads/main\"]}}"
+
+test "the answer to claim" {
+    let g = read_given(JOB)?
+    assert g.id == 7 && g.token == "bsj_x" && g.key == "build" && g.env == [("A", "1"), ("N", "2")] && g.timeout_ms == 21_600_000
+    assert g.cache == .Some(CacheScope { repository: "3", write: "refs/heads/x", read: ["refs/heads/x", "refs/heads/main"] })
+    assert g.artifacts is .None && workspace_of(g) == "/workspace/me/it"
+    // What is not there is empty, and not a mistake in an expression.
+    for (name, value) in g.contexts { assert name == "github" || value is .Null }
+    for text in ["", "[]", "{}", "{\"id\":-1,\"token\":\"x\"}", "{\"id\":1.5,\"token\":\"x\"}", "{\"id\":1}", "{\"id\":1,\"token\":\"a\\nb\"}", "{\"id\":1e300,\"token\":\"x\"}"] {
+        assert (try read_given(text)).is_err()
+    }
+    assert workspace_of(read_given(JOB.replace("me/it", "../../etc"))?) == "/workspace/etc"
+    assert workspace_of(read_given(JOB.replace("me/it", ".."))?) == "/workspace/project"
+}
+
+test "hashFiles stays in the workspace" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        std.sys.Fs.make_dir_all("$root/in/a")?
+        std.sys.write_text("$root/outside.lock", "secret")?
+        std.sys.write_text("$root/in/one.lock", "1")?
+        std.sys.write_text("$root/in/a/two.lock", "2")?
+        let both = hash_files("$root/in", ["**/*.lock"])?
+        assert both.len() == 64
+        // Links out of it are as if they were not there, also those to directories.
+        std.sys.Fs.symlink("../outside.lock", "$root/in/three.lock")?
+        std.sys.Fs.symlink("..", "$root/in/up")?
+        assert hash_files("$root/in", ["**/*.lock"])? == both
+        assert hash_files("$root/in", ["*.lock\na/*"])? == both
+        assert hash_files("$root/in", ["one.lock"])? != both
+        assert hash_files("$root/in", ["../outside.lock", "none", "up/outside.lock"])? == ""
+        std.sys.write_text("$root/in/one.lock", "3")?
+        assert hash_files("$root/in", ["**/*.lock"])? != both
+    }
+}

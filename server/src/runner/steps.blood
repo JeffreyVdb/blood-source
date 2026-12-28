@@ -372,13 +372,14 @@ priv fn Job.image_of(mut j: Job, signs: Signs, site: Place, dockerfile: str) -> 
     image
 }
 
-/// Podman can take an image from a file or a directory of the machine. No action gets that.
+/// Podman can take an image from a file or a directory of the machine. No action gets that. This looks at every word, since
+/// a line can go on in the next one and a name can come from a variable.
 pub fn refuse_transports(source: str) fails { Trouble } {
-    let low = std.text.ascii_lower_str(source)
-    for name in ["oci:", "oci-archive:", "docker-archive:", "docker-daemon:", "dir:", "containers-storage:", "ostree:", "sif:"] {
-        for line in low.split("\n") {
-            let words = line.trim()
-            if (words.starts_with("from") || words.starts_with("arg") || words.contains("from=")) && words.contains(name) { fail Trouble { what: "The Dockerfile takes an image from ${bs.system.quoted(name)}, which would read the disk of the machine." } }
+    let plain = std.text.ascii_lower_str(source)
+    for sign in ["\n", "\r", "\t", "=", ",", "\"", "'", "{", "}", "-:", ":-"] { plain = plain.replace(sign, " ") }
+    for word in plain.split(" ") {
+        for name in ["oci:", "oci-archive:", "docker-archive:", "docker-daemon:", "dir:", "containers-storage:", "ostree:", "sif:"] {
+            if word.starts_with(name) && word != name { fail Trouble { what: "The Dockerfile takes an image from ${bs.system.quoted(name)}, which would read the disk of the machine." } }
         }
     }
 }
