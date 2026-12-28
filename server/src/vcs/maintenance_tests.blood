@@ -117,11 +117,12 @@ test "with a time of 0 nothing is old, however old it is" {
                     std.sys.Fs.set_times("${repo.dir}/objects/${dir.name}/${e.name}", old, old)?
                 }
             }
-            for since in [-5i64, 0, 0, 1] {
+            for since in [-5i64, 0, 0] {
                 let _ = repack(repo, true, since)?
                 assert VersionControl.commits(repo, [lost])?.len() == 1
             }
-            let _ = repack(repo, true, 2)?
+            // What is from that very second goes too.
+            let _ = repack(repo, true, 1)?
             assert (try VersionControl.commits(repo, [lost])) is .Err(.NotFound)
         }
     }
