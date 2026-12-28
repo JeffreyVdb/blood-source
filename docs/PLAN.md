@@ -224,6 +224,11 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
+*Wikis.* [WIKI.md](WIKI.md) has all of it.
+- **A wiki is a row among the repositories**, with the number of the one that it belongs to. So backups, packing, checks, limits and deleting need not know of wikis, and the layout on the disk stays as it is.
+- **Triggers keep what the two have in common the same.** The alternative was to change both in every place that renames, transfers, hides or deletes, and to forget one some day.
+- **A push to a wiki does nothing but change the wiki.** Its events have names of their own, so no list of what reacts to a push has to leave wikis out.
+
 ### Decided in phase 5
 
 How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).

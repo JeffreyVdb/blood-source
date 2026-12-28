@@ -5,6 +5,8 @@ namespace bs.access
 /// The condition that `who` may read a repository, for a query in which `r` is a row of
 /// `repositories`. Every query that answers with more than one repository has it in its `WHERE`.
 ///
+/// A wiki is no repository in any list: `r.wiki_of IS NULL` is in all conditions of this file.
+///
 /// It is false for all if a token lacks the scope. Then ask [[may_list]] first, to say so.
 pub fn visible_repositories(who: Subject) -> sql.Query {
     if may_list(who) != .Allow { return sql"(0 = 1)" }
@@ -42,7 +44,7 @@ pub fn visible_conversations(who: Subject) -> sql.Query {
 
 /// What is public, and the repository of a job if it `may` read there and nobody has cancelled it since it asked.
 priv fn of_job(job: i64, repository: i64, may: bool) -> sql.Query {
-    sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($may AND r.id = $repository
+    sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR ($may AND r.id = $repository
         AND EXISTS (SELECT 1 FROM jobs ej WHERE ej.id = $job AND ej.state = 'running' AND ej.cancel_at IS NULL))))"
 }
 
@@ -52,7 +54,7 @@ pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repo
 /// Without looking at scopes.
 priv fn readable(who: Subject) -> sql.Query {
     let (account, credential) = match who {
-        .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
+        .Stranger => return sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND r.is_private = 0)",
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
     if credential is .Job { id, repository, rights } { return of_job(id, repository, rights.contents.includes(.Read)) }
@@ -65,7 +67,7 @@ priv fn readable(who: Subject) -> sql.Query {
         .Token { id, limited: true, .. } => sql"EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $id AND t.repository_id = r.id)",
         _ => sql"(1 = 1)",
     }
-    sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($named AND $tied)))"
+    sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR ($named AND $tied)))"
 }
 
 /// The condition that `who` has a part in the repository `r`: owns it, or has a role or permission.

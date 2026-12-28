@@ -69,12 +69,13 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
     }
     let (has, needs): (Level, Level) = match action {
-        .ReadRepository => (j.contents, .Read),
+        // The wiki has no word of its own in `permissions:`. As on GitHub it is contents.
+        .ReadRepository | .ReadWiki => (j.contents, .Read),
         .ReadIssues => (on_issues(j, r.about), .Read),
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
-        .WriteRepository => (j.contents, .Write),
+        .WriteRepository | .WriteWiki => (j.contents, .Write),
         .Discuss | .ManageIssues => (on_issues(j, r.about), .Write),
         .Propose | .ManageMerges => (j.pulls, .Write),
         .WriteStatuses => (j.statuses, .Write),
@@ -89,7 +90,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
 
 /// Whether it changes nothing, and is open to all in a public repository.
 priv fn is_reading(action: Action) -> bool {
-    match action { .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => true, _ => false }
+    match action { .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions | .ReadWiki => true, _ => false }
 }
 
 /// The job whose token somebody came with.

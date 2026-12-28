@@ -100,6 +100,12 @@ pub struct Repository {
     pub in_job: bool = false,
     /// For actions on issues: which kind it is, if that is known.
     pub about: About = About.Either,
+    /// Whether this is the wiki of the repository that all the other facts are about, as a repository of Git.
+    pub is_wiki: bool = false,
+    /// Whether its wiki is there: switched on, and not elsewhere.
+    pub has_wiki: bool = true,
+    /// Whether everybody with a name who may read the wiki may write it.
+    pub is_open_wiki: bool = false,
 }
 
 /// The facts about an organisation, for one subject.
@@ -158,6 +164,10 @@ pub enum Action {
     WriteActions,
     /// Let a run begin that somebody without write access caused, and trust that person.
     ApproveRuns,
+    /// Read the wiki, its history, and clone it.
+    ReadWiki,
+    /// Change its pages, and push to it.
+    WriteWiki,
 
     ReadOrganisation,
     /// The list of members who did not make themselves public.
@@ -220,7 +230,7 @@ pub enum Verdict {
 /// May `who` do `action` to `target`? An action that does not fit the target is refused.
 pub fn decide(who: Subject, action: Action, target: Target) -> Verdict {
     match target {
-        .Repository(r) => on_repository(who, action, r),
+        .Repository(r) => if r.is_wiki { on_wiki(who, action, r) } else { on_repository(who, action, r) },
         .Organisation(o) => on_organisation(who, action, o),
         .Account { id, belongs_to } => on_account(who, action, id, belongs_to),
         .Site => on_site(who, action),
@@ -261,7 +271,17 @@ priv fn from_ties(t: Ties) -> Permission {
     higher(by_role, lower(t.given, .Admin))
 }
 
+/// The wiki as a repository of Git: reading and writing its code is reading and writing the wiki, and nothing else is there.
+priv fn on_wiki(who: Subject, action: Action, r: Repository) -> Verdict {
+    match action {
+        .ReadRepository | .ReadWiki => on_repository(who, .ReadWiki, r),
+        .WriteRepository | .WriteWiki => on_repository(who, .WriteWiki, r),
+        _ => .Hide,
+    }
+}
+
 priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
+    if (action == .ReadWiki || action == .WriteWiki) && !r.has_wiki { return .Hide }
     if who is .Known { credential: .Job { rights, .. }, .. } { return if r.is_deleted { .Hide } else { job_on(rights, action, r) } }
     let has = permission(who, r)
     if r.is_deleted {
@@ -271,10 +291,11 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     if !has.includes(.Read) { return .Hide }
     let needs: Permission = match action {
-        .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => .Read,
+        .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions | .ReadWiki => .Read,
         // Whoever may read may take part, but nobody does so without a name.
         .Discuss | .Propose => if who is .Stranger { return .Refuse(.SignIn) } else { .Read },
         .WriteRepository | .ManageIssues | .ManageMerges | .WriteStatuses | .WriteActions | .ApproveRuns => .Write,
+        .WriteWiki => if r.is_open_wiki && who is .Known { .Read } else { .Write },
         .AdminRepository => .Admin,
         .ArchiveRepository | .OwnRepository => .Owner,
         _ => return .Refuse(.Permission),

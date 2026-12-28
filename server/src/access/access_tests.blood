@@ -286,7 +286,7 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
-        .ReadActions, .WriteActions, .ApproveRuns,
+        .ReadActions, .WriteActions, .ApproveRuns, .ReadWiki, .WriteWiki,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
         .CreateOrganisation, .ReadSite, .AdminSite,
@@ -300,5 +300,30 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [16, 4, 5, 2]
+    assert allowed == [18, 4, 5, 2]
+}
+
+test "the wiki is a part of the repository, and its Git shows nothing else" {
+    let who = person(.Person)
+    let read = Repository { is_private: true, ties: Ties { given: .Read } }
+    assert decide(who, .ReadWiki, .Repository(read)) == .Allow && letter(decide(who, .WriteWiki, .Repository(read))) == "-"
+    let open = Repository { is_open_wiki: true, ..read }
+    assert decide(who, .WriteWiki, .Repository(open)) == .Allow && letter(decide(who, .WriteRepository, .Repository(open))) == "-"
+    assert letter(decide(who, .WriteWiki, .Repository(Repository { ties: Ties {}, ..open }))) == "H"
+    assert letter(decide(.Stranger, .WriteWiki, .Repository(Repository { is_private: false, is_open_wiki: true }))) == "S"
+    assert letter(decide(who, .WriteWiki, .Repository(Repository { is_archived: true, ..open }))) == "A"
+    // A token for other repositories writes nowhere else, however open the wiki is.
+    let few = person(.Token { scopes: [Scope { area: .Repository, write: true }], limited: true })
+    assert letter(decide(few, .WriteWiki, .Repository(Repository { is_private: false, is_open_wiki: true }))) == "-"
+    let owned = Repository { is_private: true, ties: Ties { owns: true } }
+    for r in [owned, Repository { is_wiki: true, ..owned }] {
+        assert decide(who, .WriteWiki, .Repository(r)) == .Allow && letter(decide(who, .ReadWiki, .Repository(Repository { has_wiki: false, ..r }))) == "H"
+        assert letter(decide(who, .WriteWiki, .Repository(Repository { has_wiki: false, ..r }))) == "H"
+    }
+    let wiki = Repository { is_wiki: true, ..owned }
+    assert decide(who, .ReadRepository, .Repository(wiki)) == .Allow && decide(who, .WriteRepository, .Repository(wiki)) == .Allow
+    for a in [Action.AdminRepository, .OwnRepository, .ArchiveRepository, .UndeleteRepository, .ReadIssues, .Discuss, .ReadMerges, .Propose, .ReadActions, .WriteActions, .WriteStatuses] {
+        assert letter(decide(who, a, .Repository(wiki))) == "H"
+    }
+    assert decide(who, .WriteRepository, .Repository(Repository { is_wiki: true, ..open })) == .Allow
 }

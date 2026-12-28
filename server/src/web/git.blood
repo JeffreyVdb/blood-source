@@ -111,8 +111,7 @@ priv fn find(call: httpd.Call, who: bs.access.Subject, what: bs.vcs.Exchange) ->
     let owner = call.param_named("owner") ?? ""
     let repo = call.param_named("repo") ?? ""
     let name = if repo.ends_with(".git") { repo[0..repo.len() - 4].clone() } else { repo.clone() }
-    let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
-    bs.repositories.Repositories.find(who, owner, name, action) catch {
+    bs.repositories.Repositories.for_git(who, owner, name, what is .Push) catch {
         bs.repositories.Failure.NotFound => fail hidden(who),
         bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(who, owner, name) is .Some(found) { found } else {
             fail no(403, bs.repositories.explain(.Permission))

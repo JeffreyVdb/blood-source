@@ -101,8 +101,8 @@ priv fn count() -> Counts needs { sql.Db } fails { bs.accounts.Problem } {
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'agent') AS agents,
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'organisation') AS organisations,
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND disabled_at IS NOT NULL) AS disabled,
-        (SELECT count(*) FROM repositories WHERE deleted_at IS NULL) AS repositories,
-        (SELECT count(*) FROM repositories WHERE deleted_at IS NOT NULL) AS deleted,
+        (SELECT count(*) FROM repositories WHERE deleted_at IS NULL AND wiki_of IS NULL) AS repositories,
+        (SELECT count(*) FROM repositories WHERE deleted_at IS NOT NULL AND wiki_of IS NULL) AS deleted,
         (SELECT COALESCE(sum(size), 0) FROM repositories) AS bytes,
         (SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()) AS database_bytes")?
         ?? fail bs.accounts.Problem.Database(.Internal)
