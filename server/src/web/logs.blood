@@ -310,11 +310,14 @@ priv struct Lines {
 /// Some lines, for following a log: ask again with `from` as the last answer said. `wait` holds the answer back until
 /// there is something, for so many seconds at most. With `q` only lines that contain it come, and `next` says how far the search got.
 priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let wait = std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S)
+    let finds = (call.query("q") ?? "") != ""
+    // A search goes through tens of megabytes. Pages must not wait for a thread because of it.
+    if finds { call.move_to(.Download)? }
+    let wait = if finds { 0 } else { std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S) }
     if wait > 0 && bs.web.Watching.has_place(bs.web.client_of(call).address) { call.move_to(.Waiting)? }
     let owner = owner_of(call)?
     let w = wanted_lines(call, owner.job, true)?
-    if (call.query("q") ?? "") != "" { return search(mut call, owner, w)? }
+    if finds { return search(mut call, owner, w)? }
     let most = std.num.clamp((count_in(call, "limit") ?? USUAL_LINES.to_i64()).to_u64(), 1, MOST_LINES)
     // Before looking at the log: then the end of the job is never seen without its last lines.
     let is_done = owner.is_done
