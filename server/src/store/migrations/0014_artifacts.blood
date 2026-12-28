@@ -1,7 +1,7 @@
 /// What jobs leave behind: artifacts, and which files of jobs still have to go. docs/ACTIONS.md explains them.
 namespace bs.store
 
-priv const M0013: str = r#"
+priv const M0014: str = r#"
 CREATE TABLE artifacts (
     -- Also the name of its file. Never given twice.
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,6 +27,8 @@ CREATE TABLE artifacts (
     CHECK ((state = 'gone') = (gone_at IS NOT NULL))
 ) STRICT;
 CREATE UNIQUE INDEX artifacts_by_name ON artifacts (run_id, attempt, name) WHERE state <> 'gone';
+-- For the end of a run: the index above leaves out those that are gone.
+CREATE INDEX artifacts_by_run ON artifacts (run_id);
 CREATE INDEX artifacts_by_repository ON artifacts (repository_id, id);
 CREATE INDEX artifacts_by_job ON artifacts (job_id);
 CREATE INDEX artifacts_by_end ON artifacts (expires_at) WHERE state = 'ready';

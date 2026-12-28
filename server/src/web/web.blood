@@ -26,6 +26,8 @@ priv const INVITATIONS: u32 = 11
 priv const SESSIONS: u32 = 12
 priv const GIT: u32 = 13
 priv const TASKS: u32 = 14
+priv const LFS: u32 = 15
+priv const LARGE_FILES: u32 = 16
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -99,6 +101,8 @@ pub bundle Services = {
     bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
     // Merge requests
     bs.merges.Merges,
+    // Large files
+    bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault,
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
     // What jobs print and leave behind
@@ -108,7 +112,7 @@ pub bundle Services = {
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door,
-    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching,
+    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.large.Traffic,
 }
 
 /// What the web server has to know of the settings.
@@ -124,6 +128,7 @@ pub struct Setup {
     pub ssh: SshAddress = SshAddress {},
     /// For artifacts.
     pub rules: bs.artifacts.Rules = bs.artifacts.Rules {},
+    pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
     /// Pre-bake immutable `/assets/*` headers on startup. Always true in production; tests that
     /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
     /// every call.
@@ -169,6 +174,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, SESSIONS, bs.web.sessions.routes())
     add_subject(mut all, GIT, bs.web.git.routes())
     add_subject(mut all, TASKS, bs.web.tasks.routes())
+    add_subject(mut all, LFS, bs.web.lfs.routes())
+    add_subject(mut all, LARGE_FILES, bs.web.repository_files.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -244,6 +251,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         SESSIONS => bs.web.sessions.handle(mut call, id)?,
         GIT => bs.web.git.handle(mut call, id)?,
         TASKS => bs.web.tasks.handle(mut call, id)?,
+        LFS => bs.web.lfs.handle(mut call, id)?,
+        LARGE_FILES => bs.web.repository_files.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -403,6 +412,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
             // What jobs print and leave behind
             bs.logs.Logs.On(bs.store.Layout.new(setup.data)), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new(setup.data), setup.rules),
+            // Large files
+            bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

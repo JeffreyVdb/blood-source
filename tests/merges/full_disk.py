@@ -173,12 +173,12 @@ class Full:
         self.disk.close()
 
 
-def enter_namespace():
-    """Start again where mounting is allowed. Returns only if that is impossible."""
+def enter_namespace(program=__file__):
+    """Start `program` again where mounting is allowed. Returns only if that is impossible."""
     for prefix in (["unshare", "-Urm"], ["sudo", "-n", "unshare", "-m"]):
         try:
             if subprocess.run([*prefix, "true"], capture_output=True).returncode == 0:
-                sys.exit(subprocess.run([*prefix, sys.executable, os.path.abspath(__file__), str(accounts.BINARY), "inside"]).returncode)
+                sys.exit(subprocess.run([*prefix, sys.executable, os.path.abspath(program), str(accounts.BINARY), "inside"]).returncode)
         except FileNotFoundError:
             continue
 

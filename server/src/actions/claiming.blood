@@ -34,10 +34,11 @@ priv fn next_for(m: Machine) -> Option<i64> needs { sql.Db } fails { bs.work.Fai
 priv struct Claimed { id: i64, runner_id: Option<i64>, state: str, started_at: Option<i64> }
 
 /// Gives the runner a job, or none. `claim` is a number that it made and keeps: asking again with it answers the same job, until that has
-/// begun. `token_hash` is that of a token which the caller made for the job.
-pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>) -> Option<Package> needs { Engine } fails { bs.work.Failure } {
+/// begun. `token_hash` is that of a token which the caller made for the job. `is_current` is asked while nobody else can write: an old request
+/// that comes last must not take the token of a newer one away, nor a job that nobody hears of.
+pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<Package> needs { Engine } fails { bs.work.Failure } {
     if claim.len() < 16 || claim.len() > 64 || token_hash.len() != 32 { fail bs.work.Failure.Bad(.BadJobReport) }
-    let .Some(job) = take_job(runner, claim, token_hash)? else { return .None }
+    let .Some(job) = take_job(runner, claim, token_hash, is_current)? else { return .None }
     match package_of(job)? {
         .Ok(p) => .Some(p.clone()),
         .Err(m) => {
@@ -50,8 +51,9 @@ pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>) -> Option<Package> ne
     }
 }
 
-priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !is_current() { return .None }
         let now = bs.db.now()
         if bs.work.first<Claimed>(sql"SELECT id, runner_id, state, started_at FROM jobs WHERE claim = $claim")? is .Some(old) {
             if old.runner_id != .Some(runner) { fail bs.work.Failure.NotFound }

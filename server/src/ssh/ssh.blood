@@ -12,6 +12,8 @@ pub struct Setup {
     pub port: u64 = 22,
     /// The data directory.
     pub data: str = "",
+    /// The address of this server over HTTP, if the settings have it.
+    pub url: Option<str> = .None,
 }
 
 @derive(sql.Row, Copy)
@@ -64,7 +66,7 @@ pub layer Hooks.Real(db: bs.store.Handle, data: str): bs.link.Hooks needs { csql
 }
 
 /// Sessions of people and agents.
-pub layer Sessions.Real(db: bs.store.Handle, setup: Setup): bs.link.Sessions needs { bs.link.Wire, csqlite.Sys, bs.secrets.Secrets, std.Log, bs.web.Shared } {
+pub layer Sessions.Real(db: bs.store.Handle, setup: Setup): bs.link.Sessions needs { bs.link.Wire, csqlite.Sys, bs.secrets.Secrets, std.Log, std.sys.Clock, bs.secrets.Vault, bs.web.Shared } {
     fn run(asked: bs.link.Session, stream: bs.link.Stream) -> u8 fails { bs.link.Lost } {
         provide {
             bs.store.Database(db), bs.identify.Identify.Live, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live,
@@ -83,6 +85,7 @@ priv fn log_failure(what: str, reason: str) needs { std.Log } {
 priv bundle Services = {
     bs.link.Wire, std.Log, bs.identify.Identify, bs.repositories.Repositories, bs.repositories.Storage,
     bs.vcs.VersionControl, bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace,
+    bs.secrets.Vault, std.sys.Clock,
 }
 
 /// As `git` itself ends when something is wrong before it begins.
@@ -118,18 +121,44 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
         .Git { service, owner, name } => {
             let what: bs.vcs.Exchange = match service { .UploadPack => .Fetch, .ReceivePack => .Push, .UploadArchive => .Archive }
             let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
-            let place = bs.repositories.Repositories.find(caller.subject, owner, name, action) catch {
-                bs.repositories.Failure.NotFound => fail no(NO_REPOSITORY),
-                bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(caller.subject, owner, name) is .Some(found) { found } else {
-                    fail no(bs.repositories.explain(.Permission))
-                },
-                bs.repositories.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
-                e => fail failed("a repository could not be looked up", e.message(), "$e"),
-            }
+            let place = find(caller.subject, owner, name, action)?
             let r = place.repository
             if place.moved { stream.say("This repository is now ${r.owner}/${r.name}. To change your copy: git remote set-url origin ${address(setup, r.owner, r.name)}")? }
             if what is .Push { push(asked, caller.subject, r, stream)? } else { fetch(asked, what, r, stream)? }
         },
+        .Files { is_upload, owner, name } => {
+            let r = find(caller.subject, owner, name, if is_upload { .WriteRepository } else { .ReadRepository })?.repository
+            let pass = bs.lfs.Pass { repository: r.id, writes: is_upload, key: asked.key, ends_at: bs.db.now() + bs.lfs.PASS_SECONDS * 1000 }
+            let text = bs.lfs.make_pass(pass) catch { bs.secrets.Sealed { reason } => fail failed("a credential for git-lfs could not be made", "The server cannot give git-lfs a credential. Its log says why.", reason) }
+            // Without an address the client takes the host that it came to by SSH, and guesses https.
+            let href: Option<str> = if setup.url is .Some(url) { .Some("$url/${r.owner}/${r.name}.git/info/lfs") } else { .None }
+            stream.output(std.json.encode(Files { href, header: FilesHeader { Authorization: "Bearer $text" }, expires_in: bs.lfs.PASS_SECONDS }))?
+            0
+        },
+    }
+}
+
+/// The answer to `git-lfs-authenticate`.
+@derive(std.Json)
+priv struct Files {
+    @std.Json(omit_empty)
+    href: Option<str>,
+    header: FilesHeader,
+    expires_in: i64,
+}
+
+@derive(std.Json)
+priv struct FilesHeader { Authorization: str }
+
+/// The repository, if `who` may do `action` to it. Those who may push only to the head of a merge request count too.
+priv fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> bs.repositories.Found needs { Services } fails { No } {
+    bs.repositories.Repositories.find(who, owner, name, action) catch {
+        bs.repositories.Failure.NotFound => fail no(NO_REPOSITORY),
+        bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(who, owner, name) is .Some(found) { found } else {
+            fail no(bs.repositories.explain(.Permission))
+        },
+        bs.repositories.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
+        e => fail failed("a repository could not be looked up", e.message(), "$e"),
     }
 }
 

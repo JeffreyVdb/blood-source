@@ -145,7 +145,7 @@ priv fn space_for(from: str, m: Manifest, to: str, purpose: Purpose) -> u64 need
     let near = try { std.sys.Fs.stat(from)?.dev == std.sys.Fs.stat(std.path.parent(to) ?? "/")?.dev }
     if purpose == .Restore || !(near is .Ok(true)) { return m.bytes() }
     let sum: u64 = 0
-    for f in m.files { if !f.path.contains("/objects/pack/") && !f.path.starts_with("$LOGS/") && !f.path.starts_with("$ARTIFACTS/") { sum = std.u64.saturating_add(sum, f.size) } }
+    for f in m.files { if !f.path.contains("/objects/pack/") && !f.path.starts_with("$LOGS/") && !f.path.starts_with("$ARTIFACTS/") && !f.path.starts_with("$LARGE_FILES/") { sum = std.u64.saturating_add(sum, f.size) } }
     sum
 }
 

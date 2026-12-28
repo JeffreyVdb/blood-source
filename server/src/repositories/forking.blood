@@ -198,6 +198,7 @@ priv fn insert_fork(who: bs.access.Subject, copied: Repository, wish: NewFork, k
         let _ = run(sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced) VALUES ($event, $name, NULL, $target, 0)")?
         let _ = run(sql"INSERT INTO refs (repository_id, name, target) VALUES (${made.id}, $name, $target)")?
     }
+    bs.lfs.share_all(from.id, made.id) catch { e => fail Failure.Database(e) }
     if !refs.is_empty() { let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES (${made.id}, 1)")? }
     note("forked", from.id, who, std.json.encode(Forked { fork: made.id }))?
     seen(who, made.id)?

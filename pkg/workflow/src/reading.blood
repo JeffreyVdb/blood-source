@@ -275,6 +275,9 @@ priv fn read_jobs(e: smallyaml.Entry) -> Vec<Job> fails { Mistake } {
         out.push(job)
     }
     refuse_circles(out, known)?
+    // From here on a job is called as it is called itself, whatever case the others wrote.
+    let ids = [j.id.clone() for j in out]
+    for i in 0..out.len() { out[i].needs = [ids[known.lookup(folded(n)) ?? 0].clone() for n in out[i].needs] }
     out
 }
 

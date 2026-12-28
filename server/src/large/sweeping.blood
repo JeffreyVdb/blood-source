@@ -1,0 +1,183 @@
+/// Deleting files that nobody needs. Only this does that.
+///
+/// A file goes [[GRACE]] after the last reference to it. The first look that finds none notes the time, and a
+/// later one asks again, in the transaction that deletes the row. After that no reference can be made any
+/// more, because the database wants a row for each. Whoever uploads the file in the meantime saves it.
+///
+/// The row goes together with a new one in `large_file_removals`, then the file, then that one. Whatever a
+/// crash cuts short, the next look goes on from there.
+namespace bs.large
+
+pub const GRACE: i64 = 30 * bs.db.DAY
+
+/// Whether anything refers to the file of the column `sha256` of `f`. Whoever keeps files here adds a line.
+/// A test compares this with the tables that refer to `large_files`.
+priv fn references() -> sql.Query {
+    sql"(EXISTS (SELECT 1 FROM lfs_files x WHERE x.sha256 = f.sha256))"
+}
+
+/// What a look did.
+@derive(Copy, Eq, Show)
+pub struct Swept {
+    /// Files that nobody refers to since this look.
+    pub unused: u64 = 0,
+    pub gone: u64 = 0,
+    pub bytes: u64 = 0,
+    /// Files without a row that were found.
+    pub strange: u64 = 0,
+    /// Something has to wait, because a backup is running.
+    pub waiting: bool = false,
+}
+
+/// How many rows one transaction looks at.
+priv const AT_ONCE: u64 = 1000
+
+@derive(sql.Row)
+priv struct Hash { sha256: str }
+
+/// Looks at all files. `is_over` ends it early: then the next look does the rest.
+pub fn sweep(l: bs.store.Layout, is_over: || -> bool) -> Swept needs { std.sys.Fs, sql.Db, std.sys.Clock, Traffic } fails { Failure, bs.accounts.Problem } {
+    let out = Swept {}
+    out.unused = mark()?
+    if is_over() { return out }
+    let before = bs.db.now() - GRACE
+    let last = ""
+    loop {
+        let due = bs.db.all<Row>(sql"SELECT sha256, size FROM large_files f WHERE unused_since <= $before AND sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
+        if due.is_empty() { break }
+        for f in due {
+            last = f.sha256.clone()
+            if is_over() { return out }
+            match remove_unused(l, f.sha256, before)? {
+                .Gone => { out.gone += 1; out.bytes += f.size.to_u64() },
+                .Waits => { out.waiting = true; return out },
+                .Stays => (),
+            }
+        }
+    }
+    if finish_removals(l, is_over)? { out.waiting = true }
+    out.strange = find_strangers(l, is_over)?
+    out
+}
+
+@derive(sql.Row)
+priv struct Row { sha256: str, size: i64 }
+
+/// Notes since when files are not used, and forgets that for those which are again. Answers how many are new.
+priv fn mark() -> u64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let n: u64 = 0
+    let last = ""
+    loop {
+        let rows = bs.db.all<Hash>(sql"SELECT sha256 FROM large_files WHERE sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
+        if rows.is_empty() { return n }
+        let end = rows[rows.len() - 1].sha256.clone()
+        let now = bs.db.now()
+        n += bs.db.run(sql"UPDATE large_files AS f SET unused_since = $now WHERE sha256 > $last AND sha256 <= $end AND unused_since IS NULL AND NOT ${references()}")?.to_u64()
+        let _ = bs.db.run(sql"UPDATE large_files AS f SET unused_since = NULL WHERE sha256 > $last AND sha256 <= $end AND unused_since IS NOT NULL AND ${references()}")?
+        last = end
+    }
+}
+
+priv enum Removal { Gone, Stays, Waits }
+
+/// Deletes one file that has been unused since `before` or longer, if that is still so.
+priv fn remove_unused(l: bs.store.Layout, sha256: str, before: i64) -> Removal needs { std.sys.Fs, sql.Db, std.sys.Clock, Traffic } fails { Failure, bs.accounts.Problem } {
+    let .Some(fd) = hold_against_backups(l)? else { return .Waits }
+    defer std.sys.Fs.close_quiet(move fd)
+    Traffic.enter(sha256)
+    defer Traffic.leave(sha256)
+    let now = bs.db.now()
+    let is_gone = bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let gone = bs.db.run(sql"DELETE FROM large_files AS f WHERE sha256 = $sha256 AND unused_since <= $before AND NOT ${references()}")?
+        if gone > 0 {
+            let _ = bs.db.run(sql"INSERT INTO large_file_removals (sha256, remove_at) VALUES ($sha256, $now)
+                ON CONFLICT (sha256) DO UPDATE SET remove_at = excluded.remove_at")?
+        }
+        gone > 0
+    } })?
+    if !is_gone { return .Stays }
+    remove_listed(l, sha256)?
+    .Gone
+}
+
+/// `None` while a backup reads files. The database that it copied can name one that is unused by now.
+priv fn hold_against_backups(l: bs.store.Layout) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Failure } {
+    let fd = bs.repositories.open_maintenance_lock(l) catch { e => fail broken(e) }
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+        .Ok(_) => .Some(move fd),
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            if e.kind is .WouldBlock { .None } else { fail broken(e) }
+        },
+    }
+}
+
+/// Removes a file that `large_file_removals` names from the disk, unless it has a row again. With its lock held.
+priv fn remove_listed(l: bs.store.Layout, sha256: str) needs { std.sys.Fs, sql.Db } fails { Failure, bs.accounts.Problem } {
+    if bs.store.is_sha256(sha256) && size_of(sha256)? is .None {
+        let path = l.large_file(sha256)
+        match try std.sys.Fs.remove(path) {
+            .Ok(_) => sync_dir(std.path.parent(path) ?? l.large_files.clone()) catch { e => fail broken(e) },
+            .Err(e) => if !(e.kind is .NotFound) { fail broken(e) },
+        }
+    }
+    let _ = bs.db.run(sql"DELETE FROM large_file_removals WHERE sha256 = $sha256")?
+}
+
+/// Goes on with what a crash cut short, and with strangers whose time is over. Answers whether something waits.
+priv fn finish_removals(l: bs.store.Layout, is_over: || -> bool) -> bool needs { std.sys.Fs, sql.Db, std.sys.Clock, Traffic } fails { Failure, bs.accounts.Problem } {
+    let now = bs.db.now()
+    let last = ""
+    loop {
+        let due = bs.db.all<Hash>(sql"SELECT sha256 FROM large_file_removals WHERE remove_at <= $now AND sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
+        if due.is_empty() { return false }
+        for h in due {
+            last = h.sha256.clone()
+            if is_over() { return false }
+            let .Some(fd) = hold_against_backups(l)? else { return true }
+            defer std.sys.Fs.close_quiet(move fd)
+            Traffic.enter(h.sha256)
+            defer Traffic.leave(h.sha256)
+            remove_listed(l, h.sha256)?
+        }
+    }
+}
+
+/// Finds files without a row. A crash between the move and the transaction leaves one, and so does an older
+/// database that somebody put in its place. Nobody can tell which it was, so they stay for [[GRACE]] too.
+priv fn find_strangers(l: bs.store.Layout, is_over: || -> bool) -> u64 needs { std.sys.Fs, sql.Db, std.sys.Clock, Traffic } fails { Failure, bs.accounts.Problem } {
+    let n: u64 = 0
+    for sha256 in names_in(l, is_over)? {
+        if is_over() { return n }
+        if size_of(sha256)? is .Some(_) { continue }
+        // An upload that is between the two steps holds this.
+        Traffic.enter(sha256)
+        defer Traffic.leave(sha256)
+        let at = bs.db.now() + GRACE
+        n += bs.db.run(sql"INSERT INTO large_file_removals (sha256, remove_at) SELECT $sha256, $at
+            WHERE NOT EXISTS (SELECT 1 FROM large_files WHERE sha256 = $sha256) ON CONFLICT DO NOTHING")?.to_u64()
+    }
+    n
+}
+
+/// The names of all files that are in the place of a large file and have no row. Whatever else is there is left alone.
+priv fn names_in(l: bs.store.Layout, is_over: || -> bool) -> Vec<str> needs { std.sys.Fs, sql.Db } fails { Failure, bs.accounts.Problem } {
+    let out: Vec<str> = []
+    for above in directories(l.large_files)? {
+        for shelf in directories(std.path.join(l.large_files, above))? {
+            if is_over() { return out }
+            let dir = "${l.large_files}/$above/$shelf"
+            for f in std.sys.Fs.list(dir) catch { e => fail broken(e) } {
+                if !bs.store.is_sha256(f.name) || l.large_file(f.name) != "$dir/${f.name}" { continue }
+                if size_of(f.name)? is .None { out.push(f.name.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// The directories in `dir` whose names are two hexadecimal digits.
+priv fn directories(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let found = std.sys.Fs.list(dir) catch { e => fail broken(e) }
+    [e.name.clone() for e in found if e.kind is .Dir && e.name.len() == 2]
+}

@@ -110,7 +110,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
 - **Agents** are accounts that belong to a person and never may do more than that person.
 - **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
-- **Git LFS is not included in phase 2.** It comes in phase 4b, with a store, backups and checks of its own.
+- **Git LFS is not included in phase 2.** It came in [phase 4b](#decided-in-phase-4b), with a store, backups and checks of its own.
 
 ### Reading source (phase 3)
 
@@ -172,6 +172,25 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
 - **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
 
+### Decided in phase 4b
+
+*Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
+- **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
+- **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
+- **What is in use is read from Git's objects**, all of them, once a day where something changed and once a week elsewhere. A push never waits for it. Any small file with `sha256:` and the hash counts, not only pointers that we understand, and a look that may have missed something changes nothing.
+- **This look only marks. Before a repository loses a file, everything is read:** all bytes of all files are searched for its hash, and Git compares every object with its id. That is rare, because it happens once for all files whose 30 days are over.
+- **A pointer is what git-lfs takes for one:** the first 1024 bytes decide, whatever comes after them. One function says so for transfers, pages and `media/`.
+- **Large files never hold up a merge request.** If looking for them takes too long while somebody waits, a task does it, and until then the repository says that files may be missing.
+- **A repository has only the files that somebody brought to it.** That somebody else has a file is never told, and whoever uploads it sends all of it.
+- **Off stops new uploads and new locks.** Downloads go on, or clones of older commits would break.
+- **`raw/` and archives have the pointer, `media/` has the file**, as with Forgejo and Gitea.
+- **The credential from SSH is encrypted, not stored:** for one repository, one direction, one key, 30 minutes. Rights are asked anew each time.
+- **Uploads have places of their own in the web server**, not among those of `http.exchanges` as planned: they need no process of Git, and git-lfs opens eight at once, which is too many for the 16 places of a small machine. Eight for one person, 24 in all.
+- **A push without git-lfs ignores locks.** git-lfs checks them before pushing, and the server only keeps the list.
+- **Taking away the lock of somebody else** needs the right to administer the repository.
+- **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
+- **Backups have format 4.** Older versions of Blood Source cannot restore them.
+
 ### Decided in phase 5
 
 How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
@@ -184,7 +203,8 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **Without a `concurrency` group**, a new push ends the run of the one before.
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
-- **Backups have format 4** since runners and secrets are in them. Older programs refuse them.
+- **Artifacts and logs have their own files**, not the store of large files: they go when their days are over, and that store keeps what nobody uses for 30 days more.
+- **Backups have format 5** since logs and artifacts are in them. Older versions of Blood Source cannot restore them.
 
 ### Languages (from phase 3)
 
@@ -316,11 +336,11 @@ Measured on 2026-12-27 with Git 2.56.1 and git-lfs 3.8.1: 40 images of 1 MB that
 
 Only the last one needs nothing from whoever types `git clone`. So:
 
-- **LFS server.** Batch API with basic transfers, verify and locks, over HTTP and with `git-lfs-authenticate` over SSH. Downloads can resume. Size and SHA-256 are checked and the file is durable before an upload is confirmed. Files are stored once under their hash; that somebody else already uploaded a file is never told to those who may not read it. Unused files are kept for 30 days. Backup, restore, `backup verify`, `doctor` and crash tests cover them from the first day.
+- **LFS server.** Built, see [LARGE-FILES.md](LARGE-FILES.md). Batch API with basic transfers, verify and locks, over HTTP and with `git-lfs-authenticate` over SSH. Downloads can resume. Size and SHA-256 are checked and the file is durable before an upload is confirmed. Files are stored once under their hash; that somebody else already uploaded a file is never told to those who may not read it. Unused files stay for 30 days in their repository, and then for 30 days in the store. Backup, restore, `backup verify`, `doctor` and crash tests cover them from the first day.
 - **Ready-made setup.** When creating a repository, and later in its settings: "Keep images and other large files out of clones". It commits `.gitattributes` and, if wanted, `.lfsconfig`, and says in plain words what changes. Off by default, because without git-lfs people get pointers instead of files.
 - **Help when it is too late.** A push with large binary files in ordinary commits gets a short hint with the command that fixes it. A repository can set a limit above which such a push is refused. The settings show the largest files in history. Rewriting history is explained, and never done by the server.
 - **For agents.** One request gets one image, or a small preview of it, without a clone. Lists give size and type, so that an agent can choose. Images can be attached to issues and merge requests, so that screenshots need no commit.
-- **Reading.** Files, diffs (side by side, overlay), READMEs, raw addresses and archives show the real file instead of the pointer.
+- **Reading.** Files, diffs (side by side, overlay) and READMEs show the real file instead of the pointer. `media/` has the file already; `raw/` and archives keep the pointer, as Forgejo and Gitea do.
 - **Partial clones** work already. The clone menu offers the command for them, and the documentation says when they are better than LFS: history stays complete and nothing extra is installed, but a connection is needed later.
 - **Not now:** Git's large object promisors and bundle addresses. Clients have to turn both on (`promisor.acceptFromServer`, `transfer.bundleURI`), so a plain clone gains nothing. Look again when Git changes the defaults.
 
@@ -395,7 +415,7 @@ From phase 3:
 - The file tree and "Go to file" leave out paths that are not UTF-8. Those files open from their folder.
 - There is no `raw/blob/{id}`.
 - Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
-- A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
+- Pages show a file of Git LFS as the pointer that it is in Git, until the second half of large files in phase 4b. Raw addresses under `media/` have the file.
 - The links beside the lines of blame are 22 pixels high.
 - READMEs have no emoji codes, mentions, formulas or Mermaid diagrams.
 - Of more than 100 licence files, only 100 are listed, and those after the first 60 are not read.
@@ -475,10 +495,19 @@ From phase 4:
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
 - Packing in `work/` and the second process are the first job of phase 4b.
 
+From phase 4b:
+
+*Large files*
+- The pages do not show large files yet, and there is no page for their settings, locks and sizes.
+- Not there yet: a list of the largest files in a repository's history, a size limit for ordinary commits, and the paths where each large file is used.
+- An unused file can be downloaded, but not deleted by hand before its time is over.
+- Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
+- The clean-up runs in the server itself, in the lane for heavy work. It is meant to move to `blood-source worker`.
+- `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
+
 From phase 5 (still being built):
 
 *Workflows*
 - The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
-- `github.retention_days` always says 90.
 - Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.

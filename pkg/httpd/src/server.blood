@@ -86,6 +86,7 @@ priv enum WorkerKind {
     ShortOverflow,
     Exchange,
     Download,
+    Upload,
     Costly,
     Waiting,
 }
@@ -95,6 +96,7 @@ priv fn worker_lane(kind: WorkerKind) -> Lane {
         .ShortPrimary | .ShortOverflow => .Short,
         .Exchange => .Exchange,
         .Download => .Download,
+        .Upload => .Upload,
         .Costly => .Costly,
         .Waiting => .Waiting,
     }
@@ -107,6 +109,7 @@ priv struct Hub {
     priv short_overflow: std.sync.Channel<Call>,
     priv exchanges: std.sync.Channel<Call>,
     priv downloads: std.sync.Channel<Call>,
+    priv uploads: std.sync.Channel<Call>,
     priv costly: std.sync.Channel<Call>,
     priv waiting: std.sync.Channel<Call>,
     priv returned: std.sync.Channel<Parked>,
@@ -119,13 +122,14 @@ priv fn worker_channel(hub: Hub, kind: WorkerKind) -> view std.sync.Channel<Call
         .ShortOverflow => hub.short_overflow,
         .Exchange => hub.exchanges,
         .Download => hub.downloads,
+        .Upload => hub.uploads,
         .Costly => hub.costly,
         .Waiting => hub.waiting,
     }
 }
 
 priv fn lane_channel(hub: Hub, lane: Lane) -> view std.sync.Channel<Call> from { hub } {
-    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Costly => hub.costly, .Waiting => hub.waiting }
+    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Upload => hub.uploads, .Costly => hub.costly, .Waiting => hub.waiting }
 }
 
 /// Tells a server to stop, from any thread, as the first SIGTERM does.
@@ -180,7 +184,8 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
 
     let limit = most_workers()
     let count = std.u64.saturating_add(config.workers, places_of(config))
-    if config.workers == 0 || config.exchanges == 0 || config.downloads == 0 || config.costly == 0 || count > limit || places_of(config) > MOST_PLACES { fail .BadWorkers { requested: count, limit } }
+    let has_none = config.exchanges == 0 || config.downloads == 0 || config.uploads == 0 || config.costly == 0
+    if config.workers == 0 || has_none || count > limit || places_of(config) > MOST_PLACES { fail .BadWorkers { requested: count, limit } }
     let builder = http.RouterBuilder.new()
     let router = try {
         Site.routes(mut builder)?
@@ -204,6 +209,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         // `places_of(config) <= MOST_PLACES (1024)`, so every placed channel fits its entire lane.
         exchanges: std.sync.Channel.new<Call>(ring_cap(config.exchanges, 1024)),
         downloads: std.sync.Channel.new<Call>(ring_cap(config.downloads, 1024)),
+        uploads: std.sync.Channel.new<Call>(ring_cap(config.uploads, 1024)),
         costly: std.sync.Channel.new<Call>(ring_cap(config.costly, 1024)),
         waiting: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(config.waiting, 1), 1024)),
         // At most `count` workers can return a connection before the poller drains again.
@@ -225,17 +231,19 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         hub.short_overflow.close()
         hub.exchanges.close()
         hub.downloads.close()
+        hub.uploads.close()
         hub.costly.close()
         hub.waiting.close()
         hub.spawn_req.close()
         for t in move workers { std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move spawner)
     }
-    let Hub { short, short_overflow, exchanges, downloads, costly, waiting, returned, spawn_req } = move hub
+    let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
     std.sync.Channel.close_drain(move short) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move short_overflow) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move exchanges) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move downloads) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move uploads) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move costly) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move waiting) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move returned) { move p =>
@@ -387,8 +395,9 @@ priv fn kind_code(kind: WorkerKind) -> u64 {
         .ShortOverflow => 1,
         .Exchange => 2,
         .Download => 3,
-        .Costly => 4,
-        .Waiting => 5,
+        .Upload => 4,
+        .Costly => 5,
+        .Waiting => 6,
     }
 }
 
@@ -397,8 +406,9 @@ priv fn kind_from_code(code: u64) -> WorkerKind {
         1 => .ShortOverflow,
         2 => .Exchange,
         3 => .Download,
-        4 => .Costly,
-        5 => .Waiting,
+        4 => .Upload,
+        5 => .Costly,
+        6 => .Waiting,
         _ => .ShortPrimary,
     }
 }

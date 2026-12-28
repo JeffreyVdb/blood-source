@@ -101,20 +101,24 @@ test "a workflow can follow another one, but not what a stranger caused, and not
 
 /// What somebody does while the follower reads what an event starts.
 @derive(Copy)
-priv enum Meanwhile { Nothing, Transferred, OffAndOn, Disabled, Demoted }
+priv enum Meanwhile { Nothing, Transferred, OffAndOn, Disabled, Demoted, FlowOff }
 
-priv fn happens(m: Meanwhile, c: Cast) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure, bs.accounts.Problem } {
+priv fn happens(m: Meanwhile, c: Cast) needs { Scene } fails { bs.work.Failure, bs.accounts.Problem } {
     match m {
         .Nothing => (),
         .Transferred => on_transferred(c.repository)?,
         .OffAndOn => for on in [false, true] { switch(who(c.ann)?, c.repository, on)? },
         .Disabled => { let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = ${c.bob}")? },
         .Demoted => { let _ = bs.work.run(sql"DELETE FROM collaborators WHERE account_id = ${c.bob}")? },
+        .FlowOff => {
+            refresh(c.repository)?
+            let _ = bs.work.run(sql"UPDATE workflows SET is_on = 0")?
+        },
     }
 }
 
 test "what is decided while an event is read counts" {
-    for (m, want) in [(Meanwhile.Nothing, "waiting"), (.Transferred, ""), (.OffAndOn, ""), (.Disabled, ""), (.Demoted, "blocked")] {
+    for (m, want) in [(Meanwhile.Nothing, "waiting"), (.Transferred, ""), (.OffAndOn, ""), (.Disabled, ""), (.Demoted, "blocked"), (.FlowOff, "")] {
         provide { Props, csqlite.Open("", .{ access: .Memory }) } {
             provide { Shelf(stock("on: issue_comment\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
                 let c = furnish()?

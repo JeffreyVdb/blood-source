@@ -748,7 +748,7 @@ priv fn reply_job(mut call: httpd.Call, who: bs.access.Subject, j: bs.runs.Job, 
 priv fn again_job(mut call: httpd.Call, who: bs.access.Subject, r: bs.runs.Run, j: bs.runs.Job) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     // An old attempt is over for good, and its places are not those of the last one.
     if j.attempt != r.attempt { fail bs.web.refuse(409, .JobDone) }
-    let new = bs.web.from_work(try bs.actions.Actions.again(who, r.repository_id, r.number, .One { place: j.place }))?
+    let new = bs.web.from_work(try bs.actions.Actions.again(who, r.repository_id, r.number, .One { job: j.id }))?
     reply_job(mut call, who, bs.web.from_work(try bs.runs.Runs.job(who, r.repository_id, new ?? j.id))?, 201)?
 }
 

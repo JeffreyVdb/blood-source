@@ -1,7 +1,7 @@
 /// Actions: what runs, on which machines, and with which secrets. docs/ACTIONS.md explains how they are used.
 namespace bs.store
 
-priv const M0012: str = r#"
+priv const M0013: str = r#"
 -- Off until the owner turns it on.
 ALTER TABLE repositories ADD COLUMN has_actions INTEGER NOT NULL DEFAULT 0 CHECK (has_actions IN (0, 1));
 -- The last event before they were turned on. What happened until then starts nothing.

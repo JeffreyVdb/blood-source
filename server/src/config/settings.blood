@@ -44,6 +44,13 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.memory_mb", default: "0", about: "How many MiB of memory one Git may use for a clone, a push, maintenance or a backup, from 1024 to 1048576. 0 chooses by the memory of the machine." },
         Setting { key: "git.push_cpu_seconds", default: "10800", about: "How many seconds of processor time one push may take, up to 604800. 0 sets no limit." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
+        Setting { key: "large_files.keep_free_mb", default: "1000", about: "Minimum free disk space in MB. An upload of a large file that would leave less is refused." },
+        Setting { key: "large_files.uploads", default: "24", about: "How many large files arrive at the same time, from 1 to 1024." },
+        Setting { key: "large_files.uploads_per_person", default: "8", about: "How many of those one person may send, with their agents, from 1 to 1024. git-lfs sends 8 at once." },
+        Setting { key: "lfs.file_mb", default: "5000", about: "How many MB one file of Git LFS may have, from 1 to 1000000." },
+        Setting { key: "lfs.owner_mb", default: "50000", about: "How many MB of Git LFS the repositories of one owner may have together. 0 sets no limit." },
+        Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
+        Setting { key: "lfs.locks", default: "10000", about: "How many locks one repository may have, from 1 to 1000000." },
         Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
         Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
         Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
@@ -67,6 +74,8 @@ pub struct Config {
     pub ssh: SshConfig,
     pub git: GitConfig,
     pub cache: CacheConfig,
+    pub large_files: LargeFilesConfig,
+    pub lfs: LfsConfig,
     /// Where webhooks may go although it is internal.
     pub allowed_hosts: Hosts,
     pub actions: ActionsConfig,
@@ -150,6 +159,22 @@ pub struct RunnersConfig {
 }
 
 @derive(Copy)
+pub struct LargeFilesConfig {
+    pub keep_free_mb: u64,
+    pub uploads: u64,
+    pub uploads_per_person: u64,
+}
+
+@derive(Copy)
+pub struct LfsConfig {
+    pub file_mb: u64,
+    /// 0 for no limit.
+    pub owner_mb: u64,
+    pub batch: u64,
+    pub locks: u64,
+}
+
+@derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
     pub format: bs.system.LogFormat,
@@ -198,6 +223,17 @@ priv fn read_config(mut r: Reader) -> Config {
         runners: RunnersConfig {
             discovery: take(mut r, "runners.discovery", read_discovery) ?? .Off,
             tailscale: take(mut r, "runners.tailscale", read_program) ?? "",
+        },
+        large_files: LargeFilesConfig {
+            keep_free_mb: take(mut r, "large_files.keep_free_mb", { text => read_number(text, 0, 1_000_000_000) }) ?? 0,
+            uploads: take(mut r, "large_files.uploads", { text => read_number(text, 1, 1024) }) ?? 1,
+            uploads_per_person: take(mut r, "large_files.uploads_per_person", { text => read_number(text, 1, 1024) }) ?? 1,
+        },
+        lfs: LfsConfig {
+            file_mb: take(mut r, "lfs.file_mb", { text => read_number(text, 1, 1_000_000) }) ?? 1,
+            owner_mb: take(mut r, "lfs.owner_mb", { text => read_number(text, 0, 1_000_000_000) }) ?? 0,
+            batch: take(mut r, "lfs.batch", { text => read_number(text, 1, 10_000) }) ?? 1,
+            locks: take(mut r, "lfs.locks", { text => read_number(text, 1, 1_000_000) }) ?? 1,
         },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,

@@ -103,6 +103,11 @@ test "a workflow of this repository" {
     assert risky_expressions(w).is_empty()
 }
 
+test "a job is found whatever case the others write it in" {
+    let w = parse("on: push\njobs:\n  Build: {runs-on: x, steps: [{run: a}]}\n  test: {needs: [build], runs-on: x, steps: [{run: a}]}\n", "a.yml")?
+    assert w.jobs[1].needs == ["Build"]
+}
+
 priv fn job_of(lines: str) -> Job fails { Mistake } { parse("on: push\njobs:\n  a:\n$lines\n", "x/a.yml")?.jobs[0].clone() }
 
 test "short and long ways to write the same" {

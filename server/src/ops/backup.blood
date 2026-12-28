@@ -10,6 +10,7 @@
 ///   secrets/secret-key         the second, if there is one
 ///   repositories/…             the third
 ///   logs/…, artifacts/…        what jobs left behind
+///   large-files/…              the last
 /// ```
 namespace bs.ops
 

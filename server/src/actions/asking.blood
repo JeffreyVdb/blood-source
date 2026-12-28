@@ -8,7 +8,7 @@ pub enum Again {
     /// Those that failed or were cancelled, and those that need them.
     Failed,
     /// The one at this place, and those that need it.
-    One { place: i64 },
+    One { job: i64 },
 }
 
 pub struct Start {
@@ -236,6 +236,7 @@ priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 
         let _ = may_change(who, repository)?
         // Reading took a while.
         if is_gone(by)? { fail bs.work.Failure.Refused(.Permission) }
+        if is_off(repository, f.path)? { fail bs.work.Failure.Conflict(.WorkflowOff) }
         let id = add_run(n)? ?? fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN })
         bs.work.number(sql"SELECT number FROM runs WHERE id = $id")?
     } })?
@@ -259,7 +260,7 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
         if r.approved_at is .None { fail bs.work.Failure.Conflict(.RunNotWaiting) }
         if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
         let old = load_jobs(r.id, r.attempt)?
-        let one: Option<Row> = if what is .One { place } { .Some(outermost(old, place)?) } else { .None }
+        let one: Option<Row> = if what is .One { job } { .Some(outermost(old, job)?) } else { .None }
         let _ = bs.work.run(sql"INSERT INTO run_attempts (run_id, attempt, result, mistake, started_at, finished_at)
             SELECT id, attempt, result, mistake, started_at, finished_at FROM runs WHERE id = ${r.id}")?
         let _ = bs.work.run(sql"UPDATE runs SET attempt = attempt + 1, state = 'waiting', result = NULL, mistake = '', started_at = NULL, finished_at = NULL, is_admitted = 0,
@@ -290,9 +291,10 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
 @derive(sql.Row)
 priv struct Context { context: str }
 
-/// The job at this place, or the one of the run itself that it is inside of.
-priv fn outermost(old: [Row], place: i64) -> Row fails { bs.work.Failure } {
-    let j = first_where(old, { o => o.place == place }) ?? fail bs.work.Failure.NotFound
+/// This job of the last attempt, or the one of the run itself that it is inside of. One of an older attempt is over for good, also when that
+/// attempt was the last one a moment ago.
+priv fn outermost(old: [Row], job: i64) -> Row fails { bs.work.Failure } {
+    let j = first_where(old, { o => o.id == job }) ?? fail bs.work.Failure.Conflict(.JobDone)
     while j.parent is .Some(id) { j = first_where(old, { o => o.id == id }) ?? break }
     j
 }
@@ -337,9 +339,11 @@ priv fn next_place(r: Run) -> i64 needs { sql.Db } fails { bs.work.Failure } {
 /// A job that is not run again, with everything below it. It keeps its result, and its log is that of the old row.
 priv fn copy_row(r: Run, j: Row, parent: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
     let id = bs.work.insert(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, entry, entries, parent, calls, inputs, same_as, name, needs, labels, matrix, state, result,
-            is_met, may_fail, fail_fast, max_parallel, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at, started_at, finished_at)
+            is_met, may_fail, fail_fast, max_parallel, concurrency, cancels, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at,
+            started_at, finished_at)
         SELECT run_id, repository_id, owner_id, ${r.attempt}, ${next_place(r)?}, key, entry, entries, $parent, calls, inputs, COALESCE(same_as, id), name, needs, labels, matrix, state, result,
-            is_met, may_fail, fail_fast, max_parallel, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at, started_at, finished_at
+            is_met, may_fail, fail_fast, max_parallel, concurrency, cancels, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at,
+            started_at, finished_at
         FROM jobs WHERE id = ${j.id} RETURNING id")?
     for child_ in rows_where(sql"parent = ${j.id}")? { copy_row(r, child_, .Some(id))? }
 }

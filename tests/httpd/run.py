@@ -551,7 +551,7 @@ def drain_lets_clients_finish_reading():
 
 @case
 def many_idle_connections():
-    with Server(workers=4, exchanges=2, downloads=2) as s:
+    with Server(uploads=1, workers=4, exchanges=2, downloads=2) as s:
         clients = [s.client() for _ in range(2000)]
         for c in clients[::10]:
             assert c.get("/hello")[0] == 200

@@ -16,18 +16,18 @@ test "one claim is one job, however often it is asked for, and no job has two ru
             let c = furnish()?
             let run = begun(c)?
             let (r, s) = (add_runner("", 0, "[\"linux\"]")?, add_runner("", 0, "[\"linux\"]")?)
-            let first = claim(r, "0123456789abcdef-a", hash(1))? ?? fail bs.work.Failure.NotFound
+            let first = claim(r, "0123456789abcdef-a", hash(1), { => true })? ?? fail bs.work.Failure.NotFound
             // The answer was lost, and with it the token.
-            let again = claim(r, "0123456789abcdef-a", hash(2))? ?? fail bs.work.Failure.NotFound
+            let again = claim(r, "0123456789abcdef-a", hash(2), { => true })? ?? fail bs.work.Failure.NotFound
             assert first == again && bs.work.number(sql"SELECT count(*) FROM jobs WHERE state = 'running'")? == 1
             assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE token_hash = ${hash(2)}")? == 1
             // The number of another one gives nothing away.
-            assert (try claim(s, "0123456789abcdef-a", hash(3))).err() == .Some(bs.work.Failure.NotFound)
-            let other = claim(s, "0123456789abcdef-b", hash(3))? ?? fail bs.work.Failure.NotFound
+            assert (try claim(s, "0123456789abcdef-a", hash(3), { => true })).err() == .Some(bs.work.Failure.NotFound)
+            let other = claim(s, "0123456789abcdef-b", hash(3), { => true })? ?? fail bs.work.Failure.NotFound
             assert other.job != first.job
             assert !start(first.job)?
-            assert (try claim(r, "0123456789abcdef-a", hash(4))).err() == .Some(bs.work.Failure.Conflict(.JobDone))
-            assert (try claim(r, "short", hash(4))).is_err() && (try claim(r, "0123456789abcdef-c", [1])).is_err()
+            assert (try claim(r, "0123456789abcdef-a", hash(4), { => true })).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            assert (try claim(r, "short", hash(4), { => true })).is_err() && (try claim(r, "0123456789abcdef-c", [1], { => true })).is_err()
 
             let step = Step { number: 0, name: "Run\nx", state: "running" }
             assert !report_steps(first.job, [step.clone(), step])?

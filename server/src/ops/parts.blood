@@ -19,7 +19,7 @@
 /// stays for a grace period much longer than a backup takes. Inside a repository the same thought
 /// applies: refs first, then the objects they point to.
 ///
-/// One thing does get removed: a repository, a log or an artifact whose time ends right after the database
+/// Some things do get removed: a repository, a log, an artifact or a large file whose time ends right after the database
 /// was copied. `hold_repositories` puts that off until the backup is made.
 namespace bs.ops
 
@@ -32,14 +32,16 @@ priv enum Part {
     /// What jobs left behind. See `jobs.blood`.
     Logs,
     Artifacts,
+    /// Last, because they take longest. Nothing else needs them.
+    LargeFiles,
 }
 
 /// Every part, in the order in which they are copied.
-priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories, .Logs, .Artifacts] }
+priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories, .Logs, .Artifacts, .LargeFiles] }
 
 /// The directory of the part in a backup.
 priv fn part_directory(p: Part) -> str {
-    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES, .Logs => LOGS, .Artifacts => ARTIFACTS }
+    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES, .Logs => LOGS, .Artifacts => ARTIFACTS, .LargeFiles => LARGE_FILES }
 }
 
 /// The part that the file at `path` belongs to.
@@ -58,6 +60,7 @@ priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>,
         .Repositories => copy_repositories(from, to, older, git)?,
         .Logs => copy_logs(from, to, older)?,
         .Artifacts => copy_artifacts(from, to, older)?,
+        .LargeFiles => copy_large_files(from, to, older)?,
     }
 }
 
@@ -70,6 +73,7 @@ priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
         .Repositories => check_repository_list(files, mut problems),
         .Logs => check_job_list(LOGS, ".log", files, mut problems),
         .Artifacts => check_job_list(ARTIFACTS, "", files, mut problems),
+        .LargeFiles => check_large_list(files, mut problems),
     }
 }
 
@@ -82,6 +86,7 @@ priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, 
         .Repositories => restore_repositories(from, files, to, purpose)?,
         .Logs => restore_job_files(LOGS, from, files, to, purpose)?,
         .Artifacts => restore_job_files(ARTIFACTS, from, files, to, purpose)?,
+        .LargeFiles => restore_large_files(from, files, to, purpose)?,
     }
 }
 
@@ -93,5 +98,6 @@ priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout, purpose: Pur
         .Repositories => check_repositories(m, restored, purpose, git),
         .Logs => check_logs(m, restored),
         .Artifacts => check_artifacts(m, restored),
+        .LargeFiles => check_large_files(m, restored),
     }
 }

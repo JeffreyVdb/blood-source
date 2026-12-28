@@ -169,6 +169,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
         ("GET /licences", 200, 200, 200, 200),
+        ("GET /large-files", 200, 200, 200, 200),
+        ("PUT /large-files", 401, 403, 403, 204),
 
         // Without `commit`. What they answer with it is in tests/web/run.py.
         ("GET /files", 422, 422, 422, 422),
@@ -390,7 +392,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
     "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
-    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","file":"n","answers":[]}"#
+    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","on":false,"file":"n","answers":[]}"#
 
 /// The line of the table for `r`. Our addresses about issues are beside those of Forgejo with the same names. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {

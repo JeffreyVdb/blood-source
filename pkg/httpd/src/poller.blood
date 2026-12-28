@@ -122,6 +122,7 @@ priv linear struct Lot {
     priv spawned_overflow: u64 = 0,
     priv spawned_exchanges: u64 = 0,
     priv spawned_downloads: u64 = 0,
+    priv spawned_uploads: u64 = 0,
     priv spawned_costly: u64 = 0,
     priv spawned_waiting: u64 = 0,
     priv short_times: Vec<u64>,
@@ -621,6 +622,7 @@ priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hu
     control.with { ctl => ctl.short_overflowed.value.store(0, .Release) }
     let _ = hub.exchanges.drain(mut waiting)
     let _ = hub.downloads.drain(mut waiting)
+    let _ = hub.uploads.drain(mut waiting)
     let _ = hub.costly.drain(mut waiting)
     let _ = hub.waiting.drain(mut waiting)
     let removed = waiting.len_linear()
@@ -792,6 +794,9 @@ priv fn ensure_lane_worker(mut lot: Lot, lane: Lane, hub: Hub, config: Config) {
         },
         .Download => while lot.spawned_downloads < need && lot.spawned_downloads < config.downloads {
             if hub.spawn_req.send(.Download).is_ok() { lot.spawned_downloads += 1 } else { break }
+        },
+        .Upload => while lot.spawned_uploads < need && lot.spawned_uploads < config.uploads {
+            if hub.spawn_req.send(.Upload).is_ok() { lot.spawned_uploads += 1 } else { break }
         },
         .Costly => while lot.spawned_costly < need && lot.spawned_costly < config.costly {
             if hub.spawn_req.send(.Costly).is_ok() { lot.spawned_costly += 1 } else { break }

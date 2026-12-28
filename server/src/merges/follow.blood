@@ -60,7 +60,11 @@ priv fn follow_push(m: MergeRequest, tip: str) -> bool needs { Parts } fails { b
     let git = place_of(m.repository_id)?
     let new = id_of(tip)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Busy
-    if carry(way_in(m, from)?, git, new)? is .Some(_) { return false }
+    let without = id_of(tip_of(m.repository_id, m.base_branch)? ?? m.merge_base)?
+    match carry(way_in(m, from)?, git, new, without)? {
+        .Barred(_) => return false,
+        .There { is_whole } => if !is_whole { postpone(m.repository_id, m.id, new, without, .None)? },
+    }
     let old = id_of(m.head_commit)?
     // If the old one is missing, which should not be, the push lost it.
     let is_forced = !((try bs.vcs.VersionControl.is_ancestor(git, old, new)).ok() ?? false)
