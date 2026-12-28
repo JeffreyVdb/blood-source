@@ -24,11 +24,13 @@ Nothing that is there is overwritten."#)
     @cli.Command(help: "Delete a release. Its tag stays, and for 30 days it can come back")
     Delete(ReleaseTagArguments),
     @cli.Command(help: "Bring back a deleted release with its files")
-    Undelete(ReleaseTagArguments),
+    Undelete(ReleaseUndeleteArguments),
 }
 
 @derive(cli.Command)
 pub struct ReleaseListArguments {
+    @cli.Command(help: "Those that were deleted and can come back, the last one first. For those who may write")
+    pub deleted: bool,
     @cli.Command(value_name: "N", help: "How many at once, up to 50 [default: 30]")
     pub limit: Option<i64>,
     @cli.Command(value_name: "N", help: "Which page [default: 1]")
@@ -49,6 +51,16 @@ pub struct ReleaseShowArguments {
 pub struct ReleaseTagArguments {
     @cli.Command(positional: true, value_name: "TAG", help: "Its tag")
     pub tag: str,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseUndeleteArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag. Of several, the one that was deleted last comes back")
+    pub tag: str,
+    @cli.Command(value_name: "ID", help: "Another one of this tag, with the number that \"release list --deleted\" shows")
+    pub id: Option<i64>,
     pub output: Output,
     pub far: Far,
 }
@@ -137,9 +149,11 @@ priv fn shown(d: Desk, r: SeenRelease) -> ShownRelease {
     }
 }
 
+priv fn counted(n: i64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
 priv fn file_lines(files: Vec<ReleaseFile>) -> str {
     let rows: Vec<Vec<str>> = []
-    for f in files { rows.push([f.name.clone(), "${f.size} bytes", "${f.downloads} downloads"]) }
+    for f in files { rows.push([f.name.clone(), "${f.size} bytes", counted(f.downloads, "download")]) }
     columns(rows)
 }
 
@@ -157,7 +171,7 @@ impl Answer for ListedReleases {
     fn words(a: Self) -> str {
         if a.items.is_empty() { return nothing_there(a.repository, "releases", a.total, a.page) }
         let rows: Vec<Vec<str>> = []
-        for r in a.items { rows.push([r.tag.clone(), cut_title(r.name), r.state.clone(), bs.system.beginning(r.at, 10), "${r.files.len()} files"]) }
+        for r in a.items { rows.push([r.tag.clone(), cut_title(r.name), r.state.clone(), bs.system.beginning(r.at, 10), counted(r.files.len().to_i64(), "file")]) }
         "${columns(rows)}${more_there(a.items.len(), a.total, a.page)}"
     }
 }
@@ -196,7 +210,22 @@ priv struct EditedRelease {
 }
 
 @derive(std.Json)
-priv struct DeletedOne { id: i64, tag_name: str }
+priv struct DeletedOne { id: i64, tag_name: str, name: str, draft: bool, deleted_at: str, purge_after: str }
+
+@derive(std.Json)
+priv struct DeletedLine { id: i64, tag: str, name: str, draft: bool, deleted_at: str, gone_after: str }
+
+@derive(std.Json)
+priv struct DeletedReleases { repository: str, total: i64, page: i64, items: Vec<DeletedLine> }
+
+impl Answer for DeletedReleases {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return nothing_there(a.repository, "deleted releases", a.total, a.page) }
+        let rows: Vec<Vec<str>> = []
+        for r in a.items { rows.push(["${r.id}", r.tag.clone(), cut_title(r.name), if r.draft { "draft" } else { "" }, "deleted ${bs.system.beginning(r.deleted_at, 10)}, gone after ${bs.system.beginning(r.gone_after, 10)}"]) }
+        "${columns(rows)}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
 
 priv fn releases(d: Desk) -> str { "/api/v1${d.path()}/releases" }
 
@@ -225,6 +254,13 @@ priv fn release(a: ReleaseArguments) -> Exit needs { Machine } fails { Problem }
         .List(l) => {
             let part = paging(l.limit, l.page)?
             let d = reach_repository(l.far)?
+            if l.deleted {
+                let reply = d.forge.ask(.Get, "$OUR_API${d.path()}/releases/deleted?$part", "")?
+                let items = [DeletedLine { id: r.id, tag: safe(r.tag_name), name: safe(r.name.replace("\n", " ")), draft: r.draft, deleted_at: safe(r.deleted_at), gone_after: safe(r.purge_after) }
+                    for r in understood<Vec<DeletedOne>>(reply.body)?]
+                answer(DeletedReleases { repository: "${d.owner}/${d.name}", total: reply.total, page: l.page ?? 1, items }, l.output)?
+                return .Fine
+            }
             let reply = d.forge.ask(.Get, "${releases(d)}?$part", "")?
             let items = [shown(d, r) for r in understood<Vec<SeenRelease>>(reply.body)?]
             answer(ListedReleases { repository: "${d.owner}/${d.name}", total: reply.total, page: l.page ?? 1, items }, l.output)?
@@ -264,14 +300,20 @@ priv fn release(a: ReleaseArguments) -> Exit needs { Machine } fails { Problem }
         },
         .Undelete(x) => {
             let d = reach_repository(x.far)?
-            let all = understood<Vec<DeletedOne>>(d.forge.ask(.Get, "$OUR_API${d.path()}/releases/deleted", "")?.body)?
-            // Of several, the one that was deleted last, which the server names first.
-            for one in all {
-                if one.tag_name != x.tag { continue }
-                let back = d.forge.ask(.Post, "$OUR_API${d.path()}/releases/${one.id}/undelete", "")?
-                return release_changed(d, understood<SeenRelease>(back.body)?, "brought back", x.output)?
+            let page: i64 = 1
+            loop {
+                // Of several, the one that was deleted last, which the server names first.
+                let some = understood<Vec<DeletedOne>>(d.forge.ask(.Get, "$OUR_API${d.path()}/releases/deleted?tag=${escaped(x.tag)}&limit=50&page=$page", "")?.body)?
+                for one in some {
+                    if one.tag_name != x.tag || (x.id is .Some(id) && id != one.id) { continue }
+                    let back = d.forge.ask(.Post, "$OUR_API${d.path()}/releases/${one.id}/undelete", "")?
+                    return release_changed(d, understood<SeenRelease>(back.body)?, "brought back", x.output)?
+                }
+                if some.is_empty() { break }
+                page += 1
             }
-            fail Problem { what: "There is no deleted release ${bs.system.quoted(x.tag)}.", next: "After 30 days they are gone.", exit: .NotThere }
+            let which = if x.id is .Some(id) { "${bs.system.quoted(x.tag)} with the number $id" } else { bs.system.quoted(x.tag) }
+            fail Problem { what: "There is no deleted release $which.", next: "\"release list --deleted\" shows those that can come back. They are kept for 30 days.", exit: .NotThere }
         },
     }
     .Fine
@@ -294,11 +336,23 @@ priv fn create_release(c: ReleaseCreateArguments) -> Exit needs { Machine } fail
         let now = if c.draft { release_at(d, .Some(c.tag.clone()))? } else { publish_release(d, made.id)? }
         release_changed(d, now, if c.draft { "saved as a draft" } else { "published" }, c.output)?
     } catch {
-        p => fail Problem {
-            what: "${p.what} The release is a draft now, and not published.", details: p.details.clone(),
-            next: "${p.next} Then add what is missing with \"release upload\", and use \"release publish\".", exit: p.exit,
-        },
+        p => fail left_halfway(d, c, made.id, p),
     }
+}
+
+/// What to say when something failed after the release was made. An answer can have been lost behind something that worked, so the server is
+/// asked how far it came, and nothing is said that nobody knows.
+priv fn left_halfway(d: Desk, c: ReleaseCreateArguments, id: i64, p: Problem) -> Problem needs { Machine } {
+    let now: Option<SeenRelease> = (try { understood<SeenRelease>(d.forge.ask(.Get, "${releases(d)}/$id", "")?.body)? }).ok()
+    let (state, next): (str, str) = match now {
+        .None => ("How far the release came is not known.", "Then look with \"release show\"."),
+        .Some(r) if !r.draft => ("The release is published, with ${counted(r.assets.len().to_i64(), "file")} of ${c.file.len()}.", "\"release show\" shows it."),
+        .Some(r) => ("The release is saved as a draft, with ${counted(r.assets.len().to_i64(), "file")} of ${c.file.len()}.",
+            if r.assets.len() >= c.file.len() { if c.draft { "Nothing is missing." } else { "Then use \"release publish\"." } }
+            else if c.draft { "Then add what is missing with \"release upload\"." }
+            else { "Then add what is missing with \"release upload\", and use \"release publish\"." }),
+    }
+    Problem { what: "${p.what} $state", details: p.details.clone(), next: "${p.next} $next", exit: p.exit }
 }
 
 priv fn download_release(g: ReleaseDownloadArguments) needs { Machine } fails { Problem } {
@@ -314,7 +368,7 @@ priv fn download_release(g: ReleaseDownloadArguments) needs { Machine } fails { 
     let dir = g.to ?? "."
     let files: Vec<Got> = []
     for name in wanted {
-        let local = local_name(name, .None, "") ?? fail Problem { what: "The file ${bs.system.quoted(safe(name))} has no name that can be used here.", next: "Get it with \"file get\" and --to FILE, or in a browser.", exit: .Misused }
+        let local = local_name(name, .None, "") ?? fail Problem { what: "The file ${bs.system.quoted(safe(name))} has no name that can be used here.", next: "Download it in a browser, or use its URL from \"release show\".", exit: .Misused }
         let to = if g.to is .None { local.clone() } else { std.path.join(dir, local) }
         let reply = exchange(d.forge, .Get, "/${d.owner}/${d.name}/releases/download/${escaped(r.tag_name)}/${escaped(name)}", "", [], MOST_FILE)?
         try {

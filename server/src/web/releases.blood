@@ -101,8 +101,11 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             bs.web.reply_nothing(mut call)?
         },
         DELETED => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.releases.Releases.deleted(at.who, at.it.id, call.query("tag") ?? "", page))?
+            bs.web.set_page_headers(mut call, page, found.total)
             let out: Vec<DeletedShape> = []
-            for r in bs.web.from_work(try bs.releases.Releases.deleted(at.who, at.it.id))? {
+            for r in found.items {
                 out.push(DeletedShape { id: r.id, tag_name: r.tag.clone(), name: r.name(), draft: r.is_draft,
                     deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after) })
             }
@@ -141,8 +144,10 @@ priv fn assets(mut call: httpd.Call, at: bs.web.At, id: u32, site: str) needs { 
         return bs.web.reply_json(mut call, 200, [asset_shape(at.it, r, a.file, site) for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))?])?
     }
     if id == DELETED_ASSETS {
-        let all = bs.web.attachments.from(try bs.releases.Releases.deleted_assets(at.who, at.it.id, r.id))?
-        return bs.web.reply_json(mut call, 200, [asset_shape(at.it, r, a, site) for a in all])?
+        let page = bs.web.wanted_page(call)
+        let found = bs.web.attachments.from(try bs.releases.Releases.deleted_assets(at.who, at.it.id, r.id, page))?
+        bs.web.set_page_headers(mut call, page, found.total)
+        return bs.web.reply_json(mut call, 200, [asset_shape(at.it, r, a, site) for a in found.items])?
     }
     let which = bs.web.number(call, "attachment_id")?
     match id {
@@ -240,7 +245,7 @@ pub fn release_shape(it: bs.repositories.Repository, r: bs.releases.Release, fil
     let (api, page, tag) = (bs.web.api_url(site, it), bs.web.page_url(site, it), bs.web.ref_text(r.tag))
     ReleaseShape {
         id: r.id, tag_name: r.tag.clone(), target_commitish: r.target.clone(), name: r.name(), body: r.body.clone(), url: "$api/releases/${r.id}",
-        html_url: "$page/releases/tag/$tag", tarball_url: "$page/archive/$tag.tar.gz", zipball_url: "$page/archive/$tag.zip", hide_archive_links: r.hides_archives,
+        html_url: "$page/releases/tag/$tag", tarball_url: "$page/archive/refs/tags/$tag.tar.gz", zipball_url: "$page/archive/refs/tags/$tag.zip", hide_archive_links: r.hides_archives,
         upload_url: "$api/releases/${r.id}/assets", draft: r.is_draft, prerelease: r.is_prerelease, created_at: bs.web.time_text(r.created_at),
         published_at: bs.web.time_text(r.published_at ?? r.created_at), author: author.clone(),
         assets: [asset_shape(it, r, a.file, site) for a in files if a.release == r.id],
@@ -322,7 +327,7 @@ priv fn read_written(w: Written) -> bs.releases.Wanted {
     }
 }
 
-/// How often somebody else may make or move the tag before this gives up.
+/// How often somebody else may make or move the tag, or change the release, before this gives up.
 priv const TRIES: u64 = 3
 
 /// Waits for what is being published here, and finishes what a failure such as a full disk cut short. Else somebody who tries again
@@ -331,26 +336,25 @@ priv fn finish_others(at: bs.web.At) needs { bs.web.Services } fails { bs.web.Re
     if bs.web.from_work(try bs.releases.Releases.is_publishing(at.it.id))? { let _ = bs.web.from_pushes(try bs.pushes.Pushes.reconcile(at.it.id))? }
 }
 
-/// Saves a release, and makes its tag first if it is published and has none. If the tag comes from somebody else at the same moment, it starts
-/// again and finds it there.
+/// Saves a release, and makes its tag first if it is published and has none. If the tag comes from somebody else at the same moment, or somebody
+/// changes the release, it starts again with what is there then. With a `version`, a change of somebody else ends it.
 priv fn save(at: bs.web.At, id: Option<i64>, w: bs.releases.Wanted, site: str) -> bs.releases.Release needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     finish_others(at)?
     for _ in 0..TRIES {
         let saved = bs.web.from_work(try bs.releases.Releases.save(at.who, at.it.id, id, w))?
-        let (name, target, message): (str, str, str) = match saved {
+        let publish = match saved {
             .Done(r) => return r.clone(),
-            .NeedsTag { name, target, message } => (name.clone(), target.clone(), message.clone()),
+            .NeedsTag(p) => p.clone(),
         }
-        let ref = bs.vcs.RefName.tag(name) ?? fail bs.web.refuse(422, .BadTagName)
+        let ref = bs.vcs.RefName.tag(publish.content.tag) ?? fail bs.web.refuse(422, .BadTagName)
         if bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? { fail bs.web.refuse(422, .EmptyRepository) }
-        let from = bs.web.find_point(at, target)?.commit
+        let from = bs.web.find_point(at, publish.content.target)?.commit
         bs.web.refs.require_free(at, ref) catch {
             // Another tag that this one cannot be beside. One of the same name is what the next look finds.
             r => { if r.code == .TagExists { continue } else { fail r } },
         }
         let tagger = bs.web.signature_of(at.signed_in()?, site)?
-        let publish = bs.releases.Publish { release: id, wanted: w.clone() }
-        if bs.web.from_pushes(try bs.releases.make_tag(at.who, at.it.id, at.git, from, tagger, message, name, publish))? { return tagged(at, name)? }
+        if bs.web.from_pushes(try bs.releases.make_tag(at.who, at.it.id, at.git, from, tagger, publish))? { return tagged(at, publish.content.tag)? }
     }
     fail bs.web.refusal_of_push(.Busy { name: "refs/tags/${w.tag ?? ""}" })
 }

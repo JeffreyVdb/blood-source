@@ -1,5 +1,8 @@
 /// The files of releases. They are attachments with limits of their own, which the owner of the repository pays for, so that a
 /// job can upload some too. `bs.releases` decides who may do what, and nothing here asks for rights.
+///
+/// An asset belongs to its release alone, from its upload on: [[note]] gives no text a use of it, so an issue that names its address changes
+/// neither who may see it nor who may rename or delete it. What is in the notes of a release is an ordinary attachment.
 namespace bs.attachments
 
 /// What releases may have. For the whole server.
@@ -27,9 +30,6 @@ pub struct NewAsset {
     pub release: i64,
     pub name: str,
 }
-
-/// The condition that the attachment `a` is an asset.
-priv fn is_asset() -> sql.Query { sql"(EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND u.release_id IS NOT NULL AND u.place = 'listed'))" }
 
 /// The name that an asset gets, or `BadName`.
 pub fn asset_name(text: str) -> str fails { Failure } { file_name(text)? }
@@ -63,10 +63,11 @@ priv fn owner_of(repository: i64) -> i64 needs { sql.Db } fails { Failure } {
     o.owner_id
 }
 
-/// Bytes of all assets in the repositories of one owner, deleted ones too until they are gone.
+/// Bytes of all assets in the repositories of one owner, deleted ones too until they are gone. It can be more than the limit: a transfer brings
+/// a repository with all that it has. Then nothing new fits until there is room.
 priv fn assets_of_owner(owner: i64) -> u64 needs { sql.Db } fails { Failure } {
     number(sql"SELECT COALESCE(sum(f.size), 0) FROM repositories r JOIN attachments a ON a.repository_id = r.id JOIN large_files f ON f.sha256 = a.sha256
-        WHERE r.owner_id = $owner AND ${is_asset()}")?.to_u64()
+        WHERE r.owner_id = $owner AND a.is_asset = 1 AND EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?.to_u64()
 }
 
 /// Whether there is a place for a file of this name. In the transaction that takes it, and before an upload.
@@ -77,7 +78,7 @@ priv fn require_place(release: i64, name: str, except: i64) needs { sql.Db } fai
     if number(there)?.to_u64() >= MOST_ASSETS { fail Failure.Work(.Bad(.TooMany { what: .Assets, most: MOST_ASSETS })) }
 }
 
-/// Whether an upload could begin now. For before a byte of it is read: it keeps nothing, and [[begin_asset]] asks all of it again. An
+/// Whether an upload of at least `size` bytes could begin now. For before a byte of it is read: it keeps nothing, and [[begin_asset]] asks all of it again. An
 /// empty name is not known yet.
 pub fn check_asset(limits: AssetLimits, person: i64, n: NewAsset, size: Option<u64>) needs { Parts } fails { Failure } {
     require_place(n.release, if n.name == "" { "" } else { file_name(n.name)? }, 0)?
@@ -86,8 +87,9 @@ pub fn check_asset(limits: AssetLimits, person: i64, n: NewAsset, size: Option<u
     if limits.owner > 0 && std.u64.saturating_add(assets_of_owner(owner_of(n.repository)?)?, size ?? 0) > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
 }
 
-/// Begins an upload. `person` is who uploads it, or the person behind an agent. It ends with [[keep_asset]], or with `give_up`.
-pub fn begin_asset(l: bs.store.Layout, limits: AssetLimits, person: i64, n: NewAsset, size: Option<u64>) -> bs.large.Incoming needs { Parts } fails { Failure } {
+/// Begins an upload. `person` is who uploads it, or the person behind an agent. Of `size`, up to `around` can be the form around the file, which
+/// nobody pays for. It ends with [[keep_asset]], or with `give_up`.
+pub fn begin_asset(l: bs.store.Layout, limits: AssetLimits, person: i64, n: NewAsset, size: Option<u64>, around: u64) -> bs.large.Incoming needs { Parts } fails { Failure } {
     require_place(n.release, file_name(n.name)?, 0)?
     if size is .Some(s) && s > limits.file { fail Failure.TooLarge { most: limits.file } }
     let owner = owner_of(n.repository)?
@@ -98,6 +100,7 @@ pub fn begin_asset(l: bs.store.Layout, limits: AssetLimits, person: i64, n: NewA
         // What this person is uploading counts, this file among it. What others upload does not: it may never be whole.
         let going: u64 = 0
         for f in bs.large.Traffic.promised(person, payer) { going = std.u64.saturating_add(going, f.size) }
+        going = std.u64.saturating_sub(going, around)
         // Without a size it could be anything up to the limit, so only what is there decides, and the end decides again.
         if size is .None { going = 0 }
         if std.u64.saturating_add(assets_of_owner(owner)?, going) > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
@@ -125,8 +128,8 @@ pub fn keep_asset(l: bs.store.Layout, limits: AssetLimits, n: NewAsset, picture:
         // An upload can take long, and rights, the release and the repository can be gone.
         bs.releases.check_upload(who, n.repository, n.release) catch { e => fail Failure.Work(e) }
         require_place(n.release, name, 0)?
-        let row = bs.work.changed<Id>(sql"INSERT INTO attachments (uuid, repository_id, sha256, name, uploader_id, person_id, created_at, format, width, height)
-            VALUES ($uuid, ${n.repository}, ${file.sha256}, $name, $by, $person, $now, $format, $width, $height) RETURNING id") catch { e => fail Failure.Work(e) }
+        let row = bs.work.changed<Id>(sql"INSERT INTO attachments (uuid, repository_id, sha256, name, uploader_id, person_id, created_at, format, width, height, is_asset)
+            VALUES ($uuid, ${n.repository}, ${file.sha256}, $name, $by, $person, $now, $format, $width, $height, 1) RETURNING id") catch { e => fail Failure.Work(e) }
         let .Some(Id { id }) = row else { fail Failure.Work(.NotFound) }
         let _ = run(sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at) VALUES ($id, ${n.release}, 'listed', $now)")?
         if limits.owner > 0 && assets_of_owner(owner_of(n.repository)?)? > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
@@ -177,12 +180,8 @@ pub fn undelete_asset(release: i64, id: i64) -> Attachment needs { sql.Db, std.s
 }
 
 /// The assets that somebody deleted and that can come back, the last one first.
-pub fn deleted_assets(release: i64) -> Vec<Attachment> needs { sql.Db, std.sys.Clock } fails { Failure } {
-    all<Attachment>(sql"${select()} WHERE a.purge_after > ${bs.db.now()} AND EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id
-        AND u.release_id = $release AND u.place = 'listed') ORDER BY a.deleted_at DESC, a.id DESC LIMIT $MOST_ASSETS")?
-}
-
-/// Forgets the files of releases that go for good, in the transaction that deletes those. `which` is a list of their numbers.
-pub fn purge_assets(which: sql.Query) needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.run(sql"DELETE FROM attachments WHERE id IN (SELECT attachment_id FROM attachment_uses WHERE release_id IN ($which))")?
+pub fn deleted_assets(release: i64, page: bs.db.Page) -> bs.db.Listed<Attachment> needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let which = sql"a.purge_after > ${bs.db.now()} AND EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND u.release_id = $release AND u.place = 'listed')"
+    let items = all<Attachment>(sql"${select()} WHERE $which ORDER BY a.deleted_at DESC, a.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total: number(sql"SELECT count(*) FROM attachments a WHERE $which")? }
 }

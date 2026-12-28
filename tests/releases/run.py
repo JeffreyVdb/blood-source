@@ -117,7 +117,7 @@ class Using(Case):
         self.assertEqual([r[k] for k in ("tag_name", "target_commitish", "name", "body", "draft", "prerelease")], ["v1", "", "First", "It *works*.", False, False])
         self.assertEqual((r["author"]["login"], r["assets"]), ("bob", []))
         self.assertTrue(r["html_url"].endswith("/bob/tool/releases/tag/v1"))
-        self.assertTrue(r["tarball_url"].endswith("/bob/tool/archive/v1.tar.gz"))
+        self.assertTrue(r["tarball_url"].endswith("/bob/tool/archive/refs/tags/v1.tar.gz"))
         for path in (f"/{r['id']}", "/latest", "/tags/v1"):
             self.assertEqual(self.api(None, "GET", path), r)
         self.assertEqual(self.api("carol", "GET"), [r])
@@ -209,6 +209,7 @@ class Using(Case):
         self.assertEqual(state(), "there")
         self.push(":refs/tags/v1")
         self.assertEqual(state(), "gone")
+        self.assertEqual(self.w.call("GET", "bob/tool/archive/refs/tags/v1.zip")[0], 404)
         # It stays published with its files, and changing its notes makes no tag.
         self.assertEqual(self.api("carol", "GET")[0]["assets"], [a])
         self.assertEqual(self.file(None, "v1", "a.txt")[0], 200)
@@ -218,6 +219,37 @@ class Using(Case):
         self.api("bob", "PATCH", f"/{r['id']}", {"draft": True})
         self.api("bob", "PATCH", f"/{r['id']}", {"draft": False})
         self.assertEqual((self.tags(), state()), ({"v1": self.last}, "there"))
+
+    def test_a_branch_with_the_name_of_the_tag(self):
+        """Everything that a release or a tag names is of the tag, and never of a branch that somebody calls the same."""
+        self.tag("v1")
+        r = self.release()
+        self.push("main~1:refs/heads/v1")
+        archive = lambda url: self.w.call("GET", url.split("/", 3)[3], None, "bob")  # noqa: E731
+        of = {name: [archive(f"http://x/bob/tool/archive/{at}{end}")[2]["ETag"] for end in (".zip", ".tar.gz")] for name, at in (("tag", self.last), ("branch", self.first))}
+        [tag] = self.say("bob", "GET", f"{API}/tags")
+        for shape in (r, self.api(None, "GET", "/latest"), tag, self.say("bob", "GET", f"{API}/tags/v1")):
+            got = [archive(shape[kind]) for kind in ("zipball_url", "tarball_url")]
+            self.assertEqual([(status, headers["ETag"]) for status, _, headers in got], [(200, one) for one in of["tag"]], shape["zipball_url"])
+            self.assertIn("tool-v1.zip", got[0][2]["Content-Disposition"])
+        # The short address is the branch, as at both servers.
+        self.assertEqual(archive("http://x/bob/tool/archive/v1.zip")[2]["ETag"], of["branch"][0])
+        page = self.say("bob", "GET", "api/blood-source/v1/page/bob/tool/releases/tag/v1")["release"]
+        self.assertEqual((page["commit"], page["tag_state"]), (self.last, "there"))
+
+    def test_another_tag_that_is_refused(self):
+        """A published release stays as it was, with all of its fields, and nobody is told anything."""
+        self.w.ask("bob", "POST", f"{ONE}/tags", {"tag_name": "a/x"}, 201)
+        r = self.release()
+        before, told = self.api(None, "GET", f"/{r['id']}"), self.w.query("SELECT count(*) FROM events WHERE kind LIKE 'release.%'")
+        change = {"tag_name": "a", "name": "New", "body": "New", "prerelease": True}
+        self.assertEqual(self.api("bob", "PATCH", f"/{r['id']}", change, 409), "tag-in-the-way")
+        self.assertEqual(self.api(None, "GET", f"/{r['id']}"), before)
+        self.assertEqual(self.w.query("SELECT count(*) FROM events WHERE kind LIKE 'release.%'"), told)
+        now = self.api("bob", "PATCH", f"/{r['id']}", {**change, "tag_name": "b"})
+        self.assertEqual((now["tag_name"], now["name"], now["body"], now["prerelease"]), ("b", "New", "New", True))
+        self.assertEqual(self.w.query("SELECT kind FROM events WHERE kind LIKE 'release.%' ORDER BY id"), [("release.published",), ("release.edited",)])
+        self.left()
 
     def test_two_who_write(self):
         r = self.own("bob", "POST", "", {"tag": "v1", "draft": True}, 201)
@@ -278,6 +310,16 @@ class Using(Case):
         self.api("bob", "DELETE", f"/{r['id']}/assets/{c['id']}", want=204)
         self.own("bob", "POST", f"{place}/undelete")
         self.assertEqual(self.file(None, "side/v1", "c")[1], b"x")
+        # An address elsewhere is no file, whatever comes with it.
+        place = f"{API}/releases/{r['id']}/assets"
+        parts = lambda *names: ("".join(f'--q\r\nContent-Disposition: form-data; name="{name}"{more}\r\n\r\n{text}\r\n' for name, more, text in names) + "--q--\r\n").encode()  # noqa: E731
+        link, some = ("external_url", "", "https://example.org/x"), ("attachment", '; filename="with"', "text")
+        kind = {"Content-Type": "multipart/form-data; boundary=q"}
+        for body, headers, query in ((parts(link), kind, ""), (parts(link, some), kind, ""), (parts(some, link), kind, "?name=x"), (parts(some), kind, "?external_url=https%3A%2F%2Fexample.org"),
+                                     (b"external_url=https%3A%2F%2Fexample.org", {"Content-Type": "application/x-www-form-urlencoded"}, "?name=x")):
+            self.assertEqual(self.say("bob", "POST", place + query, body, 422, headers), "no-linked-assets", (body, query))
+        self.assertEqual(list((self.w.data / "large-files" / "tmp").iterdir()), [])
+        self.say("bob", "POST", place, parts(some, ("external_url", "", "")), 201, kind)
         # Nothing of one release answers for another.
         other = self.release("v2")
         for method, body in (("GET", None), ("PATCH", {"name": "d"}), ("DELETE", None)):
@@ -304,6 +346,54 @@ class Using(Case):
         self.api("bob", "PATCH", f"/{r['id']}", {"draft": False})
         self.assertEqual({seen(who) for who in (*PEOPLE, None)}, {200})
         self.assertEqual(self.api(None, "GET", "/latest")["assets"], [])
+        # What the notes do not name any more is its author's alone again.
+        self.api("bob", "PATCH", f"/{r['id']}", {"body": "No picture"})
+        self.assertEqual([seen(who) for who in (*PEOPLE, None)], [404, 200, 404, 404, 404, 404])
+
+    def test_an_asset_belongs_to_its_release_alone(self):
+        """An issue, a comment and the notes of another release can name its address, and nothing comes of it."""
+        r, other = self.release(draft=True), self.release("v2")
+        a = self.send(r, b"secret", "a.bin")
+        at = f"/attachments/{a['uuid']}"
+        self.w.ask("bob", "POST", f"{ONE}/issues", {"title": "i", "body": f"See {at}"}, 201)
+        self.w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": f"![x]({at})"}, 201)
+        self.api("bob", "PATCH", f"/{other['id']}", {"body": f"[x]({at})"})
+        uses = lambda: self.w.query("SELECT issue_id, release_id, place FROM attachment_uses")  # noqa: E731
+        self.assertEqual(uses(), [(None, r["id"], "listed")])
+        seen = lambda: [self.w.call("GET", at[1:], None, who)[0] for who in (*PEOPLE, None)]  # noqa: E731
+        self.assertEqual(seen(), [200, 200, 404, 404, 200, 404])
+        self.assertEqual(self.w.ask("bob", "GET", f"{ONE}/issues/1")["assets"], [])
+        for place in ("issues/1/assets", "issues/comments/1/assets"):
+            for method, body in (("GET", None), ("PATCH", {"name": "b"}), ("DELETE", None)):
+                self.say("bob", method, f"{API}/{place}/{a['id']}", body, 404)
+        # Deleted, it comes back only through its release.
+        self.api("bob", "DELETE", f"/{r['id']}/assets/{a['id']}", want=204)
+        self.say("bob", "POST", f"{OWN}/attachments/{a['uuid']}/undelete", want=404)
+        self.w.ask("bob", "PATCH", f"{ONE}/issues/1", {"body": f"Again {at}"}, 201)
+        self.own("bob", "POST", f"/{r['id']}/assets/{a['id']}/undelete")
+        self.assertEqual(uses(), [(None, r["id"], "listed")])
+        # Published, everybody sees it, and a draft again nobody else.
+        self.api("bob", "PATCH", f"/{r['id']}", {"draft": False})
+        self.assertEqual(set(seen()), {200})
+        self.api("bob", "PATCH", f"/{r['id']}", {"draft": True})
+        self.assertEqual(seen(), [200, 200, 404, 404, 200, 404])
+
+    def test_deleted_lists_have_pages(self):
+        r = self.release()
+        for n in range(3):
+            a = self.send(r, b"x", f"f{n}")
+            self.api("bob", "DELETE", f"/{r['id']}/assets/{a['id']}", want=204)
+            self.release("again", draft=True, name=f"r{n}")
+            self.api("bob", "DELETE", "/tags/again", want=204)
+        for path, want in ((f"/{r['id']}/deleted-assets", ["f2", "f1", "f0"]), ("/deleted", ["r2", "r1", "r0"]), ("/deleted?tag=again", ["r2", "r1", "r0"])):
+            mark = "&" if "?" in path else "?"
+            self.assertEqual([x["name"] for x in self.own("bob", "GET", path)], want)
+            self.assertEqual([[x["name"] for x in self.own("bob", "GET", f"{path}{mark}limit=2&page={page}")] for page in (1, 2, 3)], [want[:2], want[2:], []])
+            self.assertEqual(self.headers["X-Total-Count"], "3")
+        self.assertEqual(self.own("bob", "GET", "/deleted?tag=v1"), [])
+        page = self.say("bob", "GET", "api/blood-source/v1/page/bob/tool/releases/deleted?page=2")
+        self.assertEqual((page["items"], page["number"], page["total"]), ([], 2, 3))
+        self.assertEqual(self.say("bob", "GET", "api/blood-source/v1/page/bob/tool/releases/edit/v1")["deleted_total"], 3)
 
     def test_topics(self):
         topics = lambda who=None, repo="bob/tool": self.say(who, "GET", f"api/v1/repos/{repo}/topics")["topics"]  # noqa: E731
@@ -525,6 +615,24 @@ class Together(Case):
             self.assertEqual(self.say(None, "GET", f"api/blood-source/v1/page/bob/tool/releases/tag/r{n}")["release"]["tag_state"], "there")
         self.left()
 
+    def test_a_change_of_the_draft_at_the_same_moment(self):
+        """The tag is the one that the release has in the end, at the place that it says."""
+        for n in range(12):
+            draft = self.release(f"r{n}", draft=True, target_commitish="main")
+            place = f"{API}/releases/{draft['id']}"
+            patch = lambda who, body: self.w.call("PATCH", place, json.dumps(body), who, headers={"Content-Type": "application/json"})[0]  # noqa: E731
+            changed, said = at_once(lambda: patch("erin", {"tag_name": f"s{n}", "target_commitish": self.first}), lambda: patch("bob", {"draft": False}))
+            self.assertIn(changed, (200, 409))
+            self.assertEqual(said, 200)
+            now, tags = self.api("bob", "GET", f"/{draft['id']}"), self.tags()
+            self.assertFalse(now["draft"])
+            self.assertEqual(tags[now["tag_name"]], self.first if now["target_commitish"] == self.first else self.last)
+            # Published first and changed then, it has two tags. Changed first, nobody ever asked for the old one.
+            self.assertIn({t for t in tags if t[1:] == str(n)}, ({f"r{n}"}, {f"s{n}"}, {f"r{n}", f"s{n}"}))
+            if f"r{n}" in tags:
+                self.assertEqual(tags[f"r{n}"], self.last)
+        self.left()
+
     def test_two_files_of_one_name(self):
         r = self.release()
         for n in range(6):
@@ -598,6 +706,36 @@ class Limits(Case):
         self.w.run_task("attachments")
         self.send(r, big, "4")
 
+    def test_the_form_around_a_file_is_free(self):
+        r = self.release()
+        for n in range(2):
+            self.send(r, os.urandom(1_000_000), str(n))
+        self.send(r, os.urandom(1_000_000), "just")
+        self.assertEqual(self.send(r, b"1", "more", want=507), "assets-full")
+
+    def test_a_transfer_brings_more_than_fits(self):
+        """Nothing is refused or lost, and nothing new fits until there is room."""
+        acme = self.w.ask("ada", "POST", "orgs", {"username": "acme"}, 201)
+        self.assertEqual(acme["username"], "acme")
+        self.w.ask("ada", "POST", "orgs/acme/repos", {"name": "own"}, 201)
+        r = self.release()
+        for n in range(2):
+            self.send(r, os.urandom(1_000_000), str(n))
+        own = self.say("ada", "POST", "api/v1/repos/acme/own/releases", {"tag_name": "v1", "draft": True}, 201)
+        place = f"api/v1/repos/acme/own/releases/{own['id']}/assets"
+        old = self.say("ada", "POST", f"{place}?name=0", os.urandom(1_000_000), 201, RAW)
+        self.say("ada", "POST", f"{place}?name=1", os.urandom(1_000_000), 201, RAW)
+        self.w.ask("ada", "POST", f"{ONE}/transfer", {"new_owner": "acme"}, 202)
+        self.assertEqual(len(self.say("ada", "GET", "api/v1/repos/acme/tool/releases/latest")["assets"]), 2)
+        self.assertEqual(self.say("ada", "POST", f"{place}?name=2", b"x", 507, RAW), "assets-full")
+        self.say("ada", "DELETE", f"{place}/{old['id']}", want=204)
+        self.say("ada", "POST", f"api/blood-source/v1/repos/acme/own/releases/{own['id']}/assets/{old['id']}/undelete")
+        for id in (old["id"], old["id"] + 1):
+            self.say("ada", "DELETE", f"{place}/{id}", want=204)
+        self.stopped(("UPDATE attachments SET purge_after = 1 WHERE deleted_at IS NOT NULL",))
+        self.w.run_task("attachments")
+        self.say("ada", "POST", f"{place}?name=2", b"x", 201, RAW)
+
     def test_many_at_once_stay_below_the_limit(self):
         r = self.release()
         said = at_once(*[lambda n=n: self.w.call("POST", f"{API}/releases/{r['id']}/assets?name={n}", os.urandom(900_000), WRITERS[n % 3], headers=RAW)[0] for n in range(12)])
@@ -629,7 +767,7 @@ class Keeping(Case):
         """What was deleted goes after 30 days, and nothing else does."""
         kept, gone = self.release("v1"), self.release("v2")
         for r in (kept, gone):
-            self.send(r, r["tag_name"].encode())
+            file = self.send(r, r["tag_name"].encode())
         a = self.send(kept, b"alone", "alone")
         self.api("bob", "DELETE", f"/{gone['id']}", want=204)
         self.api("bob", "DELETE", f"/{kept['id']}/assets/{a['id']}", want=204)
@@ -642,14 +780,59 @@ class Keeping(Case):
         self.own("bob", "POST", f"/{gone['id']}/undelete", want=404)
         self.w.run_task("attachments")
         self.w.run_task("cleanup")
+        # The file of the release that is gone goes like every one that nothing uses: marked first, and a week later. Nobody sees it.
+        self.assertEqual(self.w.query("SELECT name, (SELECT count(*) FROM attachment_uses u WHERE u.attachment_id = a.id) FROM attachments a ORDER BY a.id"), [("a.txt", 1), ("a.txt", 0)])
+        self.assertEqual({self.w.call("GET", f"attachments/{file['uuid']}", None, who)[0] for who in PEOPLE}, {404})
+        self.stopped((f"UPDATE attachments SET created_at = created_at - {DAY + 1000}",))
+        self.w.run_task("attachments")
+        self.stopped(("UPDATE attachments SET unused_since = 1 WHERE unused_since IS NOT NULL",))
+        self.w.run_task("attachments")
         self.assertEqual(self.w.query("SELECT name FROM attachments"), [("a.txt",)])
         self.assertEqual([r["tag_name"] for r in self.api("bob", "GET")], ["v1"])
         self.assertEqual(self.file(None, "v1", "a.txt")[1], b"v1")
         self.assertEqual(set(self.tags()), {"v1", "v2"})
 
+    def test_a_file_that_others_use_too(self):
+        """A release that goes for good takes nothing from an issue, a comment or another release."""
+        put = lambda name: self.say("bob", "POST", f"{OWN}/attachments?name={name}", name.encode(), 201, RAW)["uuid"]  # noqa: E731
+        shared, alone, beside = put("shared"), put("alone"), put("beside")
+        self.w.ask("bob", "POST", f"{ONE}/issues", {"title": "i", "body": f"/attachments/{shared}"}, 201)
+        gone = self.release(body=f"/attachments/{shared} /attachments/{alone} /attachments/{beside}")
+        self.release("v2", body=f"/attachments/{beside}")
+        self.api("bob", "DELETE", f"/{gone['id']}", want=204)
+        self.stopped(("UPDATE releases SET purge_after = 1 WHERE deleted_at IS NOT NULL",), (f"UPDATE attachments SET created_at = created_at - {DAY + 1000}",))
+        self.w.run_task("cleanup")
+        self.w.run_task("attachments")
+        self.assertEqual(self.w.query("SELECT count(*) FROM releases"), [(1,)])
+        self.assertEqual(self.w.query("SELECT uuid FROM attachments WHERE unused_since IS NOT NULL"), [(alone,)])
+        self.assertEqual(self.w.query("SELECT issue_id IS NOT NULL, release_id IS NOT NULL FROM attachment_uses ORDER BY id"), [(1, 0), (0, 1)])
+        self.assertEqual([self.w.call("GET", f"attachments/{one}", None, "carol")[0] for one in (shared, alone, beside)], [200, 404, 200])
+        # Used once more, it stays, although it was marked long ago.
+        self.w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": f"/attachments/{alone}"}, 201)
+        self.stopped(("UPDATE attachments SET unused_since = 1",))
+        self.w.run_task("attachments")
+        self.assertEqual(self.w.query("SELECT count(*) FROM attachments"), [(3,)])
+
+    def test_a_file_that_comes_back_to_full_notes(self):
+        """What stands in one release does not count for another: 50 is the most for one text."""
+        put = lambda: self.say("bob", "POST", f"{OWN}/attachments?name=a", b"a", 201, RAW)["uuid"]  # noqa: E731
+        first, many = put(), [put() for _ in range(49)]
+        self.w.ask("bob", "POST", f"{ONE}/issues", {"title": "i", "body": f"/attachments/{first}"}, 201)
+        names = " ".join(f"/attachments/{one}" for one in many)
+        r = self.release(body=names)
+        self.release("v2", body=f"/attachments/{first} {names}")
+        self.send(r)
+        [a] = self.w.ask("bob", "GET", f"{ONE}/issues/1")["assets"]
+        self.say("bob", "DELETE", f"{API}/issues/1/assets/{a['id']}", want=204)
+        self.say("bob", "POST", f"{OWN}/attachments/{first}/undelete")
+        self.assertEqual(self.w.call("GET", f"attachments/{first}")[0], 200)
+
     def test_backup_and_doctor(self):
         r = self.release()
         whole = os.urandom(50_000)
+        gone = self.release("v0", draft=True)
+        self.send(gone, b"kept too", "b.bin")
+        self.api("bob", "DELETE", f"/{gone['id']}", want=204)
         self.send(r, whole, "a.bin")
         self.say("bob", "PUT", f"{API}/topics/x", want=204)
         there = self.w.top / "backups"
@@ -671,6 +854,10 @@ class Keeping(Case):
         self.assertEqual(self.api(None, "GET"), before)
         self.assertEqual(self.file(None, "v1", "a.bin")[1], whole)
         self.assertEqual(self.w.ask("bob", "GET", ONE)["topics"], ["x"])
+        # What was deleted can come back from a backup too, and what a release lists is still its own.
+        self.own("bob", "POST", f"/{gone['id']}/undelete")
+        self.assertEqual(self.file("bob", "v0", "b.bin")[1], b"kept too")
+        self.assertEqual(self.w.query("SELECT count(*) FROM attachments WHERE is_asset = 1"), [(2,)])
         self.w.large(whole).unlink()
         self.assertIn(sha(whole), tool("doctor", "--data", back, ok=False))
 

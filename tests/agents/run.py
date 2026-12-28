@@ -221,7 +221,8 @@ class Commands(Case):
         run("erin", "release", "create", "v2", "--draft", "--file", "SHA256SUMS")
         self.assertEqual(run("dave", "release", "show", "v2", code=4), run("dave", "release", "show", "v2-never", code=4).replace("v2-never", "v2"))
         self.assertNotIn("v2", run("dave", "release", "list"))
-        self.assertRegex(run("erin", "release", "list"), r"v2 +v2 +draft .* 1 files")
+        self.assertRegex(run("erin", "release", "list"), r"v2 +v2 +draft .* 1 file(\n|$)")
+        self.assertRegex(run("dave", "release", "show"), r"linux.tar.gz +300000 bytes +1 download\n")
         run("erin", "release", "upload", "v2", "notes.md")
         self.assertIn("of this name already", run("erin", "release", "upload", "v2", "notes.md", code=6))
         run("dave", "release", "publish", "v2", code=4)
@@ -233,7 +234,9 @@ class Commands(Case):
 
         # A file that is missing leaves a draft, and says how to go on.
         said = run("erin", "release", "create", "v3", "--file", "notes.md", "--file", "missing", code=2)
+        self.assertIn("The release is saved as a draft, with 1 file of 2.", said)
         self.assertIn("release publish", said)
+        self.assertNotIn("release publish", run("erin", "release", "create", "v4", "--draft", "--file", "missing", code=2))
         self.assertIn("draft", run("erin", "release", "show", "v3"))
         run("dave", "release", "show", "v3", code=4)
 
@@ -241,7 +244,18 @@ class Commands(Case):
         run("erin", "release", "show", "v2", code=4)
         run("erin", "release", "undelete", "v2")
         self.assertIn("SHA256SUMS", run("erin", "release", "show", "v2"))
-        run("erin", "release", "undelete", "v2", code=4)
+        self.assertIn("release list --deleted", run("erin", "release", "undelete", "v2", code=4))
+        # One that lies behind many others, and an older one of the same tag.
+        self.assertIn("There are no deleted releases", run("erin", "release", "list", "--deleted"))
+        for name in ("first", "second", *[f"n{i}" for i in range(52)]):
+            r = self.ask("erin", "POST", f"{self.path}/releases", {"tag_name": "twice" if name in ("first", "second") else name, "name": name, "draft": True}, 201)
+            self.ask("erin", "DELETE", f"{self.path}/releases/{r['id']}", None, 204)
+        last = json.loads(run("erin", "release", "list", "--deleted", "--limit", 50, "--page", 2, "--json"))
+        self.assertEqual((last["total"], [r["name"] for r in last["items"]][-2:]), (54, ["second", "first"]))
+        self.assertRegex(run("erin", "release", "list", "--deleted", "--page", 2), r"twice +first +draft +deleted .*, gone after ")
+        run("dave", "release", "list", "--deleted", code=5)
+        run("erin", "release", "undelete", "twice", "--id", last["items"][-1]["id"])
+        self.assertIn("first (twice), draft", run("erin", "release", "show", "twice"))
 
     def test_files(self):
         """A screenshot goes into a comment without a commit, and comes back without a clone."""

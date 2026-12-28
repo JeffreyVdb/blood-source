@@ -244,7 +244,8 @@ priv fn tag_shape(at: bs.web.At, r: bs.vcs.Ref, site: str) -> TagShape needs { b
 priv fn tag_with(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, site: str) -> TagShape needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     let message = if r.kind is .Tag { bs.web.from_git(try bs.vcs.VersionControl.read_tag(at.git, r.target))?.message.lossy() } else { c.message.lossy() }
     let api = bs.web.api_url(site, at.it)
-    let archive = "$api/archive/${bs.web.ref_text(r.name.short())}"
+    // With its whole name, because a branch can be called the same.
+    let archive = "$api/archive/refs/tags/${bs.web.ref_text(r.name.short())}"
     TagShape {
         name: r.name.short(), message: message.trim().clone(), id: r.target.hex(),
         commit: bs.web.CommitMeta { url: "$api/git/commits/${c.id.hex()}", sha: c.id.hex(), created: bs.web.person_time(c.committer) },

@@ -225,10 +225,12 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 *Releases and topics.* How they work is in [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md).
-- **A release is public exactly if its tag was made.** The transaction that records the push of the tag publishes it, so there is no state in between, also after a crash.
+- **A release is public only once its tag exists.** The transaction that records the push of the tag publishes it, with everything that was changed at the same time, so there is no state in between, also after a crash. If the tag cannot be made, nothing has changed.
 - **Making a tag is a push**, with its checks, its record and the hold of the repository. Rules for tags need no second place.
 - **A push never hides a release.** If its tag is moved or deleted, it says so and stays. A release that disappears because of `git push --delete` would be a loss that nobody asked for.
-- **Deleting a release leaves the tag**, and the page asks about it separately.
+- **Deleting a release leaves the tag.** The dialog says so, and where the tag can be deleted.
+- **A file in the list of a release belongs to that release alone.** A text that names its address elsewhere is a link and no use. Otherwise an issue could open the file of a draft to everybody, or keep somebody from deleting it. The notes have ordinary attachments.
+- **A transfer may bring an owner over the limit for files of releases.** Refusing it would be an error that whoever transfers cannot mend. New uploads are refused until there is room.
 - **A name is there once in a release.** Two files with the same name have the same address, and nobody could tell which one they get. That is why `gt release upload --clobber` does not work.
 - **The owner of the repository pays for the files**, with a limit of its own. Jobs upload most of them, and a job has no account to pay with.
 - **No history of the notes.** A change says what it began with, so nobody overwrites another by accident.

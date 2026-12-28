@@ -9,6 +9,8 @@ priv const DELETED: u32 = 5
 
 /// How many releases a page has. Each has its notes.
 priv const ON_PAGE: u64 = 10
+/// How many deleted releases, or deleted files of one. The page asks for more files with `deleted-assets` of the API, by the same number.
+priv const DELETED_ON_PAGE: u64 = 30
 
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/{owner}/{repo}/releases"
@@ -141,16 +143,16 @@ priv struct Fields {
 @derive(std.Json)
 priv struct WritePage {
     page: str, repo: bs.web.page.RepoShape, release: Fields, assets: Vec<AssetLine>,
-    /// Those that can come back.
-    deleted_assets: Vec<AssetLine>,
+    /// The first of those that can come back, and how many there are.
+    deleted_assets: Vec<AssetLine>, deleted_total: i64,
     /// Bytes that one file can have, and how many files there can be.
     file_most: u64, files_most: u64,
 }
 
-priv fn reply_form(mut call: httpd.Call, s: bs.web.page.Shown, move release: Fields, move assets: Vec<AssetLine>, move deleted_assets: Vec<AssetLine>) needs { bs.web.Services } fails { httpd.Error } {
+priv fn reply_form(mut call: httpd.Call, s: bs.web.page.Shown, move release: Fields, move assets: Vec<AssetLine>, move deleted_assets: Vec<AssetLine>, deleted_total: i64) needs { bs.web.Services } fails { httpd.Error } {
     let page = if release.id == 0 { "new-release" } else { "edit-release" }
     bs.web.page.reply(mut call, WritePage {
-        page, repo: s.repo.clone(), release, assets, deleted_assets, file_most: bs.releases.Releases.asset_limits().file, files_most: bs.attachments.MOST_ASSETS,
+        page, repo: s.repo.clone(), release, assets, deleted_assets, deleted_total, file_most: bs.releases.Releases.asset_limits().file, files_most: bs.attachments.MOST_ASSETS,
     })?
 }
 
@@ -160,31 +162,33 @@ priv fn write_new(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.we
     let fields = Fields {
         id: 0, tag: call.query("tag") ?? "", target: "", tag_message: "", title: "", body: "", draft: true, prerelease: false, hide_archives: false, version: 0, tag_state: "to-make",
     }
-    reply_form(mut call, s, move fields, [], [])?
+    reply_form(mut call, s, move fields, [], [], 0)?
 }
 
 priv fn edit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let (who, id) = (s.at.who.clone(), s.at.it.id)
     let r = bs.web.from_work(try bs.releases.Releases.by_tag(who, id, tag_in(call)?))?
     let assets = [asset_line(a.file) for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))?]
-    let gone = [asset_line(a) for a in bs.web.attachments.from(try bs.releases.Releases.deleted_assets(who, id, r.id))?]
+    let gone = bs.web.attachments.from(try bs.releases.Releases.deleted_assets(who, id, r.id, bs.db.Page { page: 1, limit: DELETED_ON_PAGE }))?
     let fields = Fields {
         id: r.id, tag: r.tag.clone(), target: r.target.clone(), tag_message: r.tag_message.clone(), title: r.title.clone(), body: r.body.clone(), draft: r.is_draft,
         prerelease: r.is_prerelease, hide_archives: r.hides_archives, version: r.version, tag_state: state_word(r.tag_state()),
     }
-    reply_form(mut call, s, move fields, move assets, move gone)?
+    reply_form(mut call, s, move fields, move assets, [asset_line(a) for a in gone.items], gone.total)?
 }
 
 @derive(std.Json)
 priv struct DeletedLine { id: i64, tag: str, name: str, draft: bool, deleted_at: Option<str>, purge_after: Option<str> }
 
 @derive(std.Json)
-priv struct DeletedPage { page: str, repo: bs.web.page.RepoShape, items: Vec<DeletedLine> }
+priv struct DeletedPage { page: str, repo: bs.web.page.RepoShape, items: Vec<DeletedLine>, number: u64, size: u64, total: i64 }
 
 priv fn deleted(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let items: Vec<DeletedLine> = []
-    for r in bs.web.from_work(try bs.releases.Releases.deleted(s.at.who, s.at.it.id))? {
+    let number = std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000)
+    let found = bs.web.from_work(try bs.releases.Releases.deleted(s.at.who, s.at.it.id, "", bs.db.Page { page: number, limit: DELETED_ON_PAGE }))?
+    for r in found.items {
         items.push(DeletedLine { id: r.id, tag: r.tag.clone(), name: r.name(), draft: r.is_draft, deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after) })
     }
-    bs.web.page.reply(mut call, DeletedPage { page: "deleted-releases", repo: s.repo, items })?
+    bs.web.page.reply(mut call, DeletedPage { page: "deleted-releases", repo: s.repo, items, number, size: DELETED_ON_PAGE, total: found.total })?
 }

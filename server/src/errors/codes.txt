@@ -16,7 +16,7 @@ approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 artifact-gone {} This artifact has expired and was deleted.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
 asset-exists {} The release has a file of this name already.
-assets-full {"most":50000000000} The releases of this owner have as many files as they may, which is 50.0 GB. Delete files that nobody needs, or ask an administrator.
+assets-full {"most":50000000000} All releases in this owner's repositories can hold at most 50.0 GB of files together, and there is no room left. Deleted files still count for 30 days, so ask an administrator to raise the limit.
 attachment-in-text {} The text names this file. Take its address out of the text instead.
 attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
 attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
@@ -91,7 +91,7 @@ bad-text {"what":"lock-reason","most":100} The reason for locking has more than 
 bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
-bad-topics {"names":"a"} Not possible as topics: a. A topic has at most 35 letters, digits, dots and hyphens, and begins with a letter or digit.
+bad-topics {"names":"a"} Cannot be used as topics: a. A topic has at most 35 characters (a–z, 0–9, dots and hyphens) and begins with a letter or digit.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-upload {} Send the file whole, in the field "attachment" of a form, or as the body itself with its name in the parameter "name".
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
@@ -211,7 +211,7 @@ no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
 no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
-no-linked-assets {} A release can only have files of its own here, no addresses of others.
+no-linked-assets {} A release can only hold files uploaded to this server, not links to external addresses.
 no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
@@ -345,7 +345,7 @@ several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
 tag-exists {} There is a tag of this name already.
-tag-has-release {} A release has this tag. Delete the release first.
+tag-has-release {} A release or draft uses this tag. Delete it first.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.

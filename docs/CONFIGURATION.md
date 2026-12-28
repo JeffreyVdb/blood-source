@@ -58,7 +58,7 @@ Blood Source takes each setting from the first place that has it:
 | `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
 | `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
 | `releases.file_mb` | `BLOOD_SOURCE_RELEASES_FILE_MB` | none | `2000` | How many MB one file of a [release](RELEASES-AND-TOPICS.md#files) may have, from 1 to 1000000 |
-| `releases.owner_mb` | `BLOOD_SOURCE_RELEASES_OWNER_MB` | none | `50000` | How many MB the releases in the repositories of one owner may have together. `0` sets no limit |
+| `releases.owner_mb` | `BLOOD_SOURCE_RELEASES_OWNER_MB` | none | `50000` | How many MB the releases in the repositories of one owner may have together, including deleted files for 30 days. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |

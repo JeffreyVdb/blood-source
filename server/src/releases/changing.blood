@@ -74,12 +74,6 @@ priv fn checked_tag(name: str) -> str fails { bs.work.Failure } {
     tag.short()
 }
 
-/// What a release is made of, checked, with what it was before.
-priv struct Content {
-    tag: str, target: str, tag_message: str, title: str, body: str,
-    is_draft: bool, is_prerelease: bool, hides_archives: bool,
-}
-
 priv fn content(was: Option<Release>, w: Wanted) -> Content fails { bs.work.Failure } {
     let c = Content { tag: "", target: "", tag_message: "", title: "", body: "", is_draft: false, is_prerelease: false, hides_archives: false }
     if was is .Some(r) {
@@ -147,17 +141,18 @@ priv fn save_one(who: bs.access.Subject, repository: i64, id: Option<i64>, w: Wa
         // A tag that a push deleted is only made again when somebody publishes the release again.
         let is_published = was is .Some(r) && !r.is_draft && r.tag == c.tag
         if !c.is_draft && !is_published && there is .None {
-            return .NeedsTag { name: c.tag.clone(), target: c.target.clone(), message: c.tag_message.clone() }
+            return .NeedsTag(Publish { release: id, version: if was is .Some(r) { r.version } else { 0 }, content: c })
         }
-        let made = write_down(who, by, repository, was, c, there)?
+        let files = bs.attachments.found_in_notes(who, repository, id, c.body)?
+        let made = write_down(.Some(by), repository, was, c, there, files)?
         Saved.Done(load(made)?)
     } })?
 }
 
 priv fn load(id: i64) -> Release needs { sql.Db } fails { bs.work.Failure } { look_up(id)? ?? fail bs.work.Failure.NotFound }
 
-/// Writes a release whose tag is there, or that is a draft. Answers its number.
-priv fn write_down(who: bs.access.Subject, by: i64, repository: i64, was: Option<Release>, c: Content, there: Option<str>) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Writes a release whose tag is there, or that is a draft, and tells of it. `files` are those in its notes. Answers its number.
+priv fn write_down(by: Option<i64>, repository: i64, was: Option<Release>, c: Content, there: Option<str>, files: [i64]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let now = bs.db.now()
     let begins = !c.is_draft && !(was is .Some(r) && !r.is_draft)
     let ends = c.is_draft && was is .Some(r) && !r.is_draft
@@ -179,10 +174,10 @@ priv fn write_down(who: bs.access.Subject, by: i64, repository: i64, was: Option
             r.id
         },
     }
-    bs.attachments.note(who, bs.attachments.Text { repository, release: .Some(id) }, c.body)?
-    if begins { tell("published", repository, .Some(by), id, c.tag)? }
-        else if ends { tell("withdrawn", repository, .Some(by), id, c.tag)? }
-        else if !c.is_draft { tell("edited", repository, .Some(by), id, c.tag)? }
+    bs.attachments.use_in_notes(id, files)?
+    if begins { tell("published", repository, by, id, c.tag)? }
+        else if ends { tell("withdrawn", repository, by, id, c.tag)? }
+        else if !c.is_draft { tell("edited", repository, by, id, c.tag)? }
     id
 }
 
@@ -209,14 +204,11 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, id: i64) -> Releas
     } })?
 }
 
-/// Deletes for good what was deleted long enough ago, with its files. Answers how many went.
+/// Deletes for good what was deleted long enough ago. Its uses of files go with it, and nothing else: `bs.attachments` deletes a file
+/// later, if nothing uses it by then. Answers how many went.
 pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
-    let which = sql"SELECT id FROM releases WHERE purge_after <= $now"
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
-        bs.attachments.purge_assets(which)?
-        bs.work.run(sql"DELETE FROM releases WHERE id IN ($which)")?
-    } }) catch {
+    bs.work.run(sql"DELETE FROM releases WHERE purge_after <= $now") catch {
         bs.work.Failure.Database(e) => fail bs.accounts.Problem.Database(e),
         _ => fail bs.accounts.Problem.NotFound,
     }

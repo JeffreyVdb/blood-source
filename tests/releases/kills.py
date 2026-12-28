@@ -7,6 +7,7 @@ and then:
 
 - a release is published exactly if its tag was made, and Git, the table of refs and the history agree about the tag,
 - a draft that was to be published is a draft still, with its text and its files, or it is published,
+- a public release that gets another tag has all of what is new, or nothing of it, and `edited` is told once or never,
 - every release and file that was confirmed is there, and doing the same again works.
 """
 
@@ -98,6 +99,40 @@ def drafts(k):
     return k.every_step(prepare, act, again)
 
 
+def moves(k):
+    """A public release that gets another tag, another text and another picture, all at once or not at all."""
+    def prepare(n):
+        put = lambda name: json.loads(k.w.call("POST", f"api/blood-source/v1/repos/bob/tool/attachments?name={name}", name.encode(), "bob",  # noqa: E731
+                                               headers={"Content-Type": "application/octet-stream"})[1])["uuid"]
+        old, new = put(f"old{n}"), put(f"new{n}")
+        status, r = k.ask("POST", "", {"tag_name": f"v{n}", "name": "Before", "body": f"/attachments/{old}"})
+        assert status == 201
+        return r["id"], n, old, new
+
+    def act(given):
+        id, n, _, new = given
+        return k.ask("PATCH", f"/{id}", {"tag_name": f"w{n}", "name": "After", "body": f"/attachments/{new}", "prerelease": True})[0] == 200
+
+    def again(given, ended, name):
+        assert ended or name
+        id, n, old, new = given
+        k.ask("GET")
+        status, r = k.ask("GET", f"/{id}")
+        assert status == 200 and not r["draft"], "a public release is hidden or lost"
+        now = (r["tag_name"], r["name"], r["body"], r["prerelease"])
+        before, after = (f"v{n}", "Before", f"/attachments/{old}", False), (f"w{n}", "After", f"/attachments/{new}", True)
+        assert now in (before, after), now
+        assert not ended or now == after, "a change that was confirmed is lost"
+        assert (f"w{n}" in k.tags()) == (now == after), "the tag and the release say different things"
+        used = k.w.query("SELECT a.uuid FROM attachments a JOIN attachment_uses u ON u.attachment_id = a.id WHERE u.release_id = ?", id)
+        assert used == [(old if now == before else new,)], used
+        told = k.w.query("SELECT count(*) FROM events WHERE kind = 'release.edited' AND json_extract(detail, '$.release') = ?", id)
+        assert told == [(int(now == after),)], told
+        assert k.w.query("SELECT * FROM release_intents") == []
+        assert now == after or act(given)
+    return k.every_step(prepare, act, again)
+
+
 def files(k):
     """A file of a release."""
     release = k.ask("POST", "", {"tag_name": "v1"})[1]["id"]
@@ -126,8 +161,11 @@ def gone(k):
     """The clean-up of a release that somebody deleted a month ago, and one that they deleted today."""
     def prepare(n):
         ids = []
+        # A file in the notes of the one that goes, which an issue uses too.
+        shared = json.loads(k.w.call("POST", "api/blood-source/v1/repos/bob/tool/attachments?name=s", b"shared", "bob", headers={"Content-Type": "application/octet-stream"})[1])["uuid"]
+        assert k.w.call("POST", "api/v1/repos/bob/tool/issues", json.dumps({"title": "i", "body": f"/attachments/{shared}"}), "bob", headers={"Content-Type": "application/json"})[0] == 201
         for tag in ("old", "new", "kept"):
-            status, r = k.ask("POST", "", {"tag_name": f"{tag}{n}"})
+            status, r = k.ask("POST", "", {"tag_name": f"{tag}{n}", "body": f"/attachments/{shared}" if tag == "old" else ""})
             assert status == 201 and k.ask("POST", f"/{r['id']}/assets?name=a", tag.encode() * 100)[0] == 201
             ids.append(r["id"])
         for id in ids[:2]:
@@ -142,7 +180,9 @@ def gone(k):
         k.w.run_task("cleanup")
         left = {id: files for id, files in k.w.query("SELECT r.id, (SELECT count(*) FROM attachment_uses u WHERE u.release_id = r.id) FROM releases r")}
         assert ids[0] not in left and left[ids[1]] == 1 and left[ids[2]] == 1, (ids, left)
-        assert k.w.query("SELECT count(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)") == [(0,)]
+        # Its file waits for the clean-up of attachments, and the issue has lost nothing.
+        assert k.w.query("SELECT DISTINCT is_asset FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)") == [(1,)]
+        assert k.w.query("SELECT count(*) FROM issues i WHERE NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.issue_id = i.id)") == [(0,)]
         assert k.w.call("POST", f"api/blood-source/v1/repos/bob/tool/releases/{ids[1]}/undelete", None, "bob")[0] == 200
     return k.every_step(prepare, lambda ids: clean_up(k, ids, "cleanup"), again)
 
@@ -154,7 +194,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-release-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_ones, drafts, files, gone) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (new_ones, drafts, moves, files, gone) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Publishing(top / job.__name__, shim)

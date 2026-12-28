@@ -199,7 +199,7 @@ priv fn is_visible(who: bs.access.Subject) -> sql.Query {
             WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
                 AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
                 AND CASE WHEN u.review_id IS NOT NULL THEN $merges WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($merges OR $talk) ELSE $talk END)
-        OR ($mine AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
+        OR ($mine AND a.is_asset = 0 AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
             AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any))
         OR EXISTS (SELECT 1 FROM attachment_uses u JOIN releases e ON e.id = u.release_id JOIN repositories r ON r.id = e.repository_id
             WHERE u.attachment_id = a.id AND e.is_draft = 0 AND ${has_release()} AND ${bs.access.visible_repositories(who)}))"
@@ -268,7 +268,7 @@ priv fn used_by(column: sql.Query, ids: [i64]) -> Vec<Used> needs { sql.Db } fai
 /// What one person has here, deleted ones too until they are gone. Assets of releases have a limit of their own.
 priv fn used_by_person(person: i64) -> u64 needs { sql.Db } fails { Failure } {
     number(sql"SELECT COALESCE(sum(f.size), 0) FROM attachments a JOIN large_files f ON f.sha256 = a.sha256
-        WHERE a.person_id = $person AND NOT ${is_asset()}")?.to_u64()
+        WHERE a.person_id = $person AND a.is_asset = 0")?.to_u64()
 }
 
 /// The text of an upload, if `who` may add something to it. Without one, whether they may write anything.
@@ -276,7 +276,8 @@ priv fn check_place(who: bs.access.Subject, u: Upload) -> Option<(i64, Option<i6
     let .Some(on) = u.on else {
         let _ = bs.work.allowed(who, u.repository, .Discuss) catch { e => fail Failure.Work(e) }
         let person = person_of(who)?
-        let loose = number(sql"SELECT count(*) FROM attachments a WHERE a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?
+        let loose = number(sql"SELECT count(*) FROM attachments a WHERE a.person_id = $person AND a.is_asset = 0
+            AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?
         if loose.to_u64() >= MOST_LOOSE { fail Failure.TooManyLoose }
         return .None
     }
@@ -442,13 +443,13 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Atta
     write({ tx => provide { sql.InTx(tx) } {
         let changed = run(sql"UPDATE attachments AS a SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
             WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND ($may_manage OR deleted_by = $me)
-                AND NOT ${is_asset()}")?
+                AND a.is_asset = 0")?
         if changed == 0 { fail Failure.Work(.NotFound) }
         let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)
         // Others may have come to its texts meanwhile.
         let fullest = number(sql"SELECT coalesce(max((SELECT count(*) FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id
             WHERE u.issue_id IS mine.issue_id AND u.timeline_id IS mine.timeline_id AND u.review_id IS mine.review_id AND u.line_id IS mine.line_id
-            AND u.place <> 'earlier' AND a.deleted_at IS NULL)), 0) FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
+            AND u.release_id IS mine.release_id AND u.place <> 'earlier' AND a.is_asset = 0 AND a.deleted_at IS NULL)), 0) FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
         if fullest.to_u64() > MOST_ON_ONE { fail Failure.TooMany }
         a
     } })?

@@ -50,7 +50,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "attachments.file_mb", default: "100", about: "How many MB one file at an issue or comment may have, from 1 to 1000000." },
         Setting { key: "attachments.person_mb", default: "5000", about: "How many MB of those one person may upload, with their agents. 0 sets no limit." },
         Setting { key: "releases.file_mb", default: "2000", about: "How many MB one file of a release may have, from 1 to 1000000." },
-        Setting { key: "releases.owner_mb", default: "50000", about: "How many MB the releases in the repositories of one owner may have together. 0 sets no limit." },
+        Setting { key: "releases.owner_mb", default: "50000", about: "How many MB the releases in the repositories of one owner may have together, including deleted files for 30 days. 0 sets no limit." },
         Setting { key: "lfs.file_mb", default: "5000", about: "How many MB one file of Git LFS may have, from 1 to 1000000." },
         Setting { key: "lfs.owner_mb", default: "50000", about: "How many MB of Git LFS the repositories of one owner may have together. 0 sets no limit." },
         Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
