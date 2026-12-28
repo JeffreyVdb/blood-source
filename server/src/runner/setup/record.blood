@@ -202,12 +202,12 @@ priv const UNIT_PLACES: [str; 6] = ["/etc/systemd/system.control", "/run/systemd
 
 /// What is there with a name that setup needs and was not made by setup, for a person to read. If there is anything, setup
 /// changes nothing.
-pub fn strangers(n: Names) -> Vec<str> needs { Host, copenssl.Sys } {
+pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, copenssl.Sys } {
     let record = read_record(n)
     if record is .Whole(old) {
         let w = with_parts(n, old)
         let out: Vec<str> = []
-        for p in parts_of(n, false) {
+        for p in parts_of(n, w.has_ca || takes_ca) {
             if !p.is_there() { continue }
             let known = w.part(p.kind, p.name) ?? p.clone()
             if w.part(p.kind, p.name) is .None || !known.is_ours() { out.push(known.for_person()) }

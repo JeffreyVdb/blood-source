@@ -56,8 +56,7 @@ priv fn begin(n: Names, mut w: Wanted, takes_ca: bool) needs { Change } fails { 
     for i in 0..w.parts.len() { if !w.parts[i].is_there() { w.parts[i].is_made = false } }
     for p in parts_of(n, w.has_ca) {
         if w.part(p.kind, p.name) is .Some(known) {
-            // If somebody changed the authorities, setup leaves them as they are, unless it was given others.
-            if known.is_there() && !known.is_ours() && (takes_ca || p.name != n.ca() || !known.is_made) { fail foreign(known.for_person()) }
+            if known.is_there() && !known.is_ours() { fail foreign(known.for_person()) }
             continue
         }
         if p.name == n.ca() {

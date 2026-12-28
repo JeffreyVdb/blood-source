@@ -163,7 +163,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     let n = names_of(a.as_name)?
     require_root("setup")?
     bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
-    let strangers = bs.runner.setup.strangers(n)
+    let strangers = bs.runner.setup.strangers(n, a.ca_file is .Some(_))
     if !strangers.is_empty() {
         let next = "Nothing was changed. Look what it is, and remove it if nobody needs it. Then run this again."
         // Without its record, what says itself that it is from setup can still go.
