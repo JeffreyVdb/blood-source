@@ -86,7 +86,7 @@ priv fn next_turn() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failu
 }
 
 /// How a host behaved.
-priv struct Went { answered: bool = true, is_quick: bool = true }
+priv struct Went { answered: bool = true, is_quick: bool = false }
 
 priv fn try_once(l: Letter, place: Place, mut went: Went) -> bs.tasks.Outcome needs { Sending } fails { bs.work.Failure } {
     let secret = open_secret(l.secret, secret_of(l.hook)) catch { bs.secrets.Sealed { reason } => return give_up(l, reason)? }
@@ -105,7 +105,7 @@ priv fn try_once(l: Letter, place: Place, mut went: Went) -> bs.tasks.Outcome ne
     let clock = std.sys.Clock.now()
     let answer = send_to(l, place, headers)
     let took = (std.u64.saturating_sub(std.sys.Clock.now(), clock) / 1_000_000).to_i64()
-    went = Went { answered: !answer.is_silent, is_quick: took < QUICK_MS }
+    went = Went { answered: !answer.is_silent, is_quick: answer.status is .Some(_) && took < QUICK_MS }
     if answer.is_put_off {
         // Nothing went out, so it was no try.
         let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = ${l.attempts} WHERE id = ${l.id}")?

@@ -79,7 +79,7 @@ pub struct Before {
     pub body: str,
 }
 
-/// How many texts one account can replace in an hour, and how many bytes of what stood there before.
+/// How many texts one person and their agents can replace in an hour, and how many bytes of what stood there before.
 /// History is never deleted, so this is what keeps it from filling the disk.
 pub const MOST_EDITS: i64 = 1000
 pub const MOST_EDITED: i64 = 8_388_608
@@ -93,7 +93,9 @@ pub fn keep_text(by: Option<i64>, was: Before) needs { sql.Db, std.sys.Clock } f
     let now = bs.db.now()
     if by is .Some(id) {
         let q = sql"SELECT count(*) AS count, COALESCE(sum(octet_length(title) + octet_length(body)), 0) AS bytes, min(edited_at) AS first
-            FROM revisions WHERE edited_by = $id AND edited_at > ${now - EDITS_MS}"
+            FROM revisions WHERE edited_at > ${now - EDITS_MS} AND edited_by IN (
+                WITH person(id) AS (SELECT COALESCE(owner_id, id) FROM accounts WHERE id = $id)
+                SELECT id FROM person UNION ALL SELECT id FROM accounts WHERE owner_id = (SELECT id FROM person))"
         if first<Edited>(q)? is .Some(e) && (e.count >= MOST_EDITS || e.bytes >= MOST_EDITED) {
             fail Failure.TooOften { seconds: std.num.clamp(((e.first ?? now) + EDITS_MS - now + 999) / 1000, 1, EDITS_MS / 1000) }
         }

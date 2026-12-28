@@ -266,6 +266,30 @@ def blanks_can_be_ignored(w, format):
     p.check()
 
 
+def blanks_change_during_a_look(w):
+    """Whoever looks while the setting changes must not write down what was true before."""
+    slow, begun = w.top / "slow-git", w.top / "begun"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *ignore-space*) ;; *merge-tree*) touch "{begun}"; sleep 2;; esac\nexec git "$@"\n')
+    slow.chmod(0o755)
+    p = Place(w, "blanks")
+    p.write("side", {"a.txt": lines(9, l3="line   3", l5="new")})
+    p.write("main", {"a.txt": lines(9, l3="  line 3")}, start=None)
+    p.push("side", "main")
+    p.open("side")
+    assert not p.pull(1)["mergeable"]
+    w.server.stop()
+    with w.config.open("a") as f:
+        f.write(f'\n[git]\nprogram = "{slow}"\n')
+    w.start()
+    p.write("main", {"new.txt": "new\n"}, start=None, push=True)
+    wait(begun.exists)
+    p.settings(ignore_blanks=1)
+    wait(lambda: p.pull(1)["mergeable"])
+    time.sleep(3)
+    assert p.pull(1)["mergeable"], "a look from before the change had the last word"
+    p.check()
+
+
 # Opening and changing
 
 
@@ -914,6 +938,8 @@ def orders_end_with_the_words(w):
         ("carol", {"title": "Another"}, "edited"), ("carol", {"body": "closes #1"}, "edited"), ("carol", {"title": "WIP: Merge carol/fork:b3"}, "draft"),
         ("bob", {"title": "WIP: Merge carol/fork:b4"}, "draft"), ("bob", {"title": "Better"}, None), ("carol", {"title": "Merge carol/fork:b6"}, None),
     ], 1):
+        if n == 2:
+            w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
         head = ordered(n)
         p.ask("PATCH", f"pulls/{n}", change, 201, who=who)
         ended = [detail for kind, _, detail in p.timeline(n) if kind == "auto-merge-ended"]
@@ -924,6 +950,35 @@ def orders_end_with_the_words(w):
             assert not p.pull(n)["merged"]
         else:
             wait(lambda: p.pull(n)["merged"])
+    p.check()
+
+
+def orders_end_with_another_token(w):
+    """A token that may do little must not choose what a merge does with the rights of another token or of the person."""
+    p = Place(w, "tokens")
+    small, _ = make_token(w, "bob", only=[p.id])
+    large, _ = make_token(w, "bob")
+    # Who orders, who changes the text or pushes afterwards, and whether the order stays.
+    cases = [(None, small, False), (None, None, True), (large, small, False), (small, small, True), (small, None, True)]
+    for by, then, stays in cases:
+        for change in ("text", "push") if then else ("push",):
+            branch = f"b{w.query('SELECT count(*) FROM issues')[0][0]}"
+            head = p.write(branch, {branch: "1\n"}, push=True)
+            n = p.open(branch)["number"]
+            p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+            with_token(w, by or w.tokens["bob"], "POST", f"{p.path}/pulls/{n}/merge", {"Do": "merge", "merge_when_checks_succeed": True}, 201)
+            if not by:
+                execute(w, "UPDATE auto_merges SET token_id = NULL")  # as if in person
+            if change == "text":
+                with_token(w, then, "PATCH", f"{p.path}/pulls/{n}", {"title": "Other"}, 201)
+            else:
+                p.write(branch, {branch: "2\n"}, start=None)
+                url = f"http://x:{then}@{w.server.address}/bob/tokens" if then else p.url(way="ssh")
+                w.git("bob", "push", "-q", url, branch, cwd=p.here)
+                wait(lambda: p.pull(n)["head"]["sha"] != head)
+            reason = [{"reason": "edited" if change == "text" else "pushed"}]
+            ended = [detail for kind, _, detail in p.timeline(n) if kind == "auto-merge-ended"]
+            assert ended == ([] if stays else reason), (cases.index((by, then, stays)), change, p.timeline(n))
     p.check()
 
 
@@ -1380,11 +1435,12 @@ def main():
     if not SSHD:
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
-    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
+    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, blanks_change_during_a_look,
+                                        nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
                                         private_commits_stay_private, made_private, without_the_author, secret_from_one_moment_on, orders_end_with_their_token,
-                                        orders_end_with_the_words, tokens_close_what_they_may, nobody_closes_what_they_cannot_see, handed_over,
+                                        orders_end_with_the_words, orders_end_with_another_token, tokens_close_what_they_may, nobody_closes_what_they_cannot_see, handed_over,
                                         merged_by_hand_by_the_rules, nothing_is_kept_in_vain, rights_survive_kills, copying_goes_one_way)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))

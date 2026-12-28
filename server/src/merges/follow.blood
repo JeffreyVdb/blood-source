@@ -53,7 +53,7 @@ priv fn note_back(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.wo
 }
 
 /// A head that is new, with what Git says about it.
-priv struct NewHead { id: str, by: Option<i64>, is_forced: bool, commits: Option<i64>, merge_base: str }
+priv struct NewHead { id: str, by: Option<i64>, token: Option<i64>, is_forced: bool, commits: Option<i64>, merge_base: str }
 
 /// Answers false if the commits may not come here. Then it stays as it is, until somebody allows it again.
 priv fn follow_push(m: MergeRequest, tip: str) -> bool needs { Parts } fails { bs.work.Failure } {
@@ -70,7 +70,8 @@ priv fn follow_push(m: MergeRequest, tip: str) -> bool needs { Parts } fails { b
     }
     let base = tip_of(m.repository_id, m.base_branch)?
     let merge_base = if base is .Some(b) { parted_at(m, git, id_of(b)?, new)? } else { m.merge_base.clone() }
-    let _ = record_head(m, git, new, NewHead { id: tip.clone(), by: who_moved(from, m.head_branch, .Some(tip.clone()))?, is_forced, commits, merge_base })?
+    let giver = giver_of(from, m.head_branch, .Some(tip.clone()))?
+    let _ = record_head(m, git, new, NewHead { id: tip.clone(), by: giver.account_id, token: giver.token_id, is_forced, commits, merge_base })?
     true
 }
 
@@ -105,8 +106,9 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
             // Nobody has approved this one. The places of comments follow later, with the help of Git.
             bs.reviews.mark_stale(m.id)?
             // Whoever wanted it merged has not seen this.
-            let wanted_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
-            if !wanted_by.is_empty() && h.by != .Some(wanted_by[0]) { let _ = end_asked(m, h.by, "pushed")? }
+            if bs.work.number(sql"SELECT count(*) FROM auto_merges WHERE issue_id = ${m.id} AND ${not_from(h.by, h.token)}")? > 0 {
+                let _ = end_asked(m, h.by, "pushed")?
+            }
         }
         written == 1
     } })?
@@ -116,7 +118,7 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
 priv struct Fit { result: str, conflicts: str, merge_base: str }
 
 /// Asks Git whether the branches fit, if it was not asked about these two commits. Answers false if the
-/// merge request changed meanwhile.
+/// merge request or the setting for blanks changed meanwhile: an answer from before would stay for good.
 priv fn look_whether_it_fits(m: MergeRequest) -> bool needs { Parts } fails { bs.work.Failure } {
     let git = place_of(m.repository_id)?
     // `checked_head` also says that everything is done that a new head needs, so it is written last: a crash
@@ -134,7 +136,8 @@ priv fn look_whether_it_fits(m: MergeRequest) -> bool needs { Parts } fails { bs
     let had_something = m.checked_head == .Some(m.head_commit.clone()) && m.checked_result != .Some("nothing")
     if f.result == "nothing" && had_something && settings.find_merged_by_hand { return note_found(m, git, base, ours, theirs)? }
     let written = bs.work.run(sql"UPDATE merge_requests SET checked_base = $base, checked_head = head_commit, checked_result = ${f.result}, conflicts = ${f.conflicts},
-        merge_base = ${f.merge_base} WHERE issue_id = ${m.id} AND head_commit = ${m.head_commit} AND base_branch = ${m.base_branch} AND merged_at IS NULL")?
+        merge_base = ${f.merge_base} WHERE issue_id = ${m.id} AND head_commit = ${m.head_commit} AND base_branch = ${m.base_branch} AND merged_at IS NULL
+            AND COALESCE((SELECT ignore_blanks FROM repository_settings WHERE repository_id = ${m.repository_id}), 0) = ${settings.ignore_blanks}")?
     written == 1
 }
 

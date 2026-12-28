@@ -366,6 +366,7 @@ priv fn try_reply_immutable_asset(mut call: httpd.Call, state: std.sync.Shared<S
 /// Shared read-only and atomic state initialized once when [[Site]] starts.
 priv struct SiteState {
     priv stop_told: std.sync.Atomic<u32>,
+    priv url_told: std.sync.Atomic<u32>,
     priv prebaked: bs.assets.PrebakedTable,
     priv gates: RouteGates,
     priv layout: bs.store.Layout,
@@ -384,7 +385,13 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
 
-    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)]) }
+    fn started() {
+        if setup.public_url is .None && (try std.sys.SocketAddr.parse(setup.address)) is .Ok(address) {
+            let ip = bs.config.plain_address(address.ip())
+            if !ip.starts_with("127.") && ip != "::1" { warn_url(state) }
+        }
+        std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)])
+    }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         let id = call.route_id()
@@ -444,9 +451,13 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
         }
     }
 
-    fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
+    fn begin(mut call: httpd.Call) {
+        check_forwarded_url(call, setup, state)
+        set_common_headers(mut call)
+    }
 
     fn who(call: httpd.Call) -> str {
+        check_forwarded_url(call, setup, state)
         bs.signin.network(client_address_for(call, setup.trusted_proxies))
     }
 
@@ -461,10 +472,26 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     }
 }
 
+/// Loopback proxies are trusted by default. Warn once when one actually forwards a request without
+/// `public_url` configured.
+priv fn check_forwarded_url(call: httpd.Call, setup: Setup, state: std.sync.Shared<SiteState>) needs { std.Log } {
+    if setup.public_url is .Some(_) { return }
+    if state.with({ st => st.url_told.load(.Relaxed) }) != 0 { return }
+    if call.peer() is .Some(peer) && setup.trusted_proxies.any({ n => n.contains(peer.ip()) }) && call.header_count("X-Forwarded-For") > 0 {
+        warn_url(state)
+    }
+}
+
+priv fn warn_url(state: std.sync.Shared<SiteState>) needs { std.Log } {
+    let before = state.with { st => st.url_told.swap(1, .AcqRel) }
+    if before == 0 { std.Log.log(.Warn, "serve", "set public_url to the address in the browser so the server can check where requests come from", []) }
+}
+
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_site_state(setup: Setup) -> std.sync.Shared<SiteState> needs { bs.assets.Packed } {
     std.sync.Shared.new<SiteState>(SiteState {
         stop_told: std.sync.Atomic.new<u32>(0),
+        url_told: std.sync.Atomic.new<u32>(0),
         prebaked: if setup.prebake_assets { bs.assets.prebake_immutable() } else { bs.assets.empty_prebaked() },
         gates: build_gates(all_routes()),
         layout: bs.store.Layout.new(setup.data),

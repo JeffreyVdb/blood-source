@@ -40,7 +40,7 @@ priv fn ask(who: bs.access.Subject, by: i64, issue: i64, method: Method, w: Wish
         let _ = open_to(who, m.repository_id, .WriteRepository)?
         check_state(m, w.head)?
         let now = bs.db.now()
-        let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } { .Some(id) } else { .None }
+        let token = token_of(who)
         let is_deleting = w.delete_branch ?? bs.settings.of(m.repository_id)?.delete_branch
         let written = bs.work.run(sql"INSERT INTO auto_merges (issue_id, account_id, method, title, message, delete_branch, created_at, token_id)
             VALUES ($issue, $by, ${method.word()}, ${w.title}, ${w.message}, $is_deleting, $now, $token) ON CONFLICT (issue_id) DO NOTHING")?

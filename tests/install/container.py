@@ -155,6 +155,7 @@ def the_first_administrator(c, image):
 
 
 def test(c, asked, home):
+    c.env["BLOOD_SOURCE_MEMORY"] = "1600m"
     print(f"        the first answer came after {c.up(asked.old or asked.image):.1f} s")
     c.server("admin", "person", "create", "ada", "--admin", "--email", "ada@example.org", "--password-stdin", input="a good long password")
     token = c.server("admin", "token", "create", "ada", "--name", "t", "--scopes", "all").strip().splitlines()[-1]
@@ -162,6 +163,8 @@ def test(c, asked, home):
     assert status == 201 and json.loads(text)["clone_url"] == f"{c.web}/ada/engine.git", text
     assert json.loads(text)["ssh_url"] == f"ssh://git@localhost:{c.ssh_port}/ada/engine.git", text
 
+    limits = json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["HostConfig"]
+    assert limits["Memory"] == 1600 * 1024 * 1024, limits["Memory"]
     # Everything is locked down as compose.yaml says.
     who = c("exec", "-T", "blood-source", "cat", "/proc/1/status", "/proc/self/status").stdout
     assert "CapBnd:\t0000000000000000" in who and "NoNewPrivs:\t1" in who and re.search(r"Uid:\t970\t970\t970\t970", who), who

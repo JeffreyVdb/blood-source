@@ -250,8 +250,8 @@ test "a header in several lines is one list" {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str("GET /lists HTTP/1.1\r\nHost: a\r\nAccept: ")
         bytes.push_bytes([0xff])
-        bytes.push_str("\r\nAccept: b\r\n\r\n")
-        assert Request.raw(bytes).send()?.text() == "[b]"
+        bytes.push_str(", a\r\nAccept: b\r\n\r\n")
+        assert Request.raw(bytes).send()?.text() == "[�, a, b]"
     }
 }
 

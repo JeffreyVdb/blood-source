@@ -469,6 +469,48 @@ def installing_twice_changes_nothing():
     assert not BACKUPS.exists()
 
 
+def packing_steps_back(world):
+    """Observe the actual Git that the installed service starts, with its system call filter."""
+    probe = Path("/usr/local/bin/measure-git")
+    result = DATA / "priority"
+    probe.write_text("""#!/usr/bin/python3
+import ctypes
+import os
+import resource
+import select
+import sys
+if "pack-objects" in sys.argv:
+    # The server lowers the priority before it writes the refs.
+    assert select.select([0], [], [], 30)[0]
+    get_io = {"x86_64": 252, "aarch64": 31}[os.uname().machine]
+    priority = ctypes.CDLL(None).syscall(get_io, 1, 0)
+    with open("/var/lib/blood-source/priority", "a") as out:
+        print(os.getpriority(os.PRIO_PROCESS, 0), priority >> 13, resource.getrlimit(resource.RLIMIT_DATA)[0], file=out)
+os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
+""")
+    probe.chmod(0o755)
+    before = CONFIG.read_text()
+    limit = Path("/run/systemd/system/blood-source.service.d/room.conf")
+    limit.parent.mkdir(exist_ok=True)
+    limit.write_text("[Service]\nMemoryMax=1600M\n")
+    run("systemctl", "daemon-reload")
+    CONFIG.write_text(before + f'[git]\nprogram = "{probe}"\n')
+    run("systemctl", "restart", "blood-source")
+    wait_until(lambda: served()[0] == 200)
+    assert served("/api/v1/admin/cron/git_gc_repos", world.tokens["ada"], {})[0] == 204
+    wait_until(lambda: result.exists() and result.read_text().strip())
+    nice, io, memory = map(int, result.read_text().splitlines()[0].split())
+    assert nice == 19 and io == 3 and 0 < memory <= 800 * 1024 * 1024, (nice, io, memory)
+    print(f"        packing under systemd: nice {nice}, I/O class {io}, data limit {memory}")
+    CONFIG.write_text(before)
+    limit.unlink()
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", "blood-source")
+    wait_until(lambda: served()[0] == 200)
+    probe.unlink()
+    result.unlink()
+
+
 def the_service_does_all_its_work():
     """Hooks, sockets, maintenance and backup work with everything that the unit takes away."""
     world = World()
@@ -477,6 +519,7 @@ def the_service_does_all_its_work():
     world.git("clone", "-q", world.url("engine"), WORK / "cloned", cwd="/")
     shutil.rmtree(WORK / "cloned")
     merging_and_webhooks_work(world)
+    packing_steps_back(world)
     owner(PROGRAM, "maintenance", "run", "--full")
     owner(PROGRAM, "activity", "rebuild")
     run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
@@ -1055,7 +1098,9 @@ def killed_anywhere():
 
 
 def the_server_outlives_a_child_without_memory():
-    """The kernel ends a program that Git started, because the service has no memory left for it."""
+    """The kernel ends a program that Git started, because the service has no memory left for it.
+
+    By itself the server gives Git less than the service has, and then Git is refused memory before that."""
     install()
     world = World()
     drop = Path("/etc/systemd/system/blood-source.service.d")
@@ -1063,7 +1108,7 @@ def the_server_outlives_a_child_without_memory():
 
     def starve(more=""):
         drop.mkdir(exist_ok=True)
-        (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\n{more}")
+        (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\nEnvironment=BLOOD_SOURCE_GIT_MEMORY_MB=1024\n{more}")
         run("systemctl", "daemon-reload")
         # systemd allows five starts in ten seconds, and this is about something else.
         run("systemctl", "reset-failed", "blood-source")

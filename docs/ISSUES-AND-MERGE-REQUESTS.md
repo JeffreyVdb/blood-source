@@ -46,7 +46,7 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 
 **Editing.** `issues.version`, `timeline.version` and `line_comments.version` go up with each change of the text. A change may name the version it was made from, and gets 409 with the code `outdated` if there is a newer one. So two people never overwrite each other without noticing. The text before goes into `revisions`, which everybody may read who may read the issue. In the API a change without a version overwrites, as in Forgejo, and the revision is there to undo it.
 
-Revisions are never deleted while their issue exists, so the only limit is how fast they grow: in an hour, one account can replace 1,000 texts, and texts of 8 MiB together. After that a change answers 429 with `edited-too-often` and `Retry-After`. New comments and everything else go on.
+Revisions are never deleted while their issue exists, so the only limit is how fast they grow: in an hour, a person and all their agents together may replace 1,000 texts or 8 MiB of text, whichever they reach first. Each revision still names the account that made the edit. After that a change answers 429 with `edited-too-often` and `Retry-After`. New comments and everything else go on.
 
 **Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back. With a merge request that is purged go the refs that lead to its commits.
 
@@ -137,8 +137,8 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 
 | `reason` | What happened |
 |---|---|
-| `pushed` | Somebody else pushed to it |
-| `edited` | Somebody who may not write to the repository changed the title or the text. Both go into the commit and say which issues are closed, and whoever gave the order has not read them |
+| `pushed` | Another account pushed to it, or the same one with a token that the order did not come with |
+| `edited` | An account other than the one that asked for the merge changed the title or the text. This includes writers and the requester’s agents, and the requester’s own tokens other than the one the order came with. The words determine the commit message and which issues close with the requester’s rights |
 | `draft` | It became a draft |
 | `base-changed`, `closed`, `cancelled` | As the words say |
 | `rights` | Whoever gave the order may not merge any more, or their account is disabled |
@@ -253,7 +253,7 @@ If a password got in, change it.
 - **Not tried again:** an internal address, a secret that cannot be decrypted, and a webhook that was switched off meanwhile. The log has the reason.
 - **Limits:** 5 seconds to connect, 10 seconds in all, and 8 KB of the answer are kept. Two at once for each host. A host that did not answer is left alone for 30 seconds, and then gets one at a time until it answers, so that it does not hold up the others. What waits for that loses none of its tries.
 - **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up when a webhook is saved and again before every try. Every address in the answer is checked, and the connection goes to one that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. The log shows them as failed, with where they would have led. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
-- **Slow receivers keep nobody waiting.** Of the six threads that send, a host gets two, the webhooks of one owner three, and all hosts that are new or were slow the last time five. A host that did not answer rests for 30 seconds. Looking up names has places too: 16 are kept for the server itself, such as for signing in through a provider, and of the 24 for webhooks one owner gets four, because the system can take a minute to give up on a name and cannot be interrupted. A try that found no place is not counted.
+- **Slow receivers keep nobody waiting.** Of the six threads that send, a host gets two and an owner three. Of the five turns available to new or slow hosts, the fifth goes to an owner without a turn. The sixth goes to an owner without a turn too, and is for hosts that answered in under three seconds three times in a row. One slow or missing answer resets that count. A delivery without a turn keeps its place in the log and waits without spending a try. A host that did not answer rests for 30 seconds. Looking up names has places too: 16 are kept for the server itself, such as for signing in through a provider, and of the 24 for webhooks one owner gets four, because the system can take a minute to give up on a name and cannot be interrupted. A try that found no place is not counted.
 - **The payload has only what belongs to the repository of the webhook, or what everybody may read.** Whoever may set up a webhook may read all of that. A fork or a source branch in a repository that not everybody may read is not named, and `repository.forked` with a private fork is not sent at all. Accounts look as they do to strangers.
 - **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again. This holds for the header `Authorization` too, which goes away when only the address changes.
 - **One JSON for each thing.** Issues, merge requests, comments and reviews look in a payload as the API answers them to a stranger. `bs.web` has the shapes (`issue_shapes.blood`, `pulls.blood`, `reviews.blood`), and `bs.hooks` has none of its own.

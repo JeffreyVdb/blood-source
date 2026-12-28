@@ -9,6 +9,18 @@
 
 Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks.
 
+## Memory
+
+For a small repository, a push and a fresh clone over HTTP followed by `git fsck` worked with all three service limits below. Each of four commits replaced a 1 MiB file with random bytes. The clone had the same final file. These measurements cover one operation at a time. Large repositories and concurrent use may need more memory.
+
+| Machine size | Service limit tested with `systemd-run --user --scope` and no swap | Automatic data limit measured for `git receive-pack` |
+|---|---|---|
+| 1 GiB | 800 MiB | 400 MiB |
+| 2 GiB | 1,600 MiB | 800 MiB |
+| 4 GiB | 3,200 MiB | 1,600 MiB |
+
+The service limits approximate the installer’s 80% setting. [What Git may use](GIT-AND-ACCOUNTS.md#what-git-may-use) explains the limits on simultaneous work and on each process.
+
 ## In a container
 
 ```sh
@@ -30,6 +42,8 @@ Settings go into a file `.env` beside `compose.yaml`:
 | `BLOOD_SOURCE_HTTP_TRUSTED_PROXIES` | `none` | See [below](#a-proxy-in-front-of-the-container) |
 | `COMPOSE_PROFILES=ssh` | not set | Git over SSH |
 | `BLOOD_SOURCE_SSH_PORT` | `2222` | The port for Git over SSH |
+
+Compose limits the server and its Git processes to 4 GiB together by default. Set `BLOOD_SOURCE_MEMORY=1600m` in `.env`, for example, to allow 1,600 MiB. Leave room on the host for the system and other services.
 
 All other [settings](CONFIGURATION.md) work too: add their variables under `environment` in a `compose.override.yaml`. One that you may need is `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS`: webhooks reach no [internal addresses](CONFIGURATION.md#webhooks) unless you name them there.
 
@@ -210,7 +224,7 @@ This removes the program, the service and the settings of sshd. The data, the ba
 
 ### The service
 
-It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.3, "OK", on all three systems. It also may not raise priorities or change limits, and gets an error if it tries (`SystemCallErrorNumber=EPERM`). Do not remove that line: the server lowers the priority of Git while it packs, and without it systemd would end the server for that. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
+It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.4, "OK", on all three systems. The filter permits `setpriority`, `ioprio_set` and `prlimit64` so the server can lower the priority of background Git and set limits for each child. The service has no capabilities to raise hard limits. Keep `SystemCallErrorNumber=EPERM` so a refused call returns an error instead of ending the server. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
 
 - Your own changes: `systemctl edit blood-source`. The script never touches that file.
 - Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.

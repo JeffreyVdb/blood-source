@@ -12,6 +12,7 @@ name: blood-source
 services:
   blood-source:
     image: ${BLOOD_SOURCE_IMAGE:-localhost/blood-source}
+    mem_limit: ${BLOOD_SOURCE_MEMORY:-4g}
     build:
       context: .
       dockerfile: Containerfile
