@@ -2,10 +2,11 @@
 
     python3 -I scripts/lib/run_suites.py BINARY suite...
 
-The output of a suite comes in one piece when it is over. All of them run, also when one fails, and the
-last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
+Each line of a suite appears while it runs, with the name of the suite before it. All of them run, also when
+one fails, and the last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
 """
 
+import contextlib
 import ctypes
 import fcntl
 import os
@@ -119,22 +120,41 @@ def watch(suite, binary):
         return code
 
 
+def follow(suite, process, output):
+    """Prints what the process writes into the file, line by line, until it is over."""
+    at, rest, over = 0, b"", False
+    while not over:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(0.5)
+        # Asked before the last look, so that nothing is missed that came between.
+        over = process.poll() is not None
+        while part := os.pread(output.fileno(), 1 << 16, at):
+            at += len(part)
+            *lines, rest = (rest + part).split(b"\n")
+            tell(suite, lines)
+    if rest:
+        tell(suite, [rest])
+
+
+def tell(suite, lines):
+    with printing:
+        sys.stdout.buffer.write(b"".join(suite.encode() + b" | " + line + b"\n" for line in lines))
+        sys.stdout.buffer.flush()
+
+
 def run(suite, binary):
     began = time.monotonic()
-    # A child that inherited stderr can keep a pipe open long after the suite has exited.
-    with tempfile.TemporaryFile() as output:
-        done = subprocess.run([sys.executable, "-I", __file__, "--watch", suite, binary], cwd=ROOT,
-                              stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
-        output.seek(0)
-        said = output.read()
-    seconds = time.monotonic() - began
     with printing:
         say(f"--- tests/{suite}/run.py")
-        sys.stdout.buffer.write(said)
-        if said and not said.endswith(b"\n"):
-            sys.stdout.buffer.write(b"\n")
-        say(f"    {suite}: {'ok' if done.returncode == 0 else f'FAILED with exit code {done.returncode}'} in {seconds:.0f} s")
-    return done.returncode == 0
+    # A file: a child that inherited stderr can keep a pipe open long after the suite has exited.
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen([sys.executable, "-I", __file__, "--watch", suite, binary], cwd=ROOT,
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        follow(suite, process, output)
+    code, seconds = process.returncode, time.monotonic() - began
+    with printing:
+        say(f"    {suite}: {'ok' if code == 0 else f'FAILED with exit code {code}'} in {seconds:.0f} s")
+    return code == 0
 
 
 def main():

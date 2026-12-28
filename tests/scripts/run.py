@@ -293,8 +293,26 @@ sys.exit({code})
         self.fails(r, "FAILED: scripts/check external")
         self.assertIn("4 suites, 2 failed: git cli\n", r.stdout)
         for name, how in (("board", "ok"), ("cli", "FAILED with exit code 3"), ("git", "FAILED with exit code 1"), ("issues", "ok")):
-            # The output of a suite is in one piece, between its name and how it ended.
-            self.assertRegex(r.stdout, rf"--- tests/{name}/run.py\nbeside[a-z ]*\n    {name}: {how} in \d+ s\n")
+            # Lines of two suites may alternate, so each has the name of its own.
+            own = "".join(line for line in r.stdout.splitlines(True) if line.startswith((f"--- tests/{name}/", f"{name} | ", f"    {name}: ")))
+            self.assertRegex(own, rf"^--- tests/{name}/run.py\n{name} \| beside[a-z ]*\n    {name}: {how} in \d+ s\n$")
+
+    def test_lines_appear_while_a_suite_runs(self):
+        # It ends only after its first line was read here.
+        self.write("tests/git/run.py", """import pathlib, signal, time
+print("begun")
+signal.alarm(60)
+while not pathlib.Path("seen").exists():
+    time.sleep(0.01)
+print("done", end="")
+""")
+        words = [sys.executable, "-I", "scripts/lib/run_suites.py", shutil.which("true"), "git"]
+        with subprocess.Popen(words, cwd=self.dir, stdout=subprocess.PIPE, text=True) as process:
+            before = [process.stdout.readline() for _ in range(2)]
+            (self.dir / "seen").touch()
+            after = process.stdout.read()
+        self.assertEqual((before, process.returncode), (["--- tests/git/run.py\n", "git | begun\n"], 0))
+        self.assertRegex(after, r"^git \| done\n    git: ok in \d+ s\n1 suites, 0 failed\n$")
 
     def test_timeout_keeps_output_and_ends_the_whole_suite(self):
         # Fire the alarm once the detached grandchild is there, however long Python took to start.
@@ -326,8 +344,8 @@ print("ran afterwards")
 """)
         r = self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES="runner git", PATH=f"{self.dir}/tools:{os.environ['PATH']}")
         self.fails(r, "FAILED: scripts/check external")
-        self.assertIn("--- tests/runner/run.py\ntest_stuck\nrunner timed out", r.stdout)
-        self.assertIn("ran afterwards\n    git: ok", r.stdout)
+        self.assertIn("--- tests/runner/run.py\nrunner | test_stuck\nrunner | runner timed out", r.stdout)
+        self.assertIn("git | ran afterwards\n    git: ok", r.stdout)
         self.assertIn("2 suites, 1 failed: runner", r.stdout)
         store = self.dir / "test-store"
         self.assertEqual((self.dir / "removal").read_text().splitlines(),
@@ -347,7 +365,7 @@ sys.exit(3)
 """)
         r = self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES="git")
         self.fails(r, "FAILED: scripts/check external")
-        self.assertIn("setup failed\n    git: FAILED with exit code 3", r.stdout)
+        self.assertIn("git | setup failed\n    git: FAILED with exit code 3", r.stdout)
         self.assertNotIn("listener timed out", r.stdout)
         self.assertFalse((Path("/proc") / (self.dir / "listener").read_text()).exists())
 
@@ -371,7 +389,7 @@ signal.pause()
     def test_two_at_a_time_and_some_alone(self):
         r = self.suites({"board": 0, "crash": 0, "issues": 0, "git": 0, "cli": 0, "merges": 0, "forks": 0})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        beside = dict(re.findall(r"--- tests/(\w+)/run.py\nbeside ?(.*)\n", r.stdout))
+        beside = dict(re.findall(r"^(\w+) \| beside ?(.*)$", r.stdout, re.MULTILINE))
         self.assertEqual(len(beside), 7)
         for name in ("crash", "git", "merges"):
             self.assertEqual(beside[name], "")
