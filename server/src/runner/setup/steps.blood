@@ -429,8 +429,8 @@ pub fn try_out(n: Names) needs { Host } fails { Trouble } {
 /// Writes down that everything is there.
 pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
     w.is_done = true
-    // The table says itself whose it is, since the one of an older version was replaced. Nobody notes when it goes and comes.
-    for i in 0..w.parts.len() { if w.parts[i].kind == "table" { w.parts[i].is_made = false } }
+    // Once the table of an older version is replaced, it says itself whose it is. Nobody notes when it goes and comes.
+    for i in 0..w.parts.len() { if w.parts[i].kind == "table" && is_table_ours(table_text(n.table())) { w.parts[i].is_made = false } }
     write_mark(n, w)?
 }
 

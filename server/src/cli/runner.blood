@@ -282,6 +282,8 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
     bs.runner.setup.Progress.reached("setup start")
     // Known already, or not any more: an administrator may have removed it.
     let state = bs.runner.setup.state(n, server)?
+    // Again, since the start replaced the rules of an older version.
+    bs.runner.setup.finish(n, mut w)?
     if state == "" {
         let joined = bs.runner.setup.join(n, server, w.title, code)?
         w.uuid = joined.uuid.clone()

@@ -700,6 +700,23 @@ class Installed(Machine):
                     and int(size[1]) * 512 >= 128 << 20 and self.left() > 512 << 20)
         self.assertTrue(self.until(gone, 120), f"{getattr(self, 'seen', None)}\n{self.log()}")
 
+    def test_fd_podmans_records_are_not_where_jobs_write(self):
+        store = f"{BASE}/home/.local/share/containers/storage"
+        for name in ("db.sql", "overlay-containers"):
+            self.assertEqual(sudo("readlink", f"{store}/{name}").stdout.strip(), f"{BASE}/state/runner/podman/{name}")
+
+    def test_fe_a_job_cannot_fill_the_disk_for_logs(self):
+        """The files that Podman makes for a container are on the disk for jobs."""
+        free = lambda: int(sudo("df", "--block-size=1", "--output=avail", f"{BASE}/state", check=True).stdout.split()[-1])
+        before = free()
+        with self.running("""for f in /etc/hosts /etc/hostname /etc/resolv.conf /run/.containerenv; do head -c 40000000 /dev/zero >> $f; done; echo written
+            touch /workspace/written; while [ -e /workspace/wait ]; do sleep 0.1; done""") as job:
+            self.assertTrue(self.until(lambda: sudo("test", "-e", f"{BASE}/home/runner/rooms/{job.id}/work/written").returncode == 0, 60), self.log())
+            after = free()
+            self.release(job)
+        self.assertLess(before - after, 40_000_000, job.text())
+        self.assertEqual(job.end["result"], "success", job.text())
+
     def test_ga_not_one_byte_is_left(self):
         pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
         with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
@@ -952,6 +969,10 @@ jobs:
 
 class Before(Machine):
     """What was on the machine before stays as it was, whatever it is."""
+
+    def setUp(self):
+        # So that one test that fails does not take the others with it.
+        self.clear()
 
     def there(self):
         """Every kind of thing that setup would make, as somebody else would: how to make it, and how to take it away."""

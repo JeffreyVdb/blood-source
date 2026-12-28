@@ -1,7 +1,8 @@
-/// Room on the disk that jobs fill. Podman keeps its database there too, and cannot even remove a container when it has no
-/// room to write that down. So a part of the disk is held by a file that no container sees. When the disk is full, this is
-/// what happens before Podman is asked: the containers of the job are ended through their control groups, what they wrote is
-/// deleted without the database, and the file is given up until Podman is done.
+/// Room on the disk that jobs fill. Podman keeps its records there too, and when it cannot write them, no command of a job
+/// ends well and no container can be removed. So what it writes down about containers goes to the disk for the state, where
+/// jobs write nothing: see [[move_records]]. What it writes about layers stays, so a part of the disk is held by a file that no
+/// container sees. When the disk is full, this is what happens before Podman is asked: the containers of the job are ended
+/// through their control groups, what they wrote is deleted without the database, and the file is given up until Podman is done.
 namespace bs.runner
 
 /// What the file holds.
@@ -91,6 +92,69 @@ pub fn free_for_start(h: Home, p: Podman) needs { Host } fails { Trouble } {
     std.sys.Fs.remove(h.reserve()) ?? ()
 }
 
+/// Puts Podman's database and its directory of containers on the disk for the state, with links where they were. Only at a
+/// start without any container or volume, when nobody else can use them: otherwise the next start does it. A kill in between
+/// leaves the old one, the new one, or no directory, and Podman makes one that is missing.
+pub fn move_records(h: Home, p: Podman) needs { Host } fails { Trouble } {
+    if h.root == h.room || !numbers_in(h.jobs())?.is_empty() { return }
+    let store = p.store()
+    if !is_unused(store) { return }
+    let to = "${h.root}/podman"
+    make_dir(to, PRIVATE_DIRECTORY)?
+    try {
+        let database = "$store/db.sql"
+        if is_kind(database, .File) && !(std.sys.Fs.exists("$database-journal")? || std.sys.Fs.exists("$database-wal")?) {
+            let words: Vec<str> = ["dd", "if=$database", "of=$to/db.sql", "bs=1M", "conv=fsync", "status=none"]
+            let o = run_program(Program { words, env: ["PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"] }, 120_000, 65_536)?
+            if o.code != 0 { fail Trouble { what: "Podman's database cannot be copied: ${bs.system.shortened(o.errors, 500)}" } }
+            link_to("$to/db.sql", database)?
+        }
+        move_directory("$store/overlay-containers", "$to/overlay-containers")?
+        // The other way: a container can write to its /etc/hosts and a few more, and these are files of this directory.
+        move_directory("${p.run_store()}/overlay-containers", "${h.room}/containers")?
+    } catch {
+        std.sys.IoError { path, kind } => fail trouble_of("Podman's records cannot be moved", std.sys.IoError { path, kind }),
+        Trouble { what } => fail Trouble { what },
+    }
+}
+
+/// Makes a link to `to`, which begins empty, out of the directory `from`.
+priv fn move_directory(from: str, to: str) needs { Host } fails { std.sys.IoError, Trouble } {
+    if !is_kind(from, .Dir) { return }
+    make_dir(to, PRIVATE_DIRECTORY)?
+    let old = "$from.old-${random_name(8)?}"
+    std.sys.Fs.rename(from, old)?
+    link_to(to, from)?
+    std.sys.Fs.remove_tree(old)?
+}
+
+priv fn link_to(target: str, path: str) needs { Host } fails { std.sys.IoError } {
+    let fresh = "$path.new"
+    std.sys.Fs.remove(fresh) ?? ()
+    std.sys.Fs.symlink(target, fresh)?
+    std.sys.Fs.rename(fresh, path)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(path) ?? "."))?
+}
+
+priv fn is_kind(path: str, kind: std.sys.FileKind) -> bool needs { Host } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    if st is .Some(one) { one.kind == kind } else { false }
+}
+
+/// Whether Podman has neither containers nor volumes, whoever made them.
+priv fn is_unused(store: str) -> bool needs { Host } {
+    for file in ["containers.json", "volatile-containers.json"] {
+        let path = "$store/overlay-containers/$file"
+        if !(std.sys.Fs.exists(path) ?? true) { continue }
+        let read = try workflow.from_json(std.sys.Fs.read_text(path) ?? "?")
+        match read {
+            .Ok(.List(all)) if all.is_empty() => (),
+            _ => return false,
+        }
+    }
+    inside("$store/volumes").is_empty()
+}
+
 /// Ends the containers of a job, or of all jobs that are not in `alive`, and deletes what they wrote. Podman still knows
 /// the containers afterwards, and removes them when it can write again.
 priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host } {
@@ -106,6 +170,7 @@ priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host
             ids.push(c.id.clone())
             paths.push("$store/overlay/${c.layer}/diff")
             let settings = std.sys.Fs.read_text("$store/overlay-containers/${c.id}/userdata/config.json") ?? ""
+            for name in ["hosts", "hostname", "resolv.conf", ".containerenv"] { paths.push("${p.run_store()}/overlay-containers/${c.id}/userdata/$name") }
             for v in volumes_in(settings, store) { paths.push(v.clone()) }
         }
     }
@@ -165,6 +230,12 @@ pub fn Podman.store(p: Podman) -> str {
     for w in p.program([]).words { if w.starts_with("--root=") { return w.replace("--root=", "") } }
     let data = p.variable("XDG_DATA_HOME")
     if data != "" { "$data/containers/storage" } else { "${p.variable("HOME")}/.local/share/containers/storage" }
+}
+
+/// Where Podman keeps what counts until the machine is started again.
+priv fn Podman.run_store(p: Podman) -> str {
+    for w in p.program([]).words { if w.starts_with("--runroot=") { return w.replace("--runroot=", "") } }
+    "${p.variable("XDG_RUNTIME_DIR")}/containers"
 }
 
 priv fn Podman.variable(p: Podman, name: str) -> str {

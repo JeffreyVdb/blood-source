@@ -59,6 +59,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     let left = numbers_in(home.jobs())?
     for id in left { drop_unbegun(home, podman, id)? }
     for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
+    move_records(home, podman) catch { e => std.Log.log(.Warn, "runner", "A full disk for jobs can still stop Podman", [.Str("why", e.what)]) }
     empty_trash(home, podman)
     keep_reserve(home)
     let server = Server.new(c, secret)?
