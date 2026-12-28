@@ -1,0 +1,17 @@
+/// Pictures of accounts and repositories. docs/GIT-AND-ACCOUNTS.md says what they are.
+namespace bs.store
+
+// The picture itself is in the row: it is small and made anew by this program, so it is there with its row or not at all, and
+// every backup has it.
+priv const M0051: str = r#"
+CREATE TABLE avatars (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER UNIQUE REFERENCES accounts (id) ON DELETE CASCADE,
+    repository_id INTEGER UNIQUE REFERENCES repositories (id) ON DELETE CASCADE,
+    -- Another one for each picture. It is in the addresses, so that browsers can keep what they have.
+    version TEXT NOT NULL CHECK (length(version) = 16),
+    picture BLOB NOT NULL CHECK (length(picture) BETWEEN 1 AND 1048576),
+    changed_at INTEGER NOT NULL,
+    CHECK ((account_id IS NULL) <> (repository_id IS NULL))
+) STRICT;
+"#

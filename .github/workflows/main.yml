@@ -113,7 +113,7 @@ jobs:
       EXTERNAL_SUITES: >-
         git crash merges logs limits runs
         hooks tasks worker repositories whole runner_setup
-        board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments wiki actions_whole
+        board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments avatars wiki actions_whole
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

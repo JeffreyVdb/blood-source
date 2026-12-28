@@ -160,7 +160,7 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
-        avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
+        avatar_url: if s.picture is .Some(_) { "$site/repo-avatars/${r.owner}/${r.name}" } else { "" }, internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
         mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [], allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
         autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
         // Whoever may read a repository may write issues, so there is no smaller circle.

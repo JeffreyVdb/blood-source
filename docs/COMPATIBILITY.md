@@ -202,6 +202,15 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | An earlier name | 307 to the same address with the new name |
 | `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
 
+### Pictures: where Blood Source differs
+
+`POST` and `DELETE` of `/user/avatar`, `/orgs/{org}/avatar` and `/repos/{owner}/{repo}/avatar` work as in both servers, and so do `avatar_url` and the addresses `/avatars/…` and `/repo-avatars/…`.
+
+- What is no picture, SVG and a picture with too many pixels are 422 with a sentence. Both servers answer 500.
+- The largest file is 10 MB. The picture is cut to the square in its middle, and is JPEG if nothing shows through it.
+- An agent has no picture of its own: 422.
+- The address has the name of the account or repository in it, not a hash. Whoever may not see a private organisation or repository gets 404 there.
+
 ### Repositories: where Blood Source differs from Forgejo
 
 `tests/repos/shapes.json` has the names and types of the fields from the API description, and `tests/repos/run.py` compares our answers with them. What the values mean comes from the documentation and from what a public server answered. Whether every client gets along with the values has only been tried with fj.

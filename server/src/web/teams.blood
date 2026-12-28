@@ -38,7 +38,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         let page = bs.web.wanted_page(call)
         let out: Vec<Team> = []
         let all: Vec<bs.access.Role> = [.Owner, .Writer, .Reader]
-        for i in page.offset()..std.num.min(page.offset() + page.size(), all.len()) { out.push(team(o, all[i])) }
+        for i in page.offset()..std.num.min(page.offset() + page.size(), all.len()) { out.push(team(o, all[i], bs.web.site_url(call))) }
         bs.web.set_page_headers(mut call, page, all.len().to_i64())
         bs.web.reply_json(mut call, 200, out)?
         return
@@ -48,7 +48,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let o = bs.accounts.Accounts.get(who, number / 10)?
     if o.kind != .Organisation { fail bs.web.missing() }
     match id {
-        GET => bs.web.reply_json(mut call, 200, team(o, role))?,
+        GET => bs.web.reply_json(mut call, 200, team(o, role, bs.web.site_url(call)))?,
         MEMBERS => {
             let page = bs.web.wanted_page(call)
             let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter { role: .Some(role) }, page)?
@@ -101,7 +101,7 @@ priv struct Team {
 /// What a repository has in the words of Forgejo, as far as it exists here.
 priv const UNITS: [str; 4] = ["repo.code", "repo.issues", "repo.pulls", "repo.projects"]
 
-priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
+priv fn team(o: bs.accounts.Account, role: bs.access.Role, site: str) -> Team {
     let (name, description, permission): (str, str, str) = match role {
         .Owner => ("Owners", "Members with the role owner: they can do everything.", "owner"),
         .Writer => ("Writers", "Members with the role writer: they can push and create repositories.", "write"),
@@ -111,7 +111,7 @@ priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
     let access: str = match role { .Owner => "owner", .Writer => "write", .Reader => "read" }
     for unit in UNITS { units_map.insert(unit.clone(), access.clone()) }
     Team {
-        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o), permission, units: [u.clone() for u in UNITS], units_map,
+        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o, site), permission, units: [u.clone() for u in UNITS], units_map,
         includes_all_repositories: true, can_create_org_repo: role != .Reader, visibility: "public",
     }
 }

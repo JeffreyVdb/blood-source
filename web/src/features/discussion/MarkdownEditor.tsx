@@ -523,7 +523,7 @@ export function MarkdownEditor(props: {
                   {(person) => (
                     <>
                       <Avatar
-                        account={person().account ?? ''}
+                        account={person().account}
                         name={person().name}
                         agent={person().agent}
                       />

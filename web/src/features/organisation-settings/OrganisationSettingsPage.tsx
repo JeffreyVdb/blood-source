@@ -2,6 +2,7 @@ import { lazy, Match, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as hooks from '#texts/hooks';
 import * as t from '#texts/organisation-settings';
+import * as settingsTexts from '#texts/settings';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
@@ -10,7 +11,8 @@ import { usePage } from '../../app/use-page';
 import { TextShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
 import { HOOK_SECTIONS } from '../hooks/sections';
-import { AskBeforeLeaving } from '../settings/parts';
+import { AccountPicture } from '../settings/AccountPicture';
+import { AskBeforeLeaving, Part } from '../settings/parts';
 import { Danger } from './Danger';
 import { Deleted } from './Deleted';
 import { MembersSettings } from './MembersSettings';
@@ -57,6 +59,13 @@ export default function OrganisationSettingsPage() {
           <Switch>
             <Match when={data().section === 'profile'}>
               <Profile account={data().account} />
+              <Part title={settingsTexts.picture} about={t.pictureAbout}>
+                <AccountPicture
+                  account={data().account.name}
+                  name={data().account.full_name}
+                  api={`/api/v1/orgs/${encodeURIComponent(data().account.name)}`}
+                />
+              </Part>
             </Match>
             <Match when={data().members}>
               {(members) => <MembersSettings data={data()} members={members()} />}

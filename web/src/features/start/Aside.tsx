@@ -112,8 +112,8 @@ function PushRow(props: { push: Push }) {
   return (
     <li>
       <Avatar
-        account={props.push.account ?? '?'}
-        name={props.push.full_name}
+        account={props.push.account}
+        name={props.push.full_name || '?'}
         agent={props.push.agent}
       />
       <div>

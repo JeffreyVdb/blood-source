@@ -4,6 +4,7 @@ account-disabled {} This account is disabled. Ask an administrator of this serve
 account-renamed {} The account has another name now.
 activity-always-shown {} Activity cannot be hidden here.
 agent-beyond-person {} An agent can only be where its person is a member, and with no higher role.
+agent-picture {} An agent has no picture, because its sign shows that it is an agent.
 already-forked {} There is a fork of this repository in this place already.
 already-locked {} The conversation is locked already.
 already-member {} The account is a member already.
@@ -258,6 +259,7 @@ no-template-repositories {} There are no template repositories. Leave template o
 no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
+not-a-picture {} No picture could be read from this file. Take a PNG, JPEG, GIF or WebP with at most 40 million pixels. SVG is not possible.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
@@ -393,6 +395,7 @@ token-scope-missing {"scope":"write:package"} The token needs the scope write:pa
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Larger ones need Git LFS, if it is on here.
+too-large-picture {"most":10000000} A picture can have at most 10 MB.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
 too-many {"what":"attachments","most":50} There can be at most 50 files at one text.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
@@ -400,6 +403,7 @@ too-many {"what":"deploy-keys","most":50} There can be at most 50 deploy keys in
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
+too-many {"what":"names","most":50} There can be at most 50 names in one question.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.

@@ -13,16 +13,16 @@ priv fn there(made: Option<Vec<u8>>) -> Vec<u8> fails { std.NotFound } {
 
 test "pictures get smaller, never larger, and keep what shows through" {
     let caps = image.Caps.default()
-    let solid = there(shrink(image.png_encode(picture(900, 300, 255))?, 320))?
+    let solid = there(shrink(image.png_encode(picture(900, 300, 255))?, 320, false))?
     assert image.inspect(solid, caps)?.format == .Jpeg
     let seen = image.inspect(solid, caps)?
     assert seen.w == 320 && seen.h == 107
-    let clear = image.inspect(there(shrink(image.png_encode(picture(300, 900, 100))?, 320))?, caps)?
+    let clear = image.inspect(there(shrink(image.png_encode(picture(300, 900, 100))?, 320, false))?, caps)?
     assert clear.format == .Png && clear.w == 107 && clear.h == 320
-    let small = image.inspect(there(shrink(image.png_encode(picture(20, 10, 255))?, 320))?, caps)?
+    let small = image.inspect(there(shrink(image.png_encode(picture(20, 10, 255))?, 320, false))?, caps)?
     assert small.w == 20 && small.h == 10
     for (w, h) in [(5000u32, 7u32), (1700, 1100), (321, 320), (1, 1)] {
-        let one = image.inspect(there(shrink(image.jpeg_encode(picture(w, h, 255), 90)?, 160))?, caps)?
+        let one = image.inspect(there(shrink(image.jpeg_encode(picture(w, h, 255), 90)?, 160, false))?, caps)?
         assert std.num.max(one.w, one.h) == std.num.min(std.num.max(w, h), 160u32)
     }
 }
@@ -30,10 +30,10 @@ test "pictures get smaller, never larger, and keep what shows through" {
 test "what is no picture has no preview" {
     let nothing: Vec<u8> = []
     for bad in [nothing, b"hello".to_vec(), b"\x89PNG\r\n\x1a\n".to_vec(), b"\xff\xd8\xff\xe1\0\x08Exif\0\0".to_vec(), b"\xff\xd8".to_vec(), b"GIF89a\xff\xff\xff\xff".to_vec()] {
-        assert shrink(bad, 320) is .None
+        assert shrink(bad, 320, false) is .None
     }
     let whole = image.png_encode(picture(300, 200, 255))?
-    for n in [30u64, 60, whole.len() / 2] { assert shrink(whole[0..whole.len() - n], 160) is .None }
+    for n in [30u64, 60, whole.len() / 2] { assert shrink(whole[0..whole.len() - n], 160, false) is .None }
 }
 
 priv fn first(orientation: u32) -> (u32, u32, u8) {
@@ -57,4 +57,17 @@ test "a picture is turned as the camera was held" {
 
 test "an edge is one of a few" {
     assert edge_for(1) == 160 && edge_for(160) == 160 && edge_for(161) == 320 && edge_for(5000) == 1280
+}
+
+test "a square is the middle of a picture" {
+    let caps = image.Caps.default()
+    for (w, h, side) in [(900u32, 300u32, 300u32), (300, 900, 300), (2000, 1000, 320), (10, 10, 10), (1, 50, 1)] {
+        let one = image.decode(there(shrink(image.png_encode(picture(w, h, 100))?, 320, true))?, caps)?
+        assert one.w == side && one.h == side
+        let jpeg = image.inspect(there(shrink(image.jpeg_encode(picture(w, h, 255), 90)?, 320, true))?, caps)?
+        assert jpeg.w == side && jpeg.h == side
+    }
+    // Left to right goes from 0 to 255, and its middle third from 85 to 170.
+    let cut = image.decode(there(shrink(image.png_encode(picture(900, 300, 100))?, 320, true))?, caps)?
+    assert cut.pixels[0] == 85 && cut.pixels[299 * 4] == 169
 }

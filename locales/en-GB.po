@@ -1590,6 +1590,10 @@ msgctxt "organisation-settings.title"
 msgid "Settings of {name}"
 msgstr ""
 
+msgctxt "organisation-settings.pictureAbout"
+msgid "It is beside the name of the organisation. Whoever may see the organisation sees it."
+msgstr ""
+
 #. Name of a part of the page: what the organisation says about itself.
 msgctxt "organisation-settings.profile"
 msgid "Profile"
@@ -5361,6 +5365,37 @@ msgctxt "settings.disabled"
 msgid "Disabled"
 msgstr ""
 
+#. Heading.
+msgctxt "settings.picture"
+msgid "Picture"
+msgstr ""
+
+#. Button: opens the window of the system to choose a file.
+msgctxt "settings.choosePicture"
+msgid "Choose a picture"
+msgstr ""
+
+#. Button.
+msgctxt "settings.removePicture"
+msgid "Remove the picture"
+msgstr ""
+
+msgctxt "settings.pictureHint"
+msgid "PNG, JPEG, GIF or WebP, at most 10 MB. The server makes a small square of its middle."
+msgstr ""
+
+msgctxt "settings.pictureTooLarge"
+msgid "This file is larger than 10 MB."
+msgstr ""
+
+msgctxt "settings.pictureSaved"
+msgid "The picture was saved."
+msgstr ""
+
+msgctxt "settings.pictureRemoved"
+msgid "The picture was removed."
+msgstr ""
+
 #. Name of the list of sections, and of the group of commands.
 msgctxt "account-settings.label"
 msgid "Your settings"
@@ -5403,6 +5438,10 @@ msgstr ""
 
 msgctxt "account-settings.aboutAbout"
 msgid "Everybody who can reach this server can see these details."
+msgstr ""
+
+msgctxt "account-settings.pictureAbout"
+msgid "It is beside your name wherever you do something. Without one there are your initials."
 msgstr ""
 
 #. Label of a field: where somebody lives or works.
@@ -6314,6 +6353,10 @@ msgstr ""
 #. Name of the list of sections, and of the group of commands.
 msgctxt "repository-settings.label"
 msgid "Settings of the repository"
+msgstr ""
+
+msgctxt "repository-settings.pictureAbout"
+msgid "It is at the top of each page of the repository, for everybody who may read it."
 msgstr ""
 
 #. In the list of sections.
@@ -14072,6 +14115,10 @@ msgctxt "errors.page-too-large"
 msgid "A page can have at most {size} here. Larger ones can be pushed with Git."
 msgstr ""
 
+msgctxt "errors.not-a-picture"
+msgid "No picture could be read from this file. Take a PNG, JPEG, GIF or WebP with at most 40 million pixels. SVG is not possible."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.bad-wiki-address"
 msgid "The address has to begin with https:// or http://, with at most {most} characters, no spaces and no name before an @."
@@ -14126,6 +14173,11 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.tag-rules"
 msgid "There can be at most {most} rules for tags in one repository."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.names"
+msgid "One question can have at most {most} names."
 msgstr ""
 
 #. Below a list of people in a rule for branches. Deploy keys are SSH keys that belong to a repository and not to a person.

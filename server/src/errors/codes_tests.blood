@@ -26,7 +26,8 @@ priv fn samples() -> Vec<Code> {
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchPage, .PageExists, .BadPageTitle, .LongPageTitle, .ReservedPageTitle, .PageTooLarge { most: 1_048_576 }, .BadWikiAddress { most: 1024 },
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
-        .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
+        .TooManyBlobs, .TooLargeForJson, .NoPreview, .NotAPicture, .TooLargePicture { most: 10_000_000 }, .AgentPicture,
+        .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
         .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
         .AttachmentInText, .OwnLeftOut { patterns: "a" }, .NoSuchLock, .BadFileKinds, .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
         // Issues, labels, milestones and the settings of a repository
@@ -113,7 +114,7 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels,
-        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
+        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Names, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead, .Page] { all.push(.Outdated { what }) }

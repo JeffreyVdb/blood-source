@@ -1,0 +1,108 @@
+/// Pictures of accounts and repositories. Whoever may change the profile or the settings may change the picture, and whoever
+/// sees the account or the repository sees it.
+///
+/// What somebody uploads is never kept or served: `bs.previews` reads it in a process of its own and makes a new, small, square
+/// picture of it, and [[Avatars.set]] takes only that. An account without a picture has the cell that [[cell]] draws. Nothing is
+/// ever asked of another server.
+namespace bs.avatars
+
+/// Whose picture it is.
+@derive(Copy, Eq, Show)
+pub enum Of { Account(i64), Repository(i64) }
+
+@derive(Eq, Show)
+pub struct Picture {
+    /// Changes with every new picture.
+    pub version: str,
+    pub bytes: Vec<u8>,
+}
+
+/// The side of a picture in pixels, unless it was smaller already.
+pub const EDGE: u32 = 320
+/// The largest file that somebody can upload.
+pub const MOST_UPLOAD: u64 = 10_000_000
+/// How many names one question can have.
+pub const MOST_ASKED: u64 = 200
+
+@derive(sql.Row, Eq, Show)
+pub struct Version { pub name: str, pub version: str }
+
+pub service Avatars {
+    /// Whether `who` may change it. For before anything is read or made.
+    fn check(who: bs.access.Subject, of: Of) fails { bs.work.Failure };
+    /// `picture` comes from [[bs.previews]]. Rights are asked again.
+    fn set(who: bs.access.Subject, of: Of, picture: Vec<u8>) fails { bs.work.Failure };
+    /// Also if there is none.
+    fn remove(who: bs.access.Subject, of: Of) fails { bs.work.Failure };
+    /// Asks for no rights: for an account or a repository that somebody was allowed to see a moment ago.
+    fn find(of: Of) -> Option<Picture> fails { bs.work.Failure };
+    /// Which accounts of these names have a picture, of those that `who` may see.
+    fn versions(who: bs.access.Subject, names: Vec<str>) -> Vec<Version> fails { bs.work.Failure };
+}
+
+pub layer Avatars.Live: Avatars needs { sql.Db, std.sys.Clock } {
+    fn check(who: bs.access.Subject, of: Of) fails { bs.work.Failure } { require(who, of)? }
+    fn set(who: bs.access.Subject, of: Of, picture: Vec<u8>) fails { bs.work.Failure } {
+        // The time is in it, so that the same picture is a new one after another was there.
+        let now = std.sys.Clock.wall().ns
+        let hash = std.crypto.sha256(picture)
+        let version = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$now ${std.enc.hex_str(hash)}")))[0..16].clone() // slice: a hash has 64 digits, one byte each.
+        let at = bs.db.now()
+        let (account, repository) = columns_of(of)
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            require(who, of)?
+            let _ = bs.work.run(sql"DELETE FROM avatars WHERE account_id = $account OR repository_id = $repository")?
+            let _ = bs.work.run(sql"INSERT INTO avatars (account_id, repository_id, version, picture, changed_at) VALUES ($account, $repository, $version, $picture, $at)")?
+        } })?
+    }
+    fn remove(who: bs.access.Subject, of: Of) fails { bs.work.Failure } {
+        let (account, repository) = columns_of(of)
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            require(who, of)?
+            let _ = bs.work.run(sql"DELETE FROM avatars WHERE account_id = $account OR repository_id = $repository")?
+        } })?
+    }
+    fn find(of: Of) -> Option<Picture> fails { bs.work.Failure } {
+        let (account, repository) = columns_of(of)
+        let row = bs.work.first<Row>(sql"SELECT version, picture FROM avatars WHERE account_id = $account OR repository_id = $repository")?
+        if row is .Some(r) { .Some(Picture { version: r.version.clone(), bytes: r.picture.clone() }) } else { .None }
+    }
+    fn versions(who: bs.access.Subject, names: Vec<str>) -> Vec<Version> fails { bs.work.Failure } {
+        let keys = std.json.encode([bs.names.key(n) for n in names])
+        let v = bs.accounts.viewer(who)
+        bs.work.all<Version>(sql"SELECT a.name, p.version FROM avatars p JOIN accounts a ON a.id = p.account_id
+            WHERE a.name_key IN (SELECT value FROM json_each($keys)) AND a.deleted_at IS NULL
+                AND (${v.sees_all} OR a.is_private = 0
+                    OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = a.id AND m.account_id = ${v.member}))
+            ORDER BY a.name_key LIMIT ${MOST_ASKED.to_i64()}")?
+    }
+}
+
+@derive(sql.Row)
+priv struct Row { version: str, picture: Vec<u8> }
+
+priv fn columns_of(of: Of) -> (Option<i64>, Option<i64>) { match of { .Account(id) => (.Some(id), .None), .Repository(id) => (.None, .Some(id)) } }
+
+priv fn require(who: bs.access.Subject, of: Of) needs { sql.Db } fails { bs.work.Failure } {
+    match of {
+        .Repository(id) => { let _ = bs.work.allowed(who, id, .AdminRepository)? },
+        .Account(id) => {
+            let a = bs.accounts.changeable(who, id) catch {
+                bs.accounts.Problem.NotFound => fail bs.work.Failure.NotFound,
+                bs.accounts.Problem.Refused(reason) => fail bs.work.Failure.Refused(reason),
+                bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+                e => fail bs.work.Failure.Bad(e.code()),
+            }
+            // Its sign says that it is one. With the picture of a person it could pass for that person.
+            if a.kind == .Agent { fail bs.work.Failure.Bad(.AgentPicture) }
+        },
+    }
+}
+
+/// The version of a repository's picture, for whoever shows the repository.
+pub fn version_of_repository(id: i64) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<Only>(sql"SELECT version FROM avatars WHERE repository_id = $id")?
+    if row is .Some(r) { .Some(r.version.clone()) } else { .None }
+}
+@derive(sql.Row)
+priv struct Only { version: str }

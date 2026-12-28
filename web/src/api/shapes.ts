@@ -27,6 +27,8 @@ export interface Repo {
   has: { issues: boolean; merge_requests: boolean; board: boolean; wiki: boolean };
   /** Where its wiki is, if that is not here. */
   wiki_address?: string;
+  /** The version of its picture, if it has one. */
+  picture?: string;
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }

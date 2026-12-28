@@ -52,6 +52,20 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 - **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
 - **Agents in organisations** are there only with their person, with the same role or a lower one. If the person gets a lower role or leaves, so do they.
 
+## Pictures
+
+People, organisations and repositories can have a picture. `bs.avatars` keeps it.
+
+- **What somebody sends is never kept or served.** It comes within JSON, with at most 10 MB. `blood-source preview`, a process of its own with little memory and time ([LARGE-FILES.md](LARGE-FILES.md)), reads it and makes a new picture of the square in its middle, with sides of 320 pixels at most: JPEG, or PNG if something shows through. PNG, JPEG, GIF and WebP work. SVG is refused, because it is a program and not a picture.
+- **It is in the database**, in the row that says whose it is. It has some ten kilobytes, so it needs no place of its own on the disk: it is there with its row or not at all, and every backup has it.
+- **Nobody else is ever asked.** Who has no picture gets a cell in the colour that belongs to the name. The web interface draws it with initials, and `/avatars/{name}` sends it as PNG without them, for other programs. There is no Gravatar and nothing like it.
+- **Who may see the account or the repository sees its picture**, and for everybody else it is missing like the rest. Whoever may change the profile or the settings may change it.
+- **Agents have none.** They have the sign of an agent everywhere, so that none of them passes for a person.
+- **A picture belongs to an account, not to a name in a commit.** An author whose email address belongs to nobody here has initials, also if somebody else has that name.
+- Another picture takes the place of the old one, which is gone. Those of a deleted account are gone after 30 days, with the rest of it, and those of a repository when it is deleted for good.
+
+Addresses are `/avatars/{name}` and `/repo-avatars/{owner}/{repo}`. With `?v=` and the version, a browser keeps a public one for good. All others it has to ask for each time, because rights can end.
+
 ## Signing in
 
 There is no open registration. An unknown identity becomes an account with an invitation only.

@@ -199,6 +199,13 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 
         // For the account that asks.
         ("GET /api/v1/user", 401, 200),
+        // The body has no picture.
+        ("POST /api/v1/user/avatar", 401, 422),
+        ("DELETE /api/v1/user/avatar", 401, 204),
+        // Nobody has this name, and Bob's repository is private. Those that exist are in avatars_tests.blood.
+        ("GET /avatars/{name}", 404, 404),
+        ("GET /repo-avatars/{owner}/{repo}", 404, 404),
+        ("GET /api/blood-source/v1/avatars", 200, 200),
         ("GET /api/v1/user/settings", 401, 200),
         ("PATCH /api/v1/user/settings", 401, 200),
         ("GET /api/v1/user/emails", 401, 200),
@@ -273,6 +280,8 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/orgs/{org}", 404, 404),
         ("PATCH /api/v1/orgs/{org}", 404, 404),
         ("DELETE /api/v1/orgs/{org}", 404, 404),
+        ("POST /api/v1/orgs/{org}/avatar", 404, 404),
+        ("DELETE /api/v1/orgs/{org}/avatar", 404, 404),
         ("POST /api/v1/orgs/{org}/rename", 404, 404),
         ("GET /api/v1/orgs/{org}/repos", 404, 404),
         ("POST /api/v1/orgs/{org}/repos", 404, 404),
@@ -423,7 +432,11 @@ priv fn collecting() -> Vec<(str, u64, str)> {
     let job = "the JSON of a runner that has this job. Its files do not come this way"
     let page = "one page of a wiki within JSON, at most a megabyte of text. For those who may write to the wiki"
     let lines = "ten thousand lines of a log at most, kept all or none of them. For the runner that has this job"
+    let picture = "a picture within JSON, as both servers take it, of at most ten megabytes. For those who may change it"
     [
+        ("POST /api/v1/user/avatar", 14_680_064, picture.clone()),
+        ("POST /api/v1/orgs/{org}/avatar", 14_680_064, picture.clone()),
+        ("POST /api/v1/repos/{owner}/{repo}/avatar", 14_680_064, picture),
         ("POST /api/v1/repos/{owner}/{repo}/contents", 16_777_216, files.clone()),
         ("POST /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
         ("PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),

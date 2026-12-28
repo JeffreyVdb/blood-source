@@ -274,6 +274,13 @@ priv fn require_owner(who: bs.access.Subject, a: Account) needs { sql.Db } fails
     require_or_admin(who, if a.kind == .Organisation { .AdminOrganisation } else { .WriteOwnAccount }, target_of(who, a)?)?
 }
 
+/// The account `id`, if `who` may change what it shows of itself. For what `bs.avatars` keeps.
+pub fn changeable(who: bs.access.Subject, id: i64) -> Account needs { sql.Db } fails { Problem } {
+    let a = load(id)?
+    require_owner(who, a)?
+    a
+}
+
 priv fn update_in(who: bs.access.Subject, id: i64, changes: Changes) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
     let a = load(id)?
     require_owner(who, a)?

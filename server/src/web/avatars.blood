@@ -1,0 +1,119 @@
+/// Pictures of people, organisations and repositories: where they are, and changing them with the API of Forgejo and Gitea.
+/// `bs.avatars` keeps them.
+namespace bs.web.avatars
+
+priv const OF_ACCOUNT: u32 = 1
+priv const OF_REPOSITORY: u32 = 2
+priv const VERSIONS: u32 = 3
+priv const SET_OWN: u32 = 4
+priv const REMOVE_OWN: u32 = 5
+priv const SET_ORGANISATION: u32 = 6
+priv const REMOVE_ORGANISATION: u32 = 7
+priv const SET_REPOSITORY: u32 = 8
+priv const REMOVE_REPOSITORY: u32 = 9
+
+/// Base64 takes a third more, and some programs break it into lines.
+priv const MOST_IN_REQUEST: u64 = 14_680_064
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let long = http.RoutePolicy { max_body: .Some(MOST_IN_REQUEST) }
+    [
+        bs.web.Route { method: .Get, path: "/avatars/{name}", id: OF_ACCOUNT },
+        bs.web.Route { method: .Get, path: "/repo-avatars/{owner}/{repo}", id: OF_REPOSITORY },
+        // `names`, with commas between them: who of them has a picture. The web interface asks once for all people on a page.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/avatars", id: VERSIONS },
+        bs.web.Route { method: .Post, path: "/api/v1/user/avatar", id: SET_OWN, policy: long },
+        bs.web.Route { method: .Delete, path: "/api/v1/user/avatar", id: REMOVE_OWN },
+        bs.web.Route { method: .Post, path: "/api/v1/orgs/{org}/avatar", id: SET_ORGANISATION, policy: long },
+        bs.web.Route { method: .Delete, path: "/api/v1/orgs/{org}/avatar", id: REMOVE_ORGANISATION },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/avatar", id: SET_REPOSITORY, policy: long },
+        bs.web.Route { method: .Delete, path: "/api/v1/repos/{owner}/{repo}/avatar", id: REMOVE_REPOSITORY },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        OF_ACCOUNT => send_account(mut call)?,
+        OF_REPOSITORY => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            let .Some(p) = bs.web.from_work(try bs.avatars.Avatars.find(.Repository(at.it.id)))? else { fail bs.web.missing() }
+            send(mut call, p.version, at.it.is_private, p.bytes)?
+        },
+        VERSIONS => {
+            let who = bs.web.who_asks(call)?.subject()
+            let names = [n.clone() for n in (call.query("names") ?? "").split(",") if n != ""]
+            if names.len() > bs.avatars.MOST_ASKED { fail bs.web.refuse(422, .TooMany { what: .Names, most: bs.avatars.MOST_ASKED }) }
+            let out = std.Map.new<str, str>()
+            for v in bs.web.from_work(try bs.avatars.Avatars.versions(who, names))? { out.insert(v.name.clone(), v.version.clone()) }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        SET_OWN | REMOVE_OWN => {
+            let me = bs.web.signed_in(call)?
+            change(mut call, me.subject.clone(), .Account(me.account), id == SET_OWN)?
+        },
+        SET_ORGANISATION | REMOVE_ORGANISATION => {
+            let who = bs.web.who_asks(call)?.subject()
+            let o = bs.web.organisation_at(call, who, "org")?
+            change(mut call, who, .Account(o.id), id == SET_ORGANISATION)?
+        },
+        _ => {
+            let at = bs.web.repository_at(call, .AdminRepository)?
+            change(mut call, at.who.clone(), .Repository(at.it.id), id == SET_REPOSITORY)?
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct Sent { image: str }
+
+/// Sets the picture that is in the body, or removes the one there is.
+priv fn change(mut call: httpd.Call, who: bs.access.Subject, of: bs.avatars.Of, sets: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    // Before the body is read.
+    bs.web.from_work(try bs.avatars.Avatars.check(who, of))?
+    if sets {
+        let picture = made_of(mut call)?
+        bs.web.from_work(try bs.avatars.Avatars.set(who, of, picture))?
+    } else { bs.web.from_work(try bs.avatars.Avatars.remove(who, of))? }
+    bs.web.reply_nothing(mut call)?
+}
+
+/// A picture of our own of what is in the body. That itself goes nowhere.
+priv fn made_of(mut call: httpd.Call) -> Vec<u8> needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    // The body and the new picture both take a while, and the workers for pages have other things to do.
+    call.move_to(.Upload)?
+    let sent = bs.web.read_large_json<Sent>(mut call, MOST_IN_REQUEST)?
+    let plain = [b for b in std.bytes.of_str(sent.image) if b != '\n' && b != '\r']
+    let bytes = std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(400, .NotBase64)
+    if bytes.len() > bs.avatars.MOST_UPLOAD { fail bs.web.refuse(413, .TooLargePicture { most: bs.avatars.MOST_UPLOAD }) }
+    if bs.browse.picture_of(bytes) is .None { fail bs.web.refuse(422, .NotAPicture) }
+    let busy = bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) }
+    if !bs.previews.Previews.enter() { fail busy }
+    let made = bs.previews.Previews.square(bs.avatars.EDGE, bytes) catch {
+        bs.previews.Broken { reason } => fail bs.web.broken(reason),
+        e => fail bs.web.refusal_of_git(e),
+    }
+    match made { .Small(b) => b.clone(), .Never => fail bs.web.refuse(422, .NotAPicture), .NotNow => fail busy }
+}
+
+/// Everybody has one: who has set none has a cell. Everybody may know of people, so a token needs no right for them.
+priv fn send_account(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let a = try { bs.web.account_at(call, .Stranger, "name")? } catch {
+        bs.accounts.Problem.NotFound => bs.web.account_at(call, bs.web.who_asks(call)?.subject(), "name")?,
+        e => fail e,
+    }
+    if bs.web.from_work(try bs.avatars.Avatars.find(.Account(a.id)))? is .Some(p) { return send(mut call, p.version, a.is_private, p.bytes)? }
+    let which = bs.avatars.cell_of(a.name)
+    let tag = "cell-1-$which"
+    if bs.web.is_known(mut call, tag)? { return }
+    send(mut call, tag, a.is_private, bs.avatars.cell(which))?
+}
+
+/// `v` in the address is the version, and what has this version never changes. Then the browser need not ask again, unless
+/// only some people may see it: their rights can end.
+priv fn send(mut call: httpd.Call, version: str, is_private: bool, bytes: [u8]) needs { bs.web.Services } fails { httpd.Error } {
+    if bs.web.is_known(mut call, version)? { return }
+    if !is_private && call.query("v") == .Some(version.clone()) { let _ = call.set_header("Cache-Control", "private, max-age=31536000, immutable") }
+    let _ = call.set_header("Content-Security-Policy", bs.web.NOTHING_RUNS)
+    let is_png = bytes.len() > 0 && bytes[0] == 0x89
+    call.reply(http.Response.bytes(200, bytes.to_vec()).with_content_type(if is_png { "image/png" } else { "image/jpeg" }))?
+}

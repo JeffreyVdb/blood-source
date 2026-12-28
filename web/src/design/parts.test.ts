@@ -28,4 +28,6 @@ it('makes initials of any name', () => {
 it('has the same cell for the same account', () => {
   expect(hash('Ada')).toBe(hash('ada'));
   expect(hash('ada')).not.toBe(hash('bo'));
+  // The server draws the same cells: server/src/avatars/cell.blood has these numbers too.
+  expect([hash('ada'), hash('Engine'), hash('bob-2')]).toEqual([943263163, 3993360443, 4129317227]);
 });

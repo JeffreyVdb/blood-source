@@ -19,7 +19,7 @@ it('knows only codes that the server has', () => {
 // text here: should one arrive all the same, the sentence of the server is shown.
 const ONLY_PROGRAMS = new Set(
   `
-  activity-always-shown bad-archive bad-authorization bad-check-address bad-check-name
+  activity-always-shown agent-picture bad-archive bad-authorization bad-check-address bad-check-name
   bad-check-state bad-chunked-body bad-close-reason bad-date bad-direction bad-file-count bad-id
   bad-issue-sort bad-issue-state bad-issue-type bad-merge-style bad-operation bad-order
   bad-permission bad-reaction bad-ref-kind bad-rule-order bad-sort bad-update-style bad-verdict
@@ -30,7 +30,7 @@ const ONLY_PROGRAMS = new Set(
   no-restricted-accounts no-sudo no-team-repositories no-team-reviewers no-template-repositories
   not-base64 not-pinned not-possible-yet not-there-yet nothing-changed nul-in-message nul-in-text
   object-format-undecided one-board other-object-format path-missing profile-always-public
-  ref-changed-twice rule-not-enforced several-authorizations token-scope-missing too-many-checks
+  ref-changed-twice rule-not-enforced several-authorizations token-scope-missing too-large-picture too-many-checks
   webhook-event-unknown webhook-kind-unknown job-done bad-job-report no-ephemeral-runners runner-not-approved
   too-many-runs-from-jobs
   `.match(/\S+/g),

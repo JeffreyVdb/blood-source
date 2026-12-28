@@ -284,7 +284,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments wiki actions_whole
+      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments avatars wiki actions_whole
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -321,7 +321,7 @@ jobs:
           - half: 1
             files: board.mjs history.mjs hooks.mjs large.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
           - half: 2
-            files: issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs wiki.mjs
+            files: issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs wiki.mjs avatars.mjs
     env:
       EXTERNAL_SUITES: web
       WEB_FILES: ${{ matrix.files }}

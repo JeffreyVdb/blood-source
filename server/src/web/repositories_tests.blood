@@ -95,6 +95,9 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH ", 401, 403, 403, 200),
         ("DELETE ", 401, 403, 403, 204),
         ("POST /transfer", 401, 403, 403, 202),
+        // The body has no picture.
+        ("POST /avatar", 401, 403, 403, 422),
+        ("DELETE /avatar", 401, 403, 403, 204),
 
         ("GET /collaborators", 401, 403, 403, 200),
         ("GET /collaborators/{collaborator}", 401, 403, 403, 204),

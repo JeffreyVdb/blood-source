@@ -278,6 +278,9 @@ pub struct RepoShape {
     /// Where its wiki is, if that is not here.
     @std.Json(omit_empty)
     pub wiki_address: Option<str>,
+    /// The version of its picture, if it has one.
+    @std.Json(omit_empty)
+    pub picture: Option<str>,
     /// How many are open, for the navigation.
     pub open: OpenShape,
 }
@@ -327,24 +330,24 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
     let r = at.it.clone()
     let count = bs.browse.Refs.count(r.id)?
     let site = bs.web.site_url(call)
-    let (has, wiki_address, open) = parts_of(at)?
+    let (has, wiki_address, open, picture) = parts_of(at)?
     let repo = RepoShape {
         id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
         website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), empty: r.is_empty, default_branch: r.default_branch.clone(),
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
-        branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None }, has, wiki_address, open,
+        branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None }, has, wiki_address, picture, open,
     }
     Shown { place: at.place(), repo, at }
 }
 
 /// A token that may not read issues learns nothing about them.
-priv fn parts_of(at: bs.web.At) -> (PartsShape, Option<str>, OpenShape) needs { bs.settings.Settings, bs.repositories.Repositories } fails { bs.web.Refusal } {
+priv fn parts_of(at: bs.web.At) -> (PartsShape, Option<str>, OpenShape, Option<str>) needs { bs.settings.Settings, bs.repositories.Repositories } fails { bs.web.Refusal } {
     let found = bs.web.from_work(try bs.settings.Settings.summaries([at.it.id]))?
     let .Some(s) = found.get_view(0) else { fail bs.web.missing() }
     let may = at.may(.ReadIssues)
     (PartsShape { issues: may && s.settings.has_issues, merge_requests: may && s.settings.has_merge_requests, board: may && s.settings.has_board, wiki: s.settings.has_wiki },
         if s.settings.has_wiki { s.settings.wiki_address.clone() } else { .None },
-        OpenShape { issues: if may { s.open_issues } else { 0 }, merge_requests: if may { s.open_merge_requests } else { 0 } })
+        OpenShape { issues: if may { s.open_issues } else { 0 }, merge_requests: if may { s.open_merge_requests } else { 0 } }, s.picture.clone())
 }
 
 /// Only an organisation can be hidden from somebody who sees a repository of it.

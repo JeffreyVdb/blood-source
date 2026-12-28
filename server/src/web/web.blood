@@ -48,6 +48,7 @@ priv const ACCOUNT: u32 = 44
 priv const SETUP: u32 = 45
 
 priv const WIKI: u32 = 46
+priv const AVATARS: u32 = 47
 
 priv const ISSUES: u32 = 50
 priv const LABELS: u32 = 51
@@ -93,7 +94,7 @@ pub bundle Services = {
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.browse.Refs, bs.activity.Activity,
-    bs.people.People,
+    bs.people.People, bs.avatars.Avatars,
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
@@ -200,6 +201,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
     add_subject(mut all, SETUP, bs.web.setup.routes())
     add_subject(mut all, WIKI, bs.web.wiki.routes())
+    add_subject(mut all, AVATARS, bs.web.avatars.routes())
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
     add_subject(mut all, BOARD, bs.web.board.routes())
@@ -281,6 +283,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         NAMES => bs.web.accountnames.handle(mut call, id)?,
         SETUP => bs.web.setup.handle(mut call, id)?,
         WIKI => bs.web.wiki.handle(mut call, id)?,
+        AVATARS => bs.web.avatars.handle(mut call, id)?,
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
         BOARD => bs.web.board.handle(mut call, id)?,
@@ -407,7 +410,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
-            bs.people.People.Live,
+            bs.people.People.Live, bs.avatars.Avatars.Live,
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
             // Reviews.
             bs.reviews.Reviews.Live,

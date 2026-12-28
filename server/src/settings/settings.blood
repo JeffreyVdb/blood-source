@@ -101,6 +101,8 @@ pub struct Summary {
     pub branches: i64,
     /// The branch of its wiki, if somebody has written in it.
     pub wiki_branch: Option<str>,
+    /// The version of its picture, if it has one.
+    pub picture: Option<str>,
 }
 
 pub service Settings {
@@ -174,6 +176,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
         // Names that begin with it, as a range, so that the index is enough.
         branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
         wiki_branch: written_wiki(id)?,
+        picture: bs.avatars.version_of_repository(id)?,
     }
 }
 

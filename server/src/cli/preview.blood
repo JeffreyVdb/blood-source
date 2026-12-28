@@ -7,6 +7,8 @@ pub struct PreviewArguments {
     pub edge: u64,
     @cli.Command(value_name: "NUMBER", help: "An open descriptor to read the picture from, instead of the standard input")
     pub descriptor: Option<u64>,
+    @cli.Command(help: "Cut it to a square around its middle")
+    pub square: bool,
 }
 
 priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem } {
@@ -16,7 +18,7 @@ priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem }
     let picture = read_picture(a.descriptor ?? 0) catch {
         _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB on the standard input." },
     }
-    let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge)) ?? return .Found
+    let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge), a.square) ?? return .Found
     if (try std.sys.Stdio.write_out(small)) is .Ok(_) { .Fine } else { .Failed }
 }
 

@@ -58,6 +58,7 @@ In `server/src/`, one directory per namespace:
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
 | `bs.attachments` | Files at issues, merge requests, comments and reviews: which text uses which file, who may see it, and deleting what no text uses | 4b |
+| `bs.avatars` | Pictures of accounts and repositories, and the cell for who has none: [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#pictures) | 4b |
 | `bs.previews` | Small copies of pictures, made in a process of their own and kept in the cache | 4b |
 | `bs.sizes` | The limit for files in ordinary commits, and the largest files in the history of a repository | 4b |
 | `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |

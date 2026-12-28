@@ -102,7 +102,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
         ]),
         // Settings, secrets, people, runners, hooks, deploy keys, rules for tags, and whatever lets a run have more: no permission gives any of it.
         ("", [
-            "DELETE ", "PATCH ", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
+            "DELETE ", "PATCH ", "POST /avatar", "DELETE /avatar", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
             "GET /actions/runners/registration-token", "POST /actions/runners/registration-token", "DELETE /actions/runners/{id}", "GET /actions/runners/{id}",
             "PATCH /actions/runners/{id}", "DELETE /actions/runs/{run}", "POST /actions/runs/{run}/approve", "POST /actions/runs/{run}/jobs/{job}/rerun",
             "POST /actions/runs/{run}/rerun", "POST /actions/runs/{run}/rerun-failed-jobs", "GET /actions/secrets", "DELETE /actions/secrets/{name}",

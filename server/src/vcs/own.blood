@@ -19,12 +19,14 @@ pub struct OwnDone {
     pub errors: Vec<u8>,
 }
 
-/// What the child reads. This process does not hold it as a whole.
+/// What the child reads. This process holds only `Bytes` as a whole.
 pub enum OwnInput {
     /// An open file, which the child gets as descriptor [[GIVEN]] and reads by itself.
     Open(i32),
     /// A file in a repository, which Git writes to the input of the child.
     Git { repository: Repository, id: ObjectId },
+    /// A few megabytes, which it gets on its input.
+    Bytes(Vec<u8>),
 }
 
 /// The [[OwnDone.code]] of one that used more of the processor than it may.
@@ -58,6 +60,10 @@ pub fn run_own(args: Vec<str>, input: OwnInput, limits: OwnLimits) -> OwnDone ne
             defer std.sys.close_raw(copy)
             let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, copy)?
             capture(move child, [], limits.output)?
+        },
+        .Bytes(bytes) => {
+            let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, -1)?
+            capture(move child, bytes, limits.output)?
         },
         .Git { repository, id } => {
             // First, because the file can be missing. It has as long as the child, so that neither keeps the place for longer.

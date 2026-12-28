@@ -199,6 +199,12 @@ Beside the pages, for people who are signed in:
 | `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
 | `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
 
+### Pictures of people
+
+No page says who has a picture. `<Avatar account name>` shows the cell with initials, and `app/avatars.ts` collects the accounts for a moment and asks `GET /api/blood-source/v1/avatars?names=ada,bo` once for all of them: `{"ada":"<version>"}` has those that whoever asks may see and that have one. So no page has to be made again when somebody changes their picture, and a page without people asks nothing. Give `<Avatar>` an `account` only if it is one: the name of an author in a commit is not.
+
+The picture of a repository is `picture` in `Repo`, its version, so the head of the page has it from the start.
+
 ### Signing in and setting up
 
 `/user/login`, `/invite` and `/setup` have no data at `/page`. They ask the addresses in [SIGN-IN.md](SIGN-IN.md#for-programs).
