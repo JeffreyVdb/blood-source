@@ -65,7 +65,7 @@ pub enum Order {
 /// A page of a history. `skip` is a multiple of [[PAGE_COMMITS]]. A list that begins gets the order of the
 /// graph, or of the dates if that takes too long for whoever asks, or if it goes along a path. For what
 /// follows, `order` is the one that the page before had: in the other one, commits would come twice or never.
-pub fn steps(p: Place, t: Trail, skip: u64, order: Option<Order>, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
+pub fn steps(p: Place, t: Trail, skip: u64, order: Option<Order>, is_patient: bool) -> Steps needs { Reading, std.sys.Clock } fails { bs.vcs.Error } {
     // Along a path the graph means nothing.
     if !t.path.is_top() { return steps_in(p, t, skip, .Date, is_patient)? }
     if order is .Some(one) { return steps_in(p, t, skip, one, is_patient)? }
@@ -76,20 +76,19 @@ pub fn steps(p: Place, t: Trail, skip: u64, order: Option<Order>, is_patient: bo
     steps_in(p, t, skip, .Date, is_patient)?
 }
 
-priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
+priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) -> Steps needs { Reading, std.sys.Clock } fails { bs.vcs.Error } {
     let along = !t.path.is_top()
     let is_ordered = !along && order == .Graph
     let kind: str = if t.follow { "file-walk" } else if is_ordered { "walk" } else { "walk-by-date" }
     let start = key_of(p, kind, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
-    if Cache.get("$start/$skip") is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) {
-        return one
-    }
+    let limit_ms = if is_patient { PATIENT_MS } else { WALK_MS }
+    if searched<Steps>("$start/$skip", limit_ms, PATIENT_MS) is .Some(one) { return one }
     // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
     let count = if along && skip == 0 && !is_patient { PAGE_COMMITS } else { WALKED_AT_ONCE }
     let path: Option<bs.vcs.TreePath> = if along { .Some(t.path.clone()) } else { .None }
     let found = bs.vcs.VersionControl.walk(p.git, bs.vcs.WalkQuery {
         tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if order == .Graph && !along { .Topology } else { .Date }, skip, limit: count,
-        limit_ms: if is_patient { PATIENT_MS } else { WALK_MS },
+        limit_ms,
     })?
     let first = Steps { steps: [], more: false, is_cut: false, is_ordered }
     let from: u64 = 0
@@ -99,7 +98,7 @@ priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) 
             steps: [step_of(n) for n in found.nodes[from..end]], more: end < found.nodes.len() || found.more,
             is_cut: found.is_cut && end == found.nodes.len(), is_ordered,
         }
-        if !one.is_cut { Cache.put("$start/${skip + from}", std.bytes.of_str(std.json.encode(one))) }
+        keep_search("$start/${skip + from}", limit_ms, one.is_cut, one)
         if from == 0 { first = one }
         from = end
         if from >= found.nodes.len() || end % PAGE_COMMITS != 0 { break }
@@ -114,13 +113,13 @@ priv fn step_of(n: bs.vcs.Node) -> Step {
 }
 
 /// Where the line of `trunk` begins in the history of `tip`, see `VersionControl.entry_of`.
-pub fn entry_of(p: Place, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId) -> Option<bs.vcs.ObjectId> needs { Reading } fails { bs.vcs.Error } {
+pub fn entry_of(p: Place, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, limit_ms: u64) -> Option<bs.vcs.ObjectId> needs { Reading, std.sys.Clock } fails { bs.vcs.Error } {
     if trunk == tip { return .Some(trunk) }
     let key = key_of(p, "entry", "${trunk.hex()}/${tip.hex()}", [])
-    if Cache.get(key) is .Some(bytes) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
-    let found = bs.vcs.VersionControl.entry_of(p.git, trunk, tip, PAGE_MS)?
-    // None can mean that Git ran out of time. A later page may find the branch.
-    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) }
+    if searched<Word>(key, limit_ms, PATIENT_MS) is .Some(one) { return bs.vcs.ObjectId.parse(one.text) }
+    let found = bs.vcs.VersionControl.entry_of(p.git, trunk, tip, limit_ms)?
+    // Git cannot distinguish a timeout from unrelated histories.
+    keep_search(key, limit_ms, found is .None, Word { text: if found is .Some(id) { id.hex() } else { "" } })
     found
 }
 

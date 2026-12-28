@@ -88,6 +88,7 @@ priv fn origins() -> Vec<Origin> {
         Origin { table: "issue_assignees", account: "account_id", columns: ["issue_id", "account_id", "assigned_at"] },
         Origin { table: "review_requests", account: "account_id", columns: ["issue_id", "account_id", "requested_by", "requested_at"] },
         Origin { table: "protected_branch_lists", account: "account_id", columns: ["protection_id", "what", "account_id", "role"] },
+        Origin { table: "protected_tag_lists", account: "account_id", columns: ["protection_id", "account_id", "role"] },
         Origin { table: "action_trust", account: "account_id", columns: ["repository_id", "account_id", "trusted_by", "created_at"] },
         // Secrets are encrypted here too.
         Origin {
@@ -98,7 +99,7 @@ priv fn origins() -> Vec<Origin> {
 }
 
 /// Tables whose rows go with something that is not an account, such as a repository or an issue.
-priv fn goes_along() -> Vec<str> { ["token_repositories", "collaborators", "issue_assignees", "review_requests", "protected_branch_lists", "action_trust"] }
+priv fn goes_along() -> Vec<str> { ["token_repositories", "collaborators", "issue_assignees", "review_requests", "protected_branch_lists", "protected_tag_lists", "action_trust"] }
 
 /// Every other column that refers to an account, and why it needs nothing. The test wants them all.
 priv fn staying() -> Vec<str> {
@@ -115,7 +116,7 @@ priv fn staying() -> Vec<str> {
         "issues.author_id", "issues.closed_by", "issues.deleted_by", "timeline.actor_id", "timeline.deleted_by", "revisions.edited_by",
         "issue_references.actor_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
-        "commit_statuses.creator_id", "webhooks.created_by", "lfs_files.added_by",
+        "commit_statuses.creator_id", "webhooks.created_by", "deploy_keys.created_by", "lfs_files.added_by",
         "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
         // Whoever administers the repository can take a lock away.
         "lfs_locks.owner_id",
@@ -309,7 +310,7 @@ priv fn bring_rows(id: i64, mut missing: Vec<Missing>) needs { sql.Db, std.sys.C
                         message: "The address $label is confirmed for another account now, so it came back without being confirmed.",
                     })
                 },
-                "ssh_keys" => missing.push(Missing { what: "key", name: label.clone(), message: "The SSH key \"$label\" belongs to another account now." }),
+                "ssh_keys" => missing.push(Missing { what: "key", name: label.clone(), message: "The SSH key \"$label\" is in use elsewhere now." }),
                 "identities" => missing.push(Missing {
                     what: "identity", name: label.clone(), message: "The sign-in with $label belongs to another account now.",
                 }),
@@ -326,6 +327,9 @@ priv enum Put { Done, Taken, Gone }
 /// Puts a row back as it was.
 priv fn put_back(r: Aside, all: Vec<Origin>) -> Put needs { sql.Db } fails { Problem } {
     let .Some(o) = all.find_index({ o => o.table == r.origin }) else { fail Problem.Database(.Internal) }
+    // A repository may have the key as a deploy key by now, and no key is both.
+    if r.origin == "ssh_keys" && bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM deploy_keys d JOIN deleted_rows w ON w.id = ${r.id}
+        WHERE d.fingerprint = w.content ->> 'fingerprint')")? != 0 { return .Taken }
     let names: Vec<sql.Query> = []
     let values: Vec<sql.Query> = []
     for c in all[o].columns {

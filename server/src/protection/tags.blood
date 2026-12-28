@@ -1,0 +1,176 @@
+/// Protected tags: who may create, move and delete those that a rule fits.
+namespace bs.protection
+
+priv const TAGS: str = "refs/tags/"
+
+/// Rules for tags in one repository.
+priv const MOST_TAG_RULES: u64 = 50
+/// What one push may cost in all its regular expressions: less than a second. The hook of a push waits for it.
+priv const MOST_STEPS: u64 = 50_000_000
+
+@derive(Eq, Show)
+pub struct TagRule {
+    pub id: i64,
+    pub repository: i64,
+    /// A name, a name in which `*` stands for anything, or a regular expression between two `/`.
+    pub pattern: str,
+    /// Numbers and names, without deleted accounts.
+    pub people: Vec<(i64, str)>,
+    /// A role includes those above it.
+    pub roles: Vec<bs.access.Role>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// What is `None` stays as it is, or is empty in a new rule.
+@derive(Eq, Show)
+pub struct TagWish {
+    pub pattern: Option<str> = .None,
+    pub people: Option<Vec<str>> = .None,
+    pub teams: Option<Vec<str>> = .None,
+}
+
+@derive(sql.Row)
+priv struct TagRow { id: i64, repository_id: i64, pattern: str, created_at: i64, updated_at: i64 }
+
+@derive(sql.Row)
+priv struct TagListRow { protection_id: i64, account_id: Option<i64>, name: Option<str>, is_deleted: bool, role: Option<str> }
+
+priv fn tag_rules_of(repository: i64) -> Vec<TagRule> needs { sql.Db } fails { bs.work.Failure } {
+    let rows = bs.work.all<TagRow>(sql"SELECT id, repository_id, pattern, created_at, updated_at FROM protected_tags WHERE repository_id = $repository ORDER BY id")?
+    if rows.is_empty() { return [] }
+    let listed = bs.work.all<TagListRow>(sql"SELECT l.protection_id, l.account_id, a.name, COALESCE(a.deleted_at IS NOT NULL, FALSE) AS is_deleted, l.role
+        FROM protected_tag_lists l JOIN protected_tags p ON p.id = l.protection_id LEFT JOIN accounts a ON a.id = l.account_id
+        WHERE p.repository_id = $repository ORDER BY a.name_key, l.role")?
+    let out: Vec<TagRule> = []
+    for r in rows {
+        let one = TagRule { id: r.id, repository, pattern: r.pattern.clone(), people: [], roles: [], created_at: r.created_at, updated_at: r.updated_at }
+        for l in listed {
+            if l.protection_id != r.id { continue }
+            if l.account_id is .Some(id) && !l.is_deleted { one.people.push((id, (l.name ?? "").clone())) }
+            match l.role ?? "" { "owner" => one.roles.push(.Owner), "writer" => one.roles.push(.Writer), "reader" => one.roles.push(.Reader), _ => () }
+        }
+        out.push(one)
+    }
+    out
+}
+
+priv fn tag_rule(repository: i64, id: i64) -> TagRule needs { sql.Db } fails { bs.work.Failure } {
+    for r in tag_rules_of(repository)? { if r.id == id { return r.clone() } }
+    fail bs.work.Failure.NotFound
+}
+
+/// The expression between two `/`, if the pattern is one. No tag begins with `/`.
+priv fn expression_in(pattern: str) -> Option<str> {
+    // slice: a `/` is one byte, and there are two.
+    if pattern.len() >= 2 && pattern.starts_with("/") && pattern.ends_with("/") { .Some(pattern[1..pattern.len() - 1].clone()) } else { .None }
+}
+
+/// Whether this can be the pattern of a rule for tags.
+pub fn is_tag_pattern(text: str) -> bool {
+    if text == "" || text.len() > MOST_PATTERN { return false }
+    if expression_in(text) is .Some(x) { return x != "" && bs.regex.compile(x) is .Some(_) }
+    is_plain(text) && bs.vcs.RefName.tag(text.replace("*", "x")) is .Some(_)
+}
+
+/// Asks the rules about the tags among `changes`. Where several fit, one that lists `who` is enough.
+///
+/// Nobody else gets through, not even who administers the repository: they can list themselves, and then it can be seen.
+/// Deploy keys belong to nobody and cannot be listed.
+priv fn check_tags(who: bs.access.Subject, r: bs.repositories.Repository, changes: [bs.pushes.Change]) needs { sql.Db } fails { bs.pushes.Failure } {
+    if !changes.any({ c => c.name.starts_with(TAGS) }) { return }
+    let rules = for_push(try tag_rules_of(r.id))?
+    if rules.is_empty() { return }
+    // The lists are asked once for each rule, however many tags there are.
+    let may: Vec<bool> = []
+    let globs: Vec<Option<str>> = []
+    let expressions: Vec<Option<bs.regex.Regex>> = []
+    for rule in rules {
+        may.push(for_push(try is_let_through(rule, who))?)
+        let x = expression_in(rule.pattern)
+        globs.push(if x is .Some(_) { .None } else { .Some(rule.pattern.replace("*", "**")) })
+        expressions.push(if x is .Some(text) { bs.regex.compile(text) } else { .None })
+    }
+    let steps: u64 = 0
+    for c in changes {
+        if !c.name.starts_with(TAGS) { continue }
+        let tag = c.name[TAGS.len()..c.name.len()].clone()
+        let fitted = false
+        let allowed = false
+        for i in 0..rules.len() {
+            if allowed { break }
+            let does_fit = if globs[i] is .Some(glob) {
+                steps += glob.len() + tag.len()
+                fits(glob, tag)
+            } else if expressions[i] is .Some(x) { x.finds(tag, mut steps) } else {
+                // It was one when it was stored. In doubt the tag is protected.
+                true
+            }
+            if steps > MOST_STEPS { fail bs.pushes.Failure.TagProtected { tag: tag.clone(), why: .TooMany } }
+            if does_fit {
+                fitted = true
+                allowed = may[i]
+            }
+        }
+        if fitted && !allowed {
+            fail bs.pushes.Failure.TagProtected { tag: tag.clone(), why: if c.new is .None { .Delete } else if c.old is .None { .Create } else { .Move } }
+        }
+    }
+}
+
+/// An agent has at most what its person has, so both have to be listed.
+priv fn is_let_through(rule: TagRule, who: bs.access.Subject) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let .Known { account, .. } = who else { return false }
+    if !is_listed(rule.repository, rule.people, rule.roles, account.id)? { return false }
+    if account.belongs_to is .Some(person) { is_listed(rule.repository, rule.people, rule.roles, person)? } else { true }
+}
+
+priv fn create_tag_rule(who: bs.access.Subject, repository: i64, wish: TagWish) -> TagRule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let pattern = wish.pattern ?? ""
+        if !is_tag_pattern(pattern) { fail bs.work.Failure.Bad(.BadTagPattern) }
+        let has = bs.work.number(sql"SELECT count(*) FROM protected_tags WHERE repository_id = $repository")?
+        if has >= MOST_TAG_RULES.to_i64() { fail bs.work.Failure.Bad(.TooMany { what: .TagRules, most: MOST_TAG_RULES }) }
+        let at = now_ms()
+        let _ = bs.work.run_unique(sql"INSERT INTO protected_tags (repository_id, pattern, created_at, updated_at) VALUES ($repository, $pattern, $at, $at)", .Conflict(.RuleExists))?
+        let id = bs.work.number(sql"SELECT id FROM protected_tags WHERE repository_id = $repository AND pattern = $pattern")?
+        store_tag_lists(repository, id, wish)?
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+        tag_rule(repository, id)?
+    } })?
+}
+
+priv fn change_tag_rule(who: bs.access.Subject, repository: i64, id: i64, wish: TagWish) -> TagRule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let pattern = wish.pattern ?? tag_rule(repository, id)?.pattern
+        if !is_tag_pattern(pattern) { fail bs.work.Failure.Bad(.BadTagPattern) }
+        let _ = bs.work.run_unique(sql"UPDATE protected_tags SET pattern = $pattern, updated_at = ${now_ms()} WHERE id = $id", .Conflict(.RuleExists))?
+        store_tag_lists(repository, id, wish)?
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+        tag_rule(repository, id)?
+    } })?
+}
+
+priv fn store_tag_lists(repository: i64, id: i64, wish: TagWish) needs { sql.Db } fails { bs.work.Failure } {
+    if wish.people is .Some(names) {
+        let people = people_named(names)?
+        let _ = bs.work.run(sql"DELETE FROM protected_tag_lists WHERE protection_id = $id AND account_id IS NOT NULL")?
+        for (account, _) in people { let _ = bs.work.run(sql"INSERT INTO protected_tag_lists (protection_id, account_id) VALUES ($id, $account)")? }
+    }
+    if wish.teams is .Some(names) {
+        let roles = roles_named(repository, names)?
+        let _ = bs.work.run(sql"DELETE FROM protected_tag_lists WHERE protection_id = $id AND role IS NOT NULL")?
+        for role in roles { let _ = bs.work.run(sql"INSERT INTO protected_tag_lists (protection_id, role) VALUES ($id, ${role.word()})")? }
+    }
+}
+
+priv fn delete_tag_rule(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let gone = bs.work.run(sql"DELETE FROM protected_tags WHERE repository_id = $repository AND id = $id")?
+        if gone == 0 { fail bs.work.Failure.NotFound }
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+    } })?
+}

@@ -28,6 +28,8 @@ pub service Keys {
     /// For sshd, which asks with the type and the base64 that a client offered. `None` also when
     /// the account may not sign in.
     fn for_sshd(kind: str, content: str) -> Option<Key> fails { bs.accounts.Problem };
+    /// The same for deploy keys, as the number that [[bs.deploykeys.DeployKey.number]] gives them.
+    fn deploy_key_for_sshd(kind: str, content: str) -> Option<i64> fails { bs.accounts.Problem };
 }
 
 /// [[Keys]] on the database.
@@ -61,6 +63,11 @@ pub layer Keys.Live: Keys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
         bs.db.first<Key>(sql"SELECT ${columns()} FROM ssh_keys k JOIN accounts a ON a.id = k.account_id
             WHERE k.fingerprint = ${fingerprint(key)} AND k.kind = ${key.kind} AND k.content = ${key.content} AND ${bs.accounts.acting()}")?
     }
+    fn deploy_key_for_sshd(kind: str, content: str) -> Option<i64> fails { bs.accounts.Problem } {
+        let .Ok(key) = try parse("$kind $content") else { return .None }
+        let found = bs.deploykeys.for_sshd(fingerprint(key), key.kind, key.content)?
+        if found is .Some(k) { .Some(k.number()) } else { .None }
+    }
 }
 
 priv fn require_reading(who: bs.access.Subject, account: i64) needs { sql.Db } fails { bs.accounts.Problem } {
@@ -90,6 +97,8 @@ priv fn add_in(who: bs.access.Subject, account: i64, title: Option<str>, line: s
         fail bs.accounts.Problem.TooMany { what: .SshKeys, most: MOST_KEYS }
     }
     let print = fingerprint(key)
+    // A key says who somebody is, or what a machine may open, and never both.
+    if bs.deploykeys.has(print)? { fail bs.accounts.Problem.KeyTaken }
     let now = bs.db.now()
     let id = bs.db.insert(sql"INSERT INTO ssh_keys(account_id, title, kind, content, fingerprint, created_at)
         VALUES($account, $called, ${key.kind}, ${key.content}, $print, $now) RETURNING id", .KeyTaken)?

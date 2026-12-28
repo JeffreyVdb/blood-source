@@ -113,6 +113,9 @@ pub enum Code {
     KeyDamaged,
     KeyWeak,
     KeyTaken,
+    /// As a deploy key: it belongs to an account.
+    DeployKeyTaken,
+    DeployKeyExists,
     NoReadOnlyKeys,
 
     // Jobs, their logs and artifacts
@@ -175,6 +178,8 @@ pub enum Code {
 
     // Protected branches
     BranchProtected { from: Guarded },
+    TagProtected { from: TagGuarded },
+    BadTagPattern,
     RuleExists,
     BadPattern,
     BadFilePatterns,
@@ -228,6 +233,8 @@ pub enum Code {
     HookEvent { event: str },
     /// A test needs something that could have been pushed.
     NothingToTest,
+    /// What a service for chats or packages needs, or does not have.
+    HookPart { what: HookPart },
     BadHookMethod,
     BadHookContentType,
     BadHookFilter,
@@ -501,6 +508,8 @@ pub fn Code.said(c: Code) -> Said {
         .KeyDamaged => said("key-damaged", "The key is damaged. Copy the whole line of the .pub file again."),
         .KeyWeak => said("key-weak", "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."),
         .KeyTaken => said("key-taken", "This key is already in use. A key can belong to one account only."),
+        .DeployKeyTaken => said("deploy-key-taken", "This key belongs to an account. A key that says who somebody is cannot be a deploy key. Make a new one."),
+        .DeployKeyExists => said("deploy-key-exists", "This repository has this key already. Add the key of another machine, or change the one that is there."),
         .NoReadOnlyKeys => said("no-read-only-keys", "Keys that can only read are not supported. Use a token with the scope read:repository instead."),
 
         // Repositories
@@ -570,6 +579,11 @@ pub fn Code.said(c: Code) -> Said {
             let term = from.term()
             said_with("branch-protected", [("from", .Word(term.code.clone()))], term.english)
         },
+        .TagProtected { from } => {
+            let term = from.term()
+            said_with("tag-protected", [("from", .Word(term.code.clone()))], term.english)
+        },
+        .BadTagPattern => said("bad-tag-pattern", "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros."),
         .RuleExists => said("rule-exists", "There is a rule for this name or pattern already. Change that one."),
         .BadPattern => said("bad-pattern", "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
         .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
@@ -615,9 +629,13 @@ pub fn Code.said(c: Code) -> Said {
         // Webhooks
         .BadHookUrl { most } => said_with("bad-webhook-url", [("most", .Count(most.to_i64()))], "The address of a webhook has to begin with https:// or http://, with at most $most characters, only plain letters, digits and signs, and without a user name, a password or a #."),
         .HookInternal { host } => said_with("webhook-internal", [("host", .Word(host.clone()))], "$host leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts."),
-        .HookKind { kind } => said_with("webhook-kind-unknown", [("kind", .Word(kind.clone()))], "Blood Source has no webhooks of the type $kind. It has forgejo, gitea and gogs."),
+        .HookKind { kind } => said_with("webhook-kind-unknown", [("kind", .Word(kind.clone()))], "Blood Source has no webhooks of the type $kind. It has forgejo, gitea, gogs, slack, discord, telegram, msteams, matrix, dingtalk, feishu, wechatwork, packagist and sourcehut_builds."),
         .HookEvent { event } => said_with("webhook-event-unknown", [("event", .Word(event.clone()))], "Blood Source has no event $event, so nothing was saved. Leave it out."),
         .NothingToTest => said("webhook-nothing-to-test", "There is no repository yet that this webhook would hear of, so there is nothing to test it with."),
+        .HookPart { what } => {
+            let term = what.term()
+            said_with("bad-webhook-part", [("what", .Word(term.code.clone()))], term.english)
+        },
         .BadHookMethod => said("bad-webhook-method", "A webhook is sent with POST or GET, and one of the type gogs with POST only."),
         .BadHookContentType => said("bad-webhook-content-type", "The content type of a webhook is json or form."),
         .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not allowed."),
