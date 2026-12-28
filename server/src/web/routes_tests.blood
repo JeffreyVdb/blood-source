@@ -183,6 +183,16 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /{owner}/{repo}/info/refs", 403, 403),
         ("POST /{owner}/{repo}/git-upload-pack", 401, 401),
         ("POST /{owner}/{repo}/git-receive-pack", 401, 401),
+        // Git LFS, with tokens as well. git-lfs asks for one after 401, so that is the answer for all that a stranger may
+        // not do. Without the type of git-lfs, the first says so before it asks who it is. What each person and token gets is in tests/lfs.
+        ("POST /{owner}/{repo}/info/lfs/objects/batch", 415, 415),
+        ("GET /{owner}/{repo}/info/lfs/objects/{oid}", 401, 401),
+        ("PUT /{owner}/{repo}/info/lfs/objects/{oid}/{size}", 401, 401),
+        ("POST /{owner}/{repo}/info/lfs/objects/verify", 401, 401),
+        ("GET /{owner}/{repo}/info/lfs/locks", 401, 401),
+        ("POST /{owner}/{repo}/info/lfs/locks", 401, 401),
+        ("POST /{owner}/{repo}/info/lfs/locks/verify", 401, 401),
+        ("POST /{owner}/{repo}/info/lfs/locks/{id}/unlock", 401, 401),
 
         // A commit as a page. With `.diff` behind it, tests/web/history.py asks.
         ("GET /{owner}/{repo}/commit/{id}", 404, 404),
@@ -329,6 +339,7 @@ test "every address has a decision about strangers and unrelated people" {
             // The numbers belong to nobody, or to a team of `hidden`.
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
             let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+                .replace("{oid}", "0".repeat(64)).replace("{size}", "3")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }

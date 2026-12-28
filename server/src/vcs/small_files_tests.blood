@@ -1,0 +1,117 @@
+/// Small files with certain words in them, wherever Git keeps them.
+namespace bs.vcs
+
+priv fn all_small(repo: Repository, words: str) -> Vec<str> needs { VersionControl } fails { Error } {
+    let out: Vec<str> = []
+    let s = VersionControl.open_small(repo, words)?
+    defer VersionControl.close_small(move s)
+    while VersionControl.read_small(mut s)? is .Some(some) { for t in some { out.push(std.text.from_utf8_lossy(t)) } }
+    out.sort()
+    out
+}
+
+test "small files are found by what is in them, also those that no branch has" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                assert all_small(repo, "find")?.is_empty()
+                let (most, more) = ("find ${"x".repeat(4091)}", "find ${"y".repeat(4092)}")
+                let one = commit_on(repo, .None, 1, "one", [write_file(path("a"), "find a"), write_file(path("b"), "to find"), write_file(path("c"), most), write_file(path("d"), more), write_file(path("n"), "fin d")])?
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(one))], "one")?
+                // No ref leads to these.
+                let two = commit_on(repo, .Some(one), 2, "find in a message", [write_file(path("e/f"), "fin\n"), write_file(path("e/g"), "find g\n"), write_file(path("empty"), "")])?
+                assert all_small(repo, "find")? == ["find a", "find g\n", most, "to find"]
+                assert new_ones(repo, two, one)? == ["find g\n"]
+                // What an old file is at another path is new there, and what was changed back is a change.
+                let three = commit_on(repo, .Some(two), 3, "three", [write_file(path("again"), "find a"), update("b", "other")])?
+                let four = commit_on(repo, .Some(three), 4, "four", [update("b", "to find")])?
+                assert new_ones(repo, four, one)? == ["find a", "find g\n", "to find"]
+                VersionControl.change_refs(repo, [point(branch("topic"), .Missing, .Some(four))], "four")?
+                assert new_ones(repo, four, four)?.is_empty() && new_ones(repo, four, two)? == ["find a", "to find"]
+                // One that is closed early. tests/lfs has a repository with thousands, and damaged ones.
+                let s = VersionControl.open_small(repo, "find")?
+                let _ = try VersionControl.read_small(mut s)
+                VersionControl.close_small(move s)
+            }
+        }
+    }
+}
+
+const PATIENT: Patience = Patience { ms: 30_000, bytes: 1_000_000 }
+
+/// The beginnings with "find" in them, in some order.
+priv fn new_ones(repo: Repository, commit: ObjectId, without: ObjectId, patience: Patience = PATIENT) -> Vec<str> needs { VersionControl } fails { Error } {
+    let out: Vec<str> = []
+    let n = VersionControl.open_new(repo, commit, without, "find", patience)?
+    defer VersionControl.close_new(move n)
+    while VersionControl.read_new(mut n)? is .Some(some) { for t in some { out.push(std.text.from_utf8_lossy(t)) } }
+    out.sort()
+    out
+}
+
+test "the beginnings of what commits bring, whatever their size" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let (long, late) = ("find ${"x".repeat(100_000)}", "${"x".repeat(1022)}find")
+            let one = commit_on(repo, .None, 1, "one", [write_file(path("a"), "find a")])?
+            let two = commit_on(repo, .Some(one), 2, "two", [write_file(path("long"), long), write_file(path("late"), late), write_file(path("edge"), "${"x".repeat(1020)}find${"y".repeat(9000)}")])?
+            // The branches do not matter, only what it is compared with.
+            VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(two))], "two")?
+            let first = long[0..1024].clone()
+            assert new_ones(repo, two, one)? == [first, "${"x".repeat(1020)}find"]
+            assert new_ones(repo, two, two)?.is_empty()
+            // The one of 9 KB fits, and the long one does not.
+            let much = Patience { bytes: 50_000, ..PATIENT }
+            assert (try new_ones(repo, two, one, much)).err() is .Some(Error.TooLarge { .. })
+            assert (try new_ones(repo, two, one, Patience { bytes: 0, ..PATIENT })).err() is .Some(Error.TooLarge { .. })
+        }
+    }
+}
+
+/// How many of two hashes are not in a file that comes in these pieces.
+priv fn rest(pieces: [str]) -> u64 {
+    let f = finder_for(["${"0a1".repeat(21)}f", "f1".repeat(32)])
+    begin_file(mut f)
+    for p in pieces { feed(mut f, std.bytes.of_str(p)) }
+    f.wanted.len()
+}
+
+test "a hash is found at any place in any file" {
+    let (a, b) = ("${"0a1".repeat(21)}f", "f1".repeat(32))
+    assert rest([a.clone(), b.clone()]) == 0 && rest(["x$a $b"]) == 0 && rest([std.text.ascii_upper_str(a)]) == 1 && rest(["", a.clone(), ""]) == 1
+    // Inside more digits, and one that begins inside the other.
+    assert rest(["${"0".repeat(200)}$a${"f".repeat(99)}"]) == 1 && rest(["f1f1$b"]) == 1
+    for i in 1..64 { assert rest(["zz${a[0..i]}", a[i..64].clone()]) == 1 }
+    let bytes = [std.text.from_utf8_lossy([c]) for c in std.bytes.of_str(a)]
+    assert rest(bytes) == 1
+    bytes[30] = "g"
+    assert rest(bytes) == 2 && rest([a[0..63].clone()]) == 2 && rest([]) == 2
+    // The end of one file and the beginning of the next are not one.
+    let f = finder_for([a.clone()])
+    begin_file(mut f)
+    feed(mut f, std.bytes.of_str(a[0..40]))
+    begin_file(mut f)
+    feed(mut f, std.bytes.of_str(a[40..64]))
+    assert f.wanted.len() == 1
+}
+
+test "what is searched for hashes is everything" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let (a, b, c) = ("a1".repeat(32), "b2".repeat(32), "c3".repeat(32))
+            // No ref leads to it, and it is longer than what comes in one piece.
+            let _ = commit_on(repo, .None, 1, "one $c", [write_file(path("long"), "${"x".repeat(300_000)}$a${"y".repeat(300_000)}"), write_file(path("short"), b)])?
+            assert VersionControl.look_through(repo, [a, b, c.clone()])? == [c]
+            VersionControl.refuse_damage(repo, .Full)?
+        }
+    }
+}

@@ -93,9 +93,14 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     } })
     if !is_possible && tried is .Err(e) { fail e.clone() }
 
-    if carry(row.way, git, p.head)? is .Some(b) { fail kept_out(b) }
+    let base = id_of(tip_of(r.id, n.base)? ?? row.merge_base)?
+    let is_whole = match carry(row.way, git, p.head, base)? { .Barred(b) => fail kept_out(b), .There { is_whole } => is_whole }
     let kept = keep(git, p.head)?
-    let placed = bs.work.write({ tx => provide { sql.InTx(tx) } { insert_new(who, n, row)? } }) catch {
+    let placed = bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let made = insert_new(who, n, row)?
+        if !is_whole { postpone(r.id, made.id, p.head, base, .None)? }
+        made
+    } }) catch {
         // It may be there all the same, and then nothing else leads to its commits yet.
         bs.work.Failure.Database(e) => fail bs.work.Failure.Database(e),
         e => {

@@ -38,7 +38,10 @@ priv fn update_head(who: bs.access.Subject, repository: i64, number: i64, by: Op
         let tip = head_tip(now)? ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
         let base = tip_of(repository, now.base_branch)? ?? fail bs.work.Failure.Conflict(.NoBaseBranch)
         let (ours, theirs) = (id_of(tip)?, id_of(base)?)
-        if carry(road, git, theirs)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
+        match carry(road, git, theirs, ours)? {
+            .Barred(_) => fail bs.work.Failure.Forbidden(.BasePrivate),
+            .There { is_whole } => if !is_whole { postpone(from, m.id, theirs, ours, who.account_id())? },
+        }
         if asked(try bs.vcs.VersionControl.is_ancestor(git, theirs, ours))? { return false }
         let new = match way {
             .Merge => updated_by_merge(git, now, ours, theirs, committer, s)?,
@@ -118,7 +121,14 @@ priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs
     let (git, last) = (place_of(from)?, id_of(m.head_commit)?)
     // Usually the fork still has the commit, and nothing goes from one to the other.
     let is_there = (try bs.vcs.VersionControl.contains_commit(git, last, last)).ok() ?? false
-    if !is_there && carry(way_back(who, repository, from), git, last)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
+    if !is_there {
+        // The branch is gone, so there is only what the two had in common.
+        let without = id_of(m.merge_base)?
+        match carry(way_back(who, repository, from), git, last, without)? {
+            .Barred(_) => fail bs.work.Failure.Forbidden(.BasePrivate),
+            .There { is_whole } => if !is_whole { postpone(from, m.id, last, without, who.account_id())? },
+        }
+    }
     move_head(who, from, m.head_branch, .None, .Some(m.head_commit.clone())) catch {
         bs.pushes.Failure.Outdated { .. } => fail bs.work.Failure.Conflict(.MergeHeadThere),
         e => fail of_push(e),

@@ -451,6 +451,7 @@ test "placed-lane ring sizing covers MOST_PLACES and failed handoff frees place"
             short_overflow: std.sync.Channel.new<Call>(16),
             exchanges: std.sync.Channel.new<Call>(16),
             downloads: std.sync.Channel.new<Call>(16),
+            uploads: std.sync.Channel.new<Call>(16),
             costly: std.sync.Channel.new<Call>(16),
             returned: std.sync.Channel.new<Parked>(16),
             spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
@@ -474,11 +475,12 @@ test "placed-lane ring sizing covers MOST_PLACES and failed handoff frees place"
         let Lot { slots, overflow_short, .. } = move lot
         drop_call_queue(move overflow_short)
         for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, costly, returned, spawn_req } = move hub
+        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, returned, spawn_req } = move hub
         std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
         std.sync.Channel.close_drain(move spawn_req) { move _ => () }
@@ -560,6 +562,7 @@ test "overflow inflight reservation spawns second worker even if first already d
             short_overflow: std.sync.Channel.new<Call>(16),
             exchanges: std.sync.Channel.new<Call>(16),
             downloads: std.sync.Channel.new<Call>(16),
+            uploads: std.sync.Channel.new<Call>(16),
             costly: std.sync.Channel.new<Call>(16),
             returned: std.sync.Channel.new<Parked>(16),
             spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
@@ -597,11 +600,12 @@ test "overflow inflight reservation spawns second worker even if first already d
         let Lot { slots, overflow_short, .. } = move lot
         drop_call_queue(move overflow_short)
         for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, costly, returned, spawn_req } = move hub
+        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, returned, spawn_req } = move hub
         std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
         std.sync.Channel.close_drain(move spawn_req) { move _ => () }
@@ -619,6 +623,7 @@ test "overflow wakes by oldest queued request age even while primary workers kee
             short_overflow: std.sync.Channel.new<Call>(16),
             exchanges: std.sync.Channel.new<Call>(16),
             downloads: std.sync.Channel.new<Call>(16),
+            uploads: std.sync.Channel.new<Call>(16),
             costly: std.sync.Channel.new<Call>(16),
             returned: std.sync.Channel.new<Parked>(16),
             spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
@@ -660,11 +665,12 @@ test "overflow wakes by oldest queued request age even while primary workers kee
         let Lot { slots, overflow_short, .. } = move lot
         drop_call_queue(move overflow_short)
         for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, costly, returned, spawn_req } = move hub
+        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, returned, spawn_req } = move hub
         std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
         std.sync.Channel.close_drain(move spawn_req) { move _ => () }

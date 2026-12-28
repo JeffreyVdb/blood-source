@@ -179,10 +179,10 @@ priv fn with_pointer(s: Option<SideShape>, texts: [Option<bs.files.Content>], pl
     .Some(one)
 }
 
-priv fn with_size(s: Option<SideShape>, is_binary: bool, sizes: [Option<u64>], small: [Option<bs.files.Content>], mut at: u64) -> Option<SideShape> {
+priv fn with_size(s: Option<SideShape>, is_binary: bool, sizes: [Option<u64>], pointers: [Option<bs.files.Pointer>], mut at: u64) -> Option<SideShape> {
     let one = s.clone() ?? return .None
     if is_binary { one.size = sizes[at] }
-    if small[at] is .Some(c) && c.pointer is .Some(p) {
+    if pointers[at] is .Some(p) {
         one.size = .Some(p.size)
         one.lfs = .Some(true)
     }
@@ -202,14 +202,14 @@ priv fn add_sizes(p: Place, mut files: Vec<FileShape>, read: [bool]) needs { Rea
     }
     if ids.is_empty() { return }
     let sizes = bs.vcs.VersionControl.sizes(p.git, ids)?
-    // A picture can take the place of a pointer, or the other way round. Only what is small can be one.
-    let small = bs.files.read_all(p.git, ids, bs.files.MOST_POINTER, ids.len() * bs.files.MOST_POINTER)?
+    // A picture can take the place of a pointer, or the other way round.
+    let pointers = bs.files.pointers_of(p.git, ids, sizes)?
     let at: u64 = 0
     for i in 0..files.len() {
         if read[i] { continue }
         let is_binary = files[i].binary
-        files[i].old = with_size(files[i].old, is_binary, sizes, small, mut at)
-        files[i].new = with_size(files[i].new, is_binary, sizes, small, mut at)
+        files[i].old = with_size(files[i].old, is_binary, sizes, pointers, mut at)
+        files[i].new = with_size(files[i].new, is_binary, sizes, pointers, mut at)
     }
     name_large(p, mut files)?
 }

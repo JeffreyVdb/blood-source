@@ -74,7 +74,7 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
     let setup = Setup { data: data.clone(), prebake_assets: false }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -86,7 +86,7 @@ priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs
     let setup = Setup { prebake_assets: true }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -202,13 +202,14 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.templates.Templates.Live,
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             bs.merges.Merges.Live,
+            bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
         } { answer(mut call)? }
     }
 }
 
 test "without a database the process is healthy and not ready" {
     provide { TestMachine, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608),
-        bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, SiteDown } {
+        bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), SiteDown } {
         assert httpd.Request.get("/healthz").send()?.status == 200
         let r = httpd.Request.get("/readyz").send()?
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
@@ -500,7 +501,7 @@ test "renaming author between rendering and storing never serves stale body or E
         defer std.sync.Shared.release_atomic(move rename_once)
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
                 let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
@@ -547,7 +548,7 @@ test "timed-out last_change does not cache partial dir page and allows patient r
         let setup = Setup { data: data.clone() }
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
             Site(db, setup),
         } {
             // Find the commit and storage place key for `bob/square`.
@@ -606,7 +607,7 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
         defer std.sync.Shared.release_atomic(move page_hits)
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { CountingPageCache(page_hits), Site(db, setup) } {
                 let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?

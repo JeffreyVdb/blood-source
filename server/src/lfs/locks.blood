@@ -1,0 +1,53 @@
+/// Locks: "I am working on this file, which nobody can merge." git-lfs asks for them before a push and stops when
+/// somebody else has one. The server only keeps the list: a push without git-lfs goes through, as elsewhere.
+namespace bs.lfs
+
+pub const MOST_LOCKS_SHOWN: u64 = 100
+
+@derive(sql.Row)
+priv struct LockRow { id: i64, path: str, locked_at: i64, owner_id: i64, owner: str }
+
+priv fn lock_from(r: LockRow) -> Lock { Lock { id: r.id, path: r.path.clone(), locked_at: r.locked_at, owner_id: r.owner_id, owner: r.owner.clone() } }
+
+priv fn select_locks() -> sql.Query {
+    sql"SELECT k.id, k.path, k.locked_at, k.owner_id, a.name AS owner FROM lfs_locks k JOIN accounts a ON a.id = k.owner_id"
+}
+
+priv fn list_locks(who: bs.access.Subject, id: i64, f: LockFilter) -> Locks needs { sql.Db } fails { Failure } {
+    let _ = reading(who, id)?
+    let most = std.num.clamp(f.limit, 1, MOST_LOCKS_SHOWN)
+    let rows = all<LockRow>(sql"${select_locks()} WHERE k.repository_id = $id AND k.id > ${f.after}
+        AND (${f.path} IS NULL OR k.path = ${f.path}) AND (${f.id} IS NULL OR k.id = ${f.id}) ORDER BY k.id LIMIT ${most + 1}")?
+    let items: Vec<Lock> = []
+    for r in rows { if items.len() < most { items.push(lock_from(r)) } }
+    let next: Option<i64> = if rows.len() > most { .Some(items[items.len() - 1].id) } else { .None }
+    Locks { items, next }
+}
+
+priv fn take_lock(limits: Limits, who: bs.access.Subject, id: i64, path: str) -> Lock needs { Parts } fails { Failure } {
+    let _ = writing(who, id)?
+    let by = doer(who)?
+    if path.len() > 4096 || bs.vcs.TreePath.parse(std.bytes.of_str(path).view_range(0, path.len()).to_vec()) is .None || path == "" { fail Failure.BadPath }
+    let now = bs.db.now()
+    write({ tx => provide { sql.InTx(tx) } {
+        if !takes_files(id)? { fail Failure.Off }
+        if first<LockRow>(sql"${select_locks()} WHERE k.repository_id = $id AND k.path = $path")? is .Some(there) { fail Failure.Locked(lock_from(there)) }
+        if number(sql"SELECT count(*) FROM lfs_locks WHERE repository_id = $id")? >= limits.locks.to_i64() { fail Failure.TooManyLocks { most: limits.locks } }
+        let _ = run(sql"INSERT INTO lfs_locks (repository_id, path, owner_id, locked_at) VALUES ($id, $path, $by, $now)")?
+        lock_from(first<LockRow>(sql"${select_locks()} WHERE k.repository_id = $id AND k.path = $path")? ?? fail Failure.NoLock)
+    } })?
+}
+
+priv fn drop_lock(who: bs.access.Subject, id: i64, number: i64, force: bool) -> Lock needs { Parts } fails { Failure } {
+    let _ = writing(who, id)?
+    let by = doer(who)?
+    write({ tx => provide { sql.InTx(tx) } {
+        let there = lock_from(first<LockRow>(sql"${select_locks()} WHERE k.repository_id = $id AND k.id = $number")? ?? fail Failure.NoLock)
+        if there.owner_id != by {
+            if !force { fail Failure.NotYours }
+            let _ = allowed(who, id, .AdminRepository)?
+        }
+        let _ = run(sql"DELETE FROM lfs_locks WHERE id = $number")?
+        there
+    } })?
+}

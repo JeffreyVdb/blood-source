@@ -1,7 +1,7 @@
 /// What somebody asks for over SSH: the text after the host in `ssh git@host ...`.
 ///
-/// Only three commands of Git exist here, each with one path that is quoted as Git quotes it. No
-/// shell ever sees the text.
+/// Only three commands of Git exist here, each with one path that is quoted as Git quotes it, and
+/// `git-lfs-authenticate`, with which git-lfs asks for a credential for HTTP. No shell ever sees the text.
 namespace bs.link
 
 /// The service of Git that a client wants.
@@ -26,6 +26,8 @@ pub enum Command {
     Hello,
     /// The names are allowed names, as they were typed. Whether they exist is not known here.
     Git { service: GitService, owner: str, name: str },
+    /// Somebody wants to get large files of a repository over HTTP, or to upload some.
+    Files { is_upload: bool, owner: str, name: str },
 }
 
 /// A command that is refused, with a sentence for the person who typed it.
@@ -53,7 +55,30 @@ pub fn parse_command(text: str) -> Command fails { NotACommand } {
             }
         }
     }
+    if text.starts_with(AUTHENTICATE) {
+        // slice: behind what the text begins with.
+        let rest = text[AUTHENTICATE.len()..text.len()].clone()
+        let words = words_of(rest) ?? fail NotACommand { message: "This is not how git-lfs asks." }
+        if words.len() < 2 || words.len() > 3 || (words[1] != "upload" && words[1] != "download") {
+            fail NotACommand { message: "Write: git-lfs-authenticate OWNER/REPOSITORY.git upload|download." }
+        }
+        let (owner, name) = names_in(words[0])?
+        return .Files { is_upload: words[1] == "upload", owner, name }
+    }
     fail NotACommand { message: ONLY_GIT.clone() }
+}
+
+/// Versions of git-lfs before 3 add the hash of a file behind the operation.
+priv const AUTHENTICATE: str = "git-lfs-authenticate "
+
+/// Words with blanks between them. git-lfs quotes a path only if it has to, as a shell wants it.
+priv fn words_of(text: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for word in text.split(" ") {
+        if word == "" { continue }
+        if word.starts_with("'") { out.push(unquote(word)?) } else if word.contains("'") || word.contains("\"") || word.contains("\\") { return .None } else { out.push("$word") }
+    }
+    .Some(out)
 }
 
 /// The text that `sq_quote` of Git put between single quotes, or `None` if it is anything else than
@@ -79,6 +104,12 @@ priv fn unquote(quoted: str) -> Option<str> {
 }
 
 priv fn parse_path(service: GitService, path: str) -> Command fails { NotACommand } {
+    let (owner, name) = names_in(path)?
+    .Git { service, owner, name }
+}
+
+/// The owner and the repository that a path means.
+priv fn names_in(path: str) -> (str, str) fails { NotACommand } {
     let plain: str = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
     if plain.ends_with(".git") { plain = plain[0..plain.len() - 4].clone() }
     let parts = plain.split("/")
@@ -86,7 +117,7 @@ priv fn parse_path(service: GitService, path: str) -> Command fails { NotAComman
     let wrong = "${bs.system.quoted(path)} cannot be a repository."
     bs.names.check_account(parts[0]) catch { e => fail NotACommand { message: "$wrong ${e.message()} $PATH_HELP" } }
     bs.names.check_repository(parts[1]) catch { e => fail NotACommand { message: "$wrong ${e.message()} $PATH_HELP" } }
-    .Git { service, owner: parts[0].clone(), name: parts[1].clone() }
+    (parts[0].clone(), parts[1].clone())
 }
 
 /// `GIT_PROTOCOL` as the client sent it, or nothing if it has anything in it that Git never sends.

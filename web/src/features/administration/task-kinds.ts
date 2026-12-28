@@ -3,10 +3,12 @@ import * as t from '#texts/background-work';
 /** What the server does by itself, in words. The kinds are in server/src/tasks/kinds.blood. */
 const KINDS: Partial<Record<string, { name: string; about: string }>> = {
   cleanup: { name: t.cleanup, about: t.cleanupAbout },
+  'large-files': { name: t.largeFiles, about: t.largeFilesAbout },
   'pack-all': { name: t.packAll, about: t.packAllAbout },
   'webhook.deliver': { name: t.webhook, about: t.webhookAbout },
   'merge.hold': { name: t.hold, about: t.holdAbout },
   'merge.follow': { name: t.follow, about: t.followAbout },
+  'merge.files': { name: t.files, about: t.filesAbout },
   'merge.auto': { name: t.auto, about: t.autoAbout },
   'merge.sweep': { name: t.sweep, about: t.sweepAbout },
 };

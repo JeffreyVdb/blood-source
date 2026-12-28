@@ -11944,6 +11944,16 @@ msgid "Deletes for good what has expired: old sign-ins, and repositories and acc
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.
+msgctxt "background-work.largeFiles"
+msgid "Remove unused large files"
+msgstr ""
+
+#. Below background-work.largeFiles: what that does and why.
+msgctxt "background-work.largeFilesAbout"
+msgid "Looks for files of Git LFS that no commit needs any more. They stay for another 30 days in their repository, and then for 30 days in the store."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
 msgctxt "background-work.packAll"
 msgid "Pack all repositories"
 msgstr ""
@@ -11981,6 +11991,16 @@ msgstr ""
 #. Below background-work.follow: what that does and why.
 msgctxt "background-work.followAbout"
 msgid "Brings the merge requests of a repository up to date after something was pushed or merged."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.files"
+msgid "Bring large files along"
+msgstr ""
+
+#. Below background-work.files: what that does and why.
+msgctxt "background-work.filesAbout"
+msgid "Looks for the large files that the commits of a merge request need, if that took too long while somebody waited. Until it is done, some files can be missing."
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.

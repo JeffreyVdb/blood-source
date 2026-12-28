@@ -1,0 +1,226 @@
+/// The large files as a part of a backup: `large-files/ab/cd/<SHA-256>`, as in the data directory.
+///
+/// A file never changes, and its name says what has to be in it. So one that an older backup has is linked from
+/// there. It is read all the same, as packs are: every backup is known to be whole when it is made.
+///
+/// `maintenance.lock` keeps the server from deleting any while they are copied. One that is missing or damaged does
+/// not keep the others out: what there is of it is copied, and the manifest says what is wrong.
+namespace bs.ops
+
+priv const LARGE_FILES: str = "large-files"
+
+/// The first version of the database that has large files.
+priv const WITH_LARGE_FILES: i64 = 12
+
+@derive(Eq, sql.Row)
+priv struct KnownFile {
+    sha256: str,
+    size: i64,
+    /// One of the repositories that have it, for people.
+    owner: Option<str>,
+    name: Option<str>,
+}
+
+// slice: a hash has 64 digits, one byte each.
+priv fn KnownFile.path(f: KnownFile) -> str { "$LARGE_FILES/${f.sha256[0..2]}/${f.sha256[2..4]}/${f.sha256}" }
+
+/// How people are told about it.
+priv fn KnownFile.title(f: KnownFile) -> str {
+    let what = "the large file ${bs.system.beginning(f.sha256, 12)}"
+    if f.owner is .Some(owner) && f.name is .Some(name) { "$what of $owner/$name" } else { what }
+}
+
+/// The large files in the database at `path`.
+priv fn known_large_files(path: str) -> Vec<KnownFile> needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_LARGE_FILES { return [] }
+            sql"SELECT f.sha256, f.size, a.name AS owner, r.name FROM large_files f
+                LEFT JOIN repositories r ON r.id = (SELECT min(repository_id) FROM lfs_files x WHERE x.sha256 = f.sha256)
+                LEFT JOIN accounts a ON a.id = r.owner_id WHERE length(f.sha256) = 64 AND f.sha256 NOT GLOB '*[^0-9a-f]*' ORDER BY f.sha256".query_as<KnownFile>()?
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+/// Copies every file that the copy of the database names.
+priv fn copy_large_files(from: bs.store.Layout, to: str, older: Option<Older>) -> Copied needs { Machine } fails { Error } {
+    let out = Copied {}
+    let nothing = "No backup was made."
+    let all = known_large_files(std.path.join(to, DATABASE_FILE)) catch { e => fail unreadable_copy(e, nothing) }
+    if all.is_empty() { return out }
+    try {
+        let top = std.path.join(to, LARGE_FILES)
+        std.sys.Fs.create_dir_mode(top, PRIVATE_DIR)?
+        for f in all { copy_large_file(from, to, older, f, mut out)? }
+        sync_tree(top)?
+    } catch {
+        e => fail refused("copy the large files in ${from.large_files}", e, nothing),
+    }
+    out
+}
+
+/// Fails only if the backup cannot be written.
+priv fn copy_large_file(from: bs.store.Layout, to: str, older: Option<Older>, f: KnownFile, mut out: Copied) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (source, path) = (from.large_file(f.sha256), f.path())
+    let target = std.path.join(to, path)
+    make_private(to, std.path.parent(target) ?? to)?
+    if older is .Some(o) && !o.damaged.contains(path) && o.files.lookup(path) is .Some(had) && had.sha256 == f.sha256 {
+        if link_same(source, std.path.join(o.dir, path), had, target)? {
+            out.linked += had.size
+            out.files.push(had.clone())
+            return
+        }
+    }
+    let wrong: Option<str> = match try copy_file(source, target, false) {
+        .Ok(d) => {
+            out.files.push(File { path: path.clone(), size: d.size, sha256: d.sha256.clone() })
+            if d.sha256 == f.sha256 { .None } else { .Some("It does not have the content that it is named after.") }
+        },
+        .Err(e) => {
+            if e.path == target { fail e }
+            remove_quietly_file(target)
+            .Some(if e.kind is .NotFound { "It is missing." } else { "It cannot be read: ${e.kind.message()}." })
+        },
+    }
+    if wrong is .Some(reason) { out.damaged.push(Damaged { path, name: f.title(), reason: reason.clone() }) }
+}
+
+/// The hash in the path of a large file in a backup, if it is one.
+priv fn large_file_at(path: str) -> Option<str> {
+    let parts = path.split("/")
+    if parts.len() != 4 || parts[0] != LARGE_FILES || !bs.store.is_sha256(parts[3]) { return .None }
+    // slice: a hash has 64 digits, one byte each.
+    if parts[1] != parts[3][0..2] || parts[2] != parts[3][2..4] { return .None }
+    .Some(parts[3].clone())
+}
+
+priv fn check_large_list(files: Vec<File>, mut problems: Vec<str>) {
+    for f in files {
+        if f.path.starts_with("$LARGE_FILES/") && large_file_at(f.path) is .None {
+            problems.push("The manifest names ${bs.system.quoted(f.path)}, which is not the name of a large file.")
+        }
+    }
+}
+
+priv fn restore_large_files(from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
+    let made: std.Set<str> = std.Set.new()
+    for f in files {
+        if !f.path.starts_with("$LARGE_FILES/") { continue }
+        let target = std.path.join(to.root, f.path)
+        let dir = std.path.parent(target) ?? to.root
+        if made.insert(dir.clone()) { make_private(to.root, dir) catch { e => fail refused("create $dir", e, unfinished_advice(to.root)) } }
+        if purpose == .Check {
+            let source = std.path.join(from, f.path)
+            if (try std.sys.Fs.link_os(std.path.OsPath.from_str(source), std.path.OsPath.from_str(target))).is_ok() { continue }
+        }
+        restore_file(from, f, target, false)?
+    }
+    if !made.is_empty() && purpose == .Restore {
+        sync_tree(to.large_files) catch { e => fail refused("sync ${to.large_files}", e, unfinished_advice(to.root)) }
+    }
+}
+
+/// All files were compared with the manifest by now, so this compares the manifest with the database.
+priv fn check_large_files(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
+    let all = known_large_files(restored.database) catch { e => return ["The large files in the database cannot be read: ${bs.store.describe_failure(e)}"] }
+    let there: std.Map<str, File> = std.Map.new()
+    for f in m.files { if f.path.starts_with("$LARGE_FILES/") { there.insert(f.path.clone(), f.clone()) } }
+    let damaged: std.Set<str> = std.Set.new()
+    for d in m.damaged { damaged.insert(d.path.clone()) }
+    let out: Vec<str> = []
+    for f in all {
+        let found = there.remove(f.path())
+        // Already known, and said elsewhere.
+        if damaged.contains(f.path()) { continue }
+        match found {
+            .None => out.push("The backup lacks ${f.title()} (${f.path()})."),
+            .Some(is) => if is.sha256 != f.sha256 || is.size != f.size.to_u64() { out.push("In the backup, ${f.title()} (${f.path()}) is not what the database says.") },
+        }
+    }
+    for (path, _) in there.entries() { out.push("$path is not in the database.") }
+    out
+}
+
+// What `doctor` says.
+
+/// How many of a kind are named one by one.
+priv const NAMED: u64 = 10
+
+/// Compares the files on the disk with the database. With `full`, reads all of them.
+priv fn look_at_large_files(l: bs.store.Layout, full: bool) -> Vec<Finding> needs { std.sys.Fs, csqlite.Sys, std.os.Libc, std.sys.Clock } {
+    let name = "large files"
+    if (try bs.store.check_database_files(l.root)).is_err() { return [] }
+    try {
+        // First what is on the disk: a row is written after its file.
+        let there = large_files_in(l)?
+        let known = known_large_files(l.database) catch { csqlite.Failure { .. } => return [] }
+        if known.is_empty() && there.is_empty() { return [] }
+        let (missing, sizes, damaged): (Vec<KnownFile>, Vec<KnownFile>, Vec<KnownFile>) = ([], [], [])
+        let bytes: u64 = 0
+        for f in known {
+            let _ = there.remove(f.sha256)
+            bytes += f.size.to_u64()
+            match try std.sys.Fs.stat(l.large_file(f.sha256)) {
+                .Err(e) => if e.kind is .NotFound { missing.push(f.clone()) } else { fail e },
+                .Ok(st) => if !(st.kind is .File) || st.len != f.size.to_u64() { sizes.push(f.clone()) } else if full {
+                    if (try digest(l.large_file(f.sha256))) is .Ok(d) && d.sha256 == f.sha256 { continue }
+                    damaged.push(f.clone())
+                },
+            }
+        }
+        // The server can have deleted one a moment ago, and its row went first.
+        if !missing.is_empty() || !sizes.is_empty() || !damaged.is_empty() {
+            let still: std.Set<str> = std.Set.new()
+            for f in known_large_files(l.database) catch { csqlite.Failure { .. } => return [] } { still.insert(f.sha256.clone()) }
+            missing.retain({ f => still.contains(f.sha256) })
+            sizes.retain({ f => still.contains(f.sha256) })
+            damaged.retain({ f => still.contains(f.sha256) })
+        }
+        let out: Vec<Finding> = []
+        let next = "Bring it back from a backup: it has the same path there. Or let somebody who has it run \"git lfs push --all\"."
+        name_some(name, missing, "is missing", next, mut out)
+        name_some(name, sizes, "does not have the size that it should have", next, mut out)
+        name_some(name, damaged, "is damaged: its content does not fit its name", "$next Move the damaged one away first.", mut out)
+        if !there.is_empty() {
+            let what = if there.len() == 1 { "1 file in ${l.large_files} is" } else { "${there.len()} files in ${l.large_files} are" }
+            out.push(note(name, "$what not in the database. An upload that was cut short leaves such a file, and so does a restored database.", "You do not have to do anything. The server deletes them 30 days after it finds them, unless somebody uploads them again."))
+        }
+        if !out.any({ f => f.level is .Problem }) {
+            let how = if full { "and all have the content that they are named after" } else { "and all are there with the right size" }
+            out.push(ok(name, "There are ${known.len()} with ${size_text(bytes)} together, $how."))
+        }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+priv fn name_some(check: str, files: [KnownFile], what: str, next: str, mut out: Vec<Finding>) {
+    for i in 0..std.num.min(files.len(), NAMED) {
+        let f = files[i]
+        let who = f.title()
+        // slice: it begins with "the".
+        out.push(problem(check, "T${who[1..who.len()]} (${f.path()}) $what.", next))
+    }
+    if files.len() > NAMED { out.push(problem(check, "${files.len()} large files altogether: each $what.", next)) }
+}
+
+/// The hashes of all files that are where a large file belongs.
+priv fn large_files_in(l: bs.store.Layout) -> std.Set<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: std.Set<str> = std.Set.new()
+    if !std.sys.Fs.exists(l.large_files)? { return out }
+    for above in std.sys.Fs.list(l.large_files)? {
+        if !(above.kind is .Dir) || above.name.len() != 2 { continue }
+        for shelf in std.sys.Fs.list("${l.large_files}/${above.name}")? {
+            if !(shelf.kind is .Dir) || shelf.name.len() != 2 { continue }
+            for f in std.sys.Fs.list("${l.large_files}/${above.name}/${shelf.name}")? {
+                if large_file_at("$LARGE_FILES/${above.name}/${shelf.name}/${f.name}") is .Some(sha256) { out.insert(sha256.clone()) }
+            }
+        }
+    }
+    out
+}

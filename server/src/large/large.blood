@@ -1,0 +1,251 @@
+/// Large files: each has the SHA-256 of its content as its name, and is stored once, in
+/// `<data>/large-files/ab/cd/<hash>`. docs/LARGE-FILES.md explains it.
+///
+/// This knows nothing of Git LFS, attachments or whatever else keeps files here. Who refers to a file is
+/// in the tables of those, which [[references]] names. Nothing here decides who may have a file either:
+/// whoever asks has found a reference that this person may see.
+///
+/// A new file is written under another name, synced, moved into its place, and only then gets its row,
+/// in the same transaction as the first reference to it. So a row always has its file.
+namespace bs.large
+
+/// A file by its name and size.
+@derive(Eq, Show)
+pub struct File {
+    /// 64 hexadecimal digits in lower case, see [[bs.store.is_sha256]].
+    pub sha256: str,
+    pub size: u64,
+}
+
+/// What arrives at the same time, and how much room is left. For the whole server.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Bytes of the disk that uploads never take.
+    pub keep_free: u64 = 1_000_000_000,
+    /// Uploads at once.
+    pub at_once: u64 = 16,
+    /// Of one account.
+    pub per_person: u64 = 8,
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// What came is not what was announced.
+    WrongSize { came: u64 },
+    WrongHash,
+    /// The disk is as full as uploads may make it.
+    NoRoom,
+    /// This account has as many uploads going as it may.
+    TooMany { most: u64 },
+    /// All places are taken.
+    Busy,
+    /// The disk refused. For the log: it has paths in it.
+    Broken { reason: str },
+}
+
+/// [[begin]], [[open]] and what belongs to them, for those who have no disk: the web server.
+pub service Store {
+    fn add(mut i: Incoming, bytes: [u8]) fails { Failure };
+    fn give_up(move i: Incoming);
+    fn open(want: File) -> Option<Reading> fails { Failure };
+    fn read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { Failure };
+    fn close(move r: Reading);
+}
+
+pub layer Store.On(l: bs.store.Layout): Store needs { Disk } {
+    fn add(mut i: Incoming, bytes: [u8]) fails { Failure } { i.add(l, bytes)? }
+    fn give_up(move i: Incoming) { Incoming.give_up(move i) }
+    fn open(want: File) -> Option<Reading> fails { Failure } { open(l, want)? }
+    fn read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { Failure } { r.read(at, most, mut into)? }
+    fn close(move r: Reading) { Reading.close(move r) }
+}
+
+/// What putting and reading files needs of the machine.
+pub bundle Disk = { std.sys.Fs, bs.ops.Disk, Traffic }
+
+priv fn broken(e: std.sys.IoError) -> Failure {
+    if e.kind is .Other { code } && (code == std.os.ENOSPC || code == EDQUOT) { return .NoRoom }
+    .Broken { reason: "${e.path}: ${e.kind.message()}" }
+}
+
+/// "Disk quota exceeded", which the library does not name.
+priv const EDQUOT: i32 = 122
+priv const PRIVATE: u32 = 448 // 0700
+priv const PRIVATE_FILE: u32 = 384 // 0600
+
+/// A file that is arriving. It ends with [[keep]] or [[Incoming.give_up]].
+pub linear struct Incoming {
+    priv fd: std.os.Fd,
+    priv path: str,
+    priv want: File,
+    priv hash: std.crypto.Sha256 = std.crypto.Sha256.new(),
+    priv size: u64 = 0,
+    /// Its place in [[Traffic]].
+    priv ticket: u64,
+    /// At this size the free room is looked at again.
+    priv look_at: u64 = LOOK_EVERY,
+}
+
+/// Others write to the disk too, so an upload looks again after so many bytes.
+priv const LOOK_EVERY: u64 = 67_108_864
+
+/// Takes a place for the file `want`, which `person` uploads and which counts for the account `payer`, and opens it. Fails before a byte is read if
+/// there is no place, or no room for all of it.
+pub fn begin(l: bs.store.Layout, person: i64, payer: Option<i64>, want: File) -> Incoming needs { Disk } fails { Failure } {
+    let free = room(l)?
+    let ticket = Traffic.begin(person, payer, want, free)?
+    errdefer Traffic.end(ticket)
+    let path = std.path.join(l.new_large_files(), bs.store.new_large_file(ticket))
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE) catch { e => fail broken(e) }
+    Incoming { fd, path, want: want.clone(), ticket }
+}
+
+/// Bytes that uploads may still take.
+pub fn room(l: bs.store.Layout) -> u64 needs { Disk } fails { Failure } {
+    let free = bs.ops.free_space(l.large_files) catch { e => fail broken(e) }
+    std.u64.saturating_sub(free, Traffic.limits().keep_free)
+}
+
+/// Adds the next bytes. After a failure it can only be given up.
+pub fn Incoming.add(mut i: Incoming, l: bs.store.Layout, bytes: [u8]) needs { Disk } fails { Failure } {
+    let size = std.u64.saturating_add(i.size, bytes.len())
+    if size > i.want.size { fail Failure.WrongSize { came: size } }
+    if size >= i.look_at {
+        if room(l)? == 0 { fail Failure.NoRoom }
+        // A little at a time: then the end of a large file is not a long silence, and the memory of the system is not full of it.
+        std.sys.Fs.sync(i.fd, .Stable) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
+        i.look_at = size + LOOK_EVERY
+    }
+    std.sys.Fs.write_all(i.fd, bytes) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
+    i.hash.update(bytes)
+    i.size = size
+    Traffic.wrote(i.ticket, bytes.len())
+}
+
+/// Removes what has arrived.
+pub fn Incoming.give_up(move i: Incoming) needs { Disk } {
+    let Incoming { fd, path, ticket, .. } = move i
+    std.sys.Fs.close_quiet(move fd)
+    // If this fails, the next start removes it.
+    let _ = try std.sys.Fs.remove(path)
+    Traffic.end(ticket)
+}
+
+/// Ends the upload. The file is on the disk, in its place and in the database when this returns.
+///
+/// `refer` runs in the transaction that writes the row, with `sql.InTx` provided by itself from the number
+/// that it gets, and writes the reference. If it fails, nothing of the file stays.
+///
+/// The file takes the place of an equal one that is there: that takes as long as for a new one, so nobody
+/// learns from it that somebody else has this file, and it heals one that is damaged.
+pub fn keep(l: bs.store.Layout, move i: Incoming, refer: |u64| -> () from { refer } fails E) needs { Disk, sql.Db, std.sys.Clock } fails { Failure, bs.accounts.Problem, E } {
+    let Incoming { fd, path, want, hash, size, ticket, .. } = move i
+    let is_moved = false
+    defer {
+        if !is_moved { let _ = try std.sys.Fs.remove(path) }
+        Traffic.end(ticket)
+    }
+    let good = try {
+        if size != want.size { fail Failure.WrongSize { came: size } }
+        if std.enc.hex_str(hash.finish()) != want.sha256 { fail Failure.WrongHash }
+        std.sys.Fs.sync(fd, .Stable) catch { e => fail broken(std.sys.io(e.kind, path)) }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if good is .Err(e) { fail e }
+    Traffic.enter(want.sha256)
+    defer Traffic.leave(want.sha256)
+    put(l, path, want.sha256) catch { e => fail broken(e) }
+    is_moved = true
+    let is_known = false
+    // Without a row nobody would ever count it, or delete it soon.
+    defer { if !is_known { drop_unknown(l, want.sha256) } }
+    let (sha256, bytes, now) = (want.sha256.clone(), want.size.to_i64(), bs.db.now())
+    bs.db.write({ tx =>
+        provide { sql.InTx(tx) } {
+            let _ = bs.db.run(sql"INSERT INTO large_files (sha256, size, created_at) VALUES ($sha256, $bytes, $now)
+                ON CONFLICT (sha256) DO UPDATE SET unused_since = NULL")?
+            let _ = bs.db.run(sql"DELETE FROM large_file_removals WHERE sha256 = $sha256")?
+        }
+        refer(tx)?
+    })?
+    is_known = true
+}
+
+/// Moves a file that is on the disk into its place, and returns once it is there after a power cut too.
+priv fn put(l: bs.store.Layout, from: str, sha256: str) needs { std.sys.Fs, Traffic } fails { std.sys.IoError } {
+    let to = l.large_file(sha256)
+    let shelf = std.path.parent(to) ?? l.large_files.clone()
+    if !Traffic.knows(sha256) {
+        let above = std.path.parent(shelf) ?? l.large_files.clone()
+        for (path, parent) in [(above.clone(), l.large_files.clone()), (shelf.clone(), above.clone())] {
+            if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
+            // No link, so that nothing happens elsewhere.
+            if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+            // Also if it was there: whoever made it may not have come to this.
+            sync_dir(parent)?
+        }
+        Traffic.know(sha256)
+    }
+    std.sys.Fs.rename(from, to)?
+    sync_dir(shelf)?
+}
+
+priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }
+
+@derive(sql.Row, Copy)
+priv struct Size { size: i64 }
+
+/// The size of a file that is known, or `None`.
+pub fn size_of(sha256: str) -> Option<u64> needs { sql.Db } fails { bs.accounts.Problem } {
+    let row = bs.db.first<Size>(sql"SELECT size FROM large_files WHERE sha256 = $sha256")?
+    if row is .Some(r) { .Some(r.size.to_u64()) } else { .None }
+}
+
+/// Removes a file that got no row. In doubt it stays, and [[sweep]] finds it. With its lock held.
+///
+/// If the disk refused the commit, the row may come back at the next start. The database takes no changes any more then,
+/// so a change that it takes proves that there is no such row.
+priv fn drop_unknown(l: bs.store.Layout, sha256: str) needs { std.sys.Fs, sql.Db } {
+    if (try bs.db.run(sql"DELETE FROM large_file_removals WHERE sha256 = $sha256")) is .Err(_) { return }
+    if (try size_of(sha256)) is .Ok(.None) { let _ = try std.sys.Fs.remove(l.large_file(sha256)) }
+}
+
+/// An open file. It can still be read while it is deleted.
+pub linear struct Reading {
+    priv fd: std.os.Fd,
+    pub size: u64,
+}
+
+/// Opens a file, or answers `None` if it is not on the disk with this size.
+pub fn open(l: bs.store.Layout, want: File) -> Option<Reading> needs { std.sys.Fs } fails { Failure } {
+    if !bs.store.is_sha256(want.sha256) { return .None }
+    let path = l.large_file(want.sha256)
+    let fd = match try std.sys.Fs.open(path, .ReadNonBlockNoFollow) {
+        .Ok(fd) => fd,
+        .Err(e) => if e.kind is .NotFound { return .None } else { fail broken(e) },
+    }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail broken(std.sys.io(e.kind, path)) }
+    if !(st.kind is .File) || st.len != want.size {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    .Some(Reading { fd, size: st.len })
+}
+
+/// Whether a file is on the disk with its size. What is in it only `doctor --full` reads.
+pub fn is_there(l: bs.store.Layout, want: File) -> bool needs { std.sys.Fs } {
+    if !bs.store.is_sha256(want.sha256) { return false }
+    let st = try std.sys.Fs.stat(l.large_file(want.sha256))
+    st is .Ok(s) && s.kind is .File && s.len == want.size
+}
+
+/// Appends at most `most` bytes from `at` on to `into`. 0 at the end.
+pub fn Reading.read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read_at(r.fd, at, most, mut into) catch { e => fail broken(e) }
+}
+
+pub fn Reading.close(move r: Reading) needs { std.sys.Fs } {
+    let Reading { fd, .. } = move r
+    std.sys.Fs.close_quiet(move fd)
+}

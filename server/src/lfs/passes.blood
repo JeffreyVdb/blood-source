@@ -1,0 +1,40 @@
+/// What `git-lfs-authenticate` gives over SSH: a credential for the files of one repository, for reading or for
+/// writing, for the owner of one key, and for a short time. It is encrypted with the key for secrets of the data
+/// directory, so nothing about it is stored, and nobody can make or change one.
+///
+/// It says who came with which key, not what they may do: that is asked anew each time.
+namespace bs.lfs
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Pass {
+    pub repository: i64,
+    /// For uploads and locks. Without it only for downloads and seeing the locks: one is not good for the other.
+    pub writes: bool,
+    /// The number of the SSH key.
+    pub key: i64,
+    /// Milliseconds since 1970.
+    pub ends_at: i64,
+}
+
+/// So that nobody takes it for a token.
+pub const PASS_PREFIX: str = "bslfs_"
+pub const PASS_SECONDS: i64 = 1800
+priv const FOR: str = "lfs/pass"
+
+/// `fails` if the server has no key for secrets.
+pub fn make_pass(p: Pass) -> str needs { bs.secrets.Vault } fails { bs.secrets.Sealed } {
+    "$PASS_PREFIX${std.enc.hex_str(bs.secrets.Vault.seal(std.json.encode(p), FOR)?)}"
+}
+
+/// `None` for anything that this server did not make, and for one that is over.
+pub fn read_pass(text: str) -> Option<Pass> needs { bs.secrets.Vault, std.sys.Clock } {
+    if !text.starts_with(PASS_PREFIX) { return .None }
+    // slice: behind what the text begins with.
+    let digits = text[PASS_PREFIX.len()..text.len()].clone()
+    let sealed = (try std.enc.hex_decode_vec(digits)).ok()?
+    let plain = (try bs.secrets.Vault.unseal(sealed, FOR)).ok()?
+    let p = (try std.json.decode<Pass>(plain)).ok()?
+    let now = bs.db.now()
+    // One from the future is from before somebody set the clock back.
+    if now >= p.ends_at || p.ends_at > now + PASS_SECONDS * 1000 { .None } else { .Some(p) }
+}

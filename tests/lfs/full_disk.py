@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Upload large files to a disk that is full, or nearly: tests/lfs/full_disk.py [binary]
+
+The data directory is on a small tmpfs, and before each upload a little more of it is free, from nothing
+at all, page by page, until uploads work. So the disk gets full while the file arrives, while it gets its
+place, and while the database writes it down. What was confirmed is there, everything else is not there at
+all, the message is one for people, and with room again the same upload works, with the same server or
+after a `kill -9`. The clean-up works on a full disk or leaves everything as it is.
+"""
+
+import collections
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from lfs.world import World, sha  # noqa: E402
+from merges.full_disk import PAGE, Disk, enter_namespace  # noqa: E402
+
+STEPS = [*range(0, 40), *range(40, 120, 8)]
+SIZE = 10 * PAGE
+
+
+def there(w, repository, data):
+    """Whether the repository has it, and that nothing is half."""
+    has = sha(data) in w.has(repository)
+    rows = w.query("SELECT size FROM large_files WHERE sha256 = ?", sha(data))
+    assert has == bool(rows), "a row without a repository"
+    if has:
+        assert w.large(data).read_bytes() == data, "a row without its file"
+    return has
+
+
+def uploads(top, counts):
+    disk = Disk(top / "data")
+    w = World(top, ssh=False, config="[large_files]\nkeep_free_mb = 0\n")
+    try:
+        w.start()
+        r = w.create("tool")["id"]
+        kept = []
+        for step, pages in enumerate(STEPS):
+            data = os.urandom(SIZE)
+            # A server that stops shortens the log of the database, so every page that it needs has to be found.
+            w.restart()
+            disk.leave(pages * PAGE)
+            status, text, _ = w.put("bob/tool", data, "bob")
+            has = there(w, r, data)
+            assert has or status != 200, "a client was told of a file that is not there"
+            if status != 200:
+                assert status in (507, 503), (status, text)
+                message = json.loads(text)["message"]
+                counts[f"{status} {message}"] += 1
+            else:
+                counts["taken"] += 1
+            if step % 3 == 2:
+                w.server.kill()
+                disk.free()
+                w.start()
+                counts["restarts"] += 1
+            else:
+                disk.free()
+            assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
+            w.upload("bob/tool", data)
+            kept.append(data)
+            for old in kept[-3:]:
+                assert w.get("bob/tool", old, "bob")[1] == old
+        for data in kept:
+            assert there(w, r, data)
+        # The clean-up needs room for the database only.
+        for pages in (0, 1, 2, 4, 8, 40):
+            w.server.stop()
+            for data in kept[:3]:
+                w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(data))
+                w.change("UPDATE large_files SET unused_since = 1 WHERE sha256 = ?", sha(data))
+            w.start()
+            disk.leave(pages * PAGE)
+            try:
+                w.start_task()
+                w.run_task(result=None)
+            except AssertionError:
+                counts["no room to begin the clean-up"] += 1
+            disk.free()
+            for (sha256,) in w.query("SELECT sha256 FROM large_files"):
+                assert w.large(sha256).exists(), "a file went before its row"
+            w.server.kill()
+            w.start()
+            w.run_task()
+            for data in kept[:3]:
+                assert not w.large(data).exists()
+            kept = kept[3:]
+            for data in kept:
+                assert there(w, r, data)
+            counts["clean-ups"] += 1
+    except BaseException:
+        print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        w.close()
+        disk.close()
+
+
+def main():
+    if len(sys.argv) > 1:
+        accounts.BINARY = Path(sys.argv[1]).resolve()
+    if not accounts.BINARY.is_file():
+        sys.exit(__doc__)
+    if sys.argv[2:] != ["inside"]:
+        enter_namespace(__file__)
+        if os.environ.get("CI"):
+            sys.exit("This test needs `unshare -Urm` or sudo without a password.")
+        print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
+        return
+    top, counts = Path(tempfile.mkdtemp(prefix="bs-lfs-full-")), collections.Counter()
+    uploads(top, counts)
+    shutil.rmtree(top, ignore_errors=True)
+    for word, count in sorted(counts.items()):
+        print(f"        {count:5} {word}")
+    assert counts["taken"] > 5 and sum(n for word, n in counts.items() if word[:3] in ("507", "503")) > 10, "the disk was not full at the right moments"
+    print("ok      a full disk leaves no half file")
+
+
+if __name__ == "__main__":
+    main()

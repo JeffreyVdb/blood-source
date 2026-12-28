@@ -262,7 +262,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection repos scripts reviews agents templates cli answers setup install
+      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection repos scripts reviews agents templates cli answers setup install lfs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
