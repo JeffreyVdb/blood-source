@@ -45,7 +45,9 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         return
     }
     let begin = std.json.decode<Introduction>(start) catch { _ => fail bad_input() }
-    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin)? } }) catch {
+    let digest = roster_digest(begin)
+    let entries = [fingerprint(std.json.encode(a)) for a in begin.accounts]
+    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries)? } }) catch {
         bs.link.NotNow { message } => fail decline(message),
         _ => fail decline("Cannot register names. Check the owner, joins, reserved names and available space."),
     }
@@ -56,7 +58,8 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
     while note_from(s, IMPORT_MESSAGE)? is .Some(text) {
         let r = std.json.decode<OldRepository>(text) catch { _ => fail bad_input() }
         if (!r.private && !public.contains(r.name)) || !seen.insert(r.id) || seen.len() > 10000 { fail bad_input() }
-        let status = prepare_repository(source, r) catch { _ => fail decline("Cannot check the publication history.") }
+        let old = fingerprint(std.json.encode(r))
+        let status = prepare_repository(source, r, old) catch { _ => fail decline("Cannot check the publication history.") }
         if status != "" { acknowledge(s, status)?; continue }
         let key = random_key()
         let wiki = if r.wiki { random_key() } else { "" }
@@ -95,8 +98,10 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         }
         bs.repositories.install_import(l, key) catch { _ => fail decline("Cannot sync the new repository. Check disk space.") }
         if r.wiki { bs.repositories.install_import(l, wiki) catch { _ => fail decline("Cannot sync the new wiki. Check disk space.") } }
+        let ready = Ready { key: key.clone(), refs: refs.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() }
+        let links = incoming_links(ready, r.files)?
         let saved: Option<()> = try bs.db.write({ tx => provide { sql.InTx(tx) } {
-            publish_import(source, r, Ready { key: key.clone(), refs: refs.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() })?
+            publish_import(source, r, ready, old, links)?
         } })
         if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
         applied = true

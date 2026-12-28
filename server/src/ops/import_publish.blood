@@ -37,7 +37,7 @@ pub fn abandon_imports(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { 
     for row in bs.db.all<Key>(sql"SELECT storage_key FROM import_staging")? { give_back(l, row.storage_key)? }
 }
 
-priv fn prepare_repository(source: str, r: OldRepository) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+priv fn prepare_repository(source: str, r: OldRepository, digest: str) -> str needs { sql.Db } fails { bs.accounts.Problem } {
     if r.id <= 0 || r.owner <= 0 || !r.selected || !bs.store.is_sha256(r.git) || bs.vcs.hash_named(r.format) is .None
         || bs.vcs.RefName.branch(r.branch) is .None || (try bs.names.check_repository(r.target)).is_err()
         || r.wiki != (r.wiki_git != "") || (r.wiki && (bs.vcs.RefName.branch(r.wiki_branch) is .None || !bs.store.is_sha256(r.wiki_git)))
@@ -50,11 +50,10 @@ priv fn prepare_repository(source: str, r: OldRepository) -> str needs { sql.Db 
         if f.size < 0 || !bs.store.is_sha256(f.oid) || f.size.to_u64() > IMPORT_MAX - total { return "Invalid large file. Left unchanged." }
         total += f.size.to_u64()
     }
-    let digest = fingerprint(std.json.encode(r))
     if bs.db.first<Published>(sql"SELECT repository_id,source_digest,local_digest FROM import_repositories
         WHERE source=$source AND old_id=${r.id}")? is .Some(saved) {
         if saved.source_digest != digest { return "The source or the choices changed. Left unchanged." }
-        if local_digest(saved.repository_id)? != saved.local_digest { return "Changed or deleted here. Left unchanged." }
+        if local_digest(saved.repository_id, live_links(saved.repository_id)?)? != saved.local_digest { return "Changed or deleted here. Left unchanged." }
         return "unchanged"
     }
     let id = local_owner(source, r.owner)?
@@ -82,10 +81,10 @@ priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.ac
 
 priv struct Ready { key: str, refs: str, wiki: str, pages: str }
 
-priv fn publish_import(source: str, r: OldRepository, ready: Ready) needs {
+priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str) needs {
     sql.Db, std.sys.Clock,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
-    let Ready { key, refs, wiki, pages } = ready.clone()
+    let Ready { key, refs, wiki, pages } = ready
     let owner = local_owner(source, r.owner)?
     if owner == 0 || bs.db.number(sql"SELECT count(*) FROM repository_redirects WHERE owner_id=$owner AND name_key=${bs.names.key(r.target)}")? > 0 {
         fail mismatch()
@@ -110,8 +109,7 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready) needs {
     let now = bs.db.now()
     let _ = bs.db.run(sql"INSERT INTO lfs_files(repository_id,sha256,came_by,added_at)
         SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key")?
-    let old = fingerprint(std.json.encode(r))
-    let local = local_digest(id)?
+    let local = local_digest(id, links)?
     if local == "" { fail mismatch() }
     let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at,old_parent)
         VALUES($source,${r.id},$id,$old,$local,$now,${r.fork})")?
@@ -124,7 +122,7 @@ priv fn publish_refs(id: i64, refs: str) needs { sql.Db } fails { bs.accounts.Pr
         if line == "" { continue }
         let parts = line.split(" ")
         if parts.len() != 2 { fail bad_input() }
-        if parts[1].starts_with("refs/blood-source/") || parts[1].starts_with("refs/pull/") {
+        if held_ref(parts[1]) {
             let _ = bs.db.run(sql"INSERT INTO import_refs(repository_id,name,target) VALUES($id,${parts[1]},${parts[0]})")?
             continue
         }
@@ -141,26 +139,75 @@ priv struct StateLine { entry: str }
 
 /// Compare what we actually published. Omit maintenance counters, packing
 /// and access times. Restarting an import never grants access a second time.
-priv fn local_digest(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+priv fn local_digest(id: i64, links: str) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    if links == "" { return "" }
     let digest = std.crypto.Sha256.new()
     let rows = bs.db.all<StateLine>(sql"SELECT json_array(id,storage_key,owner_id,name,description,is_private,default_branch,
         object_format,archived_at,is_template,import_hold,has_lfs,wiki_of,stays_private,fork_of,updated_at) AS entry FROM repositories
         WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
     if rows.is_empty() || rows.len() > 2 { return "" }
     for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }
-    let links = sql"SELECT json_array('ref',repository_id,name,target) AS entry FROM refs
-        WHERE repository_id=$id OR repository_id IN (SELECT id FROM repositories WHERE wiki_of=$id AND deleted_at IS NULL)
-        UNION ALL SELECT json_array('held',repository_id,name,target) FROM import_refs
-        WHERE repository_id=$id OR repository_id IN (SELECT id FROM repositories WHERE wiki_of=$id AND deleted_at IS NULL)
-        UNION ALL SELECT json_array('lfs',repository_id,sha256) FROM lfs_files WHERE repository_id=$id ORDER BY 1 LIMIT 210001"
+    digest.update(std.bytes.of_str(links))
+    std.enc.hex_str(digest.finish())
+}
+
+priv fn held_ref(name: str) -> bool { name.starts_with("refs/blood-source/") || name.starts_with("refs/pull/") }
+
+/// Names cannot contain spaces or newlines. Sort before taking the writer.
+/// The explicit separators distinguish the repository, its wiki and LFS.
+priv fn incoming_links(ready: Ready, files: Vec<OldLarge>) -> str fails { bs.link.NotNow } {
+    let digest = std.crypto.Sha256.new()
+    let count = files.len()
+    for refs in [ready.refs.clone(), ready.pages.clone()] {
+        for held in [false, true] {
+            let lines: Vec<str> = []
+            for line in refs.lines() {
+                if line == "" { continue }
+                let parts = line.split(" ")
+                if parts.len() != 2 { fail bad_input() }
+                if held_ref(parts[1]) == held { lines.push("${parts[1]} ${parts[0]}\n") }
+            }
+            count += lines.len()
+            if count > 210000 { fail bad_input() }
+            lines.sort()
+            for line in lines { digest.update(std.bytes.of_str(line)) }
+            digest.update(b"\n")
+        }
+    }
+    let names = [f.oid.clone() for f in files]
+    names.sort()
+    for name in names { digest.update(std.bytes.of_str("$name\n")) }
+    std.enc.hex_str(digest.finish())
+}
+
+@derive(sql.Row)
+priv struct LinkLine { name: str, entry: str }
+
+priv fn live_links(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    let wiki = bs.db.number(sql"SELECT coalesce(max(id),0) FROM repositories WHERE wiki_of=$id AND deleted_at IS NULL")?
     let count: u64 = 0
     let size: u64 = 0
-    let all = bs.db.all<StateLine>(links)?
-    for row in all {
-        size += row.entry.len()
-        count += 1
-        if count > 210000 || size > 33554432 { return "" }
-        digest.update(std.bytes.of_str("${row.entry}\n"))
+    let digest = std.crypto.Sha256.new()
+    for (repository, table) in [(id, "refs"), (id, "import_refs"), (wiki, "refs"), (wiki, "import_refs"), (id, "lfs_files")] {
+        let cursor = ""
+        loop {
+            let query = if table == "lfs_files" {
+                sql"SELECT sha256 AS name,sha256 AS entry FROM lfs_files WHERE repository_id=$repository AND sha256>$cursor ORDER BY sha256 LIMIT 256"
+            } else {
+                sql"SELECT name,name||' '||target AS entry FROM ${sql.ident(table)} WHERE repository_id=$repository AND name>$cursor ORDER BY name LIMIT 256"
+            }
+            let rows = bs.db.all<LinkLine>(query)?
+            count += rows.len()
+            if count > 210000 { return "" }
+            for row in rows {
+                size += row.entry.len()
+                if size > 33554432 { return "" }
+                digest.update(std.bytes.of_str("${row.entry}\n"))
+                cursor = row.name.clone()
+            }
+            if rows.len() < 256 { break }
+        }
+        if table != "lfs_files" { digest.update(b"\n") }
     }
     std.enc.hex_str(digest.finish())
 }

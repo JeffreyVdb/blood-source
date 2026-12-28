@@ -229,7 +229,7 @@ priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error }
 }
 
 @derive(sql.Row)
-priv struct OldFile { repository: i64, key: str, size: i64 }
+priv struct OldFile { cursor: i64, repository: i64, key: str, size: i64 }
 
 priv fn old_file_path(key: str, lfs: bool) -> Option<str> {
     if key.len() != (if lfs { 64 } else { 36 }) { return .None }
@@ -249,25 +249,28 @@ priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sq
     for (lfs, base) in [(true, paths.lfs.clone()), (false, paths.attachments.clone())] {
         let kind = if lfs { "LFS object" } else { "attachment" }
         let counted: std.Set<str> = std.Set.new()
-        let offset: i64 = 0
-        while offset <= 100000 {
+        let count: u64 = 0
+        let cursor: i64 = 0
+        while count <= 100000 {
+            let after = if count == 0 { sql"1" } else { sql"rowid > $cursor" }
             let query = if lfs {
-                sql"SELECT CASE WHEN typeof(repository_id)='integer' THEN repository_id ELSE -1 END AS repository,
+                sql"SELECT rowid AS cursor,CASE WHEN typeof(repository_id)='integer' THEN repository_id ELSE -1 END AS repository,
                     CASE WHEN typeof(oid)='text' AND length(CAST(oid AS blob))=64 AND instr(oid,char(0))=0
                         AND oid NOT GLOB '*[^0-9a-f]*' THEN oid ELSE '' END AS key,
                     CASE WHEN typeof(size)='integer' THEN size ELSE -1 END AS size
-                    FROM lfs_meta_object ORDER BY rowid LIMIT 1024 OFFSET $offset"
+                    FROM lfs_meta_object WHERE $after ORDER BY rowid LIMIT 1024"
             } else {
-                sql"SELECT CASE WHEN typeof(repo_id)='integer' THEN repo_id ELSE -1 END AS repository,
+                sql"SELECT rowid AS cursor,CASE WHEN typeof(repo_id)='integer' THEN repo_id ELSE -1 END AS repository,
                     CASE WHEN typeof(uuid)='text' AND length(CAST(uuid AS blob))=36 AND instr(uuid,char(0))=0
                         AND uuid NOT GLOB '*[^0-9a-f-]*' THEN uuid ELSE '' END AS key,
                     CASE WHEN typeof(size)='integer' THEN size ELSE -1 END AS size
-                    FROM attachment ORDER BY rowid LIMIT 1024 OFFSET $offset"
+                    FROM attachment WHERE $after ORDER BY rowid LIMIT 1024"
             }
             let files = query.query_as<OldFile>()?
-            offset += files.len().to_i64()
-            if offset > 100000 { fail sql.Error.Internal }
+            count += files.len()
+            if count > 100000 { fail sql.Error.Internal }
             for f in files {
+                cursor = f.cursor
                 let n = match old_file_path(f.key, lfs) {
                     .Some(file) => Disk.import_read(root, "$base/$file", mut buf.slice_mut(0, 0)),
                     .None => -1,

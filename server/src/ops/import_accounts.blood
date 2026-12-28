@@ -48,14 +48,13 @@ priv fn roster_digest(begin: Introduction) -> str {
 }
 
 /// A replay does not re-grant a role somebody here has taken away.
-priv fn register(begin: Introduction) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+priv fn register(begin: Introduction, digest: str, entries: Vec<str>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
     let marks = begin.roster.marks.clone()
     if begin.protocol != 1 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
         || begin.roster.teams.len() > 10000 || begin.roster.members.len() > 20000 || begin.roster.secrets.len() > 10000
         || begin.roster.redirects.len() > 10000 || bs.db.number(sql"SELECT count(*) FROM instance WHERE id=${begin.destination}")? != 1 {
         fail mismatch()
     }
-    let digest = roster_digest(begin)
     let existing = bs.db.first<Source>(sql"SELECT id,digest FROM import_sources WHERE marks=$marks")?
     let now = bs.db.now()
     let source = if existing is .Some(row) {
@@ -69,7 +68,8 @@ priv fn register(begin: Introduction) -> str needs { sql.Db, std.sys.Clock, bs.s
     let assigned: std.Set<i64> = std.Set.new()
     let people: std.Map<i64, i64> = std.Map.new()
     let organisations: std.Map<i64, i64> = std.Map.new()
-    for a in begin.accounts {
+    for i in 0..begin.accounts.len() {
+        let a = begin.accounts[i]
         if a.id < 1 || (a.kind != "person" && a.kind != "organisation") { fail mismatch() }
         bs.names.check_account(a.name) catch { _ => fail mismatch() }
         bs.names.check_account(a.target) catch { _ => fail mismatch() }
@@ -77,7 +77,7 @@ priv fn register(begin: Introduction) -> str needs { sql.Db, std.sys.Clock, bs.s
         check_person(a.owner, a.owner_id)?
         let created = creation(a.created)?
         if a.kind == "person" && a.joined_id > 0 { people.insert(a.id, a.joined_id) }
-        let entry = fingerprint(std.json.encode(a))
+        let entry = entries[i]
         if existing is .Some {
             let previous = bs.db.number(sql"SELECT coalesce(max(approved_owner),0) FROM import_accounts WHERE source=$source AND old_id=${a.id}")?
             if previous == a.owner_id { continue }
