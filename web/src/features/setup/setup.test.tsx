@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { leaveTo } from '../../app/leave';
-import { control, field, open, problem, serve, shows, shut, text } from '../../app/testing';
+import {
+  control,
+  field,
+  open,
+  problem,
+  serve,
+  shows,
+  shut,
+  text,
+  waitFor,
+} from '../../app/testing';
 
 vi.mock('../../app/leave', () => ({ leaveTo: vi.fn() }));
 
@@ -40,7 +50,7 @@ it('creates the administrator with the code of the link', async () => {
   expect(help().open).toBe(false);
   expect(field('Password').autocomplete).toBe('new-password');
   create('ada', PASSWORD);
-  await vi.waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
   expect(sent).toHaveBeenCalledWith({ code: CODE, name: 'ada', password: PASSWORD });
   // The code is a secret, and addresses end up in logs.
   for (const [path] of fetch.mock.calls) expect(path).not.toContain(CODE);
@@ -56,7 +66,7 @@ it('says where the code is, and takes a whole link for it', async () => {
   expect(document.activeElement).toBe(field('Setup code'));
   field('Setup code').value = ` http://127.0.0.1:3000/setup#${CODE} `;
   create('ada', PASSWORD);
-  await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+  await waitFor(() => expect(sent).toHaveBeenCalled());
   expect(sent.mock.calls[0]?.[0]).toMatchObject({ code: CODE });
 });
 
@@ -69,7 +79,7 @@ it.each([
   open(`/setup#${CODE}`);
   await shows('Create administrator');
   create('ada', PASSWORD);
-  await vi.waitFor(() => expect(field(label).getAttribute('aria-invalid')).toBe('true'));
+  await waitFor(() => expect(field(label).getAttribute('aria-invalid')).toBe('true'));
   expect(document.activeElement).toBe(field(label));
 });
 
@@ -96,6 +106,6 @@ it('also when somebody else was faster', async () => {
   open(`/setup#${CODE}`);
   await shows('Create administrator');
   create('ada', PASSWORD);
-  await vi.waitFor(() => expect(document.querySelector('form')).toBeNull());
+  await waitFor(() => expect(document.querySelector('form')).toBeNull());
   expect(text()).toContain('This server is already set up.');
 });

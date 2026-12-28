@@ -52,3 +52,11 @@ def helper(name, *flags):
             os.link(program, temporary)
             os.replace(temporary, named)
     return str(named)
+
+
+def clock_environment(path):
+    """The test owns the clock file. Prefix milliseconds with = to freeze time, omit it for an offset."""
+    library = path.with_suffix(".so")
+    if not library.exists():
+        subprocess.run(["cc", "-shared", "-fPIC", "-o", library, ROOT / "tests/clock.c"], check=True)
+    return {"LD_PRELOAD": str(library), "BS_TEST_CLOCK": str(path)}

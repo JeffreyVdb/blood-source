@@ -16,8 +16,8 @@ defaults:
     shell: bash
 
 jobs:
-  ubsan-x64:
-    name: Undefined behaviour (x64)
+  sanitizers-x64:
+    name: Sanitizers (x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -44,12 +44,12 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
-          key: objects-ubsan-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
-            objects-ubsan-${{ runner.arch }}-
+            objects-sanitizers-${{ runner.arch }}-
       - run: scripts/ci-prepare
       - run: scripts/setup
-      - run: scripts/check ubsan
+      - run: scripts/check asan tsan ubsan
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         run: scripts/trim-objects
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
@@ -58,7 +58,7 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
-          key: objects-ubsan-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
 
   sanitizers-arm64:
     name: Sanitizers (arm64)
@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -111,9 +111,10 @@ jobs:
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
-        git crash merges logs limits runs
-        hooks tasks packing worker repositories whole runner_setup
-        board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments actions_whole
+        httpd link oidc ops ssh store runner crash merges logs
+        hooks packing worker repositories whole runner_setup issues clients
+        signin forks accounts server protection keys scripts reviews
+        agents actions setup install lfs attachments actions_whole
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,7 +122,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -144,6 +145,11 @@ jobs:
             objects-build-${{ runner.arch }}-
       - run: scripts/ci-prepare
       - run: scripts/setup --no-web
+      - run: tests/ssh/run.py --prepare
+      - run: scripts/prepare-runner --machine
+      - run: scripts/prepare-runner
+      - run: scripts/fetch-clients
       - run: scripts/build --release
       - run: scripts/build-helpers
       - run: scripts/check external
+      - run: scripts/check-storage

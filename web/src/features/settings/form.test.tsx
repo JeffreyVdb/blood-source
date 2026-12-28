@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { forgetAllAtOnce } from '../../api/page';
-import { control, field, open, problem, serve, shows, shut } from '../../app/testing';
+import { control, field, open, problem, serve, shows, shut, waitFor } from '../../app/testing';
 import { hasUnsaved } from './form';
 
 const HERE = '/user/settings';
@@ -44,8 +44,7 @@ function type(label: string, words: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 const send = (label: string) => field(label).form?.requestSubmit();
-const says = (words: string) =>
-  vi.waitFor(() => expect(document.body.textContent).toContain(words));
+const says = (words: string) => waitFor(() => expect(document.body.textContent).toContain(words));
 
 it('keeps what was typed while it saved, and still has it to save', async () => {
   open(HERE);
@@ -75,7 +74,7 @@ it('empties a form for one more only if nobody typed on', async () => {
 
   send('Email address');
   answer(done());
-  await vi.waitFor(() => expect(field('Email address').value).toBe(''));
+  await waitFor(() => expect(field('Email address').value).toBe(''));
   expect(hasUnsaved()).toBe(false);
 });
 

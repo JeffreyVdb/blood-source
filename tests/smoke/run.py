@@ -5,13 +5,12 @@
 
     --container  run it in this image with podman, or docker, read-only and without a user of its own. The
                  image is one of Enterprise Linux without Git, where the server has to refuse to start.
-                 Then Git is installed from the packages of the image, and there it has to serve
+                 The host runs the server with Git.
     --under      a program and its arguments to run it with, in one word, such as "qemu-aarch64-static -L DIR"
 
 EXPECTED lists the parts that have to be there.
 """
 import argparse
-import hashlib
 import os
 import pathlib
 import re
@@ -49,16 +48,6 @@ def engine():
     return shutil.which("podman") or shutil.which("docker") or fail("--container needs podman or docker")
 
 
-def with_git(image):
-    """The image with the Git of its distribution, built once for each version of this description."""
-    description = f"FROM {image}\nRUN microdnf install -y --nodocs --setopt=install_weak_deps=0 git-core && microdnf clean all\n"
-    name = "localhost/blood-source-test-smoke:" + hashlib.sha256(description.encode()).hexdigest()[:16]
-    if subprocess.run([engine(), "image", "inspect", name], capture_output=True).returncode != 0:
-        platform = "linux/arm64" if "AArch64" in machine() else "linux/amd64"
-        subprocess.run([engine(), "build", "-q", f"--platform={platform}", "-t", name, "-"], input=description.encode(), check=True, stdout=subprocess.DEVNULL)
-    return name
-
-
 def refuses_without_git(data):
     place = pathlib.Path(data, "without-git")
     code, text = run(data, "serve", "--data", str(place), "--listen", "127.0.0.1:0")
@@ -72,7 +61,7 @@ def command(data, settings, *words):
     if options.container:
         platform = "linux/arm64" if "AArch64" in machine() else "linux/amd64"
         given = [f"--env={key}={value}" for key, value in settings.items()]
-        return [engine(), "run", "--rm", "--quiet", "--init", "--read-only", "--network=host", "--security-opt=label=disable",
+        return [engine(), "run", "--rm", "--quiet", "--init", "--read-only", "--network=none", "--pull=never", "--security-opt=label=disable",
                 f"--platform={platform}", f"--volume={binary}:/usr/local/bin/blood-source:ro",
                 f"--volume={data}:{data}", *given, options.container, "/usr/local/bin/blood-source", *words]
     return [*shlex.split(options.under), str(binary), *words]
@@ -182,8 +171,8 @@ with tempfile.TemporaryDirectory(prefix="blood-source-smoke-") as data:
     if re.search(r"^\s+(blood-source )?serve\b", text, re.MULTILINE):
         if options.container:
             refuses_without_git(data)
-            options.container = with_git(options.container)
-        try_server(data)
+        else:
+            try_server(data)
         found.add("server")
 
 if EXPECTED - found:
