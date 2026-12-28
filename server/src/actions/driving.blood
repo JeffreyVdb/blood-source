@@ -74,10 +74,7 @@ priv fn apply(p: Picture, moves: [Move]) -> bool needs { sql.Db, std.sys.Clock }
             let did = match m {
                 .End { job, result, reason } => with_row(r, job, { j => try end_job(r, j, result, reason, "") })?,
                 .EndCall { job, result, outputs } => with_row(r, job, { j => try end_job(r, j, result, "", outputs) })?,
-                .Expand { job, entries } => {
-                    expand(r, job, entries)?
-                    true
-                },
+                .Expand { job, entries } => expand(r, job, entries)?,
                 .Turn { job } => give_turn(p, job)?,
                 .EndRun { result } => {
                     end_run(r, result, "")?
@@ -101,12 +98,13 @@ priv fn with_row(_: Run, id: i64, does: |Row| -> Result<bool, bs.work.Failure> f
     does(j)?
 }
 
-/// Makes the entries of a matrix. They wait for their turn.
-priv fn expand(r: Run, j: Row, entries: [Entry]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Makes the entries of a matrix. They wait for their turn. An earlier move of the same picture can have ended the job, and then there are none.
+priv fn expand(r: Run, planned: Row, entries: [Entry]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(j) = load_job(planned.id)? else { return false }
+    if j.state != "blocked" { return false }
     let there = bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
     if there + entries.len().to_i64() - 1 > MOST_JOBS.to_i64() {
-        let _ = end_job(r, j, .Failure, "The run would have more than $MOST_JOBS jobs.", "")?
-        return
+        return end_job(r, j, .Failure, "The run would have more than $MOST_JOBS jobs.", "")?
     }
     let place = bs.work.number(sql"SELECT max(place) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
     let owner = owner_of(r.repository_id)?
@@ -124,6 +122,7 @@ priv fn expand(r: Run, j: Row, entries: [Entry]) needs { sql.Db, std.sys.Clock }
             cancels = ${e.cancels}, permissions = ${e.permissions}, may_write = ${!r.is_outside}, calls = ${e.calls}, inputs = ${e.inputs}, is_met = 1 WHERE id = $id")?
         tell_context(r, e.context)?
     }
+    true
 }
 
 @derive(sql.Row, Copy)

@@ -126,7 +126,7 @@ priv fn add_runner(scope: str, id: i64, labels: str) -> i64 needs { sql.Db, bs.s
 }
 
 priv fn claimed(runner: i64, number: str) -> Option<Package> needs { Scene } fails { bs.work.Failure } {
-    claim(runner, "claim-of-a-runner-$number", bs.secrets.Secrets.random(32).view_of().to_vec())?
+    claim(runner, "claim-of-a-runner-$number", bs.secrets.Secrets.random(32).view_of().to_vec(), { => true })?
 }
 
 /// A runner does the job that is next, and says how it ended.

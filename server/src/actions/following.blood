@@ -114,9 +114,15 @@ priv fn begin_all(e: bs.events.Event, repository: i64, all: [NewRun]) needs { sq
 /// The run as it may be made now, or `None` if whoever caused it may not come in any more. What was free can have to wait, never the other way.
 priv fn as_it_is_now(n: NewRun) -> Option<NewRun> needs { sql.Db } fails { bs.work.Failure } {
     if n.actor is .Some(a) && is_gone(a)? { return .None }
+    if is_off(n.repository, n.path)? { return .None }
     let out = n.clone()
     if n.is_approved && n.people is .Some(p) { out.is_approved = is_approved_already(n.repository, n.event, n.is_outside, p)? }
     .Some(out)
+}
+
+/// Whether somebody switched this workflow off. One that nobody has seen yet is on.
+priv fn is_off(repository: i64, path: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM workflows WHERE repository_id = $repository AND path = $path AND is_on = 0")? > 0
 }
 
 /// Whether this thread has not read yet what became of a run. Another one that waits for its end would never hear of it if the run were gone.

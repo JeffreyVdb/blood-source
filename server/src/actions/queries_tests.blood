@@ -127,7 +127,8 @@ priv fn everything(c: Cast, issue: i64) needs { Scene } fails { bs.work.Failure,
         bs.fixtures.pass(86_400)
         for id in bs.work.ids(sql"SELECT id FROM action_schedules")? { run_schedule(id)? }
         let last = bs.work.number(sql"SELECT max(number) FROM runs WHERE state = 'done' AND event = 'workflow_dispatch'")?
-        let _ = Actions.again(bob, c.repository, last, .One { place: 0 })?
+        let job = bs.work.number(sql"SELECT id FROM jobs WHERE run_id = (SELECT id FROM runs WHERE repository_id = ${c.repository} AND number = $last) AND place = 0 ORDER BY attempt DESC LIMIT 1")?
+        let _ = Actions.again(bob, c.repository, last, .One { job })?
         drive()?
         bs.work.write({ tx => provide { sql.InTx(tx) } { on_transferred(c.repository)? } })?
         drive()?

@@ -117,8 +117,8 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     let _ = call.set_header("Cache-Control", "no-store")
     if (b.free ?? 1) >= 1 {
         let question = bs.runs.Waiting.ask(r.id)
-        let given = bs.web.from_work(try bs.runs.Desk.claim(r, number))?
-        if given is .None && wait_for_job(mut call, r, b.wait ?? 0)? && bs.runs.Waiting.is_last(r.id, question) { given = bs.web.from_work(try bs.runs.Desk.claim(r, number))? }
+        let given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))?
+        if given is .None && wait_for_job(mut call, r, b.wait ?? 0)? { given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))? }
         if given is .Some(job_) { return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(job_), false)? }
     }
     let _ = call.set_header("Retry-After", "$ASK_AGAIN")

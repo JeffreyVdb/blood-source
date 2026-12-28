@@ -92,7 +92,7 @@ test "running again makes new rows, and keeps what need not run" {
             assert state_of(run)? == "success"
             assert (try Actions.again(bob, c.repository, 1, .Failed)).err() == .Some(bs.work.Failure.Conflict(.RunDone))
 
-            let _ = Actions.again(bob, c.repository, 1, .One { place: 0 })?
+            let _ = Actions.again(bob, c.repository, 1, .One { job: job_at(0)? })?
             drive()?
             assert shown(run)? == "build waiting, test blocked, tidy blocked"
             assert (try Actions.delete(bob, c.repository, 1)).err() == .Some(bs.work.Failure.Conflict(.RunNotDone))
