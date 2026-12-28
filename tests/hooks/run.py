@@ -342,6 +342,7 @@ class Sending(Case):
         w, r = self.world(), self.receiver()
         self.tool(w)
         id = self.hook(w, r.url("/ok/push?a=b"), authorization_header=TOKEN, name="CI")
+        plain = self.hook(w, r.url("/ok/plain"), name="Plain")
         here = w.work / "work"
         old = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
         (here / "new file").write_text("x")
@@ -350,7 +351,7 @@ class Sending(Case):
         w.git(None, "commit", "-q", "-m", "second é", cwd=here)
         new = w.commit(here, "third")
         self.push(w, here)
-        [got] = r.wait(1)
+        [got] = [g for g in r.wait(2) if g.target != "/ok/plain"]
         self.signed(got)
         self.assertEqual((got.method, got.target, got.event, got.type), ("POST", "/ok/push?a=b", "push", "push"))
         self.assertEqual((got.headers["Authorization"], got.headers["X-Gitea-Hook-Installation-Target-Type"]), (TOKEN, "repository"))
@@ -369,7 +370,8 @@ class Sending(Case):
         [d] = self.settled(w, id)
         self.assertEqual((d["uuid"], d["state"], d["attempts"], d["problem"], d["repeats"], d["next_at"]), (got.uuid, "done", 1, "", None, None))
         self.assertEqual((d["request"]["body"], d["request"]["http_method"], d["request"]["url"]), (got.body.decode(), "POST", r.url("/ok/push?a=b")))
-        self.assertEqual((d["response"]["status"], d["response"]["body"]), (200, "thanks \ufffd<script>"))
+        # What was sent had a secret in it, so nothing of the answer is there but its status and its size.
+        self.assertEqual(d["response"], {"status": 200, "headers": {}, "body": "", "size": 16, "is_hidden": True})
         self.assertEqual(d["request"]["headers"]["X-Gitea-Signature"], got.headers["X-Gitea-Signature"])
         gitea = w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries", want=200)
         self.assertEqual(differences(gitea, ["HookDelivery"]), [])
@@ -379,7 +381,10 @@ class Sending(Case):
             self.assertNotIn(TOKEN, text)
             self.assertNotIn(SECRET, text.encode().decode("unicode_escape", "ignore"))
             self.assertNotIn("a secret, na", text)
-        # Nor does the database have it.
+        # Without one, the log shows the answer.
+        [d] = self.settled(w, plain)
+        self.assertEqual((d["response"]["status"], d["response"]["is_hidden"], d["response"]["body"]), (200, False, "thanks \ufffd<script>"))
+        # The database does not have the secrets either.
         for path in w.data.glob("blood-source.db*"):
             self.assertNotIn(TOKEN.encode(), path.read_bytes())
             self.assertNotIn(SECRET.encode(), path.read_bytes())
