@@ -116,12 +116,21 @@ priv fn see_merge(repo: Repository, q: MergeQuery) -> Mergeable needs { Machine,
     }
 }
 
+/// How many can look at the same merge in the same moment.
+priv const SAME_MOMENT: u64 = 1000
+
 priv fn own_directory(repo: Repository, q: MergeQuery) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    // Nobody else asks about the same two commits in the same nanosecond.
     let name = "${std.sys.Clock.wall().ns}-${q.ours.hex()[0..12]}-${q.theirs.hex()[0..12]}"
-    let place = "${repo.dir}/objects/tmp_objdir-merge-$name"
-    std.sys.Fs.make_dir_all(place) catch { e => fail system("make a directory for a merge", e) }
-    place
+    // Two can ask about the same commits at the same time, and some clocks have large steps. Whoever is done
+    // first deletes its directory, so nobody may take one that is there.
+    for n in 0..SAME_MOMENT {
+        let place = "${repo.dir}/objects/tmp_objdir-merge-$name-$n"
+        match try std.sys.Fs.create_dir_mode(place, 448) { // 0700
+            .Ok(_) => return place,
+            .Err(e) => if !(e.kind is .Exists) { fail system("make a directory for a merge", e) },
+        }
+    }
+    fail .Busy
 }
 
 priv fn make_merge(repo: Repository, new: NewMerge) -> Merging needs { Machine } fails { Error } {

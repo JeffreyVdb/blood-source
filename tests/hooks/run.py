@@ -619,9 +619,14 @@ class Guard(Case):
         r.wait(5, "/ok", seconds=9)
         self.assertLess(time.monotonic() - began, 9)
         self.settled(w, good, 5)
-        until = time.monotonic() + 120
-        while not all(any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)) for id in wild.values()):
-            self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in wild.items()})
+        # They are one host, which gets few turns, and chance says whose is next. So whoever had one stops.
+        until, left = time.monotonic() + 120, dict(wild)
+        while left:
+            self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in left.items()})
+            for path, id in list(left.items()):
+                if any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)):
+                    w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"active": False})
+                    del left[path]
             time.sleep(0.2)
         for path, id in wild.items():
             for d in self.log(w, id):
