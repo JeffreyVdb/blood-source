@@ -1,5 +1,5 @@
-# A code that was released is never renamed, and never gets another meaning. docs/WEB.md says more.
 # Each error that the server answers in JSON: its code, its values as an example, and its message.
+# A code that was released is never renamed, and never gets another meaning. docs/WEB.md says more.
 account-disabled {} This account is disabled. Ask an administrator of this server.
 account-renamed {} The account has another name now.
 activity-always-shown {} Activity cannot be hidden here.
