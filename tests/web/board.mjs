@@ -447,8 +447,11 @@ describe("The board", { concurrency: 6 }, () => {
 
   inPage("shows a move at once on a slow network", {}, async (page) => {
     await visit(page, "/ada/slow/board");
+    // Nothing arrives before this test has looked, however long that takes.
+    let arrive;
+    const held = new Promise((done) => (arrive = done));
     await page.route("**/board/cards/*", async (route) => {
-      await new Promise((done) => setTimeout(done, 1_000));
+      await held;
       await route.continue();
     });
     for (const number of [1, 2]) {
@@ -461,6 +464,7 @@ describe("The board", { concurrency: 6 }, () => {
     const wanted = { "To do": [3, 4, 5], Doing: [2, 1, 6], Done: [] };
     assert.deepEqual(await onScreen(page), wanted);
     assert.deepEqual((await onServer("slow")).Doing, [6]);
+    arrive();
     await settles(page, "slow", wanted);
   });
 
@@ -625,40 +629,41 @@ describe("The board", { concurrency: 6 }, () => {
     await until(async () => (await onScreen(page)).Doing.at(-1), 1200);
     assert.equal((await onScreen(page)).Doing.length, 251);
 
-    // Carrying a card over many others stays quick.
-    const slowest = await (async () => {
-      await list.evaluate((one) => one.scrollTo(0, 0));
-      await drag(page, card(page, 1), await middle(card(page, 3)));
-      await page.locator(".by-pointer").waitFor({ state: "attached" });
-      return page.evaluate(async () => {
-        const box = document
-          .querySelector(".by-pointer")
-          .getBoundingClientRect();
-        const took = [];
-        for (let n = 0; n < 30; n++) {
-          const y = box.top + (n % 2 ? -150 : 150);
-          const begin = performance.now();
-          window.dispatchEvent(
-            new PointerEvent("pointermove", {
-              bubbles: true,
-              isPrimary: true,
-              pointerId: 1,
-              clientX: box.left + 50,
-              clientY: y,
-            }),
-          );
-          await new Promise((done) =>
-            requestAnimationFrame(() => setTimeout(done)),
-          );
-          took.push(performance.now() - begin);
-        }
-        return took.sort((a, b) => a - b)[26];
-      });
-    })();
+    // Carrying a card over many others stays quick. What counts is the time that the page computes, not how long
+    // it waits for a processor: other tests run beside this one.
+    await list.evaluate((one) => one.scrollTo(0, 0));
+    await drag(page, card(page, 1), await middle(card(page, 3)));
+    await page.locator(".by-pointer").waitFor({ state: "attached" });
+    const chrome = await page.context().newCDPSession(page);
+    await chrome.send("Performance.enable", { timeDomain: "threadTicks" });
+    const computed = async () => {
+      const { metrics } = await chrome.send("Performance.getMetrics");
+      return metrics.find((one) => one.name === "TaskDuration").value * 1000;
+    };
+    const STEPS = 30;
+    const before = await computed();
+    await page.evaluate(async (steps) => {
+      const box = document.querySelector(".by-pointer").getBoundingClientRect();
+      for (let n = 0; n < steps; n++) {
+        window.dispatchEvent(
+          new PointerEvent("pointermove", {
+            bubbles: true,
+            isPrimary: true,
+            pointerId: 1,
+            clientX: box.left + 50,
+            clientY: box.top + (n % 2 ? -150 : 150),
+          }),
+        );
+        await new Promise((done) =>
+          requestAnimationFrame(() => setTimeout(done)),
+        );
+      }
+    }, STEPS);
+    const step = ((await computed()) - before) / STEPS;
     console.log(
-      `    a step of dragging among 850 loaded cards: ${slowest.toFixed(1)} ms`,
+      `    a step of dragging among 850 loaded cards: ${step.toFixed(1)} ms`,
     );
-    assert.ok(slowest < 150, `${slowest} ms`);
+    assert.ok(step > 0 && step < 150, `${step} ms`);
     await page.keyboard.press("Escape");
     await page.mouse.up();
   });
