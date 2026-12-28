@@ -354,6 +354,10 @@ msgctxt "fields.typeToConfirm"
 msgid "Type {name} to confirm"
 msgstr ""
 
+msgctxt "fields.changePending"
+msgid "Another change is in progress. Try again when it finishes."
+msgstr ""
+
 #. An error at that field. There is no full stop, because it could seem to be a part of the name.
 msgctxt "fields.notTheName"
 msgid "This does not match. Type {name}"

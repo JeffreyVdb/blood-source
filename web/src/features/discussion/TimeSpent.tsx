@@ -10,7 +10,7 @@ import { duration } from '../../app/duration';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
 import { Time } from '../../design/Time';
-import { createAct } from '../settings/act';
+import { createAct, finishPanel } from '../settings/act';
 import { changeIn, forgejo } from './api';
 import { readDuration, typedDuration } from './duration';
 import { Fact } from './Facts';
@@ -25,7 +25,8 @@ export function TimeSpent(props: {
   /** Whether somebody may change the estimate. */
   manage: boolean;
 }) {
-  const { run, busy, error } = createAct();
+  const { attempt, busy, pending, error } = createAct();
+  const [panel, setPanel] = createSignal<string>();
   const [at, setAt] = createSignal('');
   const change = (
     key: string,
@@ -35,15 +36,16 @@ export function TimeSpent(props: {
   ) => {
     setAt(key);
     const { repo, number } = props;
-    return run(key, () => changeIn(repo, method, `${forgejo(repo)}/issues/${number}${path}`, body));
+    return attempt(key, () =>
+      changeIn(repo, method, `${forgejo(repo)}/issues/${number}${path}`, body),
+    );
   };
   const spend = (seconds: number, day: string) => {
     // Noon of a day is that day for everybody. Today it is now, which the server knows best.
     const created = day && day !== today() ? { created: `${day}T12:00:00Z` } : {};
-    void change('spent', 'POST', '/times', { time: seconds, ...created });
+    return change('spent', 'POST', '/times', { time: seconds, ...created });
   };
-  const estimate = (seconds: number) =>
-    void change('estimate', 'PATCH', '', { time_estimate: seconds });
+  const estimate = (seconds: number) => change('estimate', 'PATCH', '', { time_estimate: seconds });
 
   return (
     <Show when={props.time}>
@@ -53,7 +55,9 @@ export function TimeSpent(props: {
             name={t.spent}
             shown={time().may || time().total > 0}
             busy={busy('spent') || busy('watch')}
-            error={at() === 'spent' || at() === 'watch' ? error() : undefined}
+            error={
+              (panel() !== 'spent' && at() === 'spent') || at() === 'watch' ? error() : undefined
+            }
             chooser={
               <Show when={time().may}>
                 <Asking
@@ -63,6 +67,9 @@ export function TimeSpent(props: {
                   name={t.howLong}
                   send={t.add}
                   day
+                  pending={pending()}
+                  error={panel() === 'spent' && at() === 'spent' ? error() : undefined}
+                  onToggle={(open) => setPanel(open ? 'spent' : undefined)}
                   onSend={spend}
                 />
               </Show>
@@ -71,13 +78,14 @@ export function TimeSpent(props: {
             <Show when={time().total > 0} fallback={<span class="muted">{t.none}</span>}>
               <Entries
                 time={time()}
+                pending={pending()}
                 onRemove={(id) => void change('spent', 'DELETE', `/times/${id}`)}
               />
             </Show>
             <Show when={time().may}>
               <Stopwatch
                 watch={time().stopwatch}
-                busy={busy('watch')}
+                busy={pending()}
                 onTurn={(to) => {
                   // It could have been started anew since this page was made.
                   const which = to === 'start' ? '' : `?began=${time().stopwatch!.began}`;
@@ -91,7 +99,7 @@ export function TimeSpent(props: {
             name={t.estimate}
             shown={props.manage || time().estimate > 0}
             busy={busy('estimate')}
-            error={at() === 'estimate' ? error() : undefined}
+            error={panel() !== 'estimate' && at() === 'estimate' ? error() : undefined}
             chooser={
               <Show when={props.manage}>
                 <Asking
@@ -101,6 +109,9 @@ export function TimeSpent(props: {
                   name={t.howLongWill}
                   value={time().estimate}
                   send={settings.save}
+                  pending={pending()}
+                  error={panel() === 'estimate' && at() === 'estimate' ? error() : undefined}
+                  onToggle={(open) => setPanel(open ? 'estimate' : undefined)}
                   onSend={estimate}
                   onNone={time().estimate > 0 ? () => estimate(0) : undefined}
                 />
@@ -125,11 +136,12 @@ const today = () => {
 };
 
 /** The sum, who spent how much of it if there are several, and behind a button each entry. */
-function Entries(props: { time: SpentTime; onRemove: (id: number) => void }) {
+function Entries(props: { time: SpentTime; pending: boolean; onRemove: (id: number) => void }) {
   return (
     <>
       <Menu
         kind="panel"
+        disabled={props.pending}
         class="as-link num"
         label={t.showEntries({ time: duration(props.time.total) })}
         title={t.showEntries({ time: duration(props.time.total) })}
@@ -150,6 +162,7 @@ function Entries(props: { time: SpentTime; onRemove: (id: number) => void }) {
                       <button
                         class="icon-button"
                         type="button"
+                        disabled={props.pending}
                         aria-label={t.remove({
                           time: duration(one().seconds),
                           name: one().person.name,
@@ -262,19 +275,26 @@ function Asking(props: {
   value?: number;
   /** Whether it asks for the day too. */
   day?: boolean;
-  onSend: (seconds: number, day: string) => void;
-  onNone?: () => void;
+  pending: boolean;
+  error?: string;
+  onToggle: (open: boolean) => void;
+  onSend: (seconds: number, day: string) => Promise<boolean>;
+  onNone?: () => Promise<boolean>;
 }) {
   const [wrong, setWrong] = createSignal(false);
   return (
     <Menu
       kind="panel"
+      disabled={props.pending}
       class="icon-button"
       align="end"
       label={props.label}
       title={props.label}
       button={props.icon}
-      onToggle={() => setWrong(false)}
+      onToggle={(open) => {
+        props.onToggle(open);
+        setWrong(false);
+      }}
     >
       {(close) => (
         <form
@@ -282,6 +302,7 @@ function Asking(props: {
           novalidate
           onSubmit={(event) => {
             event.preventDefault();
+            if (props.pending) return;
             const form = event.currentTarget;
             const values = new FormData(form);
             const typed = values.get(props.id);
@@ -289,9 +310,11 @@ function Asking(props: {
             const seconds = readDuration(typeof typed === 'string' ? typed : '');
             setWrong(seconds === undefined);
             if (seconds === undefined) return;
-            form.reset();
-            close();
-            props.onSend(seconds, typeof day === 'string' ? day : '');
+            void finishPanel(
+              form,
+              close,
+              props.onSend(seconds, typeof day === 'string' ? day : ''),
+            );
           }}
         >
           <div class="field">
@@ -301,15 +324,22 @@ function Asking(props: {
               id={props.id}
               name={props.id}
               type="text"
+              readonly={props.pending}
               autocomplete="off"
               autocapitalize="none"
               spellcheck="false"
               defaultValue={props.value ? typedDuration(props.value) : ''}
-              aria-invalid={wrong() ? 'true' : undefined}
+              aria-invalid={wrong() || props.error ? 'true' : undefined}
               aria-describedby={`${props.id}-note`}
             />
-            <p class={wrong() ? 'error' : 'hint'} id={`${props.id}-note`}>
-              {wrong() ? t.notATime : t.howLongHint({ code: (words) => <code>{words}</code> })}
+            <p
+              role="alert"
+              class={wrong() || props.error ? 'error' : 'hint'}
+              id={`${props.id}-note`}
+            >
+              {wrong()
+                ? t.notATime
+                : (props.error ?? t.howLongHint({ code: (words) => <code>{words}</code> }))}
             </p>
           </div>
           <Show when={props.day}>
@@ -320,19 +350,20 @@ function Asking(props: {
                 id={`${props.id}-day`}
                 name={`${props.id}-day`}
                 type="date"
+                readonly={props.pending}
                 max={today()}
                 defaultValue={today()}
               />
             </div>
           </Show>
           <div class="choices">
-            <button class="button" type="submit">
+            <button class="button" type="submit" disabled={props.pending}>
               {props.send}
             </button>
             <Show
               when={props.onNone}
               fallback={
-                <button class="button quiet" type="button" onClick={close}>
+                <button class="button quiet" type="button" disabled={props.pending} onClick={close}>
                   {fields.cancel}
                 </button>
               }
@@ -340,9 +371,13 @@ function Asking(props: {
               <button
                 class="button quiet"
                 type="button"
-                onClick={() => {
-                  close();
-                  props.onNone?.();
+                disabled={props.pending}
+                onClick={(event) => {
+                  const form = event.currentTarget.form;
+                  if (form && props.onNone) {
+                    setWrong(false);
+                    void finishPanel(form, close, props.onNone());
+                  }
                 }}
               >
                 {t.noEstimate}

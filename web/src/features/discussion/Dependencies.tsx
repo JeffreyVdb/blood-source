@@ -6,7 +6,7 @@ import type { IssueLine, Links } from '../../api/shapes-issues';
 import { repoAddress } from '../../app/addresses';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
-import { createAct } from '../settings/act';
+import { createAct, finishPanel } from '../settings/act';
 import { changeIn, findIssues, forgejo, type FoundIssue } from './api';
 import { Fact } from './Facts';
 import { type Named, readNamed } from './links';
@@ -22,12 +22,13 @@ export function Dependencies(props: {
   /** Whether somebody may change what this one waits for. */
   may: boolean;
 }) {
-  const { run, busy, error } = createAct();
+  const { attempt, busy, pending, error } = createAct();
+  const [panel, setPanel] = createSignal<string>();
   const [at, setAt] = createSignal<Way>();
   const change = (way: Way, method: 'POST' | 'DELETE', other: Named) => {
     setAt(way);
     const { repo, number } = props;
-    return run(way, () =>
+    return attempt(way, () =>
       changeIn(repo, method, `${forgejo(repo)}/issues/${number}/${way}`, other),
     );
   };
@@ -39,7 +40,7 @@ export function Dependencies(props: {
       name={name}
       shown={props.may || all.length > 0}
       busy={busy(way)}
-      error={at() === way ? error() : undefined}
+      error={panel() !== way && at() === way ? error() : undefined}
       chooser={
         <Show when={props.may}>
           <Adder
@@ -47,7 +48,10 @@ export function Dependencies(props: {
             number={props.number}
             way={way}
             label={label}
-            onAdd={(other) => void change(way, 'POST', other)}
+            pending={pending()}
+            error={panel() === way && at() === way ? error() : undefined}
+            onToggle={(open) => setPanel(open ? way : undefined)}
+            onAdd={(other) => change(way, 'POST', other)}
           />
         </Show>
       }
@@ -74,6 +78,7 @@ export function Dependencies(props: {
                   <button
                     class="icon-button"
                     type="button"
+                    disabled={pending()}
                     aria-label={t.removeLink({ title: one().title })}
                     title={t.removeLink({ title: one().title })}
                     onClick={() =>
@@ -113,7 +118,10 @@ function Adder(props: {
   number: number;
   way: Way;
   label: string;
-  onAdd: (other: Named) => void;
+  pending: boolean;
+  error?: string;
+  onToggle: (open: boolean) => void;
+  onAdd: (other: Named) => Promise<boolean>;
 }) {
   const list = createUniqueId();
   const id = () => `link-${props.way}`;
@@ -133,12 +141,14 @@ function Adder(props: {
   return (
     <Menu
       kind="panel"
+      disabled={props.pending}
       class="icon-button"
       align="end"
       label={props.label}
       title={props.label}
       button={<Icon name="plus" />}
       onToggle={(open) => {
+        props.onToggle(open);
         setWrong(false);
         if (open) void look('');
       }}
@@ -149,14 +159,13 @@ function Adder(props: {
           novalidate
           onSubmit={(event) => {
             event.preventDefault();
+            if (props.pending) return;
             const form = event.currentTarget;
             const typed = new FormData(form).get(id());
             const other = readNamed(typeof typed === 'string' ? typed : '', location.origin);
             setWrong(!other);
             if (!other) return;
-            form.reset();
-            close();
-            props.onAdd(other);
+            void finishPanel(form, close, props.onAdd(other));
           }}
         >
           <div class="field">
@@ -166,26 +175,29 @@ function Adder(props: {
               id={id()}
               name={id()}
               type="text"
+              readonly={props.pending}
               list={list}
               autocomplete="off"
               autocapitalize="none"
               spellcheck="false"
-              aria-invalid={wrong() ? 'true' : undefined}
+              aria-invalid={wrong() || props.error ? 'true' : undefined}
               aria-describedby={`${id()}-note`}
               onInput={(event) => void look(event.currentTarget.value)}
             />
             <datalist id={list}>
               <For each={found()}>{(one) => <option value={`#${one.number} ${one.title}`} />}</For>
             </datalist>
-            <p class={wrong() ? 'error' : 'hint'} id={`${id()}-note`}>
-              {wrong() ? t.noNumber : t.whichOneHint({ code: (words) => <code>{words}</code> })}
+            <p role="alert" class={wrong() || props.error ? 'error' : 'hint'} id={`${id()}-note`}>
+              {wrong()
+                ? t.noNumber
+                : (props.error ?? t.whichOneHint({ code: (words) => <code>{words}</code> }))}
             </p>
           </div>
           <div class="choices">
-            <button class="button" type="submit">
+            <button class="button" type="submit" disabled={props.pending}>
               {t.add}
             </button>
-            <button class="button quiet" type="button" onClick={close}>
+            <button class="button quiet" type="button" disabled={props.pending} onClick={close}>
               {fields.cancel}
             </button>
           </div>
