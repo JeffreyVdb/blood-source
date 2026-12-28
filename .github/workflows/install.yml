@@ -41,6 +41,7 @@ on:
       - server/src/ops/**
       - server/src/store/**
       - server/src/worker/**
+      - server/src/testing/**
       - .github/workflows/install.yml
 
 permissions:
@@ -71,11 +72,13 @@ jobs:
       TARGET: ${{ matrix.target }}
       # The end of phase 2: its database has older migrations.
       OLD: 8975f5d6b40b
+      # The last commit whose worker was the user of the server, as tests/install/run.py has it.
+      BEFORE: 76a71c350741
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The old version is a commit from before.
+          # The old versions are commits from before.
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -86,32 +89,35 @@ jobs:
         id: old
         with:
           path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          key: install-old-${{ env.OLD }}-${{ env.BEFORE }}-${{ runner.arch }}
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
       - run: scripts/build
-      - name: Build the old version
+      - name: Build the old versions
         if: steps.old.outputs.cache-hit != 'true'
         run: |
-          git clone --quiet . build/old
-          git -C build/old checkout --quiet "$OLD"
-          build/old/scripts/setup
-          build/old/scripts/build
-          install -D "build/old/build/$TARGET/blood-source" old-binary/blood-source
+          for commit in "$OLD" "$BEFORE"; do
+            git clone --quiet . "build/$commit"
+            git -C "build/$commit" checkout --quiet "$commit"
+            "build/$commit/scripts/setup"
+            "build/$commit/scripts/build"
+            install -D "build/$commit/build/$TARGET/blood-source" "old-binary/$commit"
+          done
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.old.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          key: install-old-${{ env.OLD }}-${{ env.BEFORE }}-${{ runner.arch }}
       - run: |
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new
-          cp old-binary/blood-source binaries/old
+          cp "old-binary/$OLD" binaries/old
+          cp "old-binary/$BEFORE" binaries/before
       - name: Debian 13, Ubuntu 24.04 and AlmaLinux 9, in containers with systemd
-        run: tests/install/run.py binaries/new --old binaries/old --system debian --system ubuntu --system alma
+        run: tests/install/run.py binaries/new --old binaries/old --before binaries/before --system debian --system ubuntu --system alma
       - name: This machine
-        run: tests/install/run.py binaries/new --old binaries/old --system machine
+        run: tests/install/run.py binaries/new --old binaries/old --before binaries/before --system machine
       - name: What the kernel ended when memory ran out
         if: always()
         run: sudo dmesg | grep -iE 'oom-kill|killed process|oom_reaper' | tail -n 60 || true

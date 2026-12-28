@@ -192,21 +192,9 @@ describe("the page about background work", { concurrency: 4 }, () => {
   inPage("says what the worker does", { size: PHONE }, async (page) => {
     const minute = new Date(Date.now() - 180_000).toISOString();
     const states = [
-      [{ whose: "none" }, "Not running", "The server starts one"],
+      [{ whose: "none" }, "Not running", "Without a service for it, the server starts one"],
       [{ whose: "service" }, "Ready", "It is a service of its own."],
       [{ whose: "server", waiting: 1 }, "Waiting", "Started by the server"],
-      [
-        {
-          whose: "service",
-          doing: {
-            kind: "pack",
-            since: minute,
-            repository: { owner: "ada", name: "engine" },
-          },
-        },
-        "Working",
-        "Packing ada/engine, started 3 minutes ago",
-      ],
       [
         {
           whose: "service",

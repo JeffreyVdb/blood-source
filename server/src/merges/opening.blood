@@ -141,10 +141,10 @@ priv fn insert_new(who: bs.access.Subject, n: New, o: Opening) -> bs.issues.Plac
 }
 
 /// Makes a commit safe from maintenance until the rows and refs are there. Answers the ref that does it.
-priv fn keep(git: bs.vcs.Repository, id: bs.vcs.ObjectId) -> bs.vcs.RefName needs { bs.vcs.VersionControl, std.sys.Clock } fails { bs.work.Failure } {
+priv fn keep(git: bs.vcs.Repository, id: bs.vcs.ObjectId) -> bs.vcs.RefName needs { sql.Db, bs.vcs.VersionControl, std.sys.Clock } fails { bs.work.Failure } {
     // Maintenance reads the time in the name, and removes the ref when it is old.
     let nanos = std.sys.Clock.wall().ns
-    let name = ref_named("refs/blood-source/kept/${nanos / 1_000_000}-0-${nanos % 1_000_000}")?
+    let name = ref_named("refs/blood-source/kept/${bs.work.waits_from()?}-0-${nanos % 1_000_000}")?
     point_to(git, [bs.vcs.RefChange { name: name.clone(), before: .Missing, after: .Some(id) }], "keep what is proposed")?
     name
 }

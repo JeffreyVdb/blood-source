@@ -32,7 +32,7 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
     // Ignore SIGPIPE up front so LogOutputFast can write stderr in one syscall safely.
     std.sys.Process.ignore_sigpipe()
     provide { bs.system.LogOutputFast(logging.level, bs.system.log_shape(logging.format)) } {
-        run_server(loaded.config, worker_of(loaded, a))?
+        run_server(loaded.config)?
     }
 }
 
@@ -40,7 +40,9 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 ///
 /// OpenSSL, the port, the threads and Git come before the store, so that a server that cannot run does
 /// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
-priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit needs { Machine } fails { Problem } {
+priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
+    // Before there are secrets in the memory of this process. A worker that the server starts is the same user.
+    bs.worker.hide()
     std.Log.log(.Info, "serve", "starting", [
         .Str("version", bs.build_info.VERSION),
         .Str("commit", bs.build_info.COMMIT),
@@ -107,7 +109,8 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
 
     let layout = bs.store.Layout.new(config.data)
     // Nobody needs it for pushes and pages, so the server goes on without it. A worker then looks for work when it starts.
-    match try open_worker_door(layout) {
+    let worker_settings = settings_for_worker(config)
+    match try open_worker_door(layout, config.worker_user, worker_settings) {
         .Ok(door) => doors.push_linear(move door),
         .Err(p) => {
             let reason = "${p.what} ${p.next}"
@@ -137,7 +140,7 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
         bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
-        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, starter)
+        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings)
     }
     stopper.release()
     leash.release()
@@ -151,16 +154,12 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
 /// Small pictures that are kept.
 priv const PREVIEWS_ON_DISK: u64 = 268_435_456
 
-/// How this server starts a worker, which begins in another directory. The environment is the same, and what the
-/// command line said about the web server does not matter to one.
-priv fn worker_of(loaded: bs.config.Loaded, a: ServeArguments) -> bs.worker.Starter needs { std.sys.Fs } {
-    let args: Vec<str> = []
-    if loaded.file is .Some(path) { args.push("--config"); args.push(std.sys.Fs.resolve(path) ?? path.clone()) }
-    args.push("--data")
-    args.push(std.sys.Fs.resolve(loaded.config.data) ?? loaded.config.data.clone())
-    for word in ["worker", "--child"] { args.push(word.clone()) }
-    for f in log_flags(a.log_level, a.log_format) { args.push(f.option.clone()); args.push(f.value.clone()) }
-    bs.worker.Starter { args }
+/// What a worker has to know, which cannot read the file with the settings.
+priv fn settings_for_worker(config: bs.config.Config) -> bs.worker.Settings {
+    bs.worker.Settings {
+        git_program: config.git.program.clone(), git_processes: config.git.processes, git_memory_mb: config.git.memory_mb,
+        log_level: config.log.level.as_str().clone(), log_format: if config.log.format is .Json { "json" } else { "text" },
+    }
 }
 
 /// The most files that the server uses, and the most connections.
@@ -305,7 +304,7 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-    starter: bs.worker.Starter,
+    worker_settings: bs.worker.Settings,
 ) needs { Machine, bs.worker.Crew, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
     // The clock can move back between repairing the schedules and the first turn of their thread.
     let started = (std.sys.Clock.now(), bs.db.now())
@@ -346,13 +345,13 @@ priv fn serve_all(
         let link = fork {
             provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
                 bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
-                bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone()) } {
+                bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
                 bs.link.serve(entry)
             }
         }
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
-        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data), starter) }
+        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
         let hooks = fork { follow_until_halted(db, bs.store.Layout.new(config.data), setup) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         // Reads which commits speak of which issues.
@@ -457,10 +456,10 @@ priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
 }
 
 /// The thread that maintains repositories.
-priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout, starter: bs.worker.Starter) needs {
-    bs.vcs.Sys, std.os.Libc, std.sys.Process, bs.worker.Crew, csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
+priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
+    bs.vcs.Sys, std.os.Libc, bs.worker.Rights, csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
 } {
-    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.worker.Builder.ByWorker(starter) } { bs.maintenance.keep_house(l) }
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l) } { bs.maintenance.keep_house(l) }
 }
 
 /// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
@@ -589,12 +588,48 @@ priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
     for d in move doors { bs.link.Door.close(move d) }
 }
 
-/// Why there is no socket. `other` is one more way out.
-priv fn open_worker_door(l: bs.store.Layout) -> bs.link.Door needs { Machine } fails { Problem } {
-    bs.worker.need_directory(l) catch { e => fail Problem { what: "Could not make ${l.work}: ${e.kind.message()}.", next: "Make it belong to the user of the server." } }
-    bs.link.open_door(bs.link.worker_socket(l.root), .Worker, 384, []) catch { e => fail no_door(e, "") }
+/// Prepares the directory for jobs, and makes the socket on which workers ask for them.
+pub fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.worker.Settings) -> bs.link.Door needs { Machine } fails { Problem } {
+    let ids = user_of_worker(user)
+    let group: Option<u32> = if ids is .Some(i) { .Some(i.group) } else { .None }
+    let made = try bs.worker.prepare(l, group)
+    if made is .Err(e) {
+        if group is .Some(_) {
+            // Without the worker, everything but its jobs goes on. None of the directories is left open halfway.
+            let _ = (try bs.worker.prepare(l, .None)).is_ok()
+            fail Problem {
+                what: "Could not let the user of the worker into ${e.path}: ${e.kind.message()}.",
+                next: "The user of the server has to be in the group of the worker (worker.user). install.sh does that.",
+            }
+        }
+        fail Problem { what: "Could not make ${e.path}: ${e.kind.message()}.", next: "Make ${l.work} belong to the user of the server." }
+    }
+    for name in bs.worker.tidy(l) { std.Log.log(.Info, "worker", "gave up a job that this server cannot use", [.Str("job", name)]) }
+    bs.worker.write_settings(l, settings) catch { e => fail Problem { what: "Could not write the settings of the worker: ${e.kind.message()}.", next: "Look at ${e.path}." } }
+    let path = bs.link.worker_socket(l.root)
+    let others: Vec<u32> = if ids is .Some(i) { [i.value] } else { [] }
+    let door = bs.link.open_door(path, .Worker, 384, others) catch { e => fail no_door(e, "") }
+    if group is .Some(g) && (try bs.worker.share_socket(path, g)) is .Err(e) {
+        bs.link.Door.close(move door)
+        fail Problem { what: "Could not let the worker use $path: ${e.kind.message()}.", next: "Restart the server." }
+    }
+    door
 }
 
+/// The user of a worker that is a service of its own. `None` if there is none, and then the server starts one when it needs it.
+priv fn user_of_worker(name: Option<str>) -> Option<bs.link.UserId> needs { bs.link.Users, std.Log, std.os.Libc } {
+    let user = name?
+    match try bs.link.user_ids(user) {
+        .Ok(.Some(ids)) => if ids.value == 0 || ids.value == (std.os.current_euid() ?? 0) { .None } else { .Some(ids) },
+        other => {
+            let reason = if other is .Err(e) { e.kind.message() } else { "there is no such user" }
+            std.Log.log(.Error, "worker", "could not find the user of the worker", [.Str("user", user), .Str("reason", reason)])
+            .None
+        },
+    }
+}
+
+/// Why there is no socket. `other` is one more way out.
 priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
     let (what, next): (str, str) = match e {
         .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),

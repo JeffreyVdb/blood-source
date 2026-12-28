@@ -112,7 +112,7 @@ jobs:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
         git crash merges logs limits runs
-        hooks tasks worker repositories whole runner_setup
+        hooks tasks packing worker repositories whole runner_setup
         board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers setup install lfs attachments actions_whole
       PODMAN: required
     steps:
