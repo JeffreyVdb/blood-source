@@ -92,6 +92,13 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
             continue
         }
+        // The large-file store has synced each file and its destination.
+        // Finish the other side of all those renames before publication.
+        if !r.files.is_empty() || !r.discussion.uploads.is_empty() {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(l.new_large_files())) catch {
+                _ => fail decline("Cannot sync the temporary upload directory. Check storage before retrying."),
+            }
+        }
         let absent: Vec<str> = []
         let refs = finish_git(repo.within(1800000), git, r.branch, hash, r.keep, mut absent) catch {
             bs.link.NotNow { message } => { acknowledge(s, message)?; continue },

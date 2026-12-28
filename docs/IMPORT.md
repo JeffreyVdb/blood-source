@@ -356,8 +356,10 @@ email address.
 
 Staging keys are recorded before receiving files. Each LFS upload goes
 through the shared store with a temporary database reference that prevents
-collection. The server syncs each Git tree, moves it into place and syncs
-the parent directories. One transaction publishes the repository, wiki,
+collection. The server syncs each upload and its destination directories,
+then the temporary upload directory after the last move. It syncs every
+file and directory in each Git tree, moves the tree into place and syncs
+both parent directories. One transaction publishes the repository, wiki,
 refs, discussion rows, grants, file links, hold and source mapping and
 drops the temporary file references. It clears private scratch rows in
 batches of 2,048 after commit. A restart can finish this without removing
