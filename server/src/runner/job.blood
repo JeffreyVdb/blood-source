@@ -370,7 +370,8 @@ pub fn Given.copy_of(g: Given) -> Given {
     Given {
         id: g.id, token: g.token.clone(), name: g.name.clone(), key: g.key.clone(), labels: g.labels.clone(),
         timeout_ms: g.timeout_ms, body: g.body.clone(), env: g.env.clone(), shell: g.shell.clone(),
-        directory: g.directory.clone(), contexts: g.contexts.clone(), secrets: g.secrets.clone(), unreadable: g.unreadable.clone(), outputs: g.outputs.clone(), cache: g.cache.clone(), results_url: g.results_url.clone(),
+        directory: g.directory.clone(), contexts: g.contexts.clone(), secrets: g.secrets.clone(), unreadable: g.unreadable.clone(),
+        outputs: g.outputs.clone(), cache: g.cache.clone(), results_url: g.results_url.clone(),
     }
 }
 

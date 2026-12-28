@@ -64,6 +64,7 @@ In `server/src/`, one directory per namespace:
 | `bs.actions`, `bs.runners`, `bs.values` | Runs and jobs, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
 | `bs.logs` | What jobs print, in numbered lines, and the text of it made safe to show | 5 |
 | `bs.artifacts` | Files that jobs leave behind: uploads in blocks, addresses for them, limits, and when they go | 5 |
+| `bs.runner` | The program on the machine that does jobs, `blood-source runner`. It uses nothing of the server and no database, only `pkg/workflow`: [RUNNERS.md](RUNNERS.md) | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules
