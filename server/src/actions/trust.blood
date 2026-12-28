@@ -102,7 +102,7 @@ priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.
 
 /// Whether Actions are switched on there. Where they are not, nobody sees anything of them.
 pub fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND import_hold = 0 AND has_actions = 1")? > 0
 }
 
 /// Whether an account was disabled or deleted, or whoever an agent belongs to.
