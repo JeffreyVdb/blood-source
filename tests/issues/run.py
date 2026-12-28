@@ -152,7 +152,7 @@ class Settings(Case):
                            ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"),
-                           ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
+                           ({"mirror_token": "x"}, "not-a-mirror"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)
         self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_time_tracker": False}, "has_wiki": True, "projects_mode": "repo", "external_wiki": None})

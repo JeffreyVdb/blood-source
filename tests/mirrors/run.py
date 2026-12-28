@@ -85,18 +85,18 @@ class Here(World):
     def mirror(self, repository, who="bob", direction="pull"):
         return next(m for m in self.own(who, "GET", f"{repository}/mirrors") if m["direction"] == direction)
 
-    def row(self, repository, direction="pull"):
-        found = self.query("SELECT m.synced_at, m.tried_at, m.failures, m.last_error, m.id FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE r.id = ? AND direction = ?", repository, direction)
-        return found[0] if found else None
-
     def is_busy(self):
         return bool(self.query("SELECT 1 FROM tasks WHERE kind = 'mirror.sync' AND state IN ('running', 'waiting')"))
 
     def settled(self, repository, seconds=60, direction="pull"):
         """Waits until the sync that was asked for has ended. Answers the row."""
         def ended():
-            row = self.row(repository, direction)
-            return row and not self.query("SELECT 1 FROM tasks WHERE kind = 'mirror.sync' AND subject = ? AND state IN ('running', 'waiting')", str(row[4])) and row
+            # The task may end between two reads. Take the result and the task state from one snapshot.
+            rows = self.query("""SELECT m.synced_at, m.tried_at, m.failures, m.last_error, m.id FROM mirrors m
+                                 WHERE m.repository_id = ? AND m.direction = ? AND NOT EXISTS (
+                                     SELECT 1 FROM tasks WHERE kind = 'mirror.sync' AND subject = CAST(m.id AS TEXT)
+                                     AND state IN ('running', 'waiting'))""", repository, direction)
+            return rows and rows[0]
 
         return wait(ended, seconds, self.state)
 
