@@ -106,8 +106,38 @@ test "blanks can be ignored, and files with too many changes are only counted" {
             let d = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true, limits: DiffLimits { file_changes: 20 } })?
             assert [shape(f) for f in d.files] == ["ChangeKind.Modified b b +1 -0 1", "ChangeKind.Modified c c +40 -29 0 cut", "ChangeKind.Renamed old new +1 -0 1"]
             assert d.files[2].similarity > 80 && d.files[2].similarity < 100 && d.files[0].similarity == 100
+            // The limit counts what is left.
+            let few = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true, limits: DiffLimits { files: 1 } })?
+            assert [shape(f) for f in few.files] == ["ChangeKind.Modified b b +1 -0 1"] && few.total_files == 3
             let one_file = VersionControl.diff(repo, DiffQuery { head: two, path: .Some(path("new")), other_path: .Some(path("old")) })?
             assert [shape(f) for f in one_file.files] == ["ChangeKind.Renamed old new +1 -0 1"]
+        }
+    }
+}
+
+test "a Git that names files with other blanks, but does not count them, as 2.43 does" {
+    provide { TestMachine } {
+        let git = test_git()?
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let fake = tmp.join("git")?
+        // First the files without -w, then the counts and patches with it.
+        fake_program(fake, "case \" $$* \" in *' diff-tree '*' -w '*)\n    a=; b=\n    for x; do\n        case $$x in --raw) a=\"$$a '$$x'\" ;; -w|-p|--numstat|-U*) b=\"$$b '$$x'\" ;; *) a=\"$$a '$$x'\"; b=\"$$b '$$x'\" ;; esac\n    done\n    eval \"'${git.program}' $$a\"\n    eval \"exec '${git.program}' $$b\" ;;\nesac\nexec '${git.program}' \"$$@\"")?
+        provide { Engine.Of(find_git(EngineOptions { program: fake })?), Git } {
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [
+                write_file(path("a"), "a b\n"), write_file(path("b"), "x\n"), write_file(path("c\td"), "c\n"), write_file(path("d"), "d e\n"), write_file(path("e"), "e\n"),
+            ])?
+            let two = commit_on(repo, .Some(one), 1, "two", [
+                update("a", "a  b\n"), update("b", "x\ny\n"), update("c\td", "z\n"), update("d", "d  e\n"), .Delete { path: path("e"), before: .None },
+            ])?
+            let d = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true })?
+            assert [shape(f) for f in d.files] == ["ChangeKind.Modified b b +1 -0 1", "ChangeKind.Modified c\td c\td +1 -1 1", "ChangeKind.Deleted e - +0 -1 1"] && d.total_files == 3
+            assert VersionControl.diff(repo, DiffQuery { head: two })?.total_files == 5
+            // Nothing but blanks.
+            let three = commit_on(repo, .Some(two), 2, "three", [update("a", "a   b\n")])?
+            let none = VersionControl.diff(repo, DiffQuery { head: three, ignore_space: true })?
+            assert none.files.is_empty() && none.total_files == 0
         }
     }
 }
