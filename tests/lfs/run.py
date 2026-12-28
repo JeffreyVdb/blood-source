@@ -364,7 +364,12 @@ class Exchange(Case):
         self.assertEqual(w.call("GET", "bob/tool/media/branch/main/words")[0], 500)
         self.assertEqual(w.get("bob/tool", text)[0], 500)
         self.assertIn("actions", w.batch("bob/tool", "upload", text, who="bob")[1]["objects"][0])
+        verify = lambda: w.call("POST", "bob/tool.git/info/lfs/objects/verify", {"oid": sha(text), "size": len(text)}, "bob")[0]  # noqa: E731
+        self.assertEqual(verify(), 404)
+        w.large(text).write_bytes(text[:-1])
+        self.assertEqual(verify(), 404)
         w.upload("bob/tool", text)
+        self.assertEqual(verify(), 200)
         self.assertEqual(w.get("bob/tool", text)[1], text)
         self.assertEqual(w.has(r), {sha(png), sha(text), sha(b"<script>1</script>\n" * 100)})
 
@@ -639,6 +644,46 @@ class Between(Case):
         w.ask("carol", "POST", f"repos/bob/tool/pulls/{number}/update")
         self.assertEqual(w.get("carol/tool", more)[1], more)
 
+    def test_a_pointer_that_the_base_had_before(self):
+        """The base has the pointer in its history, but never got the file."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        known, elsewhere = b"known" * 1000, b"elsewhere" * 1000
+        w.contents("bob/tool", "known.bin", pointer(known))
+        w.ask("carol", "POST", "repos/carol/tool/sync_fork")
+        w.upload("carol/tool", known, "carol")
+        w.contents("carol/tool", "again.bin", pointer(known), who="carol")
+        number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
+        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
+        self.assertEqual(w.has(tool), {sha(old), sha(known)})
+        self.assertEqual(w.get("bob/tool", known)[1], known)
+        # Another branch of the base has the commit itself, also without the file.
+        w.contents("carol/tool", "elsewhere.bin", pointer(elsewhere), who="carol")
+        here = w.work / "both"
+        w.git("bob", "clone", "-q", w.url("carol/tool.git", "bob", "http"), here, GIT_LFS_SKIP_SMUDGE="1")
+        w.git("bob", "push", "-q", "--no-verify", w.url("bob/tool.git", "bob", "http"), "HEAD:refs/heads/copy", cwd=here)
+        w.upload("carol/tool", elsewhere, "carol")
+        number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
+        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "squash"}, 200)
+        self.assertEqual(w.has(tool), {sha(old), sha(known), sha(elsewhere)})
+
+    def test_a_fork_that_is_level_gets_late_files(self):
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        late, secret = b"late" * 1000, b"secret" * 1000
+        w.contents("bob/tool", "late.bin", pointer(late))
+        w.ask("carol", "POST", "repos/carol/tool/sync_fork")
+        w.upload("bob/tool", late)
+        self.assertEqual(w.get("carol/tool", late)[0], 404)
+        w.ask("carol", "POST", "repos/carol/tool/sync_fork")
+        self.assertEqual(w.get("carol/tool", late)[1], late)
+        # Not from an original that is private now, though Carol may read it: anybody could get it from her fork.
+        w.ask("bob", "PATCH", "repos/bob/tool", {"private": True}, 200)
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "read"}, 204)
+        w.upload("bob/tool", secret)
+        w.raw("POST", "/api/v1/repos/carol/tool/sync_fork", "", Authorization="token " + w.tokens["carol"])
+        self.assertEqual(w.has(fork), {sha(old), sha(late)})
+
     def test_a_merge_request_within_one_repository(self):
         w = self.world()
         tool, _, old = self.shared(w)
@@ -774,8 +819,53 @@ class Limits(Case):
         first = self.begin(w, "bob", "bob/tool", b"a" * 700_000)
         until(lambda: list((w.data / "large-files" / "tmp").iterdir()))
         self.assertEqual(w.put("bob/tool", b"b" * 700_000, "bob")[0], 507)
-        first.sendall(b"a")
-        self.assertRegex(first.recv(100), rb"^HTTP/1.1 200")
+        # The same file for another repository of the same owner takes no more room.
+        w.create("more")
+        second = self.begin(w, "bob", "bob/more", b"a" * 700_000)
+        until(lambda: len(list((w.data / "large-files" / "tmp").iterdir())) == 2)
+        for s in (first, second):
+            s.sendall(b"a")
+            self.assertRegex(s.recv(100), rb"^HTTP/1.1 200")
+        # What was free at the beginning can be gone at the end.
+        w.create("other", who="carol", private=False)
+        last = self.begin(w, "carol", "carol/other", b"c" * 700_000)
+        until(lambda: list((w.data / "large-files" / "tmp").iterdir()))
+        w.ask("bob", "PATCH", "repos/bob/tool", {"private": False}, 200)
+        fork = w.ask("carol", "POST", "repos/bob/tool/forks", {}, 202)["id"]
+        until(lambda: w.has(fork))
+        last.sendall(b"c")
+        self.assertRegex(last.recv(100), rb"^HTTP/1.1 507")
+        self.assertFalse(w.large(b"c" * 700_000).exists())
+        self.assertEqual(w.query("SELECT count(*) FROM large_files"), [(1,)])
+
+    def test_a_file_that_the_owner_has_is_free(self):
+        w = self.world(people=PEOPLE, ssh=False, config="[lfs]\nowner_mb = 1\n")
+        data, new = os.urandom(900_000), os.urandom(900_000)
+        for name in ("tool", "vault", "third"):
+            w.create(name)
+        w.upload("bob/vault", data)
+        # Damage heals although nothing else fits any more, in the same repository and in another one.
+        w.large(data).write_bytes(b"damaged")
+        self.assertIn("actions", w.batch("bob/vault", "upload", data, who="bob")[1]["objects"][0])
+        w.upload("bob/vault", data)
+        self.assertEqual(w.large(data).read_bytes(), data)
+        self.assertIsNone(code_of(w.batch("bob/third", "upload", data, who="bob")))
+        w.upload("bob/third", data)
+        # Whoever may write to one repository learns nothing of what the owner has in others.
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "write"}, 204)
+        answers = []
+        for one in (data, new):
+            status, text, _ = w.put("bob/tool", one, "carol")
+            answers.append((code_of(w.batch("bob/tool", "upload", one, who="carol")), status, json.loads(text)["message"]))
+        self.assertEqual((answers[0][:2], answers[0]), ((507, 507), answers[1]))
+        w.ask("bob", "PUT", "repos/bob/vault/collaborators/carol", {"permission": "read"}, 204)
+        self.assertEqual(w.put("bob/tool", data, "carol")[0], 200)
+        # Bob deletes all of them and begins again.
+        for name in ("tool", "vault", "third"):
+            w.ask("bob", "DELETE", f"repos/bob/{name}", None, 204)
+        w.create("again")
+        self.assertEqual(w.put("bob/again", new, "bob")[0], 507)
+        w.upload("bob/again", data)
 
 
 class Unused(Case):
@@ -813,7 +903,7 @@ class Unused(Case):
         w.ask("bob", "POST", "repos/bob/tool/branches", {"new_branch_name": "topic"}, 201)
         w.contents("bob/tool", "dropped.bin", pointer(dropped), branch="topic")
         # Also a file of which no line of history tells: a small file that is no pointer, and one that nearly is.
-        w.contents("bob/tool", "near.bin", pointer(never)[:-1])
+        w.contents("bob/tool", "near.bin", pointer(never).replace(b"sha256:", b"sha256 "))
         self.pass_days(1)
         w.run_task()
         self.assertEqual(self.marks(w, r), {sha(used): 0, sha(dropped): 0, sha(never): 1})
@@ -866,6 +956,103 @@ class Unused(Case):
             w.run_task()
         self.assertEqual([w.large(files[n]).exists() for n in ("pushed", "elsewhere", "alone")], [True, True, False])
         self.assertEqual(w.get("carol/other", files["elsewhere"], "carol")[1], files["elsewhere"])
+
+    def test_whatever_names_a_file_keeps_it(self):
+        """Pointers as git-lfs has written them at some time, and small files that are none but have a hash."""
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        now = "version https://git-lfs.github.com/spec/v1\n"
+        forms = {
+            "hawser": "version https://hawser.github.com/spec/v1\noid sha256:{}\nsize 1000\n",
+            "media": "version http://git-media.io/v/2\noid sha256:{}\nsize 1000\n",
+            "extended": now + "ext-0-foo sha256:" + "a" * 64 + "\noid sha256:{}\nsize 1000\n",
+            "windows": now.replace("\n", "\r\n") + "oid sha256:{}\r\nsize 1000\r\n",
+            "padded": now + "oid sha256:{}\nsize 1000\n" + "\n" * 2000,
+            "future": "version https://git-lfs.github.com/spec/v9\nmore 1\noid sha256:{}\n",
+            "conflict": "<<<<<<< ours\noid sha256:{}\n=======\n",
+        }
+        files = {name: (name.encode() * 1000)[:1000] for name in forms}
+        for name, form in forms.items():
+            w.upload("bob/tool", files[name])
+            w.contents("bob/tool", name, form.format(sha(files[name])).encode())
+        for days in (1, 31, 31, 1):
+            self.pass_days(days)
+            w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(data): 0 for data in files.values()})
+        self.assertEqual([name for name, data in files.items() if not w.large(data).exists()], [])
+        # Those that git-lfs understands are shown with their file as well.
+        for name in ("hawser", "media", "extended", "windows"):
+            self.assertEqual(w.call("GET", f"bob/tool/media/branch/main/{name}", headers={"Authorization": "token " + w.tokens["bob"]})[1], files[name], name)
+
+    def test_damaged_objects(self):
+        """One object that is gone or cannot be read, and nothing of the repository is marked."""
+        w = self.world()
+        used, never = b"used" * 500, b"never" * 500
+        places = {}
+        for number, (what, how) in enumerate([(what, how) for what in ("blob", "tree", "commit") for how in ("gone", "empty", "garbage", "half")]):
+            name = f"tool-{number}"
+            r = w.create(name, auto_init=True)["id"]
+            for data in (used, never):
+                w.upload(f"bob/{name}", data)
+            w.contents(f"bob/{name}", "a.bin", pointer(used))
+            w.contents(f"bob/{name}", "b", b"b")
+            place = w.directory(r)
+            of = {"blob": "main:a.bin", "tree": "main~1^{tree}", "commit": "main~1"}[what]
+            oid = subprocess.run(["git", "-C", place, "rev-parse", of], capture_output=True, encoding="ascii", check=True).stdout.strip()
+            file = place / "objects" / oid[:2] / oid[2:]
+            whole = file.read_bytes()
+            file.unlink()
+            if how != "gone":
+                file.write_bytes({"empty": b"", "garbage": b"x" * 50, "half": whole[:len(whole) // 2]}[how])
+            places[r] = (f"{what} {how}", file, whole)
+        for days in (1, 31, 31):
+            self.pass_days(days)
+            w.run_task(result="failed")
+        self.assertEqual({places[r][0]: self.marks(w, r) for r in places}, {name: {sha(used): 0, sha(never): 0} for name, _, _ in places.values()})
+        for _, file, whole in places.values():
+            file.unlink(missing_ok=True)
+            file.write_bytes(whole)
+        w.run_task()
+        self.assertEqual([self.marks(w, r) for r in places], [{sha(used): 0, sha(never): 1}] * len(places))
+
+    def test_a_deleted_repository_keeps_its_files(self):
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        data = b"x" * 5000
+        w.upload("bob/tool", data)
+        self.pass_days(1)
+        w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(data): 1})
+        self.pass_days(20)
+        w.ask("bob", "DELETE", "repos/bob/tool", None, 204)
+        self.pass_days(20)
+        w.run_task()
+        self.assertEqual(w.has(r), {sha(data)})
+        w.ask_site("POST", f"api/blood-source/v1/deleted-repositories/{r}/undelete", {}, "bob")
+        self.assertEqual(w.get("bob/tool", data, "bob")[1], data)
+
+    def test_a_question_during_the_clean_up(self):
+        """Another connection is just deleting the row. Who asks meanwhile must not hear that the file is there."""
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        data = b"x" * 5000
+        w.upload("bob/tool", data)
+        self.pass_days(1)
+        w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(data): 1})
+        # The time at which a token was last used is written once in a while, and that would wait for the lock below.
+        w.batch("bob/tool", "download", data, who="bob")
+        answers = []
+        with contextlib.closing(sqlite3.connect(w.data / "blood-source.db", isolation_level=None, timeout=20)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM lfs_files WHERE repository_id = ?", (r,))
+            asking = threading.Thread(target=lambda: answers.append(w.batch("bob/tool", "upload", data, who="bob")))
+            asking.start()
+            # Long enough for the server to look at the row as it was. If it is slower, it sees the end and is right as well.
+            time.sleep(1)
+            db.execute("COMMIT")
+            asking.join()
+        self.assertIn("actions", answers[0][1]["objects"][0], answers)
 
     def test_a_repository_that_goes(self):
         w = self.world()

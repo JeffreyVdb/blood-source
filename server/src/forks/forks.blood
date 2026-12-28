@@ -142,15 +142,18 @@ priv fn follow(who: bs.access.Subject, fork: i64, wanted: Option<str>) -> Standi
     let p = pair_of(who, fork, .WriteRepository)?
     let s = stand(who, p, wanted)?
     if s.ahead > 0 { fail Failure.Diverged }
-    if s.ours == .Some(s.theirs.clone()) { return s }
+    // Also then the original can have files that came later than their pointers.
+    let is_level = s.ours == .Some(s.theirs.clone())
     let way = bs.repositories.Passage { from: p.original.id, to: fork, who: .Some(who.clone()) }
-    bs.repositories.pass(way, || bs.repositories.Copies.bring(p.original.storage_key, p.fork.storage_key, s.branch, s.theirs)?) catch {
-        bs.repositories.Stopped.Database(e) => fail database(e),
-        bs.repositories.Stopped.Barred(_) => fail Failure.OriginalPrivate,
-        bs.repositories.CopyFailed.Busy => fail from_copy(.Busy),
-        bs.repositories.CopyFailed.Gone => fail from_copy(.Gone),
-        bs.repositories.CopyFailed.DiskFull => fail from_copy(.DiskFull),
-        bs.repositories.CopyFailed.Broken { reason } => fail from_copy(.Broken { reason }),
+    if !is_level {
+        bs.repositories.pass(way, || bs.repositories.Copies.bring(p.original.storage_key, p.fork.storage_key, s.branch, s.theirs)?) catch {
+            bs.repositories.Stopped.Database(e) => fail database(e),
+            bs.repositories.Stopped.Barred(_) => fail Failure.OriginalPrivate,
+            bs.repositories.CopyFailed.Busy => fail from_copy(.Busy),
+            bs.repositories.CopyFailed.Gone => fail from_copy(.Gone),
+            bs.repositories.CopyFailed.DiskFull => fail from_copy(.DiskFull),
+            bs.repositories.CopyFailed.Broken { reason } => fail from_copy(.Broken { reason }),
+        }
     }
     // Copying takes a while. The original can have become private, and the fork public.
     let _ = pair_of(who, fork, .WriteRepository)?
@@ -163,6 +166,7 @@ priv fn follow(who: bs.access.Subject, fork: i64, wanted: Option<str>) -> Standi
         bs.accounts.Problem.Database(e) => fail database(e),
         _ => fail database(sql.Error.Internal),
     }
+    if is_level { return s }
     if !may { fail Failure.OriginalPrivate }
     let change = bs.pushes.Change { name: "refs/heads/${s.branch}", old: s.ours.clone(), new: .Some(s.theirs.clone()) }
     let _ = bs.pushes.Pushes.change_refs(who, fork, [change]) catch { e => fail Failure.Push(e) }

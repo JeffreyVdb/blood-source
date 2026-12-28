@@ -68,21 +68,24 @@ pub fn read_large(file: bs.large.File, most: u64) -> Option<Content> needs { bs.
 
 /// A pointer is smaller than this, says the specification of Git LFS.
 pub const MOST_POINTER: u64 = 1023
-priv const VERSION: str = "version https://git-lfs.github.com/spec/v1"
 
-/// Reads a pointer: lines of a key and a value, `version` first, with `oid` and `size` once each.
-/// Anything else is an ordinary file. Also for the text of a diff.
+/// How a pointer begins: today, and before Git LFS had its name. git-lfs reads all of these.
+priv const VERSIONS: [str; 3] = ["version https://git-lfs.github.com/spec/v1", "version https://hawser.github.com/spec/v1", "version http://git-media.io/v/2"]
+
+/// Reads a pointer: lines of a key and a value, `version` first, with `oid` and `size` once each. As git-lfs does, it
+/// takes other ends of lines, empty lines, and blanks around the whole. Anything else is an ordinary file. Also for the text of a diff.
 pub fn pointer_in(bytes: [u8]) -> Option<Pointer> {
     if bytes.len() > MOST_POINTER { return .None }
     let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return .None }
-    if !text.ends_with("\n") { return .None }
-    let lines = text.split("\n")
-    if (lines.get_view(0) ?? return .None) != VERSION { return .None }
     let sha256: Option<str> = .None
     let size: Option<u64> = .None
-    for i in 1..lines.len() - 1 {
-        let line = lines[i]
-        if line.starts_with("oid sha256:") {
+    let begun = false
+    for raw in text.trim().split("\n") {
+        let line = (raw.strip_suffix("\r") ?? raw).clone()
+        if !begun {
+            if !VERSIONS.any({ v => v == line }) { return .None }
+            begun = true
+        } else if line.starts_with("oid sha256:") {
             // slice: behind what the line begins with.
             let hash = line[11..line.len()].clone()
             if sha256 is .Some(_) || !is_hash(hash) { return .None }
@@ -90,10 +93,30 @@ pub fn pointer_in(bytes: [u8]) -> Option<Pointer> {
         } else if line.starts_with("size ") {
             if size is .Some(_) { return .None }
             // slice: behind what the line begins with.
-            size = .Some(std.num.parse_u64(line[5..line.len()]) ?? return .None)
-        } else if !line.starts_with("ext-") { return .None }
+            let digits = line[5..line.len()].clone()
+            size = .Some(std.num.parse_u64(digits.strip_prefix("+") ?? digits) ?? return .None)
+        } else if !line.is_empty() && !line.starts_with("ext-") { return .None }
     }
     .Some(Pointer { sha256: sha256 ?? return .None, size: size ?? return .None })
+}
+
+/// What stands before each hash in a pointer.
+pub const BEFORE_HASH: str = "sha256:"
+
+/// Every SHA-256 that is named in `bytes` as a pointer would, whatever stands around it. For deciding what to keep: a
+/// pointer that only another program or version understands counts as well.
+pub fn hashes_in(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    loop {
+        let found = std.bytes.find(bytes, at, bytes.len(), std.bytes.of_str(BEFORE_HASH))
+        if found == bytes.len() { return out }
+        at = found + BEFORE_HASH.len()
+        let end = std.num.min(at + 64, bytes.len())
+        // slice: `end` is never beyond the end.
+        let hash = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[at..end]))
+        if is_hash(hash) && !out.contains(hash) { out.push(hash) }
+    }
 }
 
 priv fn is_hash(text: str) -> bool {

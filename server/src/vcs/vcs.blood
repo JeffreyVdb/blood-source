@@ -103,14 +103,16 @@ pub shareable service VersionControl {
     fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error };
     fn close_authors(move a: AuthorStream);
     // For large files.
-    /// All files of at most [[SMALL_FILE]] bytes that begin with `start`, also those that no ref leads to but that are
+    /// All files of at most [[SMALL_FILE]] bytes that have `words` in them, also those that no ref leads to but that are
     /// still there. For work that nobody waits for: [[Engine.halt]] ends it.
-    fn open_small(repo: Repository, start: str) -> SmallFiles fails { Error };
-    /// The next ones, in no particular order, and perhaps none. `None` is the end, and everything was fine.
+    fn open_small(repo: Repository, words: str) -> SmallFiles fails { Error };
+    /// The next ones, in no particular order, and perhaps none. `None` is the end, and nothing was left out: if an
+    /// object cannot be read, or one is missing that a ref leads to, this fails.
     fn read_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> fails { Error };
     fn close_small(move s: SmallFiles);
-    /// The same files at once, but only those that `commit` leads to and no branch or tag does.
-    fn new_small(repo: Repository, commit: ObjectId, start: str) -> Vec<Vec<u8>> fails { Error };
+    /// At once those that are added or changed by the commits that `commit` leads to and `without` does not, or no branch
+    /// and no tag. Also if the repository had the same file before.
+    fn new_small(repo: Repository, commit: ObjectId, without: Option<ObjectId>, words: str) -> Vec<Vec<u8>> fails { Error };
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
     /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
@@ -280,10 +282,10 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error } { stream_authors(repo, from, without)? }
     fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error } { next_authors(mut a)? }
     fn close_authors(move a: AuthorStream) { close_author_stream(move a) }
-    fn open_small(repo: Repository, start: str) -> SmallFiles fails { Error } { stream_small(repo, start)? }
+    fn open_small(repo: Repository, words: str) -> SmallFiles fails { Error } { stream_small(repo, words)? }
     fn read_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> fails { Error } { next_small(mut s)? }
     fn close_small(move s: SmallFiles) { close_small_files(move s) }
-    fn new_small(repo: Repository, commit: ObjectId, start: str) -> Vec<Vec<u8>> fails { Error } { small_of(repo, commit, start)? }
+    fn new_small(repo: Repository, commit: ObjectId, without: Option<ObjectId>, words: str) -> Vec<Vec<u8>> fails { Error } { small_of(repo, commit, without, words)? }
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_merge_base(r, a, b) })? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }

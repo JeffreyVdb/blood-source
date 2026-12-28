@@ -29,6 +29,8 @@ test "a credential from SSH is read only as it was made, and for half an hour" {
     }
 }
 
+priv const POINTER: str = "version https://git-lfs.github.com/spec/v1\n"
+
 priv fn pointer_to(digit: str, size: i64) -> Vec<u8> { std.bytes.of_str("${POINTER}oid sha256:${digit.repeat(64)}\nsize $size\n") }
 
 @derive(sql.Row)
@@ -64,5 +66,41 @@ test "commits bring the files that the other repository has, and no others" {
         assert used_by(1)? == 300 && used_by(2)? == 0
         let _ = bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id IN (1, 4)")?
         assert used_by(1)? == 200
+    }
+}
+
+priv fn end_with(refs: [(str, str)]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let all: Map<str, str> = Map.new()
+    for (name, target) in refs { all.insert(name.clone(), target.clone()) }
+    conclude(1, Look { number: 2, begun_at: 10, event_id: 0 }, all)?
+}
+
+test "a look that may have missed something changes nothing" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        bs.repositories.add_accounts()?
+        let _ = bs.db.run(sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+            VALUES (1, '0123456789abcdef0123456789abcdef', 1, 'a', 'a', 1, 'main', 1, 1)")?
+        for (digit, unused) in [("a", 1i64), ("b", 0)] {
+            let _ = bs.db.run(sql"INSERT INTO large_files (sha256, size, created_at) VALUES (${digit.repeat(64)}, 100, 1)")?
+            let _ = bs.db.run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_at, unused_since) VALUES (1, ${digit.repeat(64)}, 'upload', 1, nullif($unused, 0))")?
+        }
+        let _ = bs.db.run(sql"INSERT INTO refs (repository_id, name, target) VALUES (1, 'refs/heads/main', 'c1')")?
+        let _ = bs.db.run(sql"INSERT INTO lfs_looks (repository_id, number, begun_at, event_id) VALUES (1, 2, 10, 0)")?
+        let good = [("refs/heads/main", "c1")]
+        let before = ["a upload unused", "b upload"]
+        // Git has lost a ref, has one more, or has another commit there.
+        assert end_with([])? == 0 && end_with([("refs/heads/main", "c1"), ("refs/heads/x", "c1")])? == 0 && end_with([("refs/heads/main", "c2")])? == 0
+        assert files_in(1)? == before
+        // A push that goes on, or that the repair has not looked at.
+        let _ = bs.db.run(sql"INSERT INTO pushes (id, repository_id, via, started_at, state) VALUES (7, 1, 'http', 5, 'open')")?
+        assert end_with(good)? == 0 && files_in(1)? == before
+        let _ = bs.db.run(sql"UPDATE pushes SET state = 'failed', finished_at = 6")?
+        // Deleted since the look began.
+        let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = 11, purge_after = 12")?
+        assert end_with(good)? == 0 && files_in(1)? == before
+        assert bs.db.number(sql"SELECT count(*) FROM lfs_looks WHERE ended_at IS NULL")? == 1
+        let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL")?
+        assert end_with(good)? == 1 && files_in(1)? == ["b upload unused"]
     }
 }

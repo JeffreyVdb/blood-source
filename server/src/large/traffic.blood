@@ -4,12 +4,12 @@ namespace bs.large
 
 pub shareable service Traffic {
     fn limits() -> Limits;
-    /// Takes a place for an upload of `size` bytes, if there is one and if `free` is enough for it and for
+    /// Takes a place for the upload of `want`, if there is one and if `free` is enough for it and for
     /// the rest of those that are going on. Answers a number that no other upload of this process has.
-    fn begin(person: i64, payer: i64, size: u64, free: u64) -> u64 fails { Failure };
-    /// The bytes of all uploads that are going on and count for `payer`. Whoever has a limit for somebody asks
+    fn begin(person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure };
+    /// The files of all uploads that are going on and count for `payer`, each once. Whoever has a limit for somebody asks
     /// this after [[begin]] and then the database, so that no upload is missing from both.
-    fn promised(payer: i64) -> u64;
+    fn promised(payer: i64) -> Vec<File>;
     /// So many bytes of it are on the disk, and `free` of the next one knows of them.
     fn wrote(ticket: u64, bytes: u64);
     fn end(ticket: u64);
@@ -22,7 +22,7 @@ pub shareable service Traffic {
     fn know(sha256: str);
 }
 
-priv struct Upload { ticket: u64, person: i64, payer: i64, size: u64, left: u64 }
+priv struct Upload { ticket: u64, person: i64, payer: i64, want: File, left: u64 }
 
 priv struct State {
     uploads: Vec<Upload> = [],
@@ -38,11 +38,11 @@ pub layer Traffic.Live(limits: Limits): Traffic needs { std.sys.Clock } {
     defer drop_state(move state)
 
     fn limits() -> Limits { limits }
-    fn begin(person: i64, payer: i64, size: u64, free: u64) -> u64 fails { Failure } {
-        let got: Result<u64, Failure> = state.with_mutex({ mut s => begin_try(mut s, limits, person, payer, size, free) })
+    fn begin(person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure } {
+        let got: Result<u64, Failure> = state.with_mutex({ mut s => begin_try(mut s, limits, person, payer, want, free) })
         got?
     }
-    fn promised(payer: i64) -> u64 { state.with_mutex({ mut s => promised_in(s, payer) }) }
+    fn promised(payer: i64) -> Vec<File> { state.with_mutex({ mut s => promised_in(s, payer) }) }
     fn wrote(ticket: u64, bytes: u64) { state.with_mutex({ mut s => wrote_in(mut s, ticket, bytes) }) }
     fn end(ticket: u64) { state.with_mutex({ mut s => s.uploads.retain({ u => u.ticket != ticket }) }) }
     fn enter(sha256: str) {
@@ -60,10 +60,10 @@ pub layer Traffic.Live(limits: Limits): Traffic needs { std.sys.Clock } {
 priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex<State>(State { shelves: Vec.filled<bool>(65_536, false) }) }
 priv fn drop_state(move s: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex(move s) }
 
-priv fn begin_try(mut s: State, limits: Limits, person: i64, payer: i64, size: u64, free: u64) -> Result<u64, Failure> { try begin_in(mut s, limits, person, payer, size, free) }
+priv fn begin_try(mut s: State, limits: Limits, person: i64, payer: i64, want: File, free: u64) -> Result<u64, Failure> { try begin_in(mut s, limits, person, payer, want, free) }
 
-priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: i64, size: u64, free: u64) -> u64 fails { Failure } {
-    let (his, left): (u64, u64) = (0, size)
+priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure } {
+    let (his, left): (u64, u64) = (0, want.size)
     for u in s.uploads {
         if u.person == person { his += 1 }
         left = std.u64.saturating_add(left, u.left)
@@ -73,14 +73,24 @@ priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: i64, size: u6
     if left > free { fail Failure.NoRoom }
     let ticket = s.next
     s.next += 1
-    s.uploads.push(Upload { ticket, person, payer, size, left: size })
+    s.uploads.push(Upload { ticket, person, payer, want: want.clone(), left: want.size })
     ticket
 }
 
-priv fn promised_in(s: State, payer: i64) -> u64 {
-    let sum: u64 = 0
-    for u in s.uploads { if u.payer == payer { sum = std.u64.saturating_add(sum, u.size) } }
-    sum
+priv fn promised_in(s: State, payer: i64) -> Vec<File> {
+    let out: Vec<File> = []
+    for u in s.uploads {
+        if u.payer != payer { continue }
+        // Only one of the sizes can be right, and nobody knows which.
+        let is_new = true
+        for i in 0..out.len() {
+            if out[i].sha256 != u.want.sha256 { continue }
+            is_new = false
+            if u.want.size > out[i].size { out[i] = u.want.clone() }
+        }
+        if is_new { out.push(u.want.clone()) }
+    }
+    out
 }
 
 priv fn wrote_in(mut s: State, ticket: u64, bytes: u64) {

@@ -93,7 +93,7 @@ priv const LOOK_EVERY: u64 = 67_108_864
 /// there is no place, or no room for all of it.
 pub fn begin(l: bs.store.Layout, person: i64, payer: i64, want: File) -> Incoming needs { Disk } fails { Failure } {
     let free = room(l)?
-    let ticket = Traffic.begin(person, payer, want.size, free)?
+    let ticket = Traffic.begin(person, payer, want, free)?
     errdefer Traffic.end(ticket)
     let path = std.path.join(l.new_large_files(), bs.store.new_large_file(ticket))
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE) catch { e => fail broken(e) }

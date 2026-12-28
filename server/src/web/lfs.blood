@@ -397,8 +397,8 @@ priv fn take(mut call: httpd.Call, mut into: bs.large.Incoming) needs { httpd.Io
 priv fn verify(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
     let here = at(call, true)?
     let o = read<Object>(mut call, MOST_SMALL)?
-    let has = bs.lfs.Lfs.has(here.asker.who, here.r.id, [bs.large.File { sha256: o.oid.clone(), size: o.size }]) catch { f => fail refused(call, f) }
-    if !has[0] { fail no(404, NO_FILE) }
+    let is_kept = bs.lfs.Lfs.is_kept(here.asker.who, here.r.id, bs.large.File { sha256: o.oid.clone(), size: o.size }) catch { f => fail refused(call, f) }
+    if !is_kept { fail no(404, NO_FILE) }
     call.reply(http.Response.empty(200))?
 }
 
