@@ -460,6 +460,15 @@ def what_a_crash_leaves_is_replaced_and_nothing_else():
         assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
         assert d.stop() == 0
         assert not os.path.exists(p.ssh) and not os.path.exists(p.control) and os.listdir(p.run) == []
+        # A program that the killed server was just starting still has the socket for a moment.
+        with socket.socket(socket.AF_UNIX) as held:
+            held.bind(p.ssh)
+            held.listen()
+            d = Process([DESK, p.data, p.ssh, USER, p.keys, p.repositories])
+            time.sleep(0.3)
+            assert d.process.poll() is None
+        d.wait_for("ready")
+        assert d.stop() == 0
         # What is no socket stays.
         with open(p.top + "/precious", "w") as f:
             f.write("precious")

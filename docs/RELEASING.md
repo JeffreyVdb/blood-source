@@ -4,7 +4,7 @@ Nothing has been released yet. This is what a release consists of, how it is mad
 
 ## Before the first release
 
-1. **Wait for the security review.** Nobody independent has looked for security holes yet. No release before that is done and its findings are fixed.
+1. **Wait for the security review.** AI models other than the authors have searched the code up to `ca5deed355bf`, and every finding they rated medium or higher is fixed. What was added since needs the same before a release. No human specialist has looked.
 2. **Turn on private vulnerability reporting** in the settings of the repository, because [SECURITY.md](../SECURITY.md) sends people there.
 3. **Make the signing key**, on a machine you trust, with a password:
 
