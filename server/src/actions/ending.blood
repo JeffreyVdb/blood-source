@@ -15,6 +15,11 @@ priv fn tell_of_job(r: Run, j: Row, state: str, result: str) needs { sql.Db, std
         std.json.encode(ToldJob { run: r.id, number: r.number, job: j.id, place: j.place, state: state.clone(), result: result.clone() }))?
 }
 
+/// THE PLACE FOR THE LOG: `bs.logs.Logs.complete(job, lines)` belongs here, and only here. It is called before the transaction that ends a
+/// job that was running, and answers how many lines there are. `lines` is what the runner says that it sent: if some are missing this has to
+/// fail, and then the job is not over. `None` is for a job that was lost, and takes what there is. It can be called twice for the same job.
+priv fn close_log(_: i64, lines: Option<i64>) -> Option<i64> fails { bs.work.Failure } { lines }
+
 /// Ends a job, if it is not over already, and answers whether it did. `outputs` is empty for none.
 priv fn end_job(r: Run, j: Row, result: Outcome, reason: str, outputs: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let is_forgiven = result is .Failure && j.may_fail

@@ -264,6 +264,9 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
     let .Map(fields) = given else { fail bs.work.Failure.Bad(.BadJobReport) }
     if fields.any({ f => !(f.1 is .Text(_)) }) { fail bs.work.Failure.Bad(.BadJobReport) }
     let clean = Language.to_json(given)
+    // One that is over is answered below, whatever its log has.
+    let is_running = bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'running' AND calls IS NULL")? > 0
+    let kept: Option<i64> = if is_running { close_log(job, .Some(lines))? } else { .Some(lines) }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let e = bs.work.first<Ending>(sql"SELECT state, result, cancel_at, log_lines, reason FROM jobs WHERE id = $job AND calls IS NULL")? ?? fail bs.work.Failure.NotFound
         // A job that was stopped says that it failed, because its steps did.
@@ -272,7 +275,7 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         let j = running(job)?
         let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
         keep_steps(job, steps)?
-        let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $lines WHERE id = $job")?
+        let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $kept WHERE id = $job")?
         let _ = end_job(r, j, end, if end is .Cancelled { e.reason } else { "" }, clean)?
     } })?
 }

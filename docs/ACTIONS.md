@@ -171,4 +171,4 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 
 - **`pkg/workflow`**: all of it.
 - **`bs.actions`**: from an event to a finished run, with everything in "Runs, jobs and steps", "Who may start what" and "Taking turns". `Actions` is the service for people. `claim`, `wait_for_job`, `start`, `beat`, `report_steps` and `finish` are for the addresses of runners. Tested on a database in memory with a clock that the test moves, on real Git, and in `tests/runs` with a server that is killed at random.
-- **Not there yet:** the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.
+- **Not there yet:** logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.

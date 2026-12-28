@@ -51,8 +51,13 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { 
 priv fn end_all(which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
     for id in bs.work.ids(sql"SELECT id FROM jobs WHERE $which ORDER BY id LIMIT $MOST_AT_ONCE")? {
         if bs.vcs.Engine.is_halted() { return }
+        // A sign may have come while the others were ended.
+        let now_ = rows_where(sql"id = $id AND $which")?
+        if now_.is_empty() { continue }
+        let kept: Option<i64> = if now_[0].state == "running" { close_log(id, .None)? } else { .None }
         bs.work.write({ tx => provide { sql.InTx(tx) } {
             let rows = rows_where(sql"id = $id AND $which")?
+            if !rows.is_empty() && kept is .Some(n) { let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id")? }
             if !rows.is_empty() && load_run(rows[0].run_id)? is .Some(r) { let _ = end_job(r, rows[0], result, if reason == "" { rows[0].reason } else { reason }, "")? }
         } })?
     }
