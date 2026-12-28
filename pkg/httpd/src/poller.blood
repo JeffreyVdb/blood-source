@@ -181,7 +181,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
                 p.call.link.place = .None
                 lanes_free(mut lot.lanes, place)
             }
-            take_back(mut poll, mut lot, move p, stopping, now, control, config)
+            take_back(mut poll, mut lot, move p, stopping, now, hub, control, config)
         }
         if !stopping {
             spill_stalled_short(mut lot, hub, control, now)
@@ -361,6 +361,11 @@ priv fn plain_v4(addr: std.sys.SocketAddr) -> std.sys.SocketAddr {
 
 /// Watches a connection until it can go on or its time is up.
 priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let _ = park_at(mut poll, mut lot, move p, now, control, config)
+}
+
+/// As [[park]]. Answers the slot, whoever has it by now.
+priv fn park_at(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, control: std.sync.Shared<Control>, config: Config) -> u64 needs { Site, Io, std.sys.Net, std.sys.Poll } {
     let slot = if lot.free.len() > 0 { lot.free.pop() ?? 0 } else {
         lot.slots.push_linear(Option<Parked>.None)
         lot.slots.len_linear() - 1
@@ -377,7 +382,7 @@ priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, c
     if !watched {
         lot.free.push(slot)
         drop_parked(move p, control)
-        return
+        return slot
     }
     let holds = weight(p.call)
     count_held(mut p.call, holds)
@@ -385,6 +390,19 @@ priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, c
     // The slot was empty. A connection must not vanish unclosed, so the compiler wants to see that.
     if std.mem.replace(mut lot.slots[slot], Option<Parked>.Some(move p)) is .Some(old) { drop_parked(move old, control) }
     if held_in_all(control) > config.max_held { lighten(mut poll, mut lot, now, control, config) }
+    slot
+}
+
+/// Decides about a request whose body is there while all together hold too much. It goes on, or is refused like any other that has the most.
+/// Its socket has nothing more to say, so nobody waits for that.
+priv fn weigh(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let slot = park_at(mut poll, mut lot, move p, now, control, config)
+    let stays = if lot.slots[slot] is .Some(q) { q.next is .Weigh } else { false }
+    if !stays { return }
+    if unpark(mut poll, mut lot, slot) is .Some(q) {
+        let Parked { call, .. } = move q
+        hand_over(mut lot, move call, .Short, now, hub, control)
+    }
 }
 
 /// Stops watching the connection in `slot` and returns it.
@@ -408,10 +426,14 @@ priv fn drop_parked(move p: Parked, control: std.sync.Shared<Control>) needs { S
 }
 
 /// Keeps what a worker gave back. While the server stops, only for those that still take a reply.
-priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stopping: bool, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
-    if !stopping || p.next is .Linger | .Reply {
+priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stopping: bool, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs {
+    Site, Io, std.sys.Net, std.sys.Poll,
+} {
+    if !stopping && p.next is .Weigh {
+        weigh(mut poll, mut lot, move p, now, hub, control, config)
+    } else if !stopping || p.next is .Linger | .Reply {
         park(mut poll, mut lot, move p, now, control, config)
-    } else if p.next is .Body | .Enter {
+    } else if p.next is .Body | .Weigh | .Enter {
         let Parked { call, .. } = move p
         turn_away(mut poll, mut lot, move call, 503, now, control, config)
     } else {
@@ -770,7 +792,7 @@ priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.s
             }
         }
         if unpark(mut poll, mut lot, at) is .Some(p) {
-            if p.next is .Body | .Enter {
+            if p.next is .Body | .Weigh | .Enter {
                 let Parked { call, .. } = move p
                 turn_away(mut poll, mut lot, move call, 503, now, control, config)
             } else {

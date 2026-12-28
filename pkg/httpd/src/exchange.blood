@@ -11,6 +11,9 @@ priv enum Next {
     Head,
     /// Wait for the rest of a body.
     Body,
+    /// The body is there, and all connections together hold too much: the poller decides who has to go. Nothing more comes, so it is not
+    /// waited for.
+    Weigh,
     /// Wait for a place in the lane of the request.
     Enter,
     /// Wait until the client takes more of its reply.
@@ -36,11 +39,17 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
         match c.stage {
             .Head => if read_head(mut c, router, config) is .Some(next) { break next },
             .Body => {
-                if !gather(mut c) { break .Body }
+                let got = gather(mut c)
+                if got is .NotYet { break .Body }
                 c.stage = .Ready
+                if got is .TooMuch { break .Weigh }
             },
             .Ready => {
-                if c.lane != here { break .Enter }
+                if c.lane != here {
+                    // Whoever sent too little, too slowly, needs no place to hear it.
+                    if (c.link.late || c.link.ended) && !is_there(mut c) { fall_short(mut c) } else { break .Enter }
+                    continue
+                }
                 run(mut c)
                 if c.stage is .Reply && !(here is .Short) {
                     let _ = hand_out(mut c)
@@ -58,6 +67,9 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
                 .Some(true) => {
                     c.stage = .Head
                     c.lane = .Short
+                    shed(mut c)
+                    let holds = weight(c)
+                    count_held(mut c, holds)
                 },
                 // Something may still come. The client has to be able to read the reply before that is refused.
                 .Some(false) => break end_of(c),
@@ -124,38 +136,84 @@ priv fn read_head(mut c: Call, router: http.Router, config: Config) -> Option<Ne
     }
 }
 
-/// Reads what is there of the body. `true` once a handler can begin: the body is whole, or there is
-/// enough of one of any length, or no more of it will come, which the handler finds out by reading.
+/// What [[gather]] found.
+@derive(Copy, Eq, Show)
+priv enum Gathered {
+    /// A handler can begin: the body is whole, or there is enough of one of any length, or no more of it will come, which the handler
+    /// finds out by reading.
+    Enough,
+    NotYet,
+    /// Enough, but all connections together hold more than they may.
+    TooMuch,
+}
+
+/// Reads what is there of the body.
 ///
 /// Every byte counts for [[Config.max_held]] as it comes. A client that is quick never waits at the poller, so at the limit
 /// it goes there: the poller decides whose bodies are too much.
-priv fn gather(mut c: Call) -> bool needs { Io } {
-    if has_enough(mut c) { return true }
-    if c.expects { send_continue(mut c) ?? { return true } }
+priv fn gather(mut c: Call) -> Gathered needs { Io } {
+    if c.body is .Read { return .Enough }
+    let holds = weight(c)
+    count_held(mut c, holds)
+    if has_enough(mut c) { return enough(c) }
+    if c.expects { send_continue(mut c) ?? { return enough(c) } }
     loop {
-        if c.link.late { return true }
+        if c.link.late { return enough(c) }
         match Io.try_recv(mut c.link, mut c.rest, IN_BYTES) ?? Option<u64>.Some(0) {
-            .None => return false,
+            .None => return .NotYet,
             .Some(n) => {
-                if n == 0 { return true }
+                if n == 0 {
+                    c.link.ended = true
+                    return enough(c)
+                }
                 link_received(mut c.link, n)
                 let holds = weight(c)
                 count_held(mut c, holds)
-                if has_enough(mut c) { return true }
-                if held_in_all(c.link.control) > c.limits.max_held { return false }
+                if has_enough(mut c) { return enough(c) }
+                if held_in_all(c.link.control) > c.limits.max_held { return .NotYet }
             },
         }
     }
+}
+
+/// The last piece counts like every other. Whoever holds nothing is not in the way.
+priv fn enough(c: Call) -> Gathered { if weight(c) > 0 && held_in_all(c.link.control) > c.limits.max_held { .TooMuch } else { .Enough } }
+
+/// Ends a request that waited for the beginning of its body until its time was up, or its client was gone.
+priv fn fall_short(mut c: Call) needs { Site, Io } {
+    c.body = .Broken
+    c.keep = false
+    clear_common(mut c.common)
+    Site.begin(mut c)
+    let why = if c.link.late { Error.TooSlow } else { Error.ClientGone }
+    conclude(mut c, .Some(why), 408)
+}
+
+/// Lets go of a large buffer of which little is left to read, such as the beginning of the next request behind a large body.
+priv fn shed(mut c: Call) {
+    let left = c.rest.len() - c.at
+    if c.rest.cap() <= MAX_SCRATCH_CAP || left > c.rest.cap() / 2 { return }
+    let small = std.bytes.Bytes.with_capacity(left)
+    small.push_bytes(c.rest.view_range(c.at, c.rest.len()))
+    c.rest = move small
+    c.at = 0
 }
 
 /// A body of this length costs the client enough time that it should hear first whether it is wanted.
 priv const EARLY_BYTES: u64 = 1_048_576
 
 priv fn has_enough(mut c: Call) -> bool {
-    // The handler of a body of any length decides whether the client may send it at all.
-    if c.is_pipe && c.expects { return true }
+    // The handler of a body of any length decides with the head alone whether the client may send it. Its place in a lane waits for the
+    // beginning, so that nobody who sends nothing has one. See also [[Call.wait_for_beginning]].
+    if c.is_pipe && !c.tried && c.lane is .Short { return true }
     // So can that of a large one, or of one that the client only announced. It begins again to read it.
-    if !c.tried && (c.expects || (c.body is .Length { left } && left > EARLY_BYTES)) { return true }
+    if !c.is_pipe && !c.tried && (c.expects || (c.body is .Length { left } && left > EARLY_BYTES)) { return true }
+    is_there(mut c)
+}
+
+/// Whether as much of the body has come as its handler waits for: all of it, or the beginning of one of any length. Also if it is wrong or too
+/// long, which the handler then says.
+priv fn is_there(mut c: Call) -> bool {
     let limit = c.max_body ?? std.u64.MAX
     let have = c.rest.len() - c.at
     match c.body {
@@ -400,10 +458,7 @@ priv fn conclude(mut c: Call, failed: Option<Error>, missing: u16) needs { Site,
     // Whoever is silent for good reasons while a handler works has none to be slow now.
     c.link.writing = Patience { ms: c.limits.write_ms, min_bytes: c.link.writing.min_bytes }
     // A large body that was read is of no use to anybody now, however long the client takes for its reply.
-    if c.at >= c.rest.len() && c.rest.cap() > MAX_SCRATCH_CAP {
-        c.rest = std.bytes.Bytes.new()
-        c.at = 0
-    }
+    shed(mut c)
     let holds = weight(c)
     count_held(mut c, holds)
 }
@@ -421,7 +476,10 @@ priv fn skip_body(mut c: Call) -> Option<bool> needs { Io } {
         c.at = 0
         if c.link.late { return .Some(false) }
         match Io.try_recv(mut c.link, mut c.rest, IN_BYTES) ?? Option<u64>.Some(0) {
-            .None => return .None,
+            .None => {
+                shed(mut c)
+                return .None
+            },
             .Some(got) => if got == 0 { return .Some(false) },
         }
     }

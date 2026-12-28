@@ -521,7 +521,7 @@ priv fn parked(move c: Call, next: Next, now: u64, config: Config) -> Parked {
     let (since_ns, until_ns): (u64, u64) = match next {
         .Idle => (now, after(now, config.idle_ms)),
         .Head => (c.head_ns ?? now, after(c.head_ns ?? now, config.head_ms)),
-        .Body | .Drain => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.reading))),
+        .Body | .Weigh | .Drain => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.reading))),
         .Reply => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.writing))),
         .Enter => (now, after(now, config.place_ms)),
         .Linger | .Close => (now, after(now, LINGER_MS)),
