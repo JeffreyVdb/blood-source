@@ -1916,6 +1916,23 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+msgctxt "errors.bad-job-report"
+msgid "This is not what a job can report."
+msgstr ""
+
+#. {name} is what the author of the workflow called it.
+msgctxt "errors.bad-run-input"
+msgid "The input {name} is missing, unknown, or has a value that it does not take."
+msgstr ""
+
+msgctxt "errors.check-of-server"
+msgid "This check is reported by the server itself, so nobody else can report under its name."
+msgstr ""
+
+msgctxt "errors.job-done"
+msgid "This job is over already."
+msgstr ""
+
 msgctxt "errors.no-patch"
 msgid "Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead."
 msgstr ""
@@ -2316,6 +2333,10 @@ msgctxt "errors.no-roles-here"
 msgid "Only the rules of repositories that belong to an organisation can name roles."
 msgstr ""
 
+msgctxt "errors.no-run-place"
+msgid "There is no such branch or tag."
+msgstr ""
+
 msgctxt "errors.no-such-account"
 msgid "There is no such account."
 msgstr ""
@@ -2340,6 +2361,10 @@ msgctxt "errors.no-such-milestone"
 msgid "There is no such milestone here."
 msgstr ""
 
+msgctxt "errors.no-workflow"
+msgid "There is no such workflow at this place."
+msgstr ""
+
 msgctxt "errors.not-a-file"
 msgid "This is a directory or a submodule, or a part of the path is a file."
 msgstr ""
@@ -2350,6 +2375,10 @@ msgstr ""
 
 msgctxt "errors.not-assignable"
 msgid "Only somebody who may write to the repository can be assigned."
+msgstr ""
+
+msgctxt "errors.not-by-hand"
+msgid "This workflow has no workflow_dispatch, so it cannot be started by hand."
 msgstr ""
 
 msgctxt "errors.not-found"
@@ -2475,6 +2504,27 @@ msgctxt "errors.rule-exists"
 msgid "There is a rule for this name or pattern already. Change that one."
 msgstr ""
 
+msgctxt "errors.run-done"
+msgid "This run is done already."
+msgstr ""
+
+msgctxt "errors.run-not-done"
+msgid "This run is not done yet. Cancel it first."
+msgstr ""
+
+msgctxt "errors.run-not-waiting"
+msgid "This run does not wait for approval."
+msgstr ""
+
+msgctxt "errors.run-other-commit"
+msgid "This run is for another commit than the one that you looked at. Look at it again."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.runs-too-deep"
+msgid "Runs can start each other at most {most} times in a row."
+msgstr ""
+
 msgctxt "errors.server-failed"
 msgid "The server could not do this. Its log says why."
 msgstr ""
@@ -2536,6 +2586,11 @@ msgid "There is a token with this name already."
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.too-many-runs"
+msgid "There are {most} runs in this repository that are not done, and no more can start."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.too-many.agents"
 msgid "There can be at most {most} agents."
 msgstr ""
@@ -2591,6 +2646,15 @@ msgstr ""
 
 msgctxt "errors.update-method-off"
 msgid "Updating by rebase is not allowed here, so it cannot be offered first."
+msgstr ""
+
+#. {reason} is a sentence in English about the file.
+msgctxt "errors.workflow-broken"
+msgid "This workflow cannot be used: {reason}"
+msgstr ""
+
+msgctxt "errors.workflow-off"
+msgid "This workflow is switched off."
 msgstr ""
 
 msgctxt "errors.wrong-account-kind"

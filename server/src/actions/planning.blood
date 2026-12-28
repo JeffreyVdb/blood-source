@@ -1,0 +1,368 @@
+/// What each job does next. Decided from a picture of the run, without changing anything: `driving` writes it down.
+///
+/// A job begins as one row that only has a key and its needs. Once those are done, its `if` is looked at, and its matrix makes
+/// more rows of it. One that calls a workflow gets rows below it, and is done when they are.
+namespace bs.actions
+
+/// A run as it was at one moment.
+priv struct Picture {
+    run: Run,
+    jobs: Vec<Row>,
+    /// The workflows by number: 0 is that of the run, and the others are in `run_files`.
+    files: Vec<File>,
+    seen: Seen,
+}
+
+priv struct File { number: i64, caller: i64, uses: str, mistake: str, flow: Option<workflow.Workflow> }
+
+priv enum Move {
+    /// It is over without having run.
+    End { job: i64, result: Outcome, reason: str },
+    /// Its condition holds. The first entry takes the row that is there.
+    Expand { job: Row, entries: Vec<Entry> },
+    /// Nothing but its turn is missing.
+    Turn { job: Row },
+    /// Everything that a called workflow had to do is done.
+    EndCall { job: i64, result: Outcome, outputs: str },
+    EndRun { result: Outcome },
+}
+
+/// What is known of a job once its matrix is.
+priv struct Entry {
+    name: str, labels: str = "[]", matrix: str = "null", context: str = "", timeout_ms: i64 = LONGEST_JOB_MS, may_fail: bool = false,
+    fail_fast: bool = true, max_parallel: i64 = 0, group: str = "", cancels: bool = false, permissions: str = "null",
+    calls: Option<i64> = .None, inputs: str = "null",
+}
+
+/// A job of which nothing is evaluated yet. `context` is empty if the name of its check is not known.
+@derive(Eq, Show)
+priv struct Seed { key: str, name: str, needs: str, context: str }
+
+priv fn seeds(r: Run, w: workflow.Workflow, f: Family) -> Vec<Seed> {
+    let out: Vec<Seed> = []
+    for j in w.jobs {
+        let is_plain = j.uses == "" && j.strategy.matrix is .Null && !j.name.contains("$${{")
+        let own = if j.name.trim() == "" || !is_plain { j.id.clone() } else { bs.system.beginning(bs.system.without_hazards(j.name.trim()), MOST_CONTEXT) }
+        let name = "${f.name}$own"
+        out.push(Seed { key: "${f.prefix}${j.id}", needs: std.json.encode(j.needs), context: if is_plain { context_of(r.name, name, r.event) } else { "" }, name })
+    }
+    out
+}
+
+/// The jobs below one that calls a workflow, or those of the run.
+priv struct Family { file: i64, prefix: str, name: str, parent: Option<Row> }
+
+priv fn family_of(parent: Option<Row>) -> Family {
+    let .Some(p) = parent else { return Family { file: 0, prefix: "", name: "", parent: .None } }
+    let at = if (p.entries ?? 1) > 1 { ".${p.entry + 1}" } else { "" }
+    Family { file: p.calls ?? 0, prefix: "${p.key}$at/", name: "${p.name} / ", parent: .Some(p.clone()) }
+}
+
+priv fn flow_of(p: Picture, number: i64) -> Option<workflow.Workflow> {
+    for f in p.files { if f.number == number { return f.flow.clone() } }
+    .None
+}
+
+/// Everything that can happen now. Empty if the run has to wait for a runner or for its turn.
+priv fn plan(p: Picture) -> Vec<Move> needs { Language } {
+    let out: Vec<Move> = []
+    let families: Vec<Family> = [family_of(.None)]
+    for j in p.jobs { if j.calls is .Some(_) && j.state == "running" { families.push(family_of(.Some(j.clone()))) } }
+    for f in families {
+        let parent: Option<i64> = if f.parent is .Some(row) { .Some(row.id) } else { .None }
+        let rows = [j.clone() for j in p.jobs if j.parent == parent]
+        if !rows.any({ j => !is_over(j) }) {
+            out.push(end_of(p, f, rows))
+            continue
+        }
+        let .Some(w) = flow_of(p, f.file) else { continue }
+        for j in rows {
+            if j.state != "blocked" { continue }
+            if j.entries is .Some(_) {
+                if j.is_met && has_room(p.jobs, j, out) { out.push(.Turn { job: j.clone() }) }
+                continue
+            }
+            if step_of(p, f, w, rows, j) is .Some(m) { out.push(m) }
+        }
+    }
+    out
+}
+
+/// Whether `max-parallel` lets one more begin, with those that begin just now.
+priv fn has_room(all: [Row], j: Row, begun: [Move]) -> bool {
+    if j.max_parallel <= 0 { return true }
+    let busy: i64 = 0
+    for o in all { if o.key == j.key && (o.state == "waiting" || o.state == "running") { busy += 1 } }
+    for m in begun { if m is .Turn { job } && job.key == j.key { busy += 1 } }
+    busy < j.max_parallel
+}
+
+// Needs
+
+/// What others see of a job with all entries of its matrix.
+priv struct Need { id: str, outcome: Outcome, outputs: workflow.Value }
+
+/// `None` while it is not done.
+priv fn need_of(rows: [Row], prefix: str, id: str) -> Option<Need> needs { Language } {
+    let key = "$prefix$id"
+    let own = [r.clone() for r in rows if r.key == key]
+    if own.is_empty() || own.any({ r => !is_over(r) }) { return .None }
+    let outputs: Vec<(str, workflow.Value)> = []
+    // Of several entries, the last one that says something counts.
+    for r in own {
+        let .Map(fields) = value_of(r.outputs) else { continue }
+        for f in fields {
+            if plain(f.1) == "" && outputs.any({ o => o.0 == f.0 }) { continue }
+            outputs.retain({ o => o.0 != f.0 })
+            outputs.push(f.clone())
+        }
+    }
+    .Some(Need { id: id.clone(), outcome: together([seen_as(r) for r in own]), outputs: .Map(outputs) })
+}
+
+priv fn as_context(needs_: [Need]) -> workflow.Value {
+    .Map([(n.id.clone(), workflow.Value.Map([("result", text(n.outcome.word())), ("outputs", n.outputs.clone())])) for n in needs_])
+}
+
+priv fn job_of(w: workflow.Workflow, id: str) -> Option<workflow.Job> {
+    for j in w.jobs { if j.id == id { return .Some(j.clone()) } }
+    .None
+}
+
+/// Whether something failed anywhere before a job, also behind others that were skipped.
+priv fn failed_before(w: workflow.Workflow, rows: [Row], prefix: str, job: workflow.Job) -> bool {
+    let (queue, at): (Vec<str>, u64) = (job.needs.clone(), 0)
+    while at < queue.len() {
+        let id = queue[at].clone()
+        at += 1
+        let key = "$prefix$id"
+        if rows.any({ r => r.key == key && is_over(r) && seen_as(r) is .Failure }) { return true }
+        if job_of(w, id) is .Some(j) { for n in j.needs { if !queue.contains(n) { queue.push(n.clone()) } } }
+    }
+    false
+}
+
+priv enum Decision { Go, Skip { reason: str } }
+
+/// What an `if` says after what went before it.
+priv fn decide(condition: str, before: [Need], has_failed: bool, seen: Seen, contexts: Vec<(str, workflow.Value)>) -> Decision needs { Language } fails { workflow.Mistake } {
+    let is_cancelled = before.any({ n => n.outcome is .Cancelled })
+    let is_skipped = before.any({ n => n.outcome is .Skipped })
+    let reason = if has_failed || is_cancelled { NEEDS_FAILED.clone() } else { "" }
+    let status: workflow.Status = if has_failed { .Failure } else if is_cancelled { .Cancelled } else { .Success }
+    if !asks_status(condition) && (is_skipped || !(status is .Success)) { return .Skip { reason } }
+    if condition.trim() == "" { return .Go }
+    let asked = if is_skipped && status is .Success { without_success(condition) } else { condition.clone() }
+    if Language.is_met(asked, scope_of(seen, contexts, status))? { .Go } else { .Skip { reason } }
+}
+
+priv fn in_line(m: workflow.Mistake) -> str { if m.line > 0 { "line ${m.line}: ${m.what}" } else { m.what.clone() } }
+
+/// What becomes of a job of which nothing is evaluated. `None` while something that it needs is not done.
+priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: Row) -> Option<Move> needs { Language } {
+    let before: Vec<Need> = []
+    let id = row.key.clone()
+    // slice: the key was made of this prefix and the id
+    if row.key.starts_with(f.prefix) { id = row.key[f.prefix.len()..row.key.len()].clone() }
+    let .Some(job) = job_of(w, id) else { return .Some(.End { job: row.id, result: .Failure, reason: "The workflow does not have this job." }) }
+    for n in job.needs {
+        let .Some(need) = need_of(rows, f.prefix, n) else { return .None }
+        before.push(need)
+    }
+    let seen = Seen { github: p.seen.github.clone(), inputs: if f.parent is .Some(c) { value_of(c.inputs) } else { p.seen.inputs.clone() }, vars: p.seen.vars.clone() }
+    let contexts: Vec<(str, workflow.Value)> = [("needs", as_context(before))]
+    let made = try {
+        match decide(job.condition, before, failed_before(w, rows, f.prefix, job), seen, contexts)? {
+            .Skip { reason } => Move.End { job: row.id, result: .Skipped, reason },
+            .Go => Move.Expand { job: row.clone(), entries: entries_of(p, f, w, job, seen, contexts)? },
+        }
+    } catch { m => Move.End { job: row.id, result: .Failure, reason: in_line(m) } }
+    .Some(made)
+}
+
+// The matrix
+
+priv fn wrong(line: u64, what: str) -> workflow.Mistake { workflow.Mistake { line, what: what.clone() } }
+
+priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Job, seen: Seen, contexts: Vec<(str, workflow.Value)>) -> Vec<Entry> needs { Language } fails { workflow.Mistake } {
+    let base = scope_of(seen, contexts, .Success)
+    let combos = Language.combinations(Language.fill_value(job.strategy.matrix, base)?)?
+    if combos.is_empty() { fail wrong(job.line, "the matrix has no entries") }
+    if combos.len() > MOST_ENTRIES { fail wrong(job.line, "the matrix has more than $MOST_ENTRIES entries") }
+    let has_matrix = !(job.strategy.matrix is .Null)
+    let fail_fast = Language.fill(job.strategy.fail_fast, base)?.trim() != "false"
+    let most = Language.fill(job.strategy.max_parallel, base)?.trim().clone()
+    let max_parallel: i64 = 0
+    if most != "" { max_parallel = whole(most) ?? fail wrong(job.line, "max-parallel is not a number") }
+    let calls: Option<File> = .None
+    if job.uses != "" {
+        for one in p.files { if one.caller == f.file && one.uses == job.uses { calls = .Some(one.clone()) } }
+        if calls is .None { fail wrong(job.line, "the workflow that it calls was not found") }
+        if calls is .Some(c) && c.mistake != "" { fail wrong(job.line, "${job.uses}: ${c.mistake}") }
+    }
+    let out: Vec<Entry> = []
+    for i in 0..combos.len() {
+        let c = combos[i].clone()
+        let strategy: workflow.Value = .Map([
+            ("fail-fast", .Bool(fail_fast)), ("job-index", number(i)), ("job-total", number(combos.len())),
+            ("max-parallel", number(if max_parallel > 0 { max_parallel.to_u64() } else { combos.len() })),
+        ])
+        let more = contexts.clone()
+        more.push(("matrix", if has_matrix { c.values.clone() } else { .Null }))
+        more.push(("strategy", strategy))
+        let scope = scope_of(seen, more, .Success)
+        let label = if has_matrix && c.label != "" { " ${c.label}" } else { "" }
+        let own = Language.fill(job.name, scope)?.trim().clone()
+        let called = if own == "" { "${job.id}$label" } else if job.name.contains("$${{") { own } else { "$own$label" }
+        let name = "${f.name}${bs.system.beginning(bs.system.without_hazards(called), MOST_CONTEXT)}"
+        let e = Entry {
+            name, context: context_of(p.run.name, name, p.run.event), matrix: if has_matrix { Language.to_json(c.values) } else { "null" }, fail_fast, max_parallel,
+            may_fail: is_yes(Language.fill(job.continue_on_error, scope)?), timeout_ms: time_of(Language.fill(job.timeout_minutes, scope)?, job.line)?,
+            permissions: Language.to_json(narrowed(if f.parent is .Some(c2) { value_of(c2.permissions) } else { narrowed(.Null, w.permissions) }, job.permissions)),
+        }
+        if job.concurrency is .Some(g) {
+            e.group = group_of("j", p.run, Language.fill(g.group, scope)?)
+            e.cancels = e.group != "" && is_yes(Language.fill(g.cancel, scope)?)
+        }
+        if calls is .Some(file) {
+            let .Some(inner) = file.flow else { fail wrong(job.line, "${job.uses}: it cannot be read") }
+            e.calls = .Some(file.number)
+            e.context = ""
+            e.inputs = Language.to_json(call_inputs(inner, Language.fill_value(job.with, scope)?, job.line)?)
+            // What the called workflow says about itself takes away too.
+            e.permissions = Language.to_json(narrowed(value_of(e.permissions), inner.permissions))
+        } else { e.labels = std.json.encode(labels_of(Language.fill_value(job.runs_on, scope)?, job.line)?) }
+        out.push(e)
+    }
+    out
+}
+
+priv fn is_yes(word: str) -> bool { word.trim() == "true" }
+priv fn whole(t: str) -> Option<i64> { (try std.num.parse_i64(if t.ends_with(".0") { bs.system.beginning(t, t.len() - 2) } else { t.clone() })).ok() }
+
+/// Six hours unless it says less.
+priv fn time_of(minutes: str, line: u64) -> i64 fails { workflow.Mistake } {
+    if minutes.trim() == "" { return LONGEST_JOB_MS }
+    let n = (try std.num.parse_f64(minutes.trim())).ok() ?? fail wrong(line, "timeout-minutes is not a number")
+    // Not a number is not more than 0 either.
+    if !(n > 0.0) { fail wrong(line, "timeout-minutes has to be more than 0") }
+    if n >= 360.0 { return LONGEST_JOB_MS }
+    std.num.max<i64>((n * 60000.0).to_i64(), 1000)
+}
+
+/// In small letters, as runners are compared.
+priv fn labels_of(v: workflow.Value, line: u64) -> Vec<str> fails { workflow.Mistake } {
+    let asked: Vec<str> = match v {
+        .List(all) => [plain(one) for one in all],
+        .Map(_) => match child(v, "labels") { .List(all) => [plain(one) for one in all], other => [plain(other)] },
+        other => [plain(other)],
+    }
+    let out: Vec<str> = []
+    for a in asked {
+        let word = std.text.ascii_lower_str(a.trim())
+        if word == "" { continue }
+        if word.len() > MOST_CONTEXT || out.len() >= MOST_LABELS { fail wrong(line, "runs-on has too many labels, or one that is too long") }
+        if !out.contains(word) { out.push(word) }
+    }
+    if out.is_empty() { fail wrong(line, "runs-on names no label") }
+    out
+}
+
+/// Groups belong to one repository. What comes from outside is only ever in a group of its own merge request, so that a stranger cannot
+/// stop a deployment.
+priv fn group_of(kind: str, r: Run, name: str) -> str {
+    if name.trim() == "" { return "" }
+    let own = if r.is_outside { "$kind:outside:${r.issue_id ?? 0}:" } else { "$kind:inside:" }
+    "$own${one_line(std.text.lower(name.trim()))}"
+}
+
+// Inputs
+
+priv fn trigger_of(w: workflow.Workflow, event: str) -> Option<workflow.Trigger> {
+    for t in w.on { if t.event == event { return .Some(t.clone()) } }
+    .None
+}
+
+/// The value of an input in the kind that it is declared as. `None` if it does not take it.
+priv fn typed(i: workflow.Input, v: workflow.Value) -> Option<workflow.Value> {
+    let t = plain(v)
+    match i.kind {
+        "boolean" => match t { "true" => .Some(.Bool(true)), "false" => .Some(.Bool(false)), _ => .None },
+        "number" => if (try std.num.parse_f64(t)).ok() is .Some(n) { .Some(.Number(n)) } else { .None },
+        "choice" => if i.options.contains(t) { .Some(text(t)) } else { .None },
+        _ => if v is .List(_) | .Map(_) { .None } else { .Some(text(t)) },
+    }
+}
+
+priv struct WrongInput { name: str }
+
+/// What the inputs are, or the name of the one that is wrong.
+priv fn inputs_of(declared: [workflow.Input], given: workflow.Value) -> workflow.Value fails { WrongInput } {
+    if given is .Map(fields) { for f in fields { if !declared.any({ i => same_name(i.name, f.0) }) { fail WrongInput { name: f.0.clone() } } } }
+    let out: Vec<(str, workflow.Value)> = []
+    for i in declared {
+        let v = workflow.Value.Null
+        if given is .Map(fields) { for f in fields { if same_name(i.name, f.0) { v = f.1.clone() } } }
+        if v is .Null {
+            if i.is_required && i.default == "" { fail WrongInput { name: i.name.clone() } }
+            let otherwise = if i.default != "" { typed(i, text(i.default)) ?? fail WrongInput { name: i.name.clone() } } else {
+                match i.kind { "boolean" => workflow.Value.Bool(false), "number" => workflow.Value.Number(0.0), _ => text("") }
+            }
+            out.push((i.name.clone(), otherwise))
+            continue
+        }
+        out.push((i.name.clone(), typed(i, v) ?? fail WrongInput { name: i.name.clone() }))
+    }
+    .Map(out)
+}
+
+priv fn same_name(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
+
+priv fn call_inputs(inner: workflow.Workflow, given: workflow.Value, line: u64) -> workflow.Value fails { workflow.Mistake } {
+    let .Some(t) = trigger_of(inner, "workflow_call") else { fail wrong(line, "the workflow that it calls has no workflow_call") }
+    inputs_of(t.inputs, given) catch { e => fail wrong(line, "the input ${e.name} is missing, unknown, or has a value that it does not take") }
+}
+
+// The end
+
+priv fn end_of(p: Picture, f: Family, rows: [Row]) -> Move needs { Language } {
+    let result = together([seen_as(r) for r in rows])
+    let .Some(call) = f.parent else { return .EndRun { result } }
+    let .Some(w) = flow_of(p, f.file) else { return .EndCall { job: call.id, result, outputs: "{}" } }
+    let jobs: Vec<Need> = []
+    for j in w.jobs { if need_of(rows, f.prefix, j.id) is .Some(n) { jobs.push(n) } }
+    let inside = Seen { github: p.seen.github.clone(), inputs: value_of(call.inputs), vars: p.seen.vars.clone() }
+    let scope = scope_of(inside, [("jobs", as_context(jobs))], .Success)
+    let outputs: Vec<(str, workflow.Value)> = []
+    if trigger_of(w, "workflow_call") is .Some(t) {
+        for o in t.outputs {
+            let value = Language.fill(o.1, scope) catch { m => return .End { job: call.id, result: .Failure, reason: "output ${o.0}: ${in_line(m)}" } }
+            outputs.push((o.0.clone(), text(value)))
+        }
+    }
+    let json = Language.to_json(.Map(outputs))
+    if json.len() > MOST_OUTPUTS { return .End { job: call.id, result: .Failure, reason: "Its outputs are larger than 1 MiB." } }
+    .EndCall { job: call.id, result, outputs: json }
+}
+
+// Whether a workflow makes sense
+
+/// Why the jobs of a workflow cannot be run, or nothing: ids that are there twice, needs that are not there, and circles.
+priv fn mistake_in(w: workflow.Workflow) -> Option<workflow.Mistake> {
+    if w.jobs.is_empty() { return .Some(wrong(0, "it has no jobs")) }
+    if w.jobs.len() > MOST_JOBS { return .Some(wrong(0, "it has more than $MOST_JOBS jobs")) }
+    let done: Vec<str> = []
+    for i in 0..w.jobs.len() {
+        let j = w.jobs[i].clone()
+        for k in 0..i { if w.jobs[k].id == j.id { return .Some(wrong(j.line, "the job ${j.id} is there twice")) } }
+        for n in j.needs { if job_of(w, n) is .None { return .Some(wrong(j.line, "the job ${j.id} needs $n, which is not there")) } }
+    }
+    loop {
+        let before = done.len()
+        for j in w.jobs { if !done.contains(j.id) && !j.needs.any({ n => !done.contains(n) }) { done.push(j.id.clone()) } }
+        if done.len() == w.jobs.len() { return .None }
+        if done.len() == before { break }
+    }
+    for j in w.jobs { if !done.contains(j.id) { return .Some(wrong(j.line, "the job ${j.id} needs itself, or waits for jobs that wait for it")) } }
+    .None
+}

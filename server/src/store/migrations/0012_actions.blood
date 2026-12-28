@@ -4,6 +4,8 @@ namespace bs.store
 priv const M0012: str = r#"
 -- Off until the owner turns it on.
 ALTER TABLE repositories ADD COLUMN has_actions INTEGER NOT NULL DEFAULT 0 CHECK (has_actions IN (0, 1));
+-- The last event before they were turned on. What happened until then starts nothing.
+ALTER TABLE repositories ADD COLUMN actions_since INTEGER NOT NULL DEFAULT 0;
 
 -- The number of the last run of each repository. Never given twice.
 CREATE TABLE action_numbers (
@@ -57,9 +59,13 @@ CREATE TABLE runs (
     event          TEXT    NOT NULL,
     action         TEXT    NOT NULL DEFAULT '',
     payload        TEXT    NOT NULL,
+    -- JSON: what `inputs` holds, for one that was started by hand.
+    inputs         TEXT    NOT NULL DEFAULT 'null',
     -- What `github.sha` and `github.ref` say.
     commit_id      TEXT    NOT NULL,
     ref            TEXT    NOT NULL,
+    -- The commit that hears of its checks, or '' for events that are about no commit.
+    status_commit  TEXT    NOT NULL DEFAULT '',
     -- For merge requests: the branches, and the number of the issue.
     base_ref       TEXT    NOT NULL DEFAULT '',
     head_ref       TEXT    NOT NULL DEFAULT '',
@@ -79,7 +85,12 @@ CREATE TABLE runs (
     -- Why there are no jobs, or ''.
     mistake        TEXT    NOT NULL DEFAULT '',
     concurrency    TEXT    NOT NULL DEFAULT '',
-    cancels        INTEGER NOT NULL DEFAULT 0 CHECK (cancels IN (0, 1)),
+    -- 1 once its title, its group and the workflows that it calls are known.
+    is_prepared    INTEGER NOT NULL DEFAULT 0 CHECK (is_prepared IN (0, 1)),
+    -- 1 once it is its turn in its group. It keeps the group until it is done.
+    is_admitted    INTEGER NOT NULL DEFAULT 0 CHECK (is_admitted IN (0, 1)),
+    -- Goes up when a job is done, cancelled or added, so that nothing is decided from what is old.
+    version        INTEGER NOT NULL DEFAULT 0,
     created_at     INTEGER NOT NULL,
     started_at     INTEGER,
     finished_at    INTEGER,
@@ -88,7 +99,29 @@ CREATE TABLE runs (
 ) STRICT;
 CREATE INDEX runs_by_repository ON runs (repository_id, id);
 CREATE INDEX runs_by_commit ON runs (repository_id, commit_id);
+CREATE INDEX runs_by_check ON runs (repository_id, status_commit, path, event, id) WHERE status_commit <> '';
+CREATE INDEX runs_by_group ON runs (repository_id, concurrency, id) WHERE concurrency <> '' AND state <> 'done';
+CREATE INDEX runs_by_issue ON runs (issue_id) WHERE issue_id IS NOT NULL;
 CREATE INDEX runs_open ON runs (repository_id, id) WHERE state <> 'done';
+
+-- The reusable workflows that a run calls, as they were when it was prepared.
+CREATE TABLE run_files (
+    run_id         INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    -- From 1. The workflow of the run itself is 0 and is in `runs`.
+    number         INTEGER NOT NULL,
+    -- Which of them calls it, and with which words.
+    caller         INTEGER NOT NULL,
+    uses           TEXT    NOT NULL,
+    -- Where it was found. NULL and '' if it was not.
+    repository_id  INTEGER,
+    commit_id      TEXT    NOT NULL DEFAULT '',
+    path           TEXT    NOT NULL DEFAULT '',
+    content        TEXT    NOT NULL DEFAULT '',
+    -- Why it cannot be called, or ''.
+    mistake        TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, number),
+    UNIQUE (run_id, caller, uses)
+) STRICT, WITHOUT ROWID;
 
 -- A machine that takes jobs. Of the whole server, of an account, or of one repository.
 CREATE TABLE runners (
@@ -139,9 +172,20 @@ CREATE TABLE jobs (
     repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
     owner_id       INTEGER NOT NULL REFERENCES accounts (id),
     attempt        INTEGER NOT NULL,
+    -- From 0 for each attempt, and never changed: the last part of its address.
+    place          INTEGER NOT NULL,
     -- Its id in the workflow, with those of the callers in front for reusable workflows, and its place in the matrix.
     key            TEXT    NOT NULL,
     entry          INTEGER NOT NULL DEFAULT 0,
+    -- How many entries its matrix has. NULL while nothing of it is evaluated.
+    entries        INTEGER,
+    -- The job that calls the workflow in which this one is.
+    parent         INTEGER REFERENCES jobs (id) ON DELETE CASCADE,
+    -- For one that calls a workflow: its number in run_files, and JSON of what it gives to it. No runner takes it.
+    calls          INTEGER,
+    inputs         TEXT    NOT NULL DEFAULT 'null',
+    -- For one that was not run again in this attempt: the job whose log and steps are its own.
+    same_as        INTEGER REFERENCES jobs (id) ON DELETE SET NULL,
     name           TEXT    NOT NULL,
     -- JSON: the ids it needs, the labels of `runs-on`, and the values of the matrix.
     needs          TEXT    NOT NULL DEFAULT '[]',
@@ -150,11 +194,20 @@ CREATE TABLE jobs (
     -- 'blocked': its needs are not done, its matrix is not known yet, or the run is not approved.
     state          TEXT    NOT NULL CHECK (state IN ('blocked', 'waiting', 'running', 'done')),
     result         TEXT    CHECK (result IN ('success', 'failure', 'cancelled', 'skipped')),
+    -- 1: its `if` holds, and it waits only for its turn in its group or matrix.
+    is_met         INTEGER NOT NULL DEFAULT 0 CHECK (is_met IN (0, 1)),
+    -- What `continue-on-error`, `fail-fast` and `max-parallel` say. 0 is no limit.
+    may_fail       INTEGER NOT NULL DEFAULT 0 CHECK (may_fail IN (0, 1)),
+    fail_fast      INTEGER NOT NULL DEFAULT 1 CHECK (fail_fast IN (0, 1)),
+    max_parallel   INTEGER NOT NULL DEFAULT 0,
     -- A failure that `continue-on-error` forgives.
     is_forgiven    INTEGER NOT NULL DEFAULT 0 CHECK (is_forgiven IN (0, 1)),
     -- Why it failed, if no step says so: 'lost', 'too-long', 'no-runner' and so on.
     reason         TEXT    NOT NULL DEFAULT '',
     concurrency    TEXT    NOT NULL DEFAULT '',
+    cancels        INTEGER NOT NULL DEFAULT 0 CHECK (cancels IN (0, 1)),
+    -- The name of its check at the commit.
+    context        TEXT    NOT NULL DEFAULT '',
     -- The machine, the number it made for its claim, and the hash of the token of this job.
     runner_id      INTEGER REFERENCES runners (id) ON DELETE SET NULL,
     claim          TEXT    UNIQUE,
@@ -177,12 +230,22 @@ CREATE TABLE jobs (
     finished_at    INTEGER,
     UNIQUE (run_id, attempt, key, entry),
     CHECK ((state = 'done') = (result IS NOT NULL)),
-    CHECK (state <> 'running' OR claim IS NOT NULL)
+    CHECK (state <> 'running' OR claim IS NOT NULL OR calls IS NOT NULL)
 ) STRICT;
 CREATE INDEX jobs_waiting ON jobs (ready_at, id) WHERE state = 'waiting';
 CREATE INDEX jobs_running ON jobs (owner_id, id) WHERE state = 'running';
+CREATE INDEX jobs_by_group ON jobs (repository_id, concurrency) WHERE concurrency <> '' AND state <> 'done';
+CREATE INDEX jobs_by_parent ON jobs (parent) WHERE parent IS NOT NULL;
+CREATE INDEX jobs_by_copy ON jobs (same_as) WHERE same_as IS NOT NULL;
 CREATE INDEX jobs_by_runner ON jobs (runner_id, id) WHERE runner_id IS NOT NULL;
 CREATE INDEX jobs_by_repository ON jobs (repository_id, id);
+
+-- Written whenever a job begins to wait for a runner, so that the bell rings for that and not for every sign of life.
+CREATE TABLE job_news (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    count          INTEGER NOT NULL
+) STRICT;
+INSERT INTO job_news (id, count) VALUES (1, 0);
 
 CREATE TABLE steps (
     job_id         INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

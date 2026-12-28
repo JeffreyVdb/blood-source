@@ -45,6 +45,8 @@ pub fn read_news() -> News needs { sql.Db } fails { bs.work.Failure } {
     for e in events {
         news.last = e.id
         let .Some(r) = e.repository_id else { continue }
+        // The run and the check that a job belongs to tell of it too.
+        if e.kind.starts_with("job.") { continue }
         // Whether blanks count may be another thing now.
         if e.kind == "settings.changed" { forget_fits(r)? }
         if !news.repositories.contains(r) { news.repositories.push(r) }

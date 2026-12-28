@@ -1,0 +1,139 @@
+/// Who may start what. All of it is decided from the event, before anything of a workflow is read.
+namespace bs.actions
+
+/// The events that run the workflow of the merge request itself, as whoever proposed it wrote it.
+priv fn runs_proposed(event: str) -> bool { event == "pull_request" || event == "pull_request_review" || event == "pull_request_comment" }
+
+/// Whether the run is an outside one: no secrets, and a token that only reads. A fork is never inside, whoever owns it. Neither is
+/// one that is gone.
+priv fn is_from_outside(event: str, repository: i64, head: Option<i64>) -> bool { runs_proposed(event) && head != .Some(repository) }
+
+/// Events that only somebody with the right to it can cause, or the clock.
+priv fn needs_no_asking(event: str) -> bool { ["push", "create", "delete", "release", "schedule", "workflow_dispatch", "workflow_run"].any({ e => e == event }) }
+
+/// Everybody who had a hand in it.
+@derive(Eq, Show)
+priv struct People {
+    actor: Option<i64>,
+    /// For an outside run: who proposed it, and who pushed its newest version.
+    author: Option<i64> = .None,
+    pusher: Option<i64> = .None,
+}
+
+/// Whether the run may begin without being approved. `is_known` answers for an account whether it may write there or is trusted.
+priv fn is_free(event: str, is_outside: bool, p: People, is_known: |i64| -> bool from { is_known }) -> bool {
+    if needs_no_asking(event) { return true }
+    if !(p.actor is .Some(a) && is_known(a)) { return false }
+    // Somebody who may write can put a label on what a stranger proposed. That approves nothing.
+    !is_outside || ((p.author is .Some(a) && is_known(a)) && (p.pusher is .Some(b) && is_known(b)))
+}
+
+priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if account == bs.runners.account() { return false }
+    let found = bs.accounts.subject_of(account) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        _ => return false,
+    }
+    let .Some(who) = found else { return false }
+    let place = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    let .Some(k) = place else { return false }
+    if bs.access.decide(who, .WriteRepository, .Repository(k.facts)) is .Allow { return true }
+    // Trust is for people who can still see the repository.
+    if !(bs.access.decide(who, .ReadRepository, .Repository(k.facts)) is .Allow) { return false }
+    bs.work.number(sql"SELECT count(*) FROM action_trust WHERE repository_id = $repository AND account_id = $account")? > 0
+}
+
+priv fn is_approved_already(repository: i64, event: str, is_outside: bool, p: People) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let known: Vec<i64> = []
+    for one in [p.actor, p.author, p.pusher] { if one is .Some(id) && is_known_in(repository, id)? { known.push(id) } }
+    is_free(event, is_outside, p, { id => known.contains(id) })
+}
+
+// What `permissions:` leaves. Stored as null, "read-all", or a map. Null is what the run may have.
+
+/// `inner` cannot give back what `outer` took.
+priv fn narrowed(outer: workflow.Value, inner: Option<workflow.Permissions>) -> workflow.Value {
+    let .Some(p) = inner else { return outer.clone() }
+    match p {
+        .WriteAll => outer.clone(),
+        .ReadAll => match outer {
+            .Map(fields) => .Map([(f.0.clone(), text(lower(plain(f.1), "read"))) for f in fields]),
+            _ => text("read-all"),
+        },
+        .Only(list) => .Map([(e.0.clone(), text(lower(e.1, left_of(outer, e.0)))) for e in list]),
+    }
+}
+
+priv fn left_of(outer: workflow.Value, name: str) -> str {
+    match outer {
+        .Null => "write",
+        .Text(_) => "read",
+        .Map(_) => if child(outer, name) is .Text(t) { t.clone() } else { "none" },
+        _ => "none",
+    }
+}
+
+/// A word that nobody knows gives nothing.
+priv fn rank(word: str) -> u64 { match word { "write" => 2, "read" => 1, _ => 0 } }
+priv fn lower(a: str, b: str) -> str { match std.num.min(rank(a), rank(b)) { 2 => "write", 1 => "read", _ => "none" } }
+
+// What the rest of the engine asks before it does something for somebody. One place, because `bs.access` gets words of its own for these.
+
+priv fn may_read(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, .ReadRepository)?
+    if !is_switched_on(repository)? { fail bs.work.Failure.NotFound }
+    r
+}
+
+priv fn may_change(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, .WriteRepository)?
+    if !is_switched_on(repository)? { fail bs.work.Failure.NotFound }
+    r
+}
+
+/// Approving, trusting and running again are for people: a job must not let itself have more.
+priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let r = may_change(who, repository)?
+    if bs.work.doer(who)? == bs.runners.account() { fail bs.work.Failure.Refused(.Permission) }
+    r
+}
+
+priv fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
+}
+
+/// Whether anything may begin there. In one that is archived nothing does.
+priv fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1 AND deleted_at IS NULL AND archived_at IS NULL")? > 0
+}
+
+test "a fork is outside, whoever it belongs to" {
+    assert is_from_outside("pull_request", 1, .Some(2)) && is_from_outside("pull_request_review", 1, .None) && is_from_outside("pull_request_comment", 1, .Some(2))
+    assert !is_from_outside("pull_request", 1, .Some(1)) && !is_from_outside("pull_request_target", 1, .Some(2)) && !is_from_outside("push", 1, .None)
+}
+
+priv fn free(event: str, outside: bool, p: People) -> bool { is_free(event, outside, p, { id => id == 1 }) }
+priv fn only(list: Vec<(str, str)>) -> Option<workflow.Permissions> { .Some(.Only(list.clone())) }
+
+test "who has to be known before a run begins" {
+    // 1 may write, 2 may not.
+    assert free("push", false, People { actor: .None }) && free("schedule", false, People { actor: .None })
+    assert free("issues", false, People { actor: .Some(1) }) && !free("issues", false, People { actor: .Some(2) }) && !free("issues", false, People { actor: .None })
+    assert free("pull_request", false, People { actor: .Some(1) })
+    assert free("pull_request", true, People { actor: .Some(1), author: .Some(1), pusher: .Some(1) })
+    for p in [
+        People { actor: .Some(1), author: .Some(2), pusher: .Some(1) }, People { actor: .Some(1), author: .Some(1), pusher: .Some(2) },
+        People { actor: .Some(1), author: .Some(1) }, People { actor: .Some(2), author: .Some(1), pusher: .Some(1) },
+    ] { assert !free("pull_request", true, p) }
+    assert !free("something new", false, People { actor: .Some(2) })
+}
+
+test "permissions only take away" {
+    assert narrowed(.Null, .None) == .Null && narrowed(.Null, .Some(.WriteAll)) == .Null
+    assert narrowed(text("read-all"), .Some(.WriteAll)) == text("read-all")
+    assert narrowed(text("read-all"), only([("issues", "write")])) == .Map([("issues", text("read"))])
+    let some = narrowed(.Null, only([("contents", "write"), ("issues", "read"), ("x", "all")]))
+    assert some == .Map([("contents", text("write")), ("issues", text("read")), ("x", text("none"))])
+    assert narrowed(some, .Some(.ReadAll)) == .Map([("contents", text("read")), ("issues", text("read")), ("x", text("none"))])
+    assert narrowed(some, only([("issues", "write"), ("packages", "write")])) == .Map([("issues", text("read")), ("packages", text("none"))])
+}

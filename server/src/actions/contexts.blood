@@ -1,0 +1,181 @@
+/// What expressions can see. A context that is not there cannot be used: `workflow.Scope` says so. That is how `secrets`, `env` and
+/// `steps` are refused where only the server evaluates.
+namespace bs.actions
+
+/// The repository of a run, for `github` and for addresses.
+@derive(sql.Row, Eq, Show)
+priv struct Place { id: i64, owner_id: i64, owner: str, name: str, default_branch: str, is_private: bool }
+
+priv fn place_of(repository: i64) -> Option<Place> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Place>(sql"SELECT r.id, r.owner_id, o.name AS owner, r.name, r.default_branch, r.is_private
+        FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE r.id = $repository")?
+}
+
+@derive(sql.Row)
+priv struct Name { name: str }
+
+priv fn name_of(account: Option<i64>) -> str needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(id) = account else { return "" }
+    if bs.work.first<Name>(sql"SELECT name FROM accounts WHERE id = $id")? is .Some(n) { n.name.clone() } else { "" }
+}
+
+/// Without the name of the kind in front.
+priv fn short_ref(ref: str) -> str {
+    for prefix in ["refs/heads/", "refs/tags/", "refs/pull/"] {
+        // slice: it begins with these ASCII characters
+        if ref.starts_with(prefix) { return ref[prefix.len()..ref.len()].clone() }
+    }
+    ref.clone()
+}
+
+/// `github`, without `token`: whoever makes the token of a job adds it.
+priv fn github_of(r: Run, p: Place) -> workflow.Value needs { sql.Db, Language, Site } fails { bs.work.Failure } {
+    let site = Site.url()
+    let actor = name_of(r.actor_id)?
+    let whole = "${p.owner}/${p.name}"
+    .Map([
+        ("event", value_of(r.payload)),
+        ("event_name", text(r.event)),
+        ("event_action", text(r.action)),
+        ("sha", text(r.commit_id)),
+        ("ref", text(r.ref)),
+        ("ref_name", text(short_ref(r.ref))),
+        ("ref_type", text(if r.ref.starts_with("refs/tags/") { "tag" } else { "branch" })),
+        ("base_ref", text(r.base_ref)),
+        ("head_ref", text(r.head_ref)),
+        ("repository", text(whole)),
+        ("repository_id", number_text(p.id)),
+        ("repository_owner", text(p.owner)),
+        ("repository_owner_id", number_text(p.owner_id)),
+        ("repositoryUrl", text("$site/$whole.git")),
+        ("workflow", text(r.name)),
+        ("workflow_ref", text("$whole/${r.path}@${r.ref}")),
+        ("workflow_sha", text(r.workflow_commit)),
+        ("run_id", number_text(r.id)),
+        ("run_number", number_text(r.number)),
+        ("run_attempt", number_text(r.attempt)),
+        ("actor", text(actor)),
+        ("actor_id", text(if r.actor_id is .Some(id) { "$id" } else { "" })),
+        ("triggering_actor", text(actor)),
+        ("server_url", text(site)),
+        ("api_url", text("$site/api/v1")),
+    ])
+}
+
+@derive(sql.Row)
+priv struct Variable { name: str, value: str, is_own: bool }
+
+/// The variables of the owner and of the repository, whose own win.
+priv fn variables_of(p: Place) -> workflow.Value needs { sql.Db } fails { bs.work.Failure } {
+    let out: Vec<(str, workflow.Value)> = []
+    for v in bs.work.all<Variable>(sql"SELECT name, value, repository_id IS NOT NULL AS is_own FROM action_values
+        WHERE kind = 'variable' AND (repository_id = ${p.id} OR account_id = ${p.owner_id}) ORDER BY name, is_own DESC")? {
+        if out.any({ o => o.0 == v.name }) { continue }
+        out.push((v.name.clone(), text(v.value)))
+    }
+    .Map(out)
+}
+
+/// What a group of jobs sees: those of the run itself, or those of a workflow that it calls.
+priv struct Seen { github: workflow.Value, inputs: workflow.Value, vars: workflow.Value }
+
+priv fn scope_of(s: Seen, more: Vec<(str, workflow.Value)>, status: workflow.Status) -> workflow.Scope {
+    let contexts: Vec<(str, workflow.Value)> = [("github", s.github.clone()), ("inputs", s.inputs.clone()), ("vars", s.vars.clone())]
+    for m in more { contexts.push(m.clone()) }
+    workflow.Scope { contexts, status }
+}
+
+// Statuses
+
+/// The longest name of a check that `bs.statuses` takes.
+priv const MOST_CONTEXT: u64 = 255
+
+/// One line that everything takes: no control characters, and not too long. What is cut ends with a part of its hash, so that two
+/// long names stay two.
+priv fn one_line(t: str) -> str {
+    let clean = bs.system.without_hazards(t).trim().clone()
+    if clean.len() <= MOST_CONTEXT { return clean }
+    let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))
+    "${bs.system.beginning(clean, MOST_CONTEXT - 10)} ${bs.system.beginning(sum, 8)}"
+}
+
+priv fn context_of(run: str, job: str, event: str) -> str { one_line("$run / $job ($event)") }
+priv fn context_of_run(run: str, event: str) -> str { one_line("$run ($event)") }
+
+@derive(sql.Row)
+priv struct Said { state: str, result: Option<str>, is_forgiven: bool, reason: str, place: i64, number: i64 }
+
+/// What one job says about the commit. The higher number counts if several have the same name.
+priv fn check_of(s: Said) -> (u64, str, str) {
+    match Outcome.parse(s.result ?? "") {
+        .None => (3, "pending", match s.state { "running" => "Running", "waiting" => "Waiting for a runner", _ => "Waiting for other jobs" }),
+        .Some(.Success) => (1, "success", "Passed"),
+        .Some(.Failure) => if s.is_forgiven { (2, "warning", "Failed, which its workflow allows") } else { (4, "failure", in_words(s.reason, "Failed")) },
+        .Some(.Cancelled) => (4, "failure", in_words(s.reason, "Cancelled")),
+        // A check that is required must not pass because what it builds on failed.
+        .Some(.Skipped) => if s.reason == NEEDS_FAILED { (4, "failure", "Skipped, because a job that it needs did not pass") } else { (0, "skipped", "Skipped") },
+    }
+}
+
+priv const NEEDS_FAILED: str = "needs-failed"
+
+/// Reasons that are words of ours, for a line beside a check. Anything else is a sentence already.
+priv fn in_words(reason: str, otherwise: str) -> str {
+    match reason {
+        "" => otherwise.clone(),
+        "lost" => "The runner was lost",
+        "too-long" => "It took too long",
+        "no-runner" => "No runner took it in 7 days",
+        "replaced" => "Replaced by a newer run",
+        "not-approved" => "Nobody approved it in 7 days",
+        "fail-fast" => "Cancelled, because another job of its matrix failed",
+        "switched-off" => "Actions were switched off",
+        _ => bs.system.shortened(bs.system.without_hazards(reason), 500),
+    }
+}
+
+/// Reports what the newest runs say under this name. In the transaction of the change.
+priv fn tell_context(r: Run, context: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if r.status_commit == "" || context == "" { return }
+    let (repository, commit) = (r.repository_id, r.status_commit.clone())
+    let all = bs.work.all<Said>(sql"SELECT j.state, j.result, j.is_forgiven, j.reason, j.place, r.number FROM jobs j JOIN runs r ON r.id = j.run_id
+        WHERE r.repository_id = $repository AND r.status_commit = $commit AND j.attempt = r.attempt AND j.context = $context
+            AND r.id = (SELECT max(n.id) FROM runs n WHERE n.repository_id = $repository AND n.status_commit = $commit AND n.path = r.path AND n.event = r.event)
+        ORDER BY r.id, j.place")?
+    let worst: Option<((u64, str, str), Said)> = .None
+    for s in all {
+        let c = check_of(s)
+        if worst is .Some(w) && w.0.0 >= c.0 { continue }
+        worst = .Some((c, s.clone()))
+    }
+    let .Some(w) = worst else { return }
+    let .Some(p) = place_of(repository)? else { return }
+    bs.statuses.report(repository, commit, bs.statuses.New {
+        state: w.0.1.clone(), context: context.clone(), description: w.0.2.clone(),
+        target_url: "/${p.owner}/${p.name}/actions/runs/${w.1.number}/jobs/${w.1.place}",
+    })?
+}
+
+/// Says about a run without jobs why there are none, or that it waits. Once there are jobs, they speak for it.
+priv fn tell_run(r: Run, state: str, words: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if r.status_commit == "" { return }
+    let context = context_of_run(r.name, r.event)
+    // Only what waited has to be told that it does no more.
+    if state == "success" && bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = ${r.repository_id} AND commit_id = ${r.status_commit}
+        AND context = $context AND creator_id IS NULL")? == 0 { return }
+    let .Some(p) = place_of(r.repository_id)? else { return }
+    bs.statuses.report(r.repository_id, r.status_commit, bs.statuses.New {
+        state: state.clone(), context, description: bs.system.shortened(bs.system.without_hazards(words), 500), target_url: "/${p.owner}/${p.name}/actions/runs/${r.number}",
+    })?
+}
+
+test "names of checks fit on a line" {
+    assert context_of("CI", "build (linux)", "push") == "CI / build (linux) (push)"
+    let long = context_of("CI", "é".repeat(200), "push")
+    assert long.len() <= 255 && long != context_of("CI", "${"é".repeat(200)}x", "push")
+    assert !context_of("a\nb", "c", "push").contains("\n")
+}
+
+test "short names of refs" {
+    assert short_ref("refs/heads/a/b") == "a/b" && short_ref("refs/tags/v1") == "v1" && short_ref("refs/pull/3/head") == "3/head" && short_ref("x") == "x"
+}

@@ -1,0 +1,129 @@
+/// The language of workflows, as `pkg/workflow` has it. Behind a service, so that a test can decide about runs without
+/// writing YAML, and so that the time zones of the machine come in at one place.
+namespace bs.actions
+
+pub shareable service Language {
+    fn parse(source: str, path: str) -> workflow.Workflow fails { workflow.Mistake };
+    fn is_wanted(w: workflow.Workflow, h: workflow.Happened) -> bool;
+    fn combinations(matrix: workflow.Value) -> Vec<workflow.Combination> fails { workflow.Mistake };
+    fn fill(text: str, s: workflow.Scope) -> str fails { workflow.Mistake };
+    fn fill_value(v: workflow.Value, s: workflow.Scope) -> workflow.Value fails { workflow.Mistake };
+    fn is_met(condition: str, s: workflow.Scope) -> bool fails { workflow.Mistake };
+    fn to_json(v: workflow.Value) -> str;
+    fn from_json(text: str) -> workflow.Value fails { workflow.Mistake };
+    fn schedule_mistake(rule: str, zone: str) -> Option<str>;
+    fn next_time(rule: str, zone: str, after: i64) -> Option<i64>;
+}
+
+pub layer Language.Real: Language {
+    fn parse(source: str, path: str) -> workflow.Workflow fails { workflow.Mistake } { workflow.parse(source, path)? }
+    fn is_wanted(w: workflow.Workflow, h: workflow.Happened) -> bool { workflow.is_wanted(w, h) }
+    fn combinations(matrix: workflow.Value) -> Vec<workflow.Combination> fails { workflow.Mistake } { workflow.combinations(matrix)? }
+    fn fill(text: str, s: workflow.Scope) -> str fails { workflow.Mistake } { provide { workflow.Files.None } { workflow.fill(text, s)? } }
+    fn fill_value(v: workflow.Value, s: workflow.Scope) -> workflow.Value fails { workflow.Mistake } {
+        provide { workflow.Files.None } { workflow.fill_value(v, s)? }
+    }
+    fn is_met(condition: str, s: workflow.Scope) -> bool fails { workflow.Mistake } { provide { workflow.Files.None } { workflow.is_met(condition, s)? } }
+    fn to_json(v: workflow.Value) -> str { workflow.to_json(v) }
+    fn from_json(text: str) -> workflow.Value fails { workflow.Mistake } { workflow.from_json(text)? }
+    fn schedule_mistake(rule: str, zone: str) -> Option<str> { workflow.schedule_mistake(rule, zone) }
+    fn next_time(rule: str, zone: str, after: i64) -> Option<i64> { workflow.next_time(rule, zone, after) }
+}
+
+// Values
+
+/// What a map has under a name, or null.
+priv fn child(v: workflow.Value, name: str) -> workflow.Value {
+    if v is .Map(fields) { for f in fields { if f.0 == name { return f.1.clone() } } }
+    .Null
+}
+
+priv fn text(t: str) -> workflow.Value { .Text(t.clone()) }
+/// Numbers of rows are texts there, as clients of GitHub expect.
+priv fn number_text(n: i64) -> workflow.Value { .Text("$n") }
+priv fn number(n: u64) -> workflow.Value { .Number(n.to_f64()) }
+
+priv fn plain(v: workflow.Value) -> str {
+    match v {
+        .Text(t) => t.clone(),
+        .Bool(b) => "$b",
+        .Number(n) => {
+            let t = "$n"
+            // slice: ends before an ASCII character
+            if t.ends_with(".0") { t[0..t.len() - 2].clone() } else { t }
+        },
+        _ => "",
+    }
+}
+
+/// JSON that this server wrote itself. Null if it cannot be read after all.
+priv fn value_of(json: str) -> workflow.Value needs { Language } {
+    if json == "" || json == "null" { return .Null }
+    Language.from_json(json) catch { _ => .Null }
+}
+
+// Conditions
+
+/// Whether an `if` asks about what went before it. One that does not runs only after success.
+priv fn asks_status(condition: str) -> bool { status_calls(condition).any({ c => ["success", "failure", "cancelled", "always"].any({ w => w == c.word }) }) }
+
+/// `success()` is not true after a job that was skipped, and `workflow.Status` has no word for that.
+priv fn without_success(condition: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for c in status_calls(condition) {
+        if c.word != "success" { continue }
+        // slice: a call begins and ends with ASCII
+        out = "$out${condition[from..c.start]}false"
+        from = c.end
+    }
+    // slice: as above
+    "$out${condition[from..condition.len()]}"
+}
+
+/// A function without arguments, and where it stands.
+@derive(Eq, Show)
+priv struct Call { word: str, start: u64, end: u64 }
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' }
+
+priv fn status_calls(condition: str) -> Vec<Call> {
+    let out: Vec<Call> = []
+    let bytes = std.bytes.of_str(condition)
+    let at: u64 = 0
+    let is_quoted = false
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c == '\'' { is_quoted = !is_quoted }
+        if is_quoted || !is_letter(c) {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < bytes.len() && is_letter(bytes[at]) { at += 1 }
+        // A name after a dot is a field.
+        let is_field = start > 0 && bytes[start - 1] == '.'
+        let end = at
+        let open = after_blanks(bytes, end)
+        if is_field || open >= bytes.len() || bytes[open] != '(' { continue }
+        let close = after_blanks(bytes, open + 1)
+        if close >= bytes.len() || bytes[close] != ')' { continue }
+        // slice: only ASCII from start to end
+        let name = condition[start..end].clone()
+        out.push(Call { word: std.text.ascii_lower_str(name), start, end: close + 1 })
+        at = close + 1
+    }
+    out
+}
+
+priv fn after_blanks(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\t' || bytes[at] == '\r') { at += 1 }
+    at
+}
+
+test "functions in a condition are found, and quoted ones are not" {
+    assert asks_status("always()") && asks_status("x == 1 && Failure ( )") && !asks_status("'always()' == github.ref") && !asks_status("github.always")
+    assert without_success("success() || github.x == 'success()'") == "false || github.x == 'success()'"
+    assert without_success("é && success( ) && y") == "é && false && y"
+}

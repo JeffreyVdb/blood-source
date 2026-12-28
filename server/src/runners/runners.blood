@@ -1,0 +1,6 @@
+/// A placeholder: runners, their secrets and the account of jobs are built beside this. What stands here is what
+/// `bs.actions` asks for.
+namespace bs.runners
+
+/// The account `actions`, in whose name jobs act.
+pub fn account() -> i64 { -2 }

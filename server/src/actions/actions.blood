@@ -1,0 +1,122 @@
+/// Actions: from an event to a finished run. docs/ACTIONS.md says what the parts promise each other.
+///
+/// Nothing about a run is kept in memory. Every step is one transaction, and what comes after it is asked for in the
+/// same one as a task ([[ADVANCE]]). So the server can end at any point, and each step can be done again.
+///
+/// | File | What |
+/// |---|---|
+/// | `following` | reads the events, and makes runs of them |
+/// | `happened`, `trust` | what an event means for workflows, and who may start what |
+/// | `starting` | writes a new run |
+/// | `preparing`, `calling` | reads the workflows of a run, once it may begin |
+/// | `planning`, `driving` | decides what each job does next, and writes it down |
+/// | `ending` | what follows when a job or a run is done or cancelled |
+/// | `claiming` | what runners ask for |
+/// | `asking`, `listing` | what people ask for |
+/// | `deadlines`, `schedules` | what time does |
+/// | `repository_changes` | what becomes of runs when a repository or an account changes |
+namespace bs.actions
+
+/// Runs of a repository that are not done, and of those that wait for approval. A stranger can only use up the second.
+pub const MOST_OPEN: i64 = 500
+pub const MOST_UNAPPROVED: i64 = 100
+pub const MOST_JOBS: u64 = 512
+pub const MOST_ENTRIES: u64 = 256
+/// How many runs can start each other.
+pub const MOST_DEPTH: i64 = 8
+/// Workflows that call each other: how deep, and how many files for a run.
+pub const MOST_CALLS_DEEP: u64 = 4
+pub const MOST_CALLED: u64 = 20
+pub const MOST_OUTPUTS: u64 = 1_048_576
+pub const MOST_STEPS: u64 = 1000
+pub const MOST_LABELS: u64 = 20
+/// What `github.event` may be. A push that is larger is stored without its commits.
+priv const MOST_PAYLOAD: u64 = 1_048_576
+priv const MOST_INPUTS: u64 = 65_536
+priv const MOST_TITLE: u64 = 255
+
+/// Takes a run as far as it can go now. The subject is its number in `runs`.
+pub const ADVANCE: str = "actions.advance"
+/// Jobs whose runner is gone, that take too long, or that nobody takes.
+pub const DEADLINES: str = "actions.deadlines"
+/// Starts a workflow when its time has come. The subject is a row of `action_schedules`.
+pub const DUE: str = "actions.due"
+
+/// A job is lost after this time without a sign.
+pub const LOST_MS: i64 = 10 * bs.db.MINUTE
+/// How long a runner has to end a job that was cancelled, or whose time is over.
+priv const ENDING_MS: i64 = 10 * bs.db.MINUTE
+priv const GRACE_MS: i64 = 2 * bs.db.MINUTE
+/// How long something waits for approval or for a runner.
+pub const WAIT_MS: i64 = 7 * bs.db.DAY
+pub const LONGEST_JOB_MS: i64 = 360 * bs.db.MINUTE
+
+/// The address of this server, without a slash at the end. There is no request whose `Host` could say it.
+pub shareable service Site { fn url() -> str; }
+pub layer Site.Of(setup: bs.web.Setup): Site {
+    fn url() -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Success, Failure, Cancelled, Skipped }
+
+pub fn Outcome.word(o: Outcome) -> str { match o { .Success => "success", .Failure => "failure", .Cancelled => "cancelled", .Skipped => "skipped" } }
+pub fn Outcome.parse(word: str) -> Option<Outcome> {
+    match word { "success" => .Some(.Success), "failure" => .Some(.Failure), "cancelled" => .Some(.Cancelled), "skipped" => .Some(.Skipped), _ => .None }
+}
+
+/// The result of several together: what went wrong counts first, and what was skipped only if nothing else is there.
+priv fn together(all: [Outcome]) -> Outcome {
+    if all.any({ o => o is .Failure }) { return .Failure }
+    if all.any({ o => o is .Cancelled }) { return .Cancelled }
+    if all.is_empty() || all.any({ o => o is .Success }) { .Success } else { .Skipped }
+}
+
+/// A run as the engine needs it.
+@derive(sql.Row)
+priv struct Run {
+    id: i64, repository_id: i64, number: i64, path: str, name: str, title: str, content: str, workflow_commit: str,
+    event: str, action: str, payload: str, inputs: str, commit_id: str, ref: str, status_commit: str, base_ref: str, head_ref: str,
+    issue_id: Option<i64>, actor_id: Option<i64>, is_outside: bool, approved_at: Option<i64>, depth: i64, attempt: i64,
+    state: str, concurrency: str, cancels: bool, is_prepared: bool, is_admitted: bool, version: i64,
+}
+
+priv fn load_run(id: i64) -> Option<Run> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Run>(sql"SELECT id, repository_id, number, path, name, title, content, workflow_commit, event, action, payload, inputs, commit_id, ref,
+        status_commit, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at, depth, attempt, state, concurrency, cancels, is_prepared,
+        is_admitted, version FROM runs WHERE id = $id")?
+}
+
+/// A job as the engine needs it.
+@derive(sql.Row)
+priv struct Row {
+    id: i64, run_id: i64, repository_id: i64, attempt: i64, place: i64, key: str, entry: i64, entries: Option<i64>, parent: Option<i64>, calls: Option<i64>,
+    inputs: str, name: str, needs: str, labels: str, matrix: str, state: str, result: Option<str>, is_met: bool, may_fail: bool, fail_fast: bool,
+    max_parallel: i64, is_forgiven: bool, reason: str, concurrency: str, context: str, permissions: str, timeout_ms: i64, outputs: str,
+}
+
+priv fn is_over(j: Row) -> bool { j.state == "done" }
+priv fn outcome_of(j: Row) -> Outcome { Outcome.parse(j.result ?? "") ?? .Failure }
+/// What others see of it: a failure that is allowed is a success.
+priv fn seen_as(j: Row) -> Outcome { if j.is_forgiven { .Success } else { outcome_of(j) } }
+
+/// In the order of their places.
+priv fn load_jobs(run: i64, attempt: i64) -> Vec<Row> needs { sql.Db } fails { bs.work.Failure } { rows_where(sql"run_id = $run AND attempt = $attempt")? }
+priv fn load_job(id: i64) -> Option<Row> needs { sql.Db } fails { bs.work.Failure } {
+    let found = rows_where(sql"id = $id")?
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+priv fn rows_where(which: sql.Query) -> Vec<Row> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Row>(sql"SELECT id, run_id, repository_id, attempt, place, key, entry, entries, parent, calls, inputs, name, needs, labels, matrix, state, result,
+        is_met, may_fail, fail_fast, max_parallel, is_forgiven, reason, concurrency, context, permissions, timeout_ms, outputs
+        FROM jobs WHERE $which ORDER BY place, id")?
+}
+
+/// Asks for a run to be taken further. In the transaction that makes it possible.
+priv fn ask_to_advance(run: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.tasks.add(ADVANCE, "$run", bs.db.now()) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+/// Makes everything stale that was decided from what the run was before.
+priv fn touch(run: i64) needs { sql.Db } fails { bs.work.Failure } { let _ = bs.work.run(sql"UPDATE runs SET version = version + 1 WHERE id = $run")? }
