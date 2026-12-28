@@ -208,6 +208,9 @@ run_tests() { # name, options of blood test...
             # Keep compilation, linking and test execution visible separately in the log.
             profile=(--self-profile)
         fi
+        # This limit catches hangs. With two sanitizers sharing four processors, the tests
+        # that visit every repository address can take over a minute under tsan.
+        if [ "$name" != test ]; then set -- "$@" --timeout 180; fi
         # A store of its own, so that these steps can run at the same time.
         blood --frozen --db "$build_dir/db/$name" "${profile[@]}" test "$@"
     )
