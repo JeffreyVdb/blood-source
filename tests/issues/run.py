@@ -305,6 +305,7 @@ class Issues(Case):
         self.assertEqual(self.ask("erin", "GET", "user/stopwatches"), [])
         self.assertEqual(self.ask("erin", "POST", f"{one}/stopwatch/stop", want=409)["code"], "no-stopwatch")
         self.ask("erin", "POST", f"{one}/stopwatch/start", want=201)
+        self.assertEqual(self.ask("erin", "POST", f"{one}/stopwatch/stop?began=1", want=409)["code"], "outdated")
         self.assertEqual(self.ask("erin", "POST", f"{one}/stopwatch/start", want=409)["code"], "stopwatch-runs")
         [watch] = self.ask("erin", "GET", "user/stopwatches", shape=["StopWatch"])
         self.assertEqual((watch["issue_index"], watch["issue_title"], watch["repo_owner_name"], watch["repo_name"]), (1, "roof", "bob", "tool"))

@@ -361,6 +361,12 @@ describe("one issue", { concurrency: 4 }, () => {
 
       await button(page, "Start stopwatch").click();
       await says(page, /Your stopwatch started/);
+      // Another page replaced this stopwatch while the first one was still open.
+      const watch = `${API}/issues/${number}/stopwatch`;
+      await api("ada", "DELETE", `${watch}/delete`);
+      await api("ada", "POST", `${watch}/start`);
+      await button(page, "Discard").click();
+      await says(page, /another one is running now/);
       await visit(page, `${HOME}/issues/${second}`);
       await says(page, /Your stopwatch runs on Paint the boiler/);
       await button(page, "Start stopwatch").click();
