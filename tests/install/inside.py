@@ -431,6 +431,13 @@ class Paused:
         return self.process.returncode
 
 
+def restart(*names):
+    """As install.sh does it. systemd allows five starts in ten seconds, and a fast machine gets through more of these tests than that."""
+    names = names or ("blood-source",)
+    run("systemctl", "reset-failed", *names, ok=None)
+    run("systemctl", "restart", *names)
+
+
 def kill_server():
     pid = int(unit("MainPID"))
     if pid:
@@ -626,7 +633,7 @@ def a_fresh_install():
     assert status == 201 and json.loads(text)["name"] == "owner", (status, text)
     print(f"        from nothing to the first administrator in {time.monotonic() - began:.1f} s")
     assert served("/api/blood-source/v1/setup", body=body, origin="https://git.example.com")[0] == 403
-    run("systemctl", "restart", "blood-source")
+    restart()
     wait_until(lambda: served()[0] == 200)
     assert "/setup#" not in install()
     for name in ("blood-source", WORKER):
@@ -669,7 +676,7 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
     limit.write_text("[Service]\nMemoryMax=1600M\n")
     run("systemctl", "daemon-reload")
     CONFIG.write_text(before + f'[git]\nprogram = "{probe}"\n')
-    run("systemctl", "restart", "blood-source")
+    restart("blood-source")
     wait_until(lambda: served()[0] == 200)
     assert served("/api/v1/admin/cron/git_gc_repos", world.tokens["ada"], {})[0] == 204
     wait_until(lambda: result.exists() and result.read_text().strip())
@@ -679,7 +686,7 @@ os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
     CONFIG.write_text(before)
     limit.unlink()
     run("systemctl", "daemon-reload")
-    run("systemctl", "restart", "blood-source")
+    restart("blood-source")
     wait_until(lambda: served()[0] == 200)
     probe.unlink()
     result.unlink()
@@ -1195,7 +1202,7 @@ def setting_up_ssh_can_be_killed():
     assert ssh_works(world), "it said that all is well, but there is no socket"
     CONFIG.write_text(text)
     snippet.unlink()
-    run("systemctl", "restart", "blood-source")
+    restart()
     wait_until(lambda: served()[0] == 200)
     # The script itself, killed at the same place.
     Paused("ssh-written", "new", "--ssh").kill()
@@ -1214,7 +1221,7 @@ def setting_up_ssh_can_be_killed():
         said = install()  # any run puts it right, also one without --ssh
         assert (snippet.read_text() if snippet.exists() else None) == before, said
         run("sshd", "-t")
-        run("systemctl", "restart", service)
+        restart(service)
         assert not OWN.exists()
     install("new", "--ssh")
     assert ssh_works(world)
@@ -1334,9 +1341,7 @@ def the_server_outlives_a_child_without_memory():
         drop.mkdir(exist_ok=True)
         (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\nEnvironment=BLOOD_SOURCE_GIT_MEMORY_MB=1024\n{more}")
         run("systemctl", "daemon-reload")
-        # systemd allows five starts in ten seconds, and this is about something else.
-        run("systemctl", "reset-failed", "blood-source")
-        run("systemctl", "restart", "blood-source")
+        restart()
         wait_until(lambda: served()[0] == 200)
         # After a start the server looks after its repositories. If the kernel ended a Git of that as well, `doctor` would name
         # the repository, and rightly. This waits until nothing is left to do.
@@ -1402,8 +1407,7 @@ def the_server_outlives_a_child_without_memory():
     assert before != after, "OOMPolicy= makes no difference here"
     shutil.rmtree(drop)
     run("systemctl", "daemon-reload")
-    run("systemctl", "reset-failed", "blood-source")
-    run("systemctl", "restart", "blood-source")
+    restart()
     wait_until(lambda: served()[0] == 200)
     # And if it is the server that has to go, systemd brings it back.
     before = unit("MainPID")
@@ -1418,7 +1422,7 @@ def each_of_them_stops_and_starts_alone():
     names = ("blood-source", WORKER)
     for name, other in (names, names[::-1]):
         goes_on = unit("MainPID", other)
-        run("systemctl", "restart", name)
+        restart(name)
         wait_until(lambda: served()[0] == 200)
         the_worker_works()
         run("systemctl", "stop", name)
@@ -1516,7 +1520,7 @@ exec {shutil.which("git")} "$@"
 
     def hold():
         """Answers the worker, while it holds a pack."""
-        run("systemctl", "restart", "blood-source", WORKER)
+        restart("blood-source", WORKER)
         wait_until(lambda: served()[0] == 200)
         gate.touch()
         order = subprocess.Popen(["runuser", "-u", "blood-source", "--", PROGRAM, "maintenance", "run", "--full"], cwd="/", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

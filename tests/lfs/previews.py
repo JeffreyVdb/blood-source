@@ -2,12 +2,12 @@
 """Small pictures in place of large ones: tests/lfs/previews.py [binary] [name...]. run.py runs them too."""
 
 import fcntl
+import http.client
 import os
 import signal
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -220,25 +220,56 @@ class Previews(Case):
             return False
         return True
 
+    def hold_a_maker(self, w):
+        """Stops a process that makes a picture small, so that it goes on only when it is told to. Its number, or `None` if none was caught."""
+        for pid in self.at_work(w):
+            try:
+                process = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                # The number may belong to somebody else by now, but the open process stays the same.
+                if pid not in self.at_work(w):
+                    continue
+                signal.pidfd_send_signal(process, signal.SIGSTOP)
+                until(lambda pid=pid: self.is_stopped(pid) or not self.is_running(pid), 10)
+                if self.is_stopped(pid):
+                    return pid
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(process)
+        return None
+
+    def is_stopped(self, pid):
+        try:
+            return "\nState:\tT" in Path(f"/proc/{pid}/status").read_text()
+        except OSError:
+            return False
+
     def test_asking_for_the_head_keeps_no_page_waiting(self):
-        w = self.world(ssh=False, config="[http]\nworkers = 2\n")
+        """The one worker for pages answers while a picture cannot get done. It depends on no time: whoever waits for the picture waits for its end."""
+        w = self.world(ssh=False, config="[http]\nworkers = 1\n")
         w.create("tool")
         names = [f"{n}.png" for n in range(8)]
         for n, name in enumerate(names):
             w.contents("bob/tool", name, png(5000, 5000 + n))
-        head = lambda name: w.call("HEAD", f"api/v1/repos/bob/tool/media/{name}?preview=320", who="bob")[0]  # noqa: E731
-        got = []
-        threads = [threading.Thread(target=lambda name=name: got.append(head(name))) for name in names]
-        for t in threads:
-            t.start()
-        until(lambda: self.at_work(w), 10)
-        slowest = 0
-        while any(t.is_alive() for t in threads):
-            began = time.monotonic()
-            self.assertEqual(w.call("GET", "api/v1/version")[0], 200)
-            slowest = max(slowest, time.monotonic() - began)
-        self.assertEqual(got, [200] * 8)
-        self.assertLess(slowest, 0.5)
+        links = []
+        for name in names:
+            link = http.client.HTTPConnection(w.server.address, timeout=60)
+            self.addCleanup(link.close)
+            link.request("HEAD", f"/api/v1/repos/bob/tool/media/{name}?preview=320", headers={"Authorization": "Bearer " + w.tokens["bob"]})
+            links.append(link)
+        maker = until(lambda: self.hold_a_maker(w), 10)
+        try:
+            for _ in range(5):
+                self.assertEqual(w.call("GET", "api/v1/version")[0], 200)
+            # The server ends a maker that takes too long. An answer that came only then does not count.
+            self.assertTrue(self.is_stopped(maker), "a page waited until the picture was given up")
+        finally:
+            if self.is_stopped(maker):
+                os.kill(maker, signal.SIGCONT)
+        self.assertEqual([link.getresponse().status for link in links], [200] * 8)
 
     def test_a_cache_that_is_gone_or_damaged(self):
         w = self.world(ssh=False)
