@@ -103,6 +103,7 @@ priv layer PretendGit: Git needs { Pretend } {
     }
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } { [] }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } { .None }
+    fn heavy(path: str, quarantine: str, news: [str], least: u64, is_strict: bool) -> Vec<Heavy> fails { GitFailed } { [] }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         broken(path, "change")?
         for c in changes { if !Pretend.change(path, 0, c) { fail GitFailed { reason: "changed" } } }

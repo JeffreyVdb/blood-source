@@ -37,6 +37,7 @@ bad-email {} This is not an email address that can be used here.
 bad-expiry {"most":30} It can be valid for 1 to 30 days.
 bad-field {"field":"name"} The field name is missing or has the wrong type.
 bad-file-count {} One request can change 1 to 1000 files.
+bad-file-kinds {} Choose at least one kind of files. A pattern of your own can have letters, digits and . - _ * /, such as *.blend.
 bad-file-name {} This cannot be the name of a file. It can have 255 bytes, and no control characters.
 bad-file-patterns {} The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-id {"of":"base"} The parameter base has to be the full id of a commit.
@@ -151,6 +152,7 @@ last-administrator {} This is the last administrator. Make somebody else an admi
 last-column {} A board needs at least one column.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+limit-too-small {"most":100000} The limit has to be at least 100.0 kB.
 may-not-merge {} The rules of the base branch do not let you merge into it.
 merge-asked {} This merge request is set to merge by itself already.
 merge-behind {} The base branch has new commits. Update the branch of this merge request first.
@@ -208,6 +210,7 @@ no-such-address {} There is nothing at this address.
 no-such-branch {} There is no such branch.
 no-such-file {} There is no such file.
 no-such-label {} There is no such label here.
+no-such-lock {} There is no such lock. Somebody may have removed it already.
 no-such-milestone {} There is no such milestone here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
@@ -304,6 +307,7 @@ setup-closed {} This server is already set up.
 several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
+still-looking {} Something was pushed after the server last looked for unused files, or it is looking right now. Nothing was removed. Try again after the next look.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
@@ -331,6 +335,7 @@ token-scope-missing {"scope":"write:organization"} The token needs the scope wri
 token-scope-missing {"scope":"write:package"} The token needs the scope write:package.
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
+too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Put larger ones into Git LFS.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.

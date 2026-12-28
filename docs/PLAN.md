@@ -192,6 +192,12 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
 - **Earlier versions of a text keep their files.** Everybody can read those versions, and a file that went with an edit would be lost without a warning.
 - **One table says what uses an attachment.** Releases will get a column there and nothing else of their own.
+- **The setup is a commit like any other**, made by whoever asked and with the rules for pushes. So it can be read, changed and taken back, and nothing is hidden in the database.
+- **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
+- **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
+- **A push that a limit refuses names the command that helps.** Nothing but plain file endings and paths gets into that command, because people copy it into a shell.
+- **The largest files in history are looked for on request.** It reads the directories of all commits, which nobody should wait for, and most repositories never need it.
+- **Unused files can go by hand before their 30 days**, but only if the last look is as new as the last push.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 ### Languages (from phase 3)
@@ -487,8 +493,8 @@ From phase 4b:
 
 *Large files*
 - The pages do not show large files yet, and there is no page for their settings, locks and sizes.
-- Not there yet: a list of the largest files in a repository's history, a size limit for ordinary commits, and the paths where each large file is used.
-- An unused file can be downloaded, but not deleted by hand before its time is over.
+- The limit for files in ordinary commits looks at pushes and at files changed through the API. A merge request from a fork can bring a larger one.
+- The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for heavy work. It is meant to move to `blood-source worker`.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.

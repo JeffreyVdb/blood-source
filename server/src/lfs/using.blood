@@ -177,3 +177,25 @@ priv fn conclude(id: i64, look: Look, refs: Map<str, str>) -> i64 needs { sql.Db
     let before = now - bs.large.GRACE
     bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since <= $before")?
 }
+
+priv fn unused_of(id: i64) -> Total needs { sql.Db } fails { Failure } {
+    first<Total>(sql"SELECT count(*) AS files, COALESCE(sum(f.size), 0) AS bytes FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
+        WHERE x.repository_id = $id AND x.unused_since IS NOT NULL")? ?? Total { files: 0, bytes: 0 }
+}
+
+/// Forgets at once what the last look did not find. Whoever asks for it knows of nothing that is on its way.
+///
+/// It is as careful as the end of a look: that one has to be over, nothing may have been pushed since it began, and no push may be open.
+/// An upload, or a question of git-lfs before one, takes the mark away. The files themselves stay for another [[bs.large.GRACE]].
+priv fn forget_now(who: bs.access.Subject, id: i64) -> Total needs { sql.Db } fails { Failure } {
+    write({ tx => provide { sql.InTx(tx) } {
+        let _ = allowed(who, id, .AdminRepository)?
+        let is_sure = number(sql"SELECT EXISTS (SELECT 1 FROM lfs_looks k WHERE k.repository_id = $id AND k.ended_at IS NOT NULL
+            AND k.event_id = (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = $id))
+            AND NOT EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id = $id AND p.state = 'open')")? == 1
+        if !is_sure { fail Failure.StillLooking }
+        let gone = unused_of(id)?
+        let _ = run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND unused_since IS NOT NULL")?
+        gone
+    } })?
+}

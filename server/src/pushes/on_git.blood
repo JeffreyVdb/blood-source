@@ -45,6 +45,12 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
         let found = bs.vcs.VersionControl.merge_base(repo, one, other) catch { e => fail failed(e) }
         if found is .Some(id) { .Some(id.hex()) } else { .None }
     }
+    fn heavy(path: str, quarantine: str, news: [str], least: u64, is_strict: bool) -> Vec<Heavy> fails { GitFailed } {
+        find_heavy(path, quarantine, news, least, is_strict) catch {
+            GitFailed { reason } => fail GitFailed { reason },
+            e => fail GitFailed { reason: "$e" },
+        }
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {

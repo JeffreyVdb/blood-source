@@ -57,6 +57,7 @@ In `server/src/`, one directory per namespace:
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
 | `bs.attachments` | Files at issues, merge requests, comments and reviews: which text uses which file, who may see it, and deleting what no text uses | 4b |
 | `bs.previews` | Small copies of pictures, made in a process of their own and kept in the cache | 4b |
+| `bs.sizes` | The limit for files in ordinary commits, and the largest files in the history of a repository | 4b |
 | `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |
 | `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |

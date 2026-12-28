@@ -11673,6 +11673,26 @@ msgctxt "errors.attachments-full"
 msgid "All your files at issues and comments together can have {size}, and there is no room left. Delete some that nobody needs, or ask an administrator."
 msgstr ""
 
+msgctxt "errors.too-large-for-commit"
+msgid "This repository takes files of at most {size} in ordinary commits. Put larger ones into Git LFS."
+msgstr ""
+
+msgctxt "errors.limit-too-small"
+msgid "The limit has to be at least {size}."
+msgstr ""
+
+msgctxt "errors.still-looking"
+msgid "Something was pushed after the server last looked for unused files, or it is looking right now. Nothing was removed. Try again after the next look."
+msgstr ""
+
+msgctxt "errors.no-such-lock"
+msgid "There is no such lock any more. Somebody may have removed it already."
+msgstr ""
+
+msgctxt "errors.bad-file-kinds"
+msgid "Choose at least one kind of files. A pattern of your own can have letters, digits and . - _ * /, such as *.blend."
+msgstr ""
+
 msgctxt "errors.bad-upload"
 msgid "The file did not arrive whole. Try again."
 msgstr ""
@@ -11984,6 +12004,15 @@ msgstr ""
 #. Below background-work.attachments: what that does and why.
 msgctxt "background-work.attachmentsAbout"
 msgid "Looks for files that somebody uploaded for an issue or a comment, and that no text uses. They go after a week. Files that people deleted go after 30 days."
+msgstr ""
+
+msgctxt "background-work.historySizes"
+msgid "Find the largest files in a history"
+msgstr ""
+
+#. Below background-work.historySizes: what that does and why.
+msgctxt "background-work.historySizesAbout"
+msgid "Lists the largest files in all versions of a repository, for its settings. Somebody asked for it there."
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.

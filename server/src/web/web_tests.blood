@@ -192,7 +192,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             bs.merges.Merges.Live,
             bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
-            bs.attachments.Attachments.Live(bs.store.Layout.new("/nonexistent"), bs.attachments.Limits {}), bs.attachments.Lists.Live,
+            bs.attachments.Attachments.Live(bs.store.Layout.new("/nonexistent"), bs.attachments.Limits {}), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
         } { answer(mut call)? }
     }
 }

@@ -1,0 +1,28 @@
+/// The texts of the ready-made setup.
+namespace bs.lfs
+
+test "patterns are added to what is there, once" {
+    let all = with_patterns("", ["*.png", "*.psd", "*.png"])
+    assert all == "*.png filter=lfs diff=lfs merge=lfs -text\n*.psd filter=lfs diff=lfs merge=lfs -text\n"
+    assert with_patterns(all, ["*.psd"]) == all
+    // Nothing of somebody's own goes, also without an end of the last line and with those of Windows.
+    assert with_patterns("*.txt text", ["*.a"]) == "*.txt text\n*.a filter=lfs diff=lfs merge=lfs -text\n"
+    assert with_patterns("*.txt text\r\n", ["*.a"]) == "*.txt text\r\n*.a filter=lfs diff=lfs merge=lfs -text\r\n"
+    // The last line counts, and a comment does not.
+    assert tracked_in("# *.x filter=lfs\n*.a\tfilter=lfs -text\n*.b filter=lfs\n*.b -filter\n*.c filter=other\n").len() == 1
+}
+
+test "files are left out once" {
+    let once = with_all_left_out("")
+    assert once == "[lfs]\n\tfetchexclude = *\n" && with_all_left_out(once) == once && leaves_out(once)
+    assert with_all_left_out("[lfs]\n\turl = https://example.org") == "[lfs]\n\turl = https://example.org\n[lfs]\n\tfetchexclude = *\n"
+    assert leaves_out("[LFS] fetchExclude = a") && !leaves_out("[other]\nfetchexclude = a\n") && !leaves_out("[lfs]\n")
+}
+
+test "a pattern takes no file that Git reads" {
+    for good in ["*.blend", "art/*.png", "/data.bin", "big_*", "a-b.c"] { assert is_usable(good) }
+    for bad in ["", "*", "*.*", "**", "/", "-x", "*.git*", ".gitattributes", "*attributes", ".lfs*", "a b", "a\"b", "a\n*.b", "a//b", "[ab]", "!a", "#a", "a$$b", "é"] { assert !is_usable(bad) }
+    assert is_matched("*.png", "a/b/c.png") && !is_matched("*.png", "c.pngx") && is_matched("art/*.png", "art/x.png") && !is_matched("art/*.png", "x.png")
+    assert is_matched("a*b*c", "aXbXbc") && !is_matched("a*b", "ac")
+    for k in file_kinds() { for p in k.patterns { assert is_usable(p) } }
+}

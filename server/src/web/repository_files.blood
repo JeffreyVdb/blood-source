@@ -1,48 +1,164 @@
-/// The large files of a repository, for its settings and for agents. `bs.web.lfs` is what git-lfs talks to.
-///
-///     GET /api/blood-source/v1/repos/{owner}/{repo}/large-files?page=&limit=    the largest first
-///     PUT /api/blood-source/v1/repos/{owner}/{repo}/large-files    {"on": false} takes no new ones
+/// The large files of a repository, for its settings and for agents. `bs.web.lfs` is what git-lfs talks to. docs/LARGE-FILES.md has a
+/// table of these addresses.
 namespace bs.web.repository_files
 
 priv const LIST: u32 = 1
-priv const TURN: u32 = 2
+priv const CHANGE: u32 = 2
+priv const FORGET: u32 = 3
+priv const LOCKS: u32 = 4
+priv const UNLOCK: u32 = 5
+priv const HISTORY: u32 = 6
+priv const LOOK: u32 = 7
+priv const SETUP: u32 = 8
+priv const SET_UP: u32 = 9
 
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/blood-source/v1/repos/{owner}/{repo}/large-files"
-    [bs.web.Route { method: .Get, path: base.clone(), id: LIST }, bs.web.Route { method: .Put, path: base, id: TURN }]
+    [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST }, bs.web.Route { method: .Put, path: base.clone(), id: CHANGE },
+        bs.web.Route { method: .Delete, path: "$base/unused", id: FORGET },
+        bs.web.Route { method: .Get, path: "$base/locks", id: LOCKS }, bs.web.Route { method: .Delete, path: "$base/locks/{id}", id: UNLOCK },
+        bs.web.Route { method: .Get, path: "$base/history", id: HISTORY }, bs.web.Route { method: .Post, path: "$base/history", id: LOOK },
+        bs.web.Route { method: .Get, path: "$base/setup", id: SETUP }, bs.web.Route { method: .Post, path: "$base/setup", id: SET_UP },
+    ]
 }
 
-/// `came_by` is `upload`, `fork` or `merge`. `unused_since` is null while something in Git points to the file.
+/// `came_by` is `upload`, `fork` or `merge`. `unused_since` is null while something in Git points to the file. `paths` are the first places in the
+/// default branch where it is used, of `places`.
 @derive(std.Json)
-priv struct FileShape { sha256: str, size: i64, came_by: str, added_at: str, unused_since: Option<str> }
+pub struct FileShape { pub sha256: str, pub size: i64, pub came_by: str, pub added_at: str, pub unused_since: Option<str>, pub paths: Vec<str>, pub places: u64 }
 
-/// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page.
+/// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page. `most_in_commit` is the most bytes of a
+/// file in an ordinary commit, or null.
 @derive(std.Json)
-priv struct Page { on: bool, count: i64, bytes: i64, files: Vec<FileShape> }
+pub struct Page { pub on: bool, pub most_in_commit: Option<i64>, pub count: i64, pub bytes: i64, pub unused: i64, pub unused_bytes: i64, pub files: Vec<FileShape> }
+
+/// What to change. 0 for `most_in_commit` takes the limit away.
+@derive(std.Json)
+priv struct Wish { on: Option<bool>, most_in_commit: Option<i64> }
 
 @derive(std.Json)
-priv struct Wish { on: bool }
+priv struct Gone { count: i64, bytes: i64 }
+
+@derive(std.Json)
+pub struct LockShape { pub id: i64, pub path: str, pub owner: str, pub locked_at: str }
+
+/// Ask with `next` as `after` for the rest.
+@derive(std.Json)
+pub struct LocksShape { pub locks: Vec<LockShape>, pub next: Option<i64> }
+
+@derive(std.Json)
+pub struct LargestShape { pub id: str, pub size: i64, pub path: Option<str> }
+
+/// All of it is null or empty until the first look is done.
+@derive(std.Json)
+pub struct HistoryShape { pub looking: bool, pub failed: bool, pub ended_at: Option<str>, pub files: i64, pub bytes: i64, pub largest: Vec<LargestShape> }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    if id == TURN {
-        let at = bs.web.repository_at(call, .AdminRepository)?
-        let on = bs.web.read_json<Wish>(mut call)?.on
-        bs.lfs.Lfs.turn(at.who, at.it.id, on) catch { f => fail problem(f) }
-        return call.reply(http.Response.empty(204))?
+    match id {
+        LIST => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            let page = bs.web.wanted_page(call)
+            let shape = page_of(at, page)?
+            bs.web.set_page_headers(mut call, page, shape.count)
+            bs.web.reply_json(mut call, 200, shape)?
+        },
+        CHANGE => {
+            let at = bs.web.repository_at(call, .AdminRepository)?
+            let w = bs.web.read_json<Wish>(mut call)?
+            if w.on is .None && w.most_in_commit is .None { fail bs.web.refuse(422, .BadField { field: "on" }) }
+            if w.most_in_commit is .Some(n) { bs.web.from_work(try bs.sizes.Sizes.set_limit(at.who, at.it.id, if n == 0 { .None } else { .Some(n) }))? }
+            if w.on is .Some(on) { from_lfs(try bs.lfs.Lfs.turn(at.who, at.it.id, on))? }
+            bs.web.reply_nothing(mut call)?
+        },
+        FORGET => {
+            let at = bs.web.repository_at(call, .AdminRepository)?
+            let gone = from_lfs(try bs.lfs.Lfs.forget_unused(at.who, at.it.id))?
+            bs.web.reply_json(mut call, 200, Gone { count: gone.files, bytes: gone.bytes })?
+        },
+        LOCKS => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            bs.web.reply_json(mut call, 200, locks_of(at, std.num.parse_i64(call.query("after") ?? "0") ?? 0)?)?
+        },
+        UNLOCK => {
+            // Whoever may push can take away their own, and whoever administers the repository every one.
+            let at = bs.web.repository_at(call, .WriteRepository)?
+            let number = std.num.parse_i64(call.param_named("id") ?? "") ?? fail bs.web.refuse(404, .NoSuchLock)
+            let _ = from_lfs(try bs.lfs.Lfs.unlock(at.who, at.it.id, number, true))?
+            bs.web.reply_nothing(mut call)?
+        },
+        HISTORY => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            bs.web.reply_json(mut call, 200, history_of(at)?)?
+        },
+        LOOK => {
+            let at = bs.web.repository_at(call, .AdminRepository)?
+            bs.web.from_work(try bs.sizes.Sizes.look(at.who, at.it.id))?
+            bs.web.reply_json(mut call, 202, history_of(at)?)?
+        },
+        SETUP => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            bs.web.reply_json(mut call, 200, bs.web.large_setup.state(at)?)?
+        },
+        SET_UP => {
+            let at = bs.web.repository_at(call, .WriteRepository)?
+            let wish = bs.web.read_json<bs.web.large_setup.Wish>(mut call)?
+            bs.web.reply_json(mut call, 201, bs.web.large_setup.make(call, at, wish)?)?
+        },
+        _ => fail bs.web.missing(),
     }
-    let at = bs.web.repository_at(call, .ReadRepository)?
-    let page = bs.web.wanted_page(call)
-    let on = bs.lfs.Lfs.is_on(at.who, at.it.id) catch { f => fail problem(f) }
-    let total = bs.lfs.Lfs.total(at.who, at.it.id) catch { f => fail problem(f) }
-    let found = bs.lfs.Lfs.files(at.who, at.it.id, page) catch { f => fail problem(f) }
-    bs.web.set_page_headers(mut call, page, found.total)
-    bs.web.reply_json(mut call, 200, Page { on, count: total.files, bytes: total.bytes, files: [shape(f) for f in found.items] })?
 }
 
-priv fn shape(f: bs.lfs.Held) -> FileShape {
-    FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at: bs.web.time_text(f.added_at), unused_since: bs.web.time_or_none(f.unused_since) }
+/// One page of the files, the largest first, with where they are used.
+pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let on = from_lfs(try bs.lfs.Lfs.is_on(at.who, at.it.id))?
+    let total = from_lfs(try bs.lfs.Lfs.total(at.who, at.it.id))?
+    let unused = from_lfs(try bs.lfs.Lfs.unused(at.who, at.it.id))?
+    let found = from_lfs(try bs.lfs.Lfs.files(at.who, at.it.id, page))?
+    let most = bs.web.from_work(try bs.sizes.Sizes.limit(at.who, at.it.id))?
+    let used: Map<str, u64> = Map.new()
+    let places: Vec<bs.browse.LargePlace> = []
+    if !found.items.is_empty() {
+        places = places_in(at)?
+        for i in 0..places.len() { used.insert(places[i].sha256.clone(), i) }
+    }
+    let files: Vec<FileShape> = []
+    for f in found.items {
+        let (paths, count): (Vec<str>, u64) = if used.lookup(f.sha256) is .Some(i) { (places[i].paths.clone(), places[i].count) } else { ([], 0) }
+        let (added_at, unused_since) = (bs.web.time_text(f.added_at), bs.web.time_or_none(f.unused_since))
+        files.push(FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at, unused_since, paths, places: count })
+    }
+    Page { on, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, files }
 }
 
-priv fn problem(f: bs.lfs.Failure) -> bs.accounts.Problem {
-    match f { .Refused(reason) => .Refused(reason), .Database(p) => p.clone(), _ => .NotFound }
+priv fn places_in(at: bs.web.At) -> Vec<bs.browse.LargePlace> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let name = bs.vcs.RefName.branch(at.it.default_branch) ?? return []
+    let .Some(r) = bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? else { return [] }
+    bs.web.from_git(try bs.browse.large_places(at.place(), r.target))?.items.clone()
+}
+
+pub fn locks_of(at: bs.web.At, after: i64) -> LocksShape needs { bs.web.Services } fails { bs.accounts.Problem, bs.web.Refusal } {
+    let found = from_lfs(try bs.lfs.Lfs.locks(at.who, at.it.id, bs.lfs.LockFilter { after }))?
+    LocksShape { locks: [LockShape { id: k.id, path: k.path.clone(), owner: k.owner.clone(), locked_at: bs.web.time_text(k.locked_at) } for k in found.items], next: found.next }
+}
+
+pub fn history_of(at: bs.web.At) -> HistoryShape needs { bs.web.Services } fails { bs.web.Refusal } {
+    let .Some(h) = bs.web.from_work(try bs.sizes.Sizes.history(at.who, at.it.id))? else {
+        return HistoryShape { looking: false, failed: false, ended_at: .None, files: 0, bytes: 0, largest: [] }
+    }
+    HistoryShape {
+        looking: h.is_looking, failed: h.has_failed && !h.is_looking, ended_at: bs.web.time_or_none(h.ended_at), files: h.files, bytes: h.bytes,
+        largest: [LargestShape { id: f.object_id.clone(), size: f.size, path: f.path.clone() } for f in h.largest],
+    }
+}
+
+priv fn from_lfs<T>(move r: Result<T, bs.lfs.Failure>) -> T fails { bs.web.Refusal, bs.accounts.Problem } {
+    match move r {
+        .Ok(value) => value,
+        .Err(.Refused(reason)) => fail bs.accounts.Problem.Refused(reason),
+        .Err(.Database(p)) => fail p.clone(),
+        .Err(.StillLooking) => fail bs.web.refuse(409, .StillLooking),
+        .Err(.NoLock) => fail bs.web.refuse(404, .NoSuchLock),
+        .Err(_) => fail bs.accounts.Problem.NotFound,
+    }
 }

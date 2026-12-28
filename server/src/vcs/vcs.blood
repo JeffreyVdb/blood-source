@@ -113,6 +113,14 @@ pub shareable service VersionControl {
     /// At once those that are added or changed by the commits that `commit` leads to and `without` does not, or no branch
     /// and no tag. Also if the repository had the same file before.
     fn new_small(repo: Repository, commit: ObjectId, without: Option<ObjectId>, words: str) -> Vec<Vec<u8>> fails { Error };
+    /// The files of at least `least` bytes in all versions that Git keeps, the largest `most` of them. With [[Repository.incoming]]
+    /// only those that are new.
+    fn largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights fails { Error };
+    /// One path of each of these files, by the id in hexadecimal: in the commits that `news` lead to and no ref does, or without
+    /// `news` in all that a ref leads to. What is in none of them is left out.
+    fn paths_of(repo: Repository, files: Vec<ObjectId>, news: Vec<ObjectId>, effort: Effort) -> Map<str, Text> fails { Error };
+    /// How many bytes the new objects of a push take, with [[Repository.incoming]].
+    fn incoming_bytes(repo: Repository) -> u64 fails { Error };
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
     /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
@@ -286,6 +294,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn read_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> fails { Error } { next_small(mut s)? }
     fn close_small(move s: SmallFiles) { close_small_files(move s) }
     fn new_small(repo: Repository, commit: ObjectId, without: Option<ObjectId>, words: str) -> Vec<Vec<u8>> fails { Error } { small_of(repo, commit, without, words)? }
+    fn largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights fails { Error } { in_room(repo, { r => try find_largest(r, least, most, effort) })? }
+    fn paths_of(repo: Repository, files: Vec<ObjectId>, news: Vec<ObjectId>, effort: Effort) -> Map<str, Text> fails { Error } { in_room(repo, { r => try find_paths(r, files, news, effort) })? }
+    fn incoming_bytes(repo: Repository) -> u64 fails { Error } { size_of_incoming(repo)? }
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_merge_base(r, a, b) })? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }

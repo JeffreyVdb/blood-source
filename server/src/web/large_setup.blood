@@ -1,0 +1,155 @@
+/// "Keep images and other large files out of clones": makes the commit that sets Git LFS up, on the default branch or on a branch of its
+/// own with a merge request. See `bs.lfs.file_kinds` and docs/LARGE-FILES.md.
+namespace bs.web.large_setup
+
+/// A kind of files, and whether all of its patterns go into Git LFS already.
+@derive(std.Json)
+pub struct KindShape {
+    pub name: str,
+    pub patterns: Vec<str>,
+    pub on: bool,
+    /// Files of this kind that the default branch has in ordinary commits. They stay there until somebody converts them.
+    pub ordinary: u64,
+    pub bytes: u64,
+}
+
+/// How the default branch is set up.
+@derive(std.Json)
+pub struct State {
+    pub branch: str,
+    pub kinds: Vec<KindShape>,
+    /// Other patterns that go into Git LFS.
+    pub others: Vec<str>,
+    /// Whether clones get only the pointers, until somebody asks for the files.
+    pub left_out: bool,
+    /// Whether whoever asks may push to the default branch, so that no merge request is needed.
+    pub may_push: bool,
+    /// The branch has nothing yet, and the setup would be its first commit.
+    pub empty: bool,
+}
+
+@derive(std.Json)
+pub struct Wish {
+    /// Names of kinds.
+    pub kinds: Option<Vec<str>>,
+    /// Patterns of one's own.
+    pub patterns: Option<Vec<str>>,
+    pub leave_out: Option<bool>,
+    /// On a branch of its own, with a merge request.
+    pub propose: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Made {
+    pub commit: str,
+    pub branch: str,
+    /// The number of the merge request, if there is one.
+    pub merge_request: Option<i64>,
+}
+
+/// What the default branch has in the two files.
+priv struct Files { tip: Option<bs.vcs.ObjectId>, attributes: Found, config: Found }
+priv struct Found { id: Option<bs.vcs.ObjectId>, text: str }
+
+/// No such file is larger than this if somebody wrote it.
+priv const MOST_TEXT: u64 = 262_144
+priv const MOST_PATTERNS: u64 = 50
+
+priv fn files_of(at: bs.web.At) -> Files needs { bs.web.Services } fails { bs.web.Refusal } {
+    let name = bs.vcs.RefName.branch(at.it.default_branch) ?? fail bs.web.missing()
+    let ref = bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))?
+    let .Some(r) = ref else { return Files { tip: .None, attributes: Found { id: .None, text: "" }, config: Found { id: .None, text: "" } } }
+    Files { tip: .Some(r.target), attributes: text_at(at, r.target, bs.lfs.ATTRIBUTES)?, config: text_at(at, r.target, bs.lfs.CONFIG)? }
+}
+
+/// Fails for something that is no text of a sensible size: writing over it would lose what somebody has there.
+priv fn text_at(at: bs.web.At, commit: bs.vcs.ObjectId, name: str) -> Found needs { bs.web.Services } fails { bs.web.Refusal } {
+    let path = bs.vcs.TreePath.of(name) ?? fail bs.web.missing()
+    let .Some(e) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, commit, path))? else { return Found { id: .None, text: "" } }
+    if !(e.kind is .File | .Program) { fail bs.web.refuse(422, .NotAFile) }
+    let part = bs.web.from_git(try bs.files.read(at.git, e.id, MOST_TEXT))?
+    if part.size > MOST_TEXT { fail bs.web.refuse(422, .NotAFile) }
+    let text = std.bytes.to_str(part.bytes) catch { _ => fail bs.web.refuse(422, .NotAFile) }
+    Found { id: .Some(e.id), text }
+}
+
+pub fn state(at: bs.web.At) -> State needs { bs.web.Services } fails { bs.web.Refusal } {
+    let files = files_of(at)?
+    let there = bs.lfs.tracked_in(files.attributes.text)
+    let items: Vec<bs.vcs.TreeItem> = []
+    if files.tip is .Some(tip) {
+        // The first ones are enough to say that there are some.
+        items = [i.clone() for i in bs.web.from_git(try bs.vcs.VersionControl.list_tree(at.git, tip, bs.vcs.TreeQuery { recursive: true, limit: bs.vcs.MAX_IN_TREE }))?.items
+            if (i.size ?? 0u64) > bs.files.MOST_POINTER && i.kind is .File | .Program]
+    }
+    let known: Set<str> = Set.new()
+    let kinds: Vec<KindShape> = []
+    for k in bs.lfs.file_kinds() {
+        let one = KindShape { name: k.name.clone(), patterns: k.patterns.clone(), on: k.patterns.all({ p => there.contains(p) }), ordinary: 0, bytes: 0 }
+        for p in k.patterns { known.insert(p.clone()) }
+        for i in items {
+            let path = i.path.lossy()
+            if k.patterns.any({ p => bs.lfs.is_matched(p, path) }) {
+                one.ordinary += 1
+                one.bytes = std.u64.saturating_add(one.bytes, i.size ?? 0)
+            }
+        }
+        kinds.push(one)
+    }
+    let others: Vec<str> = []
+    for p in there.items_view() { if !known.contains(p) { others.push(p.clone()) } }
+    others.sort()
+    let rules = bs.web.from_work(try bs.protection.Protections.standings(at.who, at.it.id, [at.it.default_branch.clone()]))?
+    State { branch: at.it.default_branch.clone(), kinds, others, left_out: bs.lfs.leaves_out(files.config.text), may_push: rules[0].may_push, empty: files.tip is .None }
+}
+
+/// Makes the commit as if whoever asks had pushed it, so all rules for pushes count.
+pub fn make(call: httpd.Call, at: bs.web.At, w: Wish) -> Made needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let me = at.signed_in()?
+    let patterns: Vec<str> = []
+    let kinds = bs.lfs.file_kinds()
+    for name in w.kinds ?? [] {
+        let found = false
+        for k in kinds { if k.name == name { found = true; for p in k.patterns { patterns.push(p.clone()) } } }
+        if !found { fail bs.web.refuse(422, .BadFileKinds) }
+    }
+    let own = w.patterns ?? []
+    if own.len() > MOST_PATTERNS { fail bs.web.refuse(422, .BadFileKinds) }
+    for p in own { if bs.lfs.is_usable(p) { patterns.push(p.clone()) } else { fail bs.web.refuse(422, .BadFileKinds) } }
+    let leave_out = w.leave_out ?? false
+    if patterns.is_empty() && !leave_out { fail bs.web.refuse(422, .BadFileKinds) }
+    let files = files_of(at)?
+    let edits: Vec<bs.vcs.Edit> = []
+    add_edit(mut edits, bs.lfs.ATTRIBUTES, files.attributes, bs.lfs.with_patterns(files.attributes.text, patterns))
+    if leave_out { add_edit(mut edits, bs.lfs.CONFIG, files.config, bs.lfs.with_all_left_out(files.config.text)) }
+    if edits.is_empty() { fail bs.web.refuse(422, .NothingChanged) }
+    let person = bs.web.signature_of(me, bs.web.site_url(call))?
+    let new_branch: Option<str> = if w.propose == .Some(true) { .Some(free_name(at)?) } else { .None }
+    let title = "Keep large files in Git LFS"
+    let wanted = bs.edits.Wanted { branch: at.it.default_branch.clone(), new_branch: new_branch.clone(), edits, author: person.clone(), committer: person, message: title.clone() }
+    let done = bs.edits.make(at.who, at.it.id, at.git, wanted) catch { p => fail bs.web.contents.refusal_of(p) }
+    let number: Option<i64> = .None
+    if new_branch is .Some(head) {
+        let new = bs.merges.New { base: at.it.default_branch.clone(), head: bs.merges.Head.parse(head), title }
+        number = .Some(bs.web.from_work(try bs.merges.Merges.open(at.who, at.it.id, new))?)
+    }
+    Made { commit: done.commit.hex(), branch: done.branch.clone(), merge_request: number }
+}
+
+priv fn add_edit(mut edits: Vec<bs.vcs.Edit>, name: str, was: Found, text: str) {
+    let .Some(path) = bs.vcs.TreePath.of(name) else { return }
+    if text == was.text { return }
+    let content = std.bytes.of_str(text)
+    // If somebody changes the file meanwhile, this fails, and nothing of theirs is lost.
+    edits.push(if was.id is .Some(id) { .Update { path, content, kind: .None, before: .Some(id) } } else { .Create { path, content, kind: .File } })
+}
+
+/// A branch that is not there yet.
+priv fn free_name(at: bs.web.At) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+    for n in 1u64..=20 {
+        let name = if n == 1 { "large-files" } else { "large-files-$n" }
+        let ref = bs.vcs.RefName.branch(name) ?? fail bs.web.missing()
+        if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, ref))? is .None { return name.clone() }
+    }
+    fail bs.web.refuse(422, .NewBranchExists)
+}

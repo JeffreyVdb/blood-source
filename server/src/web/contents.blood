@@ -483,7 +483,7 @@ priv fn made(at: bs.web.At, c: bs.vcs.Commit, site: str) -> Made {
     }
 }
 
-priv fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
+pub fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
     match p {
         .NoBranch => bs.web.refuse(404, .NoSuchBranch),
         .BadBranch => bs.web.refuse(422, .BadBranchName),

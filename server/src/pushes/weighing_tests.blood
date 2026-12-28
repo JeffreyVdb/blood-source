@@ -1,0 +1,28 @@
+/// What people read about large files in a push.
+namespace bs.pushes
+
+priv fn heavy(path: str, size: u64) -> Heavy { Heavy { path: .Some(path.clone()), size, is_binary: true } }
+
+test "a hint comes for much, and names what helps" {
+    assert hint_for([]) is .None && hint_for([heavy("a.png", 4_999_999)]) is .None
+    assert hint_for([heavy("a.png", 5_000_000)]) == .Some("1 large file came in an ordinary commit, 5.0 MB: \"a.png\".\nEvery clone gets it, for good. To keep more of them out of clones:\n  git lfs track \"*.png\"\n  git add .gitattributes")
+    let many = [heavy("${n}.png", 2_000_000) for n in 0..5]
+    assert (hint_for(many) ?? "").contains("5 large files came in ordinary commits, 10.0 MB: \"0.png\", \"1.png\", \"2.png\" and 2 more.\nEvery clone gets them")
+    // Texts get much smaller in Git, and each version costs little.
+    assert hint_for([Heavy { path: .Some("dump.sql"), size: 90_000_000, is_binary: false }]) is .None
+    assert (hint_for([Heavy { path: .None, size: 9_000_000, is_binary: true }]) ?? "").contains("9.0 MB.\n")
+}
+
+test "a command has nothing in it that a shell reads" {
+    for (path, want) in [("a/b.psd", "*.psd"), ("a.tar.gz", "*.gz"), ("bin/tool", "bin/tool"), (".env", ".env"), ("a.b/tool", "a.b/tool")] { assert pattern_of(path) == .Some(want.clone()) }
+    for path in ["", "-x", "a b", "$$(x)", "`x`", "a\"b", "é", "x\ny", "*", "a.p`g"] { assert pattern_of(path) is .None }
+    // Behind a dot only a short word is an ending.
+    assert pattern_of("notes.of-the-year-2026") == .Some("notes.of-the-year-2026")
+}
+
+test "a refusal says why and what next" {
+    let one = too_large_message(1_000_000, [heavy("a.psd", 2_000_000)], true)
+    assert one == "\"a.psd\" is too large: it has 2.0 MB, and this repository takes 1.0 MB for a file in an ordinary commit.\nNothing was pushed. This moves it into Git LFS. Then push again:\n  git lfs migrate import --include=\"*.psd\""
+    assert too_large_message(1_000_000, [heavy("a.psd", 2_000_000), heavy("b c", 1_500_000)], false).ends_with(" 1 more is too large as well.\nNothing was pushed. Take them out of the commits and push again.")
+    assert too_large_message(1_000_000, [heavy("a", 3_000_000), heavy("b", 2_500_000), heavy("c", 2_000_000)], false).contains(" 2 more are too large as well.")
+}

@@ -193,6 +193,7 @@ priv fn refused(call: httpd.Call, f: bs.lfs.Failure) -> No needs { std.Log } {
         .Refused(.SignIn) => sign_in(),
         .Refused(reason) => no(403, bs.repositories.explain(reason)),
         .Locked(lock) => No { status: 409, message: "${lock.owner} has locked this file already.", lock: .Some(show(lock)) },
+        .StillLooking => no(409, "It is not certain now which files are unused."),
         .NoLock => no(404, "There is no such lock. Somebody may have removed it already."),
         .NotYours => no(403, "This lock belongs to somebody else. With --force, those who administer the repository can remove it."),
         .TooManyLocks { most } => no(403, "This repository has $most locks already, and more are not possible."),

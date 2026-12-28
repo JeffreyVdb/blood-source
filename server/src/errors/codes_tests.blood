@@ -25,7 +25,8 @@ priv fn samples() -> Vec<Code> {
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
         .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
-        .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
+        .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
+        .StillLooking, .NoSuchLock, .BadFileKinds, .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
         // Issues, labels, milestones and the settings of a repository
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
         .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,

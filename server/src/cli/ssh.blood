@@ -108,9 +108,12 @@ priv fn pre_receive() -> Exit needs { Machine } fails { Problem } {
     }
     let asked = bs.link.Hook { push, secret: variable(bs.link.HOOK_SECRET), quarantine: variable("GIT_QUARANTINE_PATH") }
     match try bs.link.ask_hook(socket, asked, input) {
-        .Ok(_) => .Fine,
+        .Ok(hint) => {
+            if hint is .Some(text) { std.sys.Stdio.eprintln(text) }
+            .Fine
+        },
         .Err(e) => {
-            // One line that Git puts "remote:" before, without the words of a command that failed.
+            // Lines that Git puts "remote:" before each of, without the words of a command that failed.
             std.sys.Stdio.eprintln(e.message())
             .Failed
         },

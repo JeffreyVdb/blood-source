@@ -22,6 +22,12 @@ pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
         if !Underway.ask(push) { fail Failure.NotUnderWay }
         announce(running, quarantine, changes, .None)?
     }
+    fn weigh(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) -> Option<str> fails { Failure } {
+        let running = Underway.find(push) ?? fail Failure.NotUnderWay
+        if !std.crypto.ct_eq(secret, running.secret) { fail Failure.NotUnderWay }
+        weigh_push(running, quarantine, changes)?
+    }
+    fn most_in_commit(repository: i64) -> Option<u64> fails { Failure } { if weights_of(repository)?.most_in_commit is .Some(n) { .Some(n.to_u64()) } else { .None } }
     fn finish(push: i64) -> Outcome fails { Failure } { end(push, "refused")? }
     fn abandon(push: i64) -> Outcome fails { Failure } { end(push, "failed")? }
     fn change_refs(who: bs.access.Subject, repository: i64, changes: Vec<Change>) -> Outcome fails { Failure } { change_ourselves(who, repository, changes, .None)? }

@@ -1,0 +1,113 @@
+/// The ready-made setup: which kinds of files go into Git LFS, and whether clones leave them out. It is written as anybody would, in
+/// `.gitattributes` and `.lfsconfig`. Here is only what the texts of these say; `bs.web.large_setup` makes the commit.
+namespace bs.lfs
+
+pub const ATTRIBUTES: str = ".gitattributes"
+pub const CONFIG: str = ".lfsconfig"
+
+/// A kind of files that one can choose, and its patterns.
+@derive(Eq, Show)
+pub struct FileKind { pub name: str, pub patterns: Vec<str> }
+
+/// In the order in which they are shown. Capitals only where cameras write them: Git tells `a.PNG` from `*.png`.
+pub fn file_kinds() -> Vec<FileKind> {
+    [
+        FileKind { name: "images", patterns: ["*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG", "*.gif", "*.webp", "*.avif", "*.heic", "*.HEIC", "*.bmp", "*.tif", "*.tiff"] },
+        FileKind { name: "design", patterns: ["*.psd", "*.psb", "*.ai", "*.xcf", "*.kra", "*.fig", "*.sketch", "*.blend", "*.fbx", "*.glb"] },
+        FileKind { name: "video", patterns: ["*.mp4", "*.MP4", "*.mov", "*.MOV", "*.webm", "*.mkv", "*.avi"] },
+        FileKind { name: "audio", patterns: ["*.wav", "*.mp3", "*.flac", "*.ogg", "*.m4a", "*.aiff"] },
+        FileKind { name: "documents", patterns: ["*.pdf", "*.docx", "*.xlsx", "*.pptx", "*.odt", "*.ods", "*.odp"] },
+        FileKind { name: "archives", patterns: ["*.zip", "*.7z", "*.rar", "*.gz", "*.bz2", "*.xz", "*.zst", "*.tar", "*.iso", "*.dmg"] },
+    ]
+}
+
+/// The patterns that go into Git LFS, says a `.gitattributes`. The last line about a pattern counts.
+pub fn tracked_in(attributes: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for raw in attributes.split("\n") {
+        let words = [w.clone() for w in raw.trim().replace("\t", " ").split(" ") if w != ""]
+        if words.len() < 2 || words[0].starts_with("#") { continue }
+        // slice: there are at least two.
+        for w in words[1..words.len()] {
+            if w == "filter=lfs" { out.insert(words[0].clone()) } else if w == "-filter" || w == "!filter" || w.starts_with("filter=") { let _ = out.remove(words[0]) }
+        }
+    }
+    out
+}
+
+/// `attributes` with a line for each of `patterns` that has none, as `git lfs track` writes it. Nothing that is there changes.
+pub fn with_patterns(attributes: str, patterns: [str]) -> str {
+    let there = tracked_in(attributes)
+    let end = if attributes.contains("\r\n") { "\r\n" } else { "\n" }
+    let out = attributes.clone()
+    for p in patterns {
+        if there.contains(p) { continue }
+        if out != "" && !out.ends_with("\n") { out.push(end) }
+        out.push("$p filter=lfs diff=lfs merge=lfs -text$end")
+        there.insert(p.clone())
+    }
+    out
+}
+
+/// Whether a `.lfsconfig` leaves files out when somebody clones.
+pub fn leaves_out(config: str) -> bool {
+    let in_lfs = false
+    for raw in config.split("\n") {
+        let line = std.text.ascii_lower_str(raw.trim())
+        if line.starts_with("[") { in_lfs = line.starts_with("[lfs]") }
+        // The key can stand behind the section, in the same line.
+        let rest = if line.starts_with("[lfs]") { line.strip_prefix("[lfs]") ?? "" } else { line.clone() }
+        if in_lfs && rest.trim().starts_with("fetchexclude") { return true }
+    }
+    false
+}
+
+/// `config` with the setting that leaves all files out. Whoever wants some asks for them.
+pub fn with_all_left_out(config: str) -> str {
+    if leaves_out(config) { return config.clone() }
+    let end = if config == "" || config.ends_with("\n") { "" } else { "\n" }
+    "$config$end[lfs]\n\tfetchexclude = *\n"
+}
+
+/// Whether a pattern that somebody typed can be used: letters, digits and `. - _ * /`, and it takes none of the files that Git itself reads.
+pub fn is_usable(pattern: str) -> bool {
+    if pattern == "" || pattern.len() > 100 || pattern.starts_with("-") { return false }
+    let has_word = false
+    for i in 0..pattern.len() {
+        let c = pattern.byte(i)
+        let is_word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if is_word { has_word = true } else if !(c == '.' || c == '-' || c == '_' || c == '*' || c == '/') { return false }
+    }
+    if !has_word || pattern.contains("//") { return false }
+    ![".gitattributes", ".gitmodules", ".gitignore", ".lfsconfig"].any({ name => is_matched(pattern, name) })
+}
+
+/// Whether `pattern` takes the file at `path`: by its name, or by the whole path if there is a `/` in it. `*` stands for anything, so this
+/// can say yes where Git says no.
+pub fn is_matched(pattern: str, path: str) -> bool {
+    let bare = pattern.strip_prefix("/") ?? pattern
+    if bare.contains("/") || pattern.starts_with("/") { return fits(bare, path) }
+    let parts = path.split("/")
+    fits(bare, parts[parts.len() - 1])
+}
+
+/// `*` in `pattern` is any text, and the rest is itself.
+priv fn fits(pattern: str, text: str) -> bool {
+    let (p, t, star, mark): (u64, u64, Option<u64>, u64) = (0, 0, .None, 0)
+    while t < text.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' {
+            star = .Some(p)
+            mark = t
+            p += 1
+        } else if p < pattern.len() && pattern.byte(p) == text.byte(t) {
+            p += 1
+            t += 1
+        } else if star is .Some(s) {
+            p = s + 1
+            mark += 1
+            t = mark
+        } else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}

@@ -74,8 +74,9 @@ pub struct NotAllowed {
 
 /// The hooks of Git.
 pub shareable service Hooks {
-    /// Whether the push may go on. When this returns, what has to be on disk before is there.
-    fn pre_receive(hook: Hook, changes: [RefChange]) fails { NotAllowed };
+    /// Whether the push may go on. When this returns, what has to be on disk before is there. It can answer a hint for whoever
+    /// pushes, in a few lines.
+    fn pre_receive(hook: Hook, changes: [RefChange]) -> Option<str> fails { NotAllowed };
 }
 
 /// `blood-source admin`, from the user of the server or root.
@@ -126,6 +127,8 @@ priv struct KeysAnswer { key: Option<i64> }
 priv struct HookAnswer {
     /// Why the push is refused, or `None` if it may go on.
     refused: Option<str>,
+    /// Something that whoever pushes should know. A hook from before an upgrade does not know this field, and the other way round.
+    hint: Option<str> = .None,
 }
 
 /// A request that was understood.

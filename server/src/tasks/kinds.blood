@@ -29,6 +29,7 @@ priv fn own_kinds() -> Vec<Kind> {
     [
         Kind { name: bs.lfs.TIDY.clone(), lane: .Heavy, start: .Every("@every 24h") },
         Kind { name: bs.attachments.TIDY.clone(), lane: .Data, start: .Every("@every 1h") },
+        Kind { name: bs.sizes.LOOK.clone(), lane: .Heavy, start: .Asked, attempts: 3 },
         Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
         Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
         // The delivery itself counts its tries, and gives up before this.
@@ -57,6 +58,7 @@ pub bundle Tools = {
 priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {
     if w.kind == bs.lfs.TIDY { return .Some(bs.lfs.tidy(l, w)) }
     if w.kind == bs.attachments.TIDY { return .Some(bs.attachments.tidy(w)) }
+    if w.kind == bs.sizes.LOOK { return .Some(bs.sizes.look_at(l, w)) }
     if w.kind == CLEANUP { return .Some(bs.maintenance.clean_up(w)) }
     if w.kind == PACK_ALL { return .Some(bs.maintenance.pack_everything(w)) }
     if w.kind.starts_with("merge.") { return .Some(bs.merges.do_task(w)) }

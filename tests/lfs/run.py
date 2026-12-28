@@ -2,7 +2,7 @@
 """Git LFS with the real git and git-lfs, over HTTP and over SSH: tests/lfs/run.py [binary] [name...]
 
 docs/LARGE-FILES.md says how it should be. Every test has a directory, a server and an sshd of its own.
-Without a name also kills.py, which kills the server before each step, full_disk.py, which fills a disk, previews.py and pages.py.
+Without a name also kills.py, which kills the server before each step, full_disk.py, which fills a disk, previews.py, pages.py and keeping_small.py.
 Python's standard library, git, OpenSSH, and git-lfs from scripts/fetch-clients.
 """
 
@@ -23,10 +23,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS  # noqa: E402
-from lfs.world import DAY, KIND, Case, pointer, sha, until  # noqa: E402
+from lfs.world import DAY, KIND, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 from programs import helper  # noqa: E402
-
-PEOPLE = ("ada", "bob", "carol", "dave")
 
 
 def said(answer):
@@ -868,22 +866,8 @@ class Limits(Case):
         w.upload("bob/again", data)
 
 
-class Unused(Case):
+class Unused(Clocked):
     """Files go 30 days after the last pointer to them, and never earlier. The clock of the server is set."""
-
-    def world(self, **more):
-        self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
-        self.clock = w.top / "clock"
-        self.ahead = 0
-        w.start(BLOOD_SOURCE_TEST_CLOCK=str(self.clock))
-        return w
-
-    def pass_days(self, days):
-        self.ahead += int(days * DAY)
-        temporary = self.clock.with_suffix(".new")
-        temporary.write_text(str(self.ahead))
-        temporary.rename(self.clock)
 
     def marks(self, w, repository):
         return dict(w.query("SELECT sha256, unused_since IS NOT NULL FROM lfs_files WHERE repository_id = ?", repository))
@@ -1282,7 +1266,7 @@ if __name__ == "__main__":
     others = []
     if not sys.argv[2:]:
         # They mostly wait for starts of the server, so they fit beside the tests here.
-        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py", "previews.py", "pages.py")]
+        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py", "previews.py", "pages.py", "keeping_small.py")]
     failed = 0
     try:
         accounts.main(__name__)

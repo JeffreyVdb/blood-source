@@ -10,8 +10,6 @@ git add .gitattributes picture.png && git commit -m "Add a picture" && git push
 
 In Git there is then a *pointer* instead of the file, a text of about 130 bytes with the file's SHA-256 and size. The file itself goes over HTTP into the store.
 
-The pages for this come later. What is there is the protocol, the store and the addresses of the API below.
-
 ## What each address gives
 
 | Address | What it gives |
@@ -28,10 +26,45 @@ Our own addresses, with `/api/blood-source/v1` in front:
 
 | Request | What it does |
 |---|---|
-| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, count, bytes, files: [{sha256, size, came_by, added_at, unused_since}]}`. For whoever may read the repository. `came_by` is `upload`, `fork` or `merge` |
-| `PUT /repos/{owner}/{repo}/large-files` with `{"on": false}` | Turns Git LFS off or on. For whoever administers the repository |
+| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, most_in_commit, count, bytes, unused, unused_bytes, files: [{sha256, size, came_by, added_at, unused_since, paths, places}]}`. `came_by` is `upload`, `fork` or `merge`. `paths` are the first three places in the default branch where it is used, of `places` |
+| `PUT /repos/{owner}/{repo}/large-files` with `{"on": false}` or `{"most_in_commit": 10000000}` | Turns Git LFS off or on, and sets [the limit for ordinary commits](#large-files-in-ordinary-commits). `0` takes it away |
+| `DELETE /repos/{owner}/{repo}/large-files/unused` | Takes the unused files from the repository [without the wait](#unused-files). 409 with the code `still-looking` while that is not safe |
+| `GET /repos/{owner}/{repo}/large-files/locks?after=`, `DELETE …/locks/{id}` | The locks, and taking one away: one's own, or anybody's for whoever administers the repository |
+| `GET /repos/{owner}/{repo}/large-files/history`, `POST` to look again | [The largest files in history](#large-files-in-ordinary-commits), as they were at the last look |
+| `GET /repos/{owner}/{repo}/large-files/setup`, `POST` to set it up | [The ready-made setup](#keeping-large-files-out-of-clones) |
+
+What only reads is for whoever may read the repository. Changing the settings, removing unused files and looking at the history is for whoever administers it, and the setup for whoever may push.
 
 **Off** stops new uploads and new locks. What is there can still be downloaded, or clones of older commits would break. Files that belong to commits of a merge or a fork still come along.
+
+## Keeping large files out of clones
+
+The settings of a repository, and the page that creates one, can write the setup: which kinds of files go into Git LFS, and whether a clone leaves them out. It is off unless somebody asks for it. It makes one commit, as if whoever asked had pushed it, so all rules for pushes count. On a protected branch it goes to a branch of its own, `large-files`, with a merge request.
+
+- **`.gitattributes`** gets a line for each pattern, as `git lfs track` writes it. What is there stays as it is. If the file is no text, or has more than 256 KB, nothing is changed.
+- **`.lfsconfig`** gets `fetchexclude = *`, if wanted. A clone then has small pointers in place of the large files, whatever their number. `git lfs pull --include='art/*' --exclude=''` gets those that somebody needs.
+- **Whoever has no git-lfs** sees pointers, small texts, in place of the files, with or without this setting. If they change such a file and commit it, it goes into an ordinary commit.
+- **Files that are in ordinary commits already** stay there. git-lfs shows them as changed in a fresh clone until somebody converts them: `git add --renormalize . && git commit`. The setup says how many there are.
+
+`POST …/large-files/setup` takes `{kinds, patterns, leave_out, propose}`. `kinds` are `images`, `design`, `video`, `audio`, `documents` and `archives`, and `GET` says which patterns each has. `patterns` are one's own, such as `*.blob`, with letters, digits and `. - _ * /`. `propose` makes the merge request. The answer is `{commit, branch, merge_request}`.
+
+## Large files in ordinary commits
+
+A file in an ordinary commit is in every clone, for good, also after it was deleted.
+
+- **A hint.** If a push brings binary files of 1 MB and more in ordinary commits, 5 MB of them together, its output says so and names the command that helps. Pushes of less than 2 MB are not looked into. The search may take 3 seconds, and then there is no hint.
+- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
+- **The largest files in history.** The settings show the 50 largest files in all versions, with one path of each. Reading them can take minutes in a large repository, so it happens in the background when somebody asks for it.
+- **Taking them out of history** changes the id of every commit since then, so the server never does it. Everybody who works with the repository has to agree, and to clone again afterwards:
+
+```sh
+git clone --bare <address> tool.git && cd tool.git
+git lfs migrate import --everything --include='*.psd'
+git lfs push --all origin
+git push --force --all && git push --force --tags
+```
+
+Without a limit, the search costs a small push nothing that could be measured: 40 pushes of one small commit each took 128 ms at best with it, with a limit and without either. A push of 40 images of 3 MB took 0.3 s longer than its 9 s. Measured on 2026-12-28, on a busy laptop.
 
 ## Small pictures
 
@@ -75,6 +108,10 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 - It need not be a pointer that Blood Source understands. A file of at most 4 KiB with `sha256:` and the hash in it is enough: a pointer from before Git LFS had its name, one with extensions, or one in the middle of a conflict.
 - A look that may have missed something marks nothing and deletes nothing: if an object cannot be read, if one is missing that a branch, a tag or a merge request leads to, if the refs in Git are not those in the database, if something was pushed meanwhile, or if a push is open, also one that a crash cut short. The first two are errors, and the log says which repository it is.
 - A deleted repository keeps its files until it is deleted for good.
+
+### Unused files
+
+The settings show how many files nothing in Git points to, and whoever administers the repository can take them away at once, without the first 30 days. That is as careful as the end of a look: the last look has to be over, nothing may have been pushed since it began, and no push may be open. Otherwise the answer is that nothing was removed. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
 
 ## Limits
 

@@ -97,7 +97,7 @@ pub bundle Services = {
     // Merge requests
     bs.merges.Merges,
     // Large files
-    bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault, bs.attachments.Attachments, bs.attachments.Lists,
+    bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault, bs.attachments.Attachments, bs.attachments.Lists, bs.sizes.Sizes,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -332,7 +332,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.merges.Merges.Live,
             // Large files
             bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
-            bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live,
+            bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

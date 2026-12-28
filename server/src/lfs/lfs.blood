@@ -38,6 +38,8 @@ pub enum Failure {
     /// The lock is of somebody else.
     NotYours,
     BadPath,
+    /// It is not certain now which files are unused.
+    StillLooking,
     File(bs.large.Failure),
     Database(bs.accounts.Problem),
 }
@@ -123,6 +125,11 @@ pub service Lfs {
     /// The files of a repository, the largest first.
     fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Those that nothing in Git points to.
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Takes the unused files from the repository now, without the wait, and answers what went. Fails with `StillLooking` unless the last look for
+    /// them is as new as the last push. For whoever administers it.
+    fn forget_unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
 }
 
 priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
@@ -152,6 +159,11 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
         let _ = reading(who, repository)?
         total_of(repository)?
     }
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
+        let _ = reading(who, repository)?
+        unused_of(repository)?
+    }
+    fn forget_unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } { forget_now(who, repository)? }
 }
 
 // Failures of the database, under one name.
