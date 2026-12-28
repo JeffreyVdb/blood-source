@@ -99,7 +99,7 @@ priv struct Team {
 }
 
 /// What a repository has in the words of Forgejo, as far as it exists here.
-priv const UNITS: [str; 4] = ["repo.code", "repo.issues", "repo.pulls", "repo.projects"]
+priv const UNITS: [str; 5] = ["repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.projects"]
 
 priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
     let (name, description, permission): (str, str, str) = match role {

@@ -783,6 +783,9 @@ class Events(Case):
         came = {name: [(g.type, g.json.get("action", "")) for g in got] for name, got in steps.items()}
         want = {
             "repository created": [("repository", "created")], "first push": [("create", ""), ("push", "")], "tag": [("create", ""), ("push", "")],
+            "release drafted": [], "release draft edited": [], "release published": [("create", ""), ("push", ""), ("release", "published")],
+            "release edited": [("release", "updated")], "release withdrawn": [], "release published again": [("release", "published")],
+            "release deleted": [("release", "deleted")], "tag of a release deleted": [("push", ""), ("delete", "")],
             "tag deleted": [("push", ""), ("delete", "")], "branches made": [("create", ""), ("push", "")] * 2, "issue deleted": [("issues", "deleted")],
             "issue opened with everything": [("issues", "opened"), ("issue_label", "label_updated"), ("issue_assign", "assigned"), ("issue_milestone", "milestoned")],
             "merge base edited": [("pull_request", "edited")], "merge base edited back": [("pull_request", "edited")],
@@ -816,7 +819,7 @@ class Events(Case):
         for got in r.at():
             p = got.json
             self.assertEqual(differences(p["repository"], "Repository"), [])
-            for name, shape in (("issue", "Issue"), ("comment", "Comment"), ("review_comment", "PullReviewComment"), ("dismissed_review", "PullReview")):
+            for name, shape in (("issue", "Issue"), ("comment", "Comment"), ("review_comment", "PullReviewComment"), ("dismissed_review", "PullReview"), ("release", "Release")):
                 if p.get(name):
                     self.assertEqual(differences(p[name], shape), [], (got.type, name))
 
