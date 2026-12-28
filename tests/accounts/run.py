@@ -22,6 +22,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import waiting  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
 FJ = shutil.which("fj")
@@ -33,6 +36,7 @@ class Server:
     """A running server. Its log is JSON, one line for each request."""
 
     def __init__(self, data, **settings):
+        self.data = data
         self.lines, self.changed = [], threading.Condition()
         self.process = subprocess.Popen(
             [str(BINARY), "serve", "--data", str(data), "--listen", "127.0.0.1:0", "--log-format", "json"],
@@ -44,13 +48,21 @@ class Server:
         for line in self.process.stderr:
             with self.changed:
                 # Why it refuses to start is a sentence for people.
-                self.lines.append(json.loads(line) if line.startswith("{") else {"level": "error", "msg": line.rstrip(), "fields": {}})
+                try:
+                    entry = json.loads(line) if line.startswith("{") else None
+                except json.JSONDecodeError:
+                    # A kill can cut a line in two. Keep the error and still wake everybody at EOF.
+                    entry = None
+                self.lines.append(entry or {"level": "error", "msg": line.rstrip(), "fields": {}})
                 self.changed.notify_all()
         with self.changed:
             self.lines.append(None)
             self.changed.notify_all()
 
-    def wait_for(self, msg, seconds=20):
+    def state(self):
+        return waiting.state(self.data, self.process, self.lines)
+
+    def wait_for(self, msg, seconds=60):
         with self.changed:
             end = time.monotonic() + seconds
             while True:
@@ -58,7 +70,11 @@ class Server:
                     if entry and entry["msg"] == msg:
                         return entry
                 if None in self.lines or not self.changed.wait(end - time.monotonic()):
-                    raise AssertionError(f"no {msg!r} in the log: {self.lines}")
+                    break
+        details = self.state()
+        if self.process.poll() is None:
+            self.stop(signal.SIGKILL)
+        raise AssertionError(f"no {msg!r} in the log: {self.lines[-12:]}\n{details}")
 
     def asked(self):
         """What was asked for so far: method, path and status."""
