@@ -33,6 +33,8 @@ priv fn take_chunk(s: bs.link.Stream, mut buf: std.bytes.Bytes, left: u64) -> u6
 }
 
 pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, sql.Db } fails { bs.link.NotNow } {
+    let lock = lock_import(l) catch { _ => fail decline("Cannot lock the import directory. Check permissions or retry after cleanup.") }
+    defer std.sys.Fs.close_quiet(move lock)
     let start = note_from(s, IMPORT_MESSAGE)? ?? fail bad_input()
     if start == "resolve" {
         let text = note_from(s, 4096)? ?? fail bad_input()
@@ -62,8 +64,8 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         let applied = false
         defer {
             if !applied {
-                let _ = try give_back(l, key)
-                if wiki != "" { let _ = try give_back(l, wiki) }
+                let _: Option<()> = try give_back(l, key)
+                if wiki != "" { let _: Option<()> = try give_back(l, wiki) }
             }
         }
         let hash = bs.vcs.hash_named(r.format) ?? fail bad_input()

@@ -131,7 +131,8 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
 
     keep_secret_key(store.handle(), layout)
     provide { bs.store.Database(store.handle()) } {
-        if (try bs.ops.abandon_imports(layout)).is_err() { std.Log.log(.Warn, "import", "could not release unfinished imports", []) }
+        let released: Option<()> = try bs.ops.abandon_imports(layout)
+        if released is .None { std.Log.log(.Warn, "import", "could not release unfinished imports", []) }
     }
     let signing = provide { bs.store.Database(store.handle()), bs.secrets.Vault.In(layout) } { bs.signing.own_key() }
 

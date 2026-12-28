@@ -11,9 +11,10 @@ priv fn start_stage(key: str, wiki: str) needs { sql.Db, std.sys.Clock } fails {
 
 /// The commit could have succeeded even if the caller got an error. Give
 /// up only keys which still belong to staging, never a published directory.
-priv fn give_back(l: bs.store.Layout, key: str) needs { std.sys.Fs, sql.Db } fails { bs.accounts.Problem } {
+priv fn give_back(l: bs.store.Layout, key: str) needs { std.sys.Fs, sql.Db } fails { bs.accounts.Problem, std.sys.IoError } {
     if !bs.store.is_storage_key(key) { return }
-    let _ = (try std.sys.Fs.remove_tree(std.path.join(l.tmp, "$key.git"))).is_ok()
+    let tmp = std.path.join(l.tmp, "$key.git")
+    if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove_tree(tmp)? }
     bs.db.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.db.run(sql"INSERT INTO purges(storage_key,created_at) SELECT storage_key,created_at FROM import_staging
             WHERE storage_key=$key AND NOT EXISTS(SELECT 1 FROM repositories WHERE storage_key=$key)")?
@@ -21,7 +22,18 @@ priv fn give_back(l: bs.store.Layout, key: str) needs { std.sys.Fs, sql.Db } fai
     } })?
 }
 
-pub fn abandon_imports(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { bs.accounts.Problem } {
+/// A lock on the temporary directory leaves no file behind for doctor to create
+/// or clean up. Cleanup must hold it until the last staging row is gone.
+priv fn lock_import(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(l.tmp, .ReadNonBlockNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+    move fd
+}
+
+pub fn abandon_imports(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { bs.accounts.Problem, std.sys.IoError } {
+    let lock = lock_import(l) catch { e => { if e.kind is .WouldBlock { return }; fail e } }
+    defer std.sys.Fs.close_quiet(move lock)
     for row in bs.db.all<Key>(sql"SELECT storage_key FROM import_staging")? { give_back(l, row.storage_key)? }
 }
 
