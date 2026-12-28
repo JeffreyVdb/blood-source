@@ -169,6 +169,9 @@ pub fn throw_away(h: Home, p: Podman, id: u64) needs { Host } fails { Trouble } 
     empty_trash(h, p)
 }
 
+/// Takes away the places that a build which was killed left mounted, and deletes the rest.
+priv const DELETE: str = "for one in \"$$@\"; do for place in \"$$one\"/temporary/buildah*/overlay/*/merge; do [ -d \"$$place\" ] && umount -l \"$$place\" 2>/dev/null; done; done; rm -rf -- \"$$@\""
+
 /// Deletes what is in the trash. Users in containers have other numbers outside, and only Podman can be all of them.
 pub fn empty_trash(h: Home, p: Podman) needs { Host } {
     empty_one(h.room_trash(), p)
@@ -178,7 +181,7 @@ pub fn empty_trash(h: Home, p: Podman) needs { Host } {
 priv fn empty_one(trash: str, p: Podman) needs { Host } {
     let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(trash) ?? []
     if left.is_empty() { return }
-    let words: Vec<str> = ["unshare", "rm", "-rf", "--"]
+    let words: Vec<str> = ["unshare", "/bin/sh", "-c", DELETE.clone(), "sh"]
     for e in left { words.push("$trash/${e.name}") }
     // What stays is tried again after the next job.
     let _ = p.call("The directories of old jobs cannot be deleted", words, 600_000) ?? ""

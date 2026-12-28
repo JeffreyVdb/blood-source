@@ -127,23 +127,23 @@ processors = 4
 | `ca_file` | that of the system | Certificates to trust for the server |
 | `slots` | 1 | How many jobs at once, up to 64 |
 | `[labels]` | `ubuntu-latest`, `ubuntu-24.04` and `docker`, all with `docker.io/library/node:24-bookworm` | Each label with its image. Whoever names one names all |
-| `limits.memory` | `"4g"` | For each job. Without swap |
+| `limits.memory` | `"4g"` | For each job, and once more for its services and for an image that it builds. Without swap |
 | `limits.processors` | 2 | Also parts, such as 1.5 |
 | `limits.processes` | 2048 | |
 | `limits.minutes` | 360 | Longest time of a job. A workflow can only ask for less |
-| `limits.log` | `"256m"` | What a job may print. The rest is dropped, and the job goes on |
+| `limits.log` | `"256m"` | What a job may print, counted as it is written to the disk of the runner. There a line has about 20 bytes more, and a control character takes six. The rest is dropped, and the job goes on. All that one job can put on the disk for the state is this and 64 MB more |
 | `limits.enforce` | true | Whether to refuse to work where limits do not hold |
 | `podman.program` | `/usr/bin/podman` | |
 | `podman.root`, `podman.runroot` | those of the account | Storage of its own |
 | `podman.cgroup_manager` | what Podman takes | `systemd` or `cgroupfs` |
-| `podman.images_size` | `"40g"` | Above this, images that nobody used for the longest time go. Only those that the runner fetched |
+| `podman.images_size` | `"40g"` | Above this, images that nobody used for the longest time go. Only those that the runner fetched, and none that a job needs now |
 | `actions.default_url` | `https://github.com` | Where `uses: owner/name@ref` is |
 | `actions.git` | `/usr/bin/git` | |
 | `actions.size` | `"5g"` | All repositories of actions |
 | `caches.size` | `"10g"` | All caches of all repositories |
-| `caches.repository_size` | `"5g"` | Those of one repository, and the most that one cache may have |
+| `caches.repository_size` | `"5g"` | Those of one repository, the most that one cache may have, and the most for all that are being saved at the same time |
 
-The sizes for images, actions and caches are looked at between jobs, so a job can go above them for a while. Nothing limits what one job writes into its workspace, except the disk that setup made for all of them.
+The sizes for images and actions are looked at when the service starts and every 10 minutes, also while jobs run, so they can be more for a while. Caches are looked at whenever one is saved: together with those that are being saved they take at most `caches.size` and `caches.repository_size` added up. A repository has at most 1,000 caches, and all together 10,000. Nothing limits what one job writes into its workspace, except the disk that setup made for all of them.
 
 ## Images for labels
 
@@ -161,12 +161,19 @@ The sizes for images, actions and caches are looked at between jobs, so a job ca
 
 - **`options:`** only these: `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-start-period`, `--health-retries`, `--no-healthcheck`, `--memory`, `--cpus`, `--pids-limit`, `--shm-size`, `--ulimit`, `--user`, `--hostname`, `--env`, `--workdir`, `--tmpfs`, `--add-host`, `--read-only`, `--init`. Everything else fails the job with a sentence that says why. No setting allows `--privileged`, devices, or directories of the machine.
 - **Limits** can only become smaller. All services of a job together have the limits of one job, next to those of the job itself.
+- **No secrets** in any of it, except in `env:`. Podman gets the rest as arguments, which everybody on the machine can read, so a job with a secret there fails and says where it is.
 - **`volumes:`** are names, and last as long as the job.
 - **`ports:`** are ports on the `localhost` of the job, never of the machine.
 
+**Images come from registries only.** Every `podman pull`, `run` and `build` for a job gets a policy that refuses files, directories and the storage of the machine, however a Dockerfile puts the name together. What the policy of the machine (`policy.json`) says about registries still counts, such as signatures that you ask for. A `RUN` with a network other than its own fails too. One that a base image brings with `ONBUILD` is not seen.
+
+**Building the image of an action** is held to the limits of the job, in a control group of its own beside the container of the job. If that cannot be made, the job fails, unless `limits.enforce` is false.
+
 ## What stays, and what goes
 
-After each job its containers, volumes, networks and directory go. What a crash left behind goes at the next start. Everything in Podman has the label `org.blood-source.runner`, and the runner removes only what has its own.
+After each job its containers, volumes, networks and directory go, and so do the images that it built, with every layer, and caches that it did not finish. The same goes for a job that was cancelled or killed. What a crash left behind goes at the next start. Images that were fetched, also those that a Dockerfile names, stay until the space is needed.
+
+A process that a step leaves behind can live until the job ends, also in a step that was cancelled or took too long: if it began a session of its own (`setsid`, or a daemon), the runner does not know which step it came from. It ends with the container of the job. Everything in Podman has the label `org.blood-source.runner`, and the runner removes only what has its own.
 
 Nothing here needs a backup. If the whole directory is lost, so are the caches, and jobs that ran are reported as lost by the server after 10 minutes.
 
@@ -185,5 +192,7 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 
 - A container is a wall with the kernel of the machine behind it. For code of strangers take a virtual machine that has nothing else on it.
 - Whoever can start a workflow can print the secrets that it gets. Masking is against accidents.
+- No secret is left out without a word. If a job has more than the runner can hide (4 million forms or 256 MiB, where each line of a secret has several), it fails before its first step. If it asks for too much with `::add-mask::` (200,000 forms or 32 MiB), it ends there.
+- A secret whose lines have only one or two characters is hidden as a whole, and where a line of the log is nothing but one of its lines. Inside of other lines they would hide half of the log.
 - Secrets reach a job through pipes. They stand in no argument and in no file, except the secrets that a workflow gives to a service: those are in the storage of Podman, which only the account can read, until the job is over.
 - The token of a job is in its directory until the server knows how the job ended. It works only for that job.

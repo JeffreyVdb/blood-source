@@ -122,6 +122,16 @@ int32_t bs_runner_watch(int32_t pid) {
 /* Signals the session of a child that has not been reaped. */
 int32_t bs_runner_signal(int32_t pid, int32_t signal) { return pid > 1 && kill(-pid, signal) == 0 ? 0 : -1; }
 
+/* Makes a file at least this long. What is not written yet takes no room. */
+int32_t bs_runner_grow(int32_t fd, uint64_t size) {
+    struct stat s;
+    if (fstat(fd, &s) != 0) return -1;
+    return (uint64_t)s.st_size >= size || ftruncate(fd, (off_t)size) == 0 ? 0 : -1;
+}
+
+/* For one that this process did not start. */
+int32_t bs_runner_signal_one(int32_t pid, int32_t signal) { return pid > 1 && kill(pid, signal) == 0 ? 0 : -1; }
+
 /* The status of a child that has ended: its code, or 256 and the signal. -1 while it runs, unless it is to
  * `wait` for it. */
 int32_t bs_runner_reap(int32_t pid, int32_t wait) {

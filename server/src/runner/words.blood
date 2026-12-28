@@ -1,0 +1,38 @@
+/// The words of a command for Podman. Everybody on the machine can read them while it runs, so no secret may be among them.
+/// This is the one place that looks: what comes from a workflow gets into a command through [[Words.theirs]] only, and
+/// [[Job.open_words]] is the only way out.
+namespace bs.runner
+
+pub struct Words {
+    priv all: Vec<str>,
+    /// What came from a workflow, as it was written there, and what it is.
+    priv given: Vec<(str, str)> = [],
+}
+
+/// Words that the runner itself chose.
+pub fn Words.of(own: Vec<str>) -> Words { Words { all: [w.clone() for w in own] } }
+pub fn Words.own(mut w: Words, more: Vec<str>) { for one in more { w.all.push(one.clone()) } }
+
+/// One word: `before`, which is ours, and `text`, which is not. `what` says to people what it is.
+pub fn Words.theirs(mut w: Words, what: str, before: str, text: str) {
+    w.all.push("$before$text")
+    w.said(what, text)
+}
+
+/// Something of a workflow that stands in one of our words in another form, such as a size in bytes.
+pub fn Words.said(mut w: Words, what: str, text: str) { w.given.push((what.clone(), text.clone())) }
+
+pub fn Words.and(mut w: Words, more: Words) {
+    w.own(more.all)
+    for (what, text) in more.given { w.said(what, text) }
+}
+
+/// The words, if there is no secret among them.
+pub fn Job.open_words(j: Job, w: Words) -> Vec<str> fails { Trouble } {
+    for (what, text) in w.given { j.keep_open(what, text)? }
+    [one.clone() for one in w.all]
+}
+
+pub fn Job.keep_open(j: Job, what: str, text: str) fails { Trouble } {
+    if j.masks.is_in(text) { fail Trouble { what: "There is a secret in $what, where others on the machine could read it. Secrets belong into \"env:\"." } }
+}

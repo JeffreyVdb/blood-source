@@ -35,16 +35,15 @@ pub fn Spool.open(directory: str, next: u64) -> Spool needs { Host } fails { Tro
 /// The number that the next line gets.
 pub fn Spool.next(s: Spool) -> u64 { s.next }
 
+/// A line as it is on the disk, with its end. Its length is what the line costs: control characters take six bytes there.
+pub fn row_of(time: i64, step: u64, line: str) -> str { "[$time,$step,${std.json.encode<str>(line)}]\n" }
+
 /// Writes lines down, all from one step. A crash of the program loses nothing after this. A power cut can lose
 /// what was not sent, and then the server never heard of it.
 pub fn Spool.add(mut s: Spool, time: i64, step: u64, lines: Vec<str>) needs { Host } fails { Trouble } {
     if lines.is_empty() { return }
     let text = std.bytes.Bytes.new()
-    for line in lines {
-        text.push_str("[$time,$step,")
-        text.push_str(std.json.encode<str>(line))
-        text.push_str("]\n")
-    }
+    for line in lines { text.push_str(row_of(time, step, line)) }
     std.sys.Fs.write_all(s.fd, text) catch { e => fail trouble_of("The lines of the job cannot be written", e) }
     s.next += lines.len()
     s.size += text.len()
