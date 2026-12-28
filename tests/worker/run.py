@@ -41,8 +41,9 @@ ONLY = os.environ.get("BLOOD_SOURCE_TEST_ONLY", "")
 
 # The commands that a worker runs for a job, in their order. A gate is one of them, and a side.
 STAGES = ("for-each-ref", "pack-objects", "multi-pack-index", "commit-graph")
-# Commands of the server itself in a repository, for the gates that `Shop.shut` closes.
-OWN = ("for-each-ref", "update-ref", "fetch", "merge-tree", "commit-tree", "hash-object", "mktag", "rev-list", "merge-base", "commit-graph")
+# Commands of the server itself in a repository, for the gates that `Shop.shut` closes. Of several words the last one counts,
+# and `commit` is how it writes one: `hash-object -t commit`.
+OWN = ("for-each-ref", "update-ref", "fetch", "merge-tree", "hash-object", "commit", "mktag", "rev-list", "merge-base", "commit-graph")
 BETWEEN = """#!/bin/sh
 # Only what works in <data>/work is looked at, and what the server does in a repository while a gate for that is shut.
 side() {{
@@ -751,10 +752,10 @@ def nothing_goes_under_an_operation():
     def merging(s):
         push_topic(s, s.first)
         n = propose(s)
-        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", f"repos/bob/tool/pulls/{n}/merge", {"Do": "merge"}, 200)
+        return "bob/tool", "commit", "after", lambda: s.ask("bob", "POST", f"repos/bob/tool/pulls/{n}/merge", {"Do": "merge"}, 200)
 
     def editing(s):
-        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/contents/new", {"content": "eA==", "branch": "main"}, 201)
+        return "bob/tool", "commit", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/contents/new", {"content": "eA==", "branch": "main"}, 201)
 
     def tagging(s):
         return "bob/tool", "mktag", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/tags", {"tag_name": "v1", "target": "main", "message": "one"}, 201)
