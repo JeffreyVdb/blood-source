@@ -106,7 +106,6 @@ files.push(['/licences.txt', readFileSync(join(root, 'THIRD-PARTY-NOTICES.md'))]
 files.sort(([a], [b]) => (a < b ? -1 : 1));
 const data = [];
 const table = [];
-const total = [0, 0, 0];
 
 const packed = await Promise.all(
   files.map(async ([path, plain]) => {
@@ -126,7 +125,6 @@ packed.forEach(({ path, type, plain, gz, br }, id) => {
   );
   const cells = forms.map((form, i) => {
     if (!form) return '{0, 0, ""}';
-    total[i] += form.length;
     data.push(`static const unsigned char web_${id}_${i}[] =\n${literal(form)};`);
     // Of these very bytes: another compressor can pack the same file differently.
     const hash = createHash('sha256').update(form).digest('hex').slice(0, 32);
@@ -147,9 +145,8 @@ ${table.join('\n')}
 );
 renameSync(`${target}.new`, target);
 
-const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
 console.log(
   empty
     ? 'Packed a page that says the web interface was not built.'
-    : `Packed ${files.length} files: ${kb(total[0])} plain, ${kb(total[1])} gzip, ${kb(total[2])} brotli.`,
+    : `Packed ${files.length} files.`,
 );

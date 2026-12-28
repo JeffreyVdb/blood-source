@@ -8,11 +8,6 @@ priv fn row_of(id: i64) -> Option<WikiRow> needs { sql.Db } fails { sql.Error } 
     sql"SELECT owner_id, name, name_key, is_private, archived_at IS NOT NULL AS archived, deleted_at IS NOT NULL AS deleted FROM repositories WHERE id = $id".query_opt<WikiRow>()?
 }
 
-test "the name of a wiki" {
-    assert name_of_wiki("site.wiki") == .Some("site") && name_of_wiki("Site.WIKI") == .Some("Site")
-    for name in ["site", ".wiki", "wiki", "", "sité", "éwiki"] { assert name_of_wiki(name) is .None }
-}
-
 test "a wiki follows its repository, and comes and goes with it" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("wikis")?

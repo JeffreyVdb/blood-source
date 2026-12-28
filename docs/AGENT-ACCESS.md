@@ -75,14 +75,14 @@ The program uses our own HTTPS client in `pkg/copenssl`, which signing in with a
 
 The query language is [Zoekt's](https://github.com/sourcegraph/zoekt/blob/main/doc/query_syntax.md), which agents and people may know already: regular expressions, `repo:`, `file:`, `lang:`, `branch:`, `sym:`, `case:`, `or`, and `-` to exclude.
 
-**Recommendation:** build the index into the server, in Blood, and do not run Zoekt beside it.
+**Decided on 2026-12-28:** the search is written in Blood and comes with Blood Source, on top of [a rewrite of Zoekt](#the-rewrite-of-zoekt). Zoekt itself does not run beside it.
 
 | | Built in | Zoekt as a second program |
 |---|---|---|
 | Install | One binary, nothing to set up | Another service to run, in Go |
 | Rights | Checked inside the search | Must be passed on or filtered afterwards, which leaks counts and breaks limits |
 | Freshness | Updated by the push itself | Needs a sync |
-| Work | Much more | Little |
+| Work | More, but the rewrite has done much of it | Little |
 
 Zoekt is under Apache 2.0. Its design and code may be used, with its notice kept. That differs from Forgejo.
 
@@ -94,6 +94,22 @@ What to expect from trigram indexes, by [Zoekt's own figures](https://github.com
 - Results have repository, branch, commit, path, line numbers and a few lines around, so that no second request is needed to understand a hit.
 - Queries have a time limit, and say when they hit it.
 
+### The rewrite of Zoekt
+
+It was written in Blood in December 2026, outside of this repository, from the code of Zoekt. It reads and writes the index files of Zoekt, has its query language, indexes Git repositories and answers its JSON API for searching and listing. Its author compared it with Zoekt on five code bases and found the same files and matches, and measured it faster in most cases. **Nothing of that has been measured or checked here yet**, so nothing of it is claimed anywhere else.
+
+Before any of it comes into this repository:
+- **Licences.** Zoekt is under Apache 2.0. Its licence, its notice and the commit it was made from come along. Some tables were generated from go-enry and from Go's Unicode tables, and the parser of regular expressions follows the one of Go. Each keeps its licence, author and address, see [the rules](PLAN.md#other-peoples-work).
+
+Before anybody can use it:
+- **Rights inside the search.** Repositories need ids in the index, and every search is limited to those that the person or token may read. Tests show that neither results nor counts, addresses, times or errors tell of any other.
+- **Found within seconds.** It indexes a changed repository as a whole. Measure that with large ones, and index only what changed if it takes too long.
+- **arm64.** Its C code uses instructions that only newer x86-64 processors have, without asking whether they are there. It has to build and run on arm64 and on older x86-64 too.
+- **A process of its own.** A failed bounds check ends the process, and an index or a query may cause one. So it does not run inside the server that takes pushes, and that server goes on without it.
+- **Limits** for time, memory and processors of each search and of indexing.
+- **Damaged files, kills and a full disk.** An index can always be built again from Git. A damaged one is noticed, thrown away and built anew, and never answers wrongly.
+- **`sym:`** finds nothing until the indexer looks for symbols itself.
+
 ## Ways in
 
 - **HTTP:** `/api/v1` for everything Forgejo has, with search added beside it as JSON.
@@ -103,6 +119,6 @@ What to expect from trigram indexes, by [Zoekt's own figures](https://github.com
 
 ## Open
 
-- Whether search has to answer Zoekt's own JSON API too, so that existing Zoekt clients work.
+- Whether search answers Zoekt's own JSON API to others too, so that existing Zoekt clients work. The rewrite has it, but without signing in or rights.
 - Search by meaning (embeddings). Not needed for a start.
 - Whether the forge itself ever calls a model. Nothing here needs one.

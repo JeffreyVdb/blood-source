@@ -185,7 +185,7 @@ priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool ne
     let path = std.sys.Process.self_path() ?? same.clone()
     let (a, b): (Option<std.sys.Stat>, Option<std.sys.Stat>) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(same)))
     let is_same = a is .Some(x) && b is .Some(y) && x.file_id() == y.file_id()
-    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, environment())
+    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, environment(), true)
     if pid <= 0 {
         o.idle_ends += 1
         std.Log.log(.Error, "worker", "could not start a worker", [.Str("reason", std.sys.io_of((0 - pid).to_i32(), path).kind.message())])

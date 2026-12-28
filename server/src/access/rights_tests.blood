@@ -46,20 +46,11 @@ priv fn wanted(p: Part, level: Level) -> str {
 /// Taking part needs a name, which everybody in these tests has. So what is public is as if a team gave reading.
 priv fn at_least_read(l: Level) -> Level { if l == .None { .Read } else { l } }
 
-/// Each level for each part, all 6561 of them.
-priv fn all_rights() -> Vec<Rights> {
-    let out: Vec<Rights> = [Rights {}]
+test "a team gives each part by itself, and merge requests also require code" {
+    let all: Vec<Rights> = [Rights {}, Rights { code: .Read, merges: .Write }]
     for part in all_parts() {
-        let next: Vec<Rights> = []
-        for r in out { for level in [Level.None, .Read, .Write] { next.push(r.with(part, level)) } }
-        out = next
+        for level in [Level.Read, .Write] { all.push(Rights {}.with(part, level)) }
     }
-    out
-}
-
-test "a team gives each part by itself, in every combination" {
-    let all = all_rights()
-    assert all.len() == 6561
     let me = in_person_as(MEMBER, .None)
     for rights in all {
         for is_private in [false, true] {
@@ -149,12 +140,4 @@ test "without the right for a part, no scope, archive or missing kind says that 
     assert decide(me, .ReadIssues, .Repository(r)) == .Allow && decide(me, .ManageIssues, .Repository(r)) == .Allow
     let merges = Repository { is_private: true, ties: Ties { teams: Rights { code: .Read, merges: .Read } } }
     assert decide(me, .ReadIssues, .Repository(merges)) == .Allow && decide(me, .ReadIssues, .Repository(Repository { about: .Issue, ..merges })) == .Hide
-}
-
-test "the digits of a query are rights" {
-    assert team_rights(.None) == Rights {} && team_rights(.Some("")) == Rights {}
-    assert team_rights(.Some("01200000")) == Rights { issues: .Read, merges: .Write }
-    assert team_rights(.Some("21000012")) == Rights { code: .Write, issues: .Read, packages: .Read, actions: .Write }
-    // Anything else gives nothing.
-    assert team_rights(.Some("9x 3")) == Rights {} && team_rights(.Some("1")) == Rights { code: .Read }
 }

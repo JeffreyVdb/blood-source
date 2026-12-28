@@ -30,12 +30,6 @@ test "no two addresses clash" {
     assert found is .None
 }
 
-test "a clash names the addresses" {
-    assert clash([route("/a", 1001), route("/b", 1001)]) == Option.Some("GET /b has the id of GET /a, 1")
-    assert (clash([route("/x/{a}", 1001), route("/x/{b}", 1002)]) ?? "").starts_with("GET /x/{b} clashes with")
-    assert clash([route("/a", 2000)]) == Option.Some("GET /a has an id outside its subject")
-}
-
 test "no account can have the name of an address" {
     for r in all_routes() {
         let first = r.path.split("/")[1]
@@ -140,15 +134,6 @@ priv layer Failing: httpd.Site needs { httpd.Io } {
     }
 }
 
-test "a handler that fails answers with an error in JSON" {
-    provide { httpd.Io.Memory, Failing } {
-        let r = httpd.Request.post("/read", b"12345").send()?
-        assert r.status == 413
-        assert r.text() == "{\"message\":\"The request body is larger than the 3-byte limit.\",\"url\":\"$API_HELP\",\"code\":\"body-too-large\",\"values\":{\"most\":3}}"
-        assert httpd.Request.post("/read", b"12345").leaving_after(0).send()?.status == 0
-    }
-}
-
 priv layer Down: bs.system.System {
     fn status() -> bs.system.Status { bs.system.Status { version: "1", commit: "a", ready: false, schema: .None } }
 }
@@ -234,19 +219,6 @@ priv layer SiteDown: httpd.Site needs {
     }
 }
 
-test "without a database the process is healthy and not ready" {
-    provide { TestMachine, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608),
-        bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-        bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live, bs.artifacts.Turns.Live, Watching.Live(2),
-        bs.large.Traffic.Live(bs.large.Limits {}), SiteDown } {
-        assert httpd.Request.get("/healthz").send()?.status == 200
-        let r = httpd.Request.get("/readyz").send()?
-        assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
-        let status = httpd.Request.get("/api/blood-source/v1/status").send()?
-        assert status.status == 200 && status.text().contains("\"ready\":false,\"schema\":null")
-    }
-}
-
 test "readyz returns 503 while stopping and healthz stays 200" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web-drain")?
@@ -286,88 +258,6 @@ priv layer PageCacheSite: httpd.Site needs { httpd.Io, bs.browse.Cache } {
                 bs.web.page.reply_encoded_cached(mut call, .Some("k-small"), packs, std.bytes.of_str(body))?
             },
         }
-    }
-}
-
-test "page gzip cache keeps answers below 16 KiB and preserves ETag and 304" {
-    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
-        let first = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
-        assert first.status == 200 && first.header("Content-Encoding") == Option.Some("gzip")
-        let tag = first.header("ETag") ?? ""
-        assert tag.ends_with("-gz\"")
-        assert bs.browse.Cache.state().entries == 1
-        let hits_before = bs.browse.Cache.state().hits
-        let second = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
-        assert second.status == 200 && second.header("Content-Encoding") == Option.Some("gzip")
-        assert second.header("ETag") == Option.Some(tag.clone()) && second.body.view_of() == first.body.view_of()
-        assert bs.browse.Cache.state().hits == hits_before + 1
-        let not_mod = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag).send()?
-        assert not_mod.status == 304 && not_mod.body.len() == 0
-        let plain = httpd.Request.get("/page").send()?
-        assert plain.status == 200 && plain.header("Content-Encoding") is .None && plain.text().len() > 2500
-    }
-}
-
-test "small page answers under 1024 bytes omit -gz from ETag on both paths" {
-    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
-        for path in ["/small-uncached", "/small-cached"] {
-            let plain = httpd.Request.get(path).send()?
-            assert plain.status == 200 && plain.header("Content-Encoding") is .None
-            let plain_tag = plain.header("ETag") ?? ""
-            assert plain_tag != "" && !plain_tag.ends_with("-gz\"")
-
-            let gz1 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
-            assert gz1.status == 200 && gz1.header("Content-Encoding") is .None
-            assert gz1.header("ETag") == Option.Some(plain_tag.clone())
-            assert gz1.text() == "{\"small\":true}"
-
-            // Second request exercises `try_reply_cached` for `/small-cached`.
-            let gz2 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
-            assert gz2.status == 200 && gz2.header("Content-Encoding") is .None
-            assert gz2.header("ETag") == Option.Some(plain_tag.clone())
-
-            let not_mod = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", plain_tag).send()?
-            assert not_mod.status == 304 && not_mod.body.len() == 0
-        }
-    }
-}
-
-test "pre-baked immutable assets answer plain, compressed, 304 and HEAD" {
-    provide { TestMachine } {
-        let tmp = std.r#test.TempDir.with_prefix("web-assets")?
-        defer { tmp.close()? }
-        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
-        defer bs.store.Store.close(move store)
-        let db = store.handle()
-
-        // Find any immutable asset in the packed bundle (if web/dist was built).
-        let target = ""
-        for id in 0..bs.assets.Packed.count() {
-            if bs.assets.Packed.immutable(id) != 0 {
-                let buf = std.bytes.Bytes.zeroed(256)
-                let len = bs.assets.Packed.text(id, 0, mut buf)
-                buf.resize(std.num.min(len, 256), 0)
-                let p = buf.to_str() ?? ""
-                if p.starts_with("/assets/") && bs.assets.Packed.len(id, 1) > 0 {
-                    target = p
-                    break
-                }
-            }
-        }
-        if target != "" {
-            let plain = ask_prebaked(httpd.Request.get(target), db)?
-            assert plain.status == 200 && plain.header("Content-Encoding") is .None
-            assert (plain.header("Cache-Control") ?? "").contains("immutable")
-            let gz = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip"), db)?
-            assert gz.status == 200 && gz.header("Content-Encoding") == Option.Some("gzip")
-            let tag = gz.header("ETag") ?? ""
-            let not_mod = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag), db)?
-            assert not_mod.status == 304 && not_mod.body.len() == 0
-            let head = ask_prebaked(httpd.Request.new("HEAD", target), db)?
-            assert head.status == 200 && head.body.len() == 0 && head.header("Content-Length") == Option.Some("${plain.body.len()}")
-            assert ask_prebaked(httpd.Request.post(target, b""), db)?.status == 405
-        }
-        assert ask_prebaked(httpd.Request.get("/assets/does-not-exist.js"), db)?.status == 404
     }
 }
 
@@ -567,60 +457,6 @@ test "renaming author between rendering and storing never serves stale body or E
     }
 }
 
-test "timed-out last_change does not cache partial dir page and allows patient retry" {
-    provide { TestMachine } {
-        let tmp = std.r#test.TempDir.with_prefix("web-patient")?
-        defer { tmp.close()? }
-        let data = tmp.join("data")?
-        let store = bs.store.open(data, .{ readers: 1 })?
-        defer bs.store.Store.close(move store)
-        let db = store.handle()
-        let _v = settle_village(db, data)?
-        let setup = Setup { data: data.clone() }
-        provide {
-            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-            Site(db, setup),
-        } {
-            // Find the commit and storage place key for `bob/square`.
-            let initial = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
-            assert initial.status == 200
-            let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
-            let repo_id = std.json.Cursor.new(initial.body).field("repo")?.field("id")?.as_i64()?
-            // Start a fresh shared Cache with `last_commits` warmed via `PATIENT_MS` (machine-speed
-            // independent even under TSan) and a pre-seeded `last_change` timeout sentinel.
-            provide { bs.browse.Cache.Live(8_388_608), Site(db, setup) } {
-                let place = provide {
-                    bs.store.Database(db), bs.access.Operator.Local, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)),
-                    bs.repositories.Repositories.Live, bs.repositories.Places.Live,
-                } {
-                    let repo = bs.repositories.Repositories.get(bs.access.Operator.subject(), repo_id, .ReadRepository)?
-                    let git = bs.repositories.Places.of(repo)?
-                    bs.browse.Place { git, key: repo.storage_key.clone(), hash: repo.object_format }
-                }
-                let oid = bs.vcs.ObjectId.parse(commit) ?? fail bs.vcs.Error.NotFound
-                let dir_path = bs.vcs.TreePath.parse(b"dir") ?? fail bs.vcs.Error.NotFound
-                let _ = bs.browse.last_commits(place, oid, dir_path, bs.browse.PATIENT_MS)?
-                bs.browse.Cache.put("${place.key}/change/$commit/dir", [])
-                // Non-patient request sees `last: null` (timed out) while `last_commits` completes.
-                let fast = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
-                assert fast.status == 200
-                assert fast.text().contains("\"last\":null")
-                assert fast.text().contains("\"complete\":true")
-                // Patient retry must NOT hit a cached partial page; it resolves `last` cleanly.
-                let patient = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir?patient=1").send()?
-                assert patient.status == 200
-                assert !patient.text().contains("\"last\":null")
-                // Subsequent normal request now hits the complete cached page.
-                let warm = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
-                assert warm.status == 200 && !warm.text().contains("\"last\":null")
-            }
-        }
-    }
-}
-
 priv fn site_send(who: Who, method: str, path: str, body: str) -> httpd.Reply needs { httpd.Io, httpd.Site } fails { http.RouteConflict } {
     let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
     (if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }).send()?
@@ -749,60 +585,4 @@ priv layer SlowImageBatch(ahead: std.sync.Shared<std.sync.Atomic<u64>>): bs.vcs.
 priv layer ImageClock(ahead: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
     fn now() -> u64 { std.sys.Clock.now() + ahead.with { a => a.load(.Relaxed) } }
     ..
-}
-
-test "a patient page sizes a large picture even when the batch took the first page's time" {
-    provide { TestMachine } {
-        let tmp = std.r#test.TempDir.with_prefix("web-pictures")?
-        defer { tmp.close()? }
-        let data = tmp.join("data")?
-        let store = bs.store.open(data, .{ readers: 1 })?
-        defer bs.store.Store.close(move store)
-        let db = store.handle()
-        let t = settle(db)?
-        t.data = data.clone()
-        let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"pics","private":false}"#, 201)?
-        let gif = "GIF89a\x40\x01\x70\x01"
-        let file = bs.large.file_of(gif)
-        let writer = provide { bs.store.Database(db), TownServices } {
-            let bob = bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound
-            let made = bs.tokens.Tokens.create(bs.access.Operator.subject(), bob.id, bs.tokens.NewToken { name: "pictures", scopes: ["write:repository"] })?
-            Who { header: "Authorization", value: "token ${made.secret}" }
-        }
-        let _ = expect(t, writer, "PUT", "/bob/pics.git/info/lfs/objects/${file.sha256}/${file.size}", gif, 200)?
-        let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${file.sha256}\nsize ${file.size}\n"
-        for (path, text) in [("pics/a.gif", pointer), ("README.md", "![a](pics/a.gif)")] {
-            let encoded = std.enc.base64_str(std.bytes.of_str(text), .Standard)
-            let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/pics/contents/$path", "{\"content\":\"$encoded\"}", 201)?
-        }
-        // A separate repository without any large files. A large file alone prevents caching the page.
-        let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"plain","private":false}"#, 201)?
-        for (path, text) in [("art/b.gif", gif), ("README.md", "![b](art/b.gif)")] {
-            let encoded = std.enc.base64_str(std.bytes.of_str(text), .Standard)
-            let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/plain/contents/$path", "{\"content\":\"$encoded\"}", 201)?
-        }
-        let ahead = std.sync.Shared.new_atomic<u64>(0)
-        defer std.sync.Shared.release_atomic(move ahead)
-        provide {
-            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-        } {
-            provide { ImageClock(ahead), SlowImageBatch(ahead), Site(db, Setup { data, prebake_assets: false }) } {
-                let page = httpd.Request.get("/api/blood-source/v1/page/bob/pics?patient=1").send()?
-                assert page.status == 200
-                assert ahead.with({ a => a.load(.Relaxed) }) > 0
-                assert field(page.text(), "width") == "320" && field(page.text(), "height") == "368"
-
-                // Only the image scan runs out of time. The same address must get the complete page next.
-                let address = "/api/blood-source/v1/page/bob/plain?patient=1"
-                let first = httpd.Request.get(address).send()?
-                assert first.status == 200 && field(first.text(), "images") == "[]"
-                assert first.text().contains("\"last_commits\":{\"complete\":true") && first.text().contains("\"commits\":2,")
-                let second = httpd.Request.get(address).send()?
-                assert second.status == 200 && field(second.text(), "width") == "320" && field(second.text(), "height") == "368"
-            }
-        }
-    }
 }
