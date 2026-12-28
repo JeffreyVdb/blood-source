@@ -5,6 +5,8 @@ namespace bs.actions
 pub const CONSUMER: str = "actions"
 priv const MOST_EVENTS: u64 = 100
 priv const BROKEN_MS: i64 = 10_000
+/// How long one event may fail before the others go on without it. A repository that is damaged must not stop those of everybody else.
+priv const STUCK_MS: i64 = 300_000
 
 /// What it takes to find out what an event starts.
 pub bundle Reading = { sql.Db, std.sys.Clock, std.Log, bs.hooks.Payloads, Language, Sources, Site }
@@ -16,11 +18,12 @@ pub bundle Following = { Reading, bs.vcs.Engine, bs.store.Bell }
 /// starts anything twice.
 pub fn follow_events() needs { Following } {
     let is_broken = false
+    let stuck = Stuck { event: 0, since: 0 }
     let old = bs.events.newest() ?? std.i64.MAX
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
         let wait = try {
-            while !bs.vcs.Engine.is_halted() && follow(old)? { }
+            while !bs.vcs.Engine.is_halted() && follow(old, mut stuck)? { }
             is_broken = false
             bs.store.LONGEST_MS
         } catch {
@@ -33,6 +36,21 @@ pub fn follow_events() needs { Following } {
         }
         bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
     }
+}
+
+/// The event that fails, and since when.
+priv struct Stuck { event: i64, since: i64 }
+
+/// Whether to go on without an event that failed. Git that has too much to do is no reason to.
+priv fn gives_up(e: bs.events.Event, why: bs.work.Failure, mut stuck: Stuck) -> bool needs { std.sys.Clock, std.Log } {
+    if why is .Busy { return false }
+    let now = bs.db.now()
+    if stuck.event != e.id { stuck = Stuck { event: e.id, since: now } }
+    if now - stuck.since < STUCK_MS { return false }
+    std.Log.log(.Error, "actions", "left something out, because it failed for too long: it started no workflow", [
+        .Int("event", e.id), .Int("repository", e.repository_id ?? 0), .Str("reason", bs.system.without_hazards("$why")),
+    ])
+    true
 }
 
 /// Kinds that can start something or change the workflows that are listed. All others only move the place.
@@ -48,7 +66,7 @@ priv fn is_heard(e: bs.events.Event) -> bool needs { sql.Db } fails { bs.work.Fa
 
 /// Goes through the next events. Answers whether there may be more. Those up to `old` are done with care: one of them may be what
 /// ended the server. See [[bs.tasks.enter]].
-priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
+priv fn follow(old: i64, mut stuck: Stuck) -> bool needs { Following } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
     let open: i64 = 0
     for e in events {
@@ -64,8 +82,10 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
         }
         let done = try take_event(e)
         if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
-        done?
-        open = 0
+        match done {
+            .Ok(_) => { open = 0 },
+            .Err(why) => { if !gives_up(e, why, mut stuck) { fail why } },
+        }
     }
     if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
     events.len() == MOST_EVENTS
@@ -273,7 +293,7 @@ priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { R
     let detail = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => return [] }
     let .Some(r) = load_run(detail.run ?? 0)? else { return [] }
     // What a stranger caused starts nothing before somebody agreed to it.
-    if r.depth >= MOST_DEPTH || r.approved_at is .None { return [] }
+    if r.depth >= MOST_FOLLOWING || r.approved_at is .None { return [] }
     let told = std.json.decode<ToldRun>(e.detail) catch { std.json.Bad { .. } => return [] }
     let action = if e.kind == "run.created" { "requested" } else if told.state == "done" { "completed" } else if told.state == "running" { "in_progress" } else { return [] }
     let .Some(place) = place_of(repository)? else { return [] }

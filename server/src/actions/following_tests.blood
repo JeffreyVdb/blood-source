@@ -1,0 +1,100 @@
+/// The way of an event to its runs: in order, once, and never stuck.
+namespace bs.actions
+
+/// Git that fails for one repository.
+priv layer Damaged(bad: i64, s: Stock): Sources {
+    fn workflows(repository: i64, commit: str) -> Vec<Found> fails { bs.work.Failure } {
+        if repository == bad { fail bs.work.Failure.Git { reason: "damaged" } }
+        [Found { path: f.1.clone(), content: f.2.clone() } for f in s.files if f.0 == commit]
+    }
+    fn file(_: i64, _: str, _: str) -> Option<Found> fails { bs.work.Failure } { .None }
+    fn resolve(_: i64, _: str) -> Option<At> fails { bs.work.Failure } { .Some(At { commit: ONE.clone(), ref: MAIN.clone() }) }
+    fn commit_of(_: i64, id: str) -> Option<str> fails { bs.work.Failure } { .Some(id.clone()) }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
+}
+
+/// A bell that nobody rings, and that does not wait.
+priv layer Silent: bs.store.Bell {
+    fn heard(_: u32) -> u64 { 0 }
+    fn wait(_: u32, _: u64, _: i64) { () }
+    fn ring(_: u32) { () }
+}
+
+priv fn runs_in(repository: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } { bs.work.number(sql"SELECT count(*) FROM runs WHERE repository_id = $repository")? }
+
+test "each event starts its runs once, and nothing from before Actions were on starts any" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)), Untiring, Silent } {
+            let c = furnish()?
+            let _ = bs.work.run(sql"UPDATE repositories SET has_actions = 0 WHERE id = ${c.repository}")?
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            provide { Actions.Live } { Actions.set_on(who(c.ann)?, c.repository, true)? }
+            let stuck = Stuck { event: 0, since: 0 }
+            assert !follow(0, mut stuck)? && runs_in(c.repository)? == 0
+            let e = pushed(c.repository, .Some(c.ann), ONE)?
+            assert is_behind(c.repository)?
+            // Also one that was there when the server started, which is done with care.
+            assert !follow(e.id, mut stuck)? && runs_in(c.repository)? == 1 && !is_behind(c.repository)?
+            assert !follow(e.id, mut stuck)? && runs_in(c.repository)? == 1
+        }
+    }
+}
+
+test "a repository that is damaged does not stop the others for long" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let bad = bs.fixtures.repository(c.eve, "bad", false)?
+        let _ = bs.work.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $bad")?
+        provide { Damaged(bad, stock(ALONE)), Untiring, Silent } {
+            let _ = pushed(bad, .Some(c.eve), ONE)?
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            let stuck = Stuck { event: 0, since: 0 }
+            assert (try follow(0, mut stuck)).is_err() && runs_in(c.repository)? == 0
+            bs.fixtures.pass(200)
+            assert (try follow(0, mut stuck)).is_err()
+            bs.fixtures.pass(101)
+            assert !follow(0, mut stuck)? && runs_in(c.repository)? == 1 && runs_in(bad)? == 0
+        }
+    }
+}
+
+priv const AFTER: str = "on: {workflow_run: {workflows: [CI], types: [completed]}}
+jobs: {b: {runs-on: linux, steps: [{run: x}]}}
+"
+
+/// Gives the engine its own events, as the thread would.
+priv fn hear() needs { Scene } fails { bs.work.Failure } {
+    let last = bs.work.number(sql"SELECT COALESCE((SELECT position FROM event_consumers WHERE name = $CONSUMER), 0)")?
+    for id in bs.work.ids(sql"SELECT id FROM events WHERE id > $last AND kind LIKE 'run.%' ORDER BY id")? {
+        let e = bs.work.first<bs.events.Event>(sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events WHERE id = $id")?
+        if e is .Some(one) { take_event(one)? }
+    }
+    drive()?
+}
+
+test "a workflow can follow another one, but not what a stranger caused, and not for ever" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock("name: CI\n$ALONE")
+        s.files.push((ONE.clone(), ".forgejo/workflows/after.yml", AFTER.clone()))
+        // One that follows itself.
+        s.files.push((ONE.clone(), ".forgejo/workflows/self.yml", "name: Me\non: {workflow_run: {workflows: [CI, Me]}}\njobs: {c: {runs-on: none, steps: [{run: x}]}}\n"))
+        provide { Shelf(s) } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let run = begun(c)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            assert work_off(r, "1", .Success, "{}")? == "a" && state_of(run)? == "success"
+            for _ in 0..12 { hear()? }
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE event = 'workflow_run' AND path LIKE '%after.yml'")? == 1
+            assert bs.work.number(sql"SELECT max(depth) FROM runs")? == MOST_FOLLOWING
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE caused_by IS NOT NULL AND commit_id <> $ONE")? == 0
+            // The end of a run starts nothing if nobody ever approved it.
+            let all = bs.work.all<bs.events.Event>(sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events
+                WHERE kind = 'run.changed' AND detail ->> 'run' = $run AND detail ->> 'state' = 'done'")?
+            assert all.len() == 1 && runs_after(all[0], c.repository)?.len() == 2
+            let _ = bs.work.run(sql"UPDATE runs SET approved_at = NULL WHERE id = $run")?
+            assert runs_after(all[0], c.repository)?.is_empty()
+        }
+    }
+}

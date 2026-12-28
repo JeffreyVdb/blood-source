@@ -24,6 +24,8 @@ pub const MOST_JOBS: u64 = 512
 pub const MOST_ENTRIES: u64 = 256
 /// How many runs can start each other.
 pub const MOST_DEPTH: i64 = 8
+/// How many runs in a row can follow each other with `workflow_run`. Each has up to three moments that others follow, so more would be many.
+pub const MOST_FOLLOWING: i64 = 3
 /// Workflows that call each other: how deep, and how many files for a run.
 pub const MOST_CALLS_DEEP: u64 = 4
 pub const MOST_CALLED: u64 = 20

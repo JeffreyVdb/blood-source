@@ -136,7 +136,7 @@ test "a workflow that is called has its jobs below the caller, its inputs and it
             finish(p.job, .Success, "{\"name\":\"ship\"}", [], 0)?
             drive()?
             assert work_off(r, "2", .Success, "{}")? == "End ship" && state_of(run)? == "success"
-            assert checks(ONE)? == "CI / End ship (push) success, CI / all / Make 3 (push) success, CI / end (push) success" || checks(ONE)? == "CI / End ship (push) success, CI / all / Make 3 (push) success"
+            assert checks(ONE)? == "CI / End ship (push) success, CI / all / Make 3 (push) success"
         }
         // Without the file, the job says why.
         provide { Shelf(stock(CALLS)) } {
