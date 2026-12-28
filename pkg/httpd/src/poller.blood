@@ -311,6 +311,7 @@ priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hu
     let _ = hub.short.drain(mut waiting)
     let _ = hub.exchanges.drain(mut waiting)
     let _ = hub.downloads.drain(mut waiting)
+    let _ = hub.uploads.drain(mut waiting)
     let _ = hub.costly.drain(mut waiting)
     for c in move waiting {
         if c.link.place is .Some(place) {

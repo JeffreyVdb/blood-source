@@ -39,6 +39,7 @@ priv fn set(mut c: httpd.Config, arg: str) -> bool {
         "workers" => c.workers = n,
         "exchanges" => c.exchanges = n,
         "downloads" => c.downloads = n,
+        "uploads" => c.uploads = n,
         "costly" => c.costly = n,
         "place_ms" => c.place_ms = n,
         "max_behind" => c.max_behind = n,
