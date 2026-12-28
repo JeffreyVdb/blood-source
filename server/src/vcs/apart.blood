@@ -106,6 +106,14 @@ priv fn link_apart(repo: Repository, place: str, full: bool, since: i64, needed:
             std.sys.Fs.make_dir_all(mine)?
             std.sys.Fs.write("$mine/tips", std.bytes.of_str("${lines_of(tips)}${lines_of(more)}"))?
         }
+        // Before the packs: what leaves them, because somebody packs by hand, is in a pack by then.
+        for d in std.sys.Fs.list("${repo.dir}/objects")? {
+            if !is_loose_directory(d) { continue }
+            let files = [e.name.clone() for e in std.sys.Fs.list("${repo.dir}/objects/${d.name}")? if is_hex(e.name)]
+            if files.is_empty() { continue }
+            std.sys.Fs.make_dir_all("${into.dir}/objects/${d.name}")?
+            for f in files { std.sys.Fs.symlink("${repo.dir}/objects/${d.name}/$f", "${into.dir}/objects/${d.name}/$f")? }
+        }
         let there: std.Set<str> = std.Set.new()
         let packs = "objects/pack"
         for e in std.sys.Fs.list("${repo.dir}/$packs")? { there.insert(e.name.clone()) }
@@ -124,13 +132,6 @@ priv fn link_apart(repo: Repository, place: str, full: bool, since: i64, needed:
         if there.contains(INDEX) { for name in there.items_view() { if name.starts_with(INDEX) && is_plain_name(name) { copy_from("${repo.dir}/$packs/$name", "${into.dir}/$packs/$name")? } } }
         let graphs = "objects/info/commit-graphs"
         for name in list_if_there("${repo.dir}/$graphs")? { if is_plain_name(name) { copy_from("${repo.dir}/$graphs/$name", "${into.dir}/$graphs/$name")? } }
-        for d in std.sys.Fs.list("${repo.dir}/objects")? {
-            if !is_loose_directory(d) { continue }
-            let files = [e.name.clone() for e in std.sys.Fs.list("${repo.dir}/objects/${d.name}")? if is_hex(e.name)]
-            if files.is_empty() { continue }
-            std.sys.Fs.make_dir_all("${into.dir}/objects/${d.name}")?
-            for f in files { std.sys.Fs.symlink("${repo.dir}/objects/${d.name}/$f", "${into.dir}/objects/${d.name}/$f")? }
-        }
         // Somebody with access to the disk can have made a repository that borrows objects.
         let lent = "objects/info/alternates"
         if std.sys.Fs.exists("${repo.dir}/$lent")? { std.sys.Fs.write("${into.dir}/$lent", absolute_lines("${repo.dir}/objects", std.sys.Fs.read("${repo.dir}/$lent")?))? }
@@ -284,6 +285,10 @@ priv fn is_as_before(repo: Repository, p: Packed) -> Fit needs { std.sys.Fs } fa
     .Fits
 }
 
+/// How long Git may take in all for a question while the repository is held, and again for clearing up after it. More only
+/// means that the new packs wait for another moment.
+priv const HELD_MS: u64 = 10_000
+
 /// Whether the packs fit, and whether everything that is needed by now is there without the old ones. [[take_packs]] has
 /// found all that `known` leads to in the new ones, so only what came since is looked at. Without `full`, the new ones have
 /// all that the old ones have.
@@ -311,11 +316,14 @@ priv fn fits(repo: Repository, p: Packed, full: bool, known: Vec<str>, needed: V
 
 /// The rest: the index over all packs and the graph of the commits, and then the old packs go. Every step can be
 /// the last one, and all of them can be done again. Only while nobody copies the files of repositories, and
-/// with `full` while no push is under way and [[VersionControl.can_bring_in]] has just said so. Fails with `Busy` while somebody
+/// with `full` while no push is under way and [[VersionControl.can_bring_in]] has just said so. Fails with `Watched` while somebody
 /// lists the objects, see [[list_objects]].
+///
+/// Once the first old pack has gone, nothing but a failure of the disk or the end of the server stops it: whoever tried again would find
+/// other packs than those that were seen.
 priv fn bring_rest(repo: Repository, p: Packed) needs { Machine } fails { Error } {
     let files = files_of(repo)
-    if !Engine.begin_deleting(files) { fail Error.Busy }
+    if !Engine.begin_deleting(files) { fail Error.Watched }
     defer Engine.end_deleting(files)
     let mine = taken_to(repo)
     let packs = "${repo.dir}/objects/pack"

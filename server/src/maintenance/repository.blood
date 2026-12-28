@@ -291,6 +291,8 @@ priv fn kept_at(name: str) -> Option<i64> {
 /// a ref for it. Whoever comes then waits for that moment, which takes as long as linking and deleting a few files.
 priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: str, made: bs.vcs.Packed, full: bool) needs { Parts } fails { bs.vcs.Error, Trouble } {
     require_room(repo, place, made)?
+    // The search for large files can take hours, and other repositories would wait for it here.
+    if bs.vcs.is_watched(repo) { fail watched() }
     // This is what takes long, and nobody waits for it.
     let known = match bs.vcs.VersionControl.bring_packs(repo, place, made, full, if full { needed_in(id)? } else { Vec<str>.new() })? {
         .Sound { known } => known.clone(),
@@ -299,10 +301,15 @@ priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: st
     }
     let until = std.sys.Clock.now() + MOMENT_MS * 1_000_000
     loop {
-        if try_finish(l, repo, id, made, full, known)? { return }
+        let done = try_finish(l, repo, id, made, full, known) catch {
+            bs.vcs.Error.Watched => fail watched(),
+            bs.vcs.Error.TooSlow | bs.vcs.Error.Busy => fail Trouble.Waiting { reason: "Git needed too long while others waited for the repository. The old packs stay beside the new ones until the next time." },
+            e => fail e,
+        }
+        if done { return }
         if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
         if std.sys.Clock.now() > until {
-            fail Trouble.Waiting { reason: "There was no moment without a push, a merge, a backup or a search for large files. The old packs stay beside the new ones until the next time." }
+            fail Trouble.Waiting { reason: "There was no moment without a push, a merge or a backup. The old packs stay beside the new ones until the next time." }
         }
         std.time.sleep(std.time.millis(PAUSE_MS))
     }
@@ -326,9 +333,12 @@ priv fn try_finish(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, made: b
         needed = needed_in(id)?
     }
     require_fit(bs.vcs.VersionControl.can_bring_in(repo, made, full, known, needed)?)?
-    // Somebody lists the objects, to find the large files that are in use.
-    bs.vcs.VersionControl.finish_packs(repo, made, full) catch { bs.vcs.Error.Busy => return false, e => fail e }
+    bs.vcs.VersionControl.finish_packs(repo, made, full)?
     true
+}
+
+priv fn watched() -> Trouble {
+    .Waiting { reason: "The server is searching all of its objects for the large files that are in use. The old packs stay until the next time, and the new ones are ready." }
 }
 
 priv fn require_fit(fit: bs.vcs.Fit) fails { Trouble } {
