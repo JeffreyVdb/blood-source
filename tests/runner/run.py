@@ -69,12 +69,17 @@ class World:
         self.store = Path(STORE) if STORE else self.temporary / "store"
         self.store.mkdir(exist_ok=True)
         # The end removes every container in it, also those of somebody who uses the same one.
-        self.lock = open(self.store / "lock", "w")
+        self.lock = open(self.store / "lock", "a")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             shutil.rmtree(self.temporary)
             sys.exit(f"{self.store} is in use by another run")
+        self.lock.truncate(0)
+        if suite := os.environ.get("BLOOD_SOURCE_SUITE"):
+            self.lock.write(Path(suite).name)
+            self.lock.flush()
+            (Path(suite) / "store").symlink_to(self.store.resolve())
         self.cgroupfs = False
         self.missing = []
 

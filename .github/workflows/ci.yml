@@ -108,7 +108,8 @@ jobs:
   tests:
     name: Blood tests, sanitizers, httpd (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # 15 to 24 minutes. The most when a change touches much of the server, because then little comes from the cache.
+    timeout-minutes: 40
     env:
       EXTERNAL_SUITES: httpd
     steps:

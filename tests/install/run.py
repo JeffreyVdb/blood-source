@@ -205,9 +205,11 @@ def image(system):
 
 def in_container(system, group, top):
     name = f"bs3b-install-{system}-{group}-{os.getpid()}"
+    suite = os.environ.get("BLOOD_SOURCE_SUITE")
+    labels = [f"--label=org.blood-source.suite={Path(suite).name}"] if suite else []
     # systemd needs to mount and to make control groups. Rootless, "privileged" gives no right that the user
     # who runs this test does not have.
-    subprocess.run(["podman", "run", "--detach", "--rm", "--name", name, "--platform", PLATFORM, "--systemd=always", "--privileged", "--pids-limit=-1",
+    subprocess.run(["podman", "run", "--detach", "--rm", "--name", name, *labels, "--platform", PLATFORM, "--systemd=always", "--privileged", "--pids-limit=-1",
                     "--volume", f"{top}:/releases:ro", "--volume", f"{ROOT}/tests/install:/tests:ro", "--tmpfs", "/tmp:exec,mode=1777", image(system)],
                    check=True, stdout=subprocess.DEVNULL)
     try:
