@@ -3,6 +3,38 @@ namespace bs.ops
 
 bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys, copenssl.Sys }
 
+test "backup and doctor can read every schema we have shipped" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        let path = tmp.join("earlier.db")?
+        let pool = csqlite.Pool.open(path, .{ readers: 1, wait_ms: WAIT_MS })?
+        defer csqlite.Pool.close(move pool)
+        let upto: Vec<sql.Migration> = []
+        for m in bs.store.migrations() {
+            upto.push(m.clone())
+            provide { csqlite.On(pool.handle()) } {
+                let _ = sql.migrate(upto)?
+            }
+            let _ = known_repositories(path)?
+            if m.version >= WITH_REPOSITORIES { let _ = known_refs(path, 1)? }
+            let _ = read_known(path)?
+            let _ = look_at_tasks(path, false, 0)?
+            let _ = known_large_files(path)?
+            let _ = known_jobs(path)?
+            // Reading an empty table would also succeed if a guard skipped it for too long.
+            if m.name == "accounts_and_repositories" { assert WITH_REPOSITORIES == m.version }
+            if m.name == "object_format" { assert WITH_FORMATS == m.version }
+            if m.name == "activity" { assert WITH_ACTIVITY == m.version }
+            if m.name == "merge_requests" { assert WITH_MERGE_REQUESTS == m.version }
+            if m.name == "tasks" { assert WITH_TASKS == m.version }
+            if m.name == "large_files" { assert WITH_LARGE_FILES == m.version }
+            if m.name == "actions" { assert WITH_JOBS == m.version }
+            if m.name == "artifacts" { assert WITH_ARTIFACTS == m.version }
+        }
+    }
+}
+
 test "paths of a manifest stay inside the backup" {
     for good in ["a", "database/blood-source.db", "repositories/a/b..c/.d", "é/🩸"] { assert is_plain_path(good) }
     for bad in ["", "/", "/etc/passwd", "a/", "a//b", ".", "..", "../a", "a/../b", "a/.", "./a", "a\0b", "a\nb", "a\u{7f}"] {
