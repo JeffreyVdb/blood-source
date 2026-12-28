@@ -3544,6 +3544,11 @@ msgctxt "source.withoutCode"
 msgid "You can see parts of this repository, but not its code."
 msgstr ""
 
+#. For somebody who may change the settings. <link> goes there.
+msgctxt "source.codeIsOff"
+msgid "The code of this repository is switched off. It is kept, and comes back when you <link>switch it on</link>."
+msgstr ""
+
 msgctxt "source.withoutCodeAsk"
 msgid "Ask an owner of {organisation} if you need more."
 msgstr ""
