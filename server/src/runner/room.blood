@@ -10,6 +10,7 @@ priv const ROOM_KEPT: u64 = 134_217_728
 /// With less than this, the disk counts as full.
 priv const ROOM_LEFT: u64 = 67_108_864
 priv const ERASE_MS: u64 = 600_000
+priv const CLEAN_TRIES: u64 = 4
 
 pub fn Home.reserve(h: Home) -> str { "${h.room}/reserve" }
 
@@ -56,14 +57,22 @@ priv fn make_reserve(h: Home) -> str needs { Host } {
 
 /// [[Podman.clean]], also on a full disk. Answers what could not be removed.
 pub fn clean_up(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
-    if !is_short(h) {
-        let wrong = p.clean(job, alive)
-        // Another job can have filled it in the meantime.
-        if wrong.is_empty() || !is_short(h) {
-            let _ = keep_reserve(h)
-            return wrong
-        }
+    let wrong: Vec<str> = []
+    // What failed because the disk was full can work a moment later: other jobs fill it, and end.
+    let tries: u64 = 0
+    while tries < CLEAN_TRIES {
+        let was_short = is_short(h)
+        wrong = if was_short { clean_full(h, p, job, alive) } else { p.clean(job, alive) }
+        if wrong.is_empty() { break }
+        // One that failed on a full disk says nothing about the disk of now.
+        if !was_short || is_short(h) { tries += 1 }
+        pause(500)
     }
+    let _ = keep_reserve(h)
+    wrong
+}
+
+priv fn clean_full(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
     let until = now_ms() + ERASE_MS
     while now_ms() < until {
         let held = take_lock("${h.root}/room.lock") catch { e => return [e.what] }
