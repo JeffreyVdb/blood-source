@@ -59,8 +59,8 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
         write_durable("${j.place}/group", std.json.encode<Group>(g))?
         std.sys.Fs.create_dir_mode(g.path, PROGRAM_FILE) ?? ()
         // Podman makes a new group for each RUN, below this one. This one keeps its limits.
-        for c in ["cpu", "memory", "pids"] { std.sys.write_text("${g.path}/cgroup.subtree_control", "+$c") ?? () }
-        for (file, text) in [("memory.max", "${b.memory}"), ("memory.swap.max", "0"), ("cpu.max", "$quota 100000"), ("pids.max", "${b.processes}")] { std.sys.write_text("${g.path}/$file", text) ?? () }
+        for c in ["cpu", "memory", "pids"] { write_setting("${g.path}/cgroup.subtree_control", "+$c") }
+        for (file, text) in [("memory.max", "${b.memory}"), ("memory.swap.max", "0"), ("cpu.max", "$quota 100000"), ("pids.max", "${b.processes}")] { write_setting("${g.path}/$file", text) }
         made = .Some((g.path, "$around/${j.podman.name(j.given.id, "build")}/run"))
     } else if own != "" {
         // Without dashes, which would mean groups in groups.
@@ -94,6 +94,15 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
     .None
 }
 
+/// Writes into a file of a control group, which is there already or cannot be made. Whether it had an effect is read afterwards.
+priv fn write_setting(path: str, text: str) needs { Host } {
+    let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open(path, .WriteOnly)
+    if move opened is .Ok(fd) {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text)) ?? ()
+        std.sys.Fs.close_quiet(move fd)
+    }
+}
+
 /// Around the group of a container, which has its number as its name with `libpod-` before it or not, and whether systemd
 /// made that group.
 pub fn around_container(group: str) -> (str, bool) {
@@ -111,7 +120,7 @@ pub fn end_group(place: str, env: Vec<str>) needs { Host } {
     let known: Option<Group> = read_json<Group>("$place/group")
     let .Some(g) = known else { return }
     if g.path != "" && (std.sys.Fs.exists(g.path) ?? false) {
-        std.sys.write_text("${g.path}/cgroup.kill", "1") ?? ()
+        write_setting("${g.path}/cgroup.kill", "1")
         let until = now_ms() + 10_000
         while now_ms() < until {
             let text: Option<str> = try std.sys.Fs.read_text("${g.path}/cgroup.events")
