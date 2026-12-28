@@ -139,7 +139,7 @@ function Form(props: { data: WikiData; key: string }) {
         name="text"
         label={t.text}
         value={text}
-        hint={t.textHint}
+        hint={t.textHint({ example: (words) => <code>{words}</code> })}
         busy={busy()}
         error={at('text')}
         noFiles

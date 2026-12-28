@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import {
   createEffect,
   createSignal,
@@ -79,7 +80,7 @@ export function MarkdownEditor(props: {
   /** What it begins with. */
   value?: string;
   placeholder?: string;
-  hint?: string;
+  hint?: JSX.Element;
   error?: string;
   /** The text is on its way: it can be read, and nothing can be typed. */
   busy?: boolean;

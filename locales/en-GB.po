@@ -13969,8 +13969,9 @@ msgctxt "wiki.text"
 msgid "Text"
 msgstr ""
 
+#. Keep the two pairs of square brackets around the example title.
 msgctxt "wiki.textHint"
-msgid "Markdown. Use [[Title]] to link to another page."
+msgid "Markdown. Use <example>[[Title]]</example> to link to another page."
 msgstr ""
 
 #. Label of the field for a message that is shown in the history.
