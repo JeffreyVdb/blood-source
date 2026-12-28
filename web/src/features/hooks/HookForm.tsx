@@ -14,7 +14,7 @@ import {
 } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { createSettingsForm } from '../settings/form';
-import { bodyOf, losesHeader, wrongAt, type Field } from './body';
+import { bodyOf, losesHeader, staysSigned, wrongAt, type Field } from './body';
 import {
   choiceOf,
   EVENTS,
@@ -24,17 +24,13 @@ import {
   type Choice,
   type EventKind,
 } from './events';
+import { KINDS, kindOf } from './kinds';
 import { hookAddress, type Place } from './place';
 import './hooks.css';
 
 const SETTING = 'webhooks.allowed_hosts';
 const CONFIG = '[webhooks]\nallowed_hosts = "ci.example.com, 10.1.0.0/16"';
-// Names of programs, the same in every language.
-const KINDS = [
-  ['forgejo', 'Forgejo'],
-  ['gitea', 'Gitea'],
-  ['gogs', 'Gogs'],
-].map(([value = '', words = '']) => ({ value, words }));
+const NAMES = KINDS.map(({ value, name }) => ({ value, words: name }));
 const METHODS = ['POST', 'GET'].map((method) => ({ value: method, words: method }));
 
 /** Everything about a webhook. Without `hook` it makes a new one and goes there. */
@@ -44,17 +40,23 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
   const [choice, setChoice] = createSignal<Choice>(before ? choiceOf(before.events) : 'push');
   const [picked, setPicked] = createSignal<string[]>(before?.events ?? ['push']);
   const [losing, setLosing] = createSignal(false);
+  const [kindName, setKind] = createSignal(before?.kind ?? 'forgejo');
+  const kind = () => kindOf(kindName());
+  // What is there belongs to the kind that it was entered for.
+  const isSame = () => before?.kind === kindName();
   let form: HTMLFormElement | undefined;
   let made = 0;
 
   const wanted = () => {
+    if (kind().onlyPushes) return ['push'];
     if (choice() === 'some') return withoutIncluded(picked());
     return choice() === 'all' ? EVERYTHING : ['push'];
   };
 
   const { busy, at, submit, keep } = createSettingsForm<Field>({
     check: (values) => {
-      if (!values['hook-url'].trim()) return { at: 'hook-url', text: t.enterUrl };
+      if (!values['hook-url'].trim() && !kind().usualUrl)
+        return { at: 'hook-url', text: t.enterUrl };
       if (wanted().length === 0) return { at: 'hook-events', text: t.chooseEvent };
       return undefined;
     },
@@ -79,6 +81,7 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
   const watch = () => {
     if (!form) return;
     const values = Object.fromEntries(new FormData(form)) as Partial<Record<Field, string>>;
+    setKind(values['hook-kind'] ?? 'forgejo');
     setLosing(losesHeader(props.hook, values));
   };
 
@@ -94,17 +97,98 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
       novalidate
     >
       <FormError text={at('form')} />
+      <SelectField
+        name="hook-kind"
+        label={t.kind}
+        hint={t.kindHint}
+        value={before?.kind ?? 'forgejo'}
+        options={NAMES}
+      />
       <TextField
         name="hook-url"
         type="url"
         label={t.url}
-        hint={t.urlHint}
-        placeholder="https://"
+        hint={kind().urlHint}
+        placeholder={kind().usualUrl ?? 'https://'}
         exact
         value={before?.url}
         error={at('hook-url')}
       />
       <WhichAddresses />
+      <Show when={kind().target}>
+        {(target) => (
+          <TextField
+            name="hook-target"
+            label={target().label}
+            hint={target().hint}
+            placeholder={target().placeholder}
+            exact
+            value={isSame() ? before?.target : ''}
+            error={at('hook-target')}
+          />
+        )}
+      </Show>
+      <Show when={kind().hasThread}>
+        <TextField
+          name="hook-thread"
+          label={t.thread}
+          hint={t.threadHint}
+          exact
+          value={isSame() ? before?.thread : ''}
+          error={at('hook-thread')}
+        />
+      </Show>
+      <Show when={kind().hasLogin}>
+        <TextField
+          name="hook-login"
+          label={t.login}
+          hint={t.loginHint}
+          exact
+          value={isSame() ? before?.login : ''}
+          error={at('hook-login')}
+        />
+      </Show>
+      <Show when={kind().secret === 'token'}>
+        <Secret
+          name="hook-secret"
+          label={t.token}
+          hint={isSame() ? t.tokenKept : t.tokenHint}
+          drop=""
+          error={at('hook-secret')}
+        />
+      </Show>
+      <Show when={kind().builds}>
+        <TextField
+          name="hook-manifest"
+          label={t.manifest}
+          hint={t.manifestHint}
+          exact
+          value={(isSame() && before?.manifest) || '.build.yml'}
+          error={at('hook-manifest')}
+        />
+        <SelectField
+          name="hook-visibility"
+          label={t.visibility}
+          hint={t.visibilityHint}
+          value={(isSame() && before?.visibility) || 'private'}
+          options={[
+            { value: 'private', words: t.buildPrivate },
+            { value: 'unlisted', words: t.buildUnlisted },
+            { value: 'public', words: t.buildPublic },
+          ]}
+        />
+        <label class="choice">
+          <input
+            type="checkbox"
+            name="hook-with-secrets"
+            checked={isSame() && before?.with_secrets}
+          />
+          <span>
+            <strong>{t.withSecrets}</strong>
+            <span class="hint">{t.withSecretsHint}</span>
+          </span>
+        </label>
+      </Show>
       <TextField
         name="hook-name"
         label={t.name}
@@ -112,26 +196,28 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
         value={before?.name}
         error={at('hook-name')}
       />
-      <div
-        onChange={(event) => {
-          const { name, value } = event.target as HTMLInputElement;
-          if (name === 'hook-events') setChoice(value as Choice);
-        }}
-      >
-        <Choices
-          name="hook-events"
-          label={t.events}
-          value={choice()}
-          error={at('hook-events')}
-          options={[
-            { value: 'push', words: t.onlyPushes, hint: t.eventPushHint },
-            { value: 'all', words: t.everything, hint: t.everythingHint },
-            { value: 'some', words: t.someEvents },
-          ]}
-        />
-      </div>
-      <Show when={choice() === 'some'}>
-        <PickEvents picked={picked()} setPicked={setPicked} />
+      <Show when={!kind().onlyPushes} fallback={<p class="muted">{t.hearsPushes}</p>}>
+        <div
+          onChange={(event) => {
+            const { name, value } = event.target as HTMLInputElement;
+            if (name === 'hook-events') setChoice(value as Choice);
+          }}
+        >
+          <Choices
+            name="hook-events"
+            label={t.events}
+            value={choice()}
+            error={at('hook-events')}
+            options={[
+              { value: 'push', words: t.onlyPushes, hint: t.eventPushHint },
+              { value: 'all', words: t.everything, hint: t.everythingHint },
+              { value: 'some', words: t.someEvents },
+            ]}
+          />
+        </div>
+        <Show when={choice() === 'some'}>
+          <PickEvents picked={picked()} setPicked={setPicked} />
+        </Show>
       </Show>
       <TextField
         name="hook-branches"
@@ -141,22 +227,32 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
         value={before?.branch_filter ?? '*'}
         error={at('hook-branches')}
       />
-      <Secret
-        name="hook-secret"
-        label={t.secret}
-        hint={props.hook?.has_secret ? t.secretKept : t.secretHint}
-        isThere={props.hook?.has_secret}
-        drop={t.dropSecret}
-        error={at('hook-secret')}
-      />
-      <Secret
-        name="hook-authorization"
-        label={t.authorization}
-        hint={props.hook?.has_authorization ? t.authorizationKept : t.authorizationHint}
-        isThere={props.hook?.has_authorization}
-        drop={t.dropAuthorization}
-        error={at('hook-authorization')}
-      />
+      <Show when={kind().secret === 'signs'}>
+        <Secret
+          name="hook-secret"
+          label={t.secret}
+          hint={
+            props.hook?.has_secret && staysSigned(props.hook.kind, kindName())
+              ? t.secretKept
+              : kind().isProgram
+                ? t.secretHint
+                : t.signHint
+          }
+          isThere={props.hook?.has_secret && staysSigned(props.hook.kind, kindName())}
+          drop={t.dropSecret}
+          error={at('hook-secret')}
+        />
+      </Show>
+      <Show when={kind().isProgram}>
+        <Secret
+          name="hook-authorization"
+          label={t.authorization}
+          hint={props.hook?.has_authorization ? t.authorizationKept : t.authorizationHint}
+          isThere={props.hook?.has_authorization}
+          drop={t.dropAuthorization}
+          error={at('hook-authorization')}
+        />
+      </Show>
       <div role="status">
         <Show when={losing()}>
           <p class="notice wait">
@@ -165,35 +261,30 @@ export function HookForm(props: { place: Place; hook?: Hook }) {
           </p>
         </Show>
       </div>
-      <details>
-        <summary>{t.format}</summary>
-        <div class="form">
-          <SelectField
-            name="hook-type"
-            label={t.contentType}
-            hint={t.contentTypeHint}
-            value={before?.content_type ?? 'json'}
-            options={[
-              { value: 'json', words: t.asJson },
-              { value: 'form', words: t.asForm },
-            ]}
-          />
-          <SelectField
-            name="hook-method"
-            label={t.method}
-            hint={t.methodHint}
-            value={before?.method ?? 'POST'}
-            options={METHODS}
-          />
-          <SelectField
-            name="hook-kind"
-            label={t.kind}
-            hint={t.kindHint}
-            value={before?.kind ?? 'forgejo'}
-            options={KINDS}
-          />
-        </div>
-      </details>
+      <Show when={kind().isProgram}>
+        <details>
+          <summary>{t.format}</summary>
+          <div class="form">
+            <SelectField
+              name="hook-type"
+              label={t.contentType}
+              hint={t.contentTypeHint}
+              value={before?.content_type ?? 'json'}
+              options={[
+                { value: 'json', words: t.asJson },
+                { value: 'form', words: t.asForm },
+              ]}
+            />
+            <SelectField
+              name="hook-method"
+              label={t.method}
+              hint={t.methodHint}
+              value={before?.method === 'GET' ? 'GET' : 'POST'}
+              options={METHODS}
+            />
+          </div>
+        </details>
+      </Show>
       <label class="choice">
         <input type="checkbox" name="hook-active" checked={before?.is_active ?? true} />
         <span>

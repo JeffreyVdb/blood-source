@@ -1,0 +1,165 @@
+/// Webhooks for chats, for Packagist and for the builds of SourceHut: what each of them needs, and in which forms its
+/// address can be given. `news.blood` has what they are told, and `letters.blood` how.
+///
+/// Everything here follows the public documentation of the services. None of it was tried with a real one.
+namespace bs.hooks
+
+/// Those that get a sentence about what happened.
+priv const CHATS: [str; 8] = ["slack", "discord", "telegram", "msteams", "matrix", "dingtalk", "feishu", "wechatwork"]
+/// Those that are told that there is something new to fetch.
+priv const FETCHERS: [str; 2] = ["packagist", "sourcehut_builds"]
+
+pub fn is_chat(kind: str) -> bool { CHATS.any({ k => k == kind }) }
+priv fn is_fetcher(kind: str) -> bool { FETCHERS.any({ k => k == kind }) }
+/// Whether it is sent in the way of one service, and not as the JSON that programs for Forgejo and Gitea read.
+pub fn is_service(kind: str) -> bool { is_chat(kind) || is_fetcher(kind) }
+
+/// Whether the secret is a token that says who sends. The others that have one sign with it.
+priv fn has_token(kind: str) -> bool { ["telegram", "matrix", "packagist", "sourcehut_builds"].any({ k => k == kind }) }
+priv fn is_signed(kind: str) -> bool { ["dingtalk", "feishu"].any({ k => k == kind }) }
+
+/// What a service has to know besides its address. Nothing in it is secret. It is in the column `options` as JSON.
+@derive(std.Json, Eq, Show)
+pub struct Extras {
+    /// The chat of Telegram, the room of Matrix, or the address of the package. Empty is the repository itself for that one.
+    pub target: str = "",
+    /// Of Discord or Telegram.
+    pub thread: str = "",
+    /// Of Packagist.
+    pub login: str = "",
+    /// The path of the file that says what SourceHut has to build.
+    pub manifest: str = "",
+    /// `public`, `unlisted` or `private`: who may see the build.
+    pub visibility: str = "",
+    /// Whether the build gets the secrets of the account at SourceHut.
+    pub with_secrets: bool = false,
+}
+
+pub fn Hook.extras(h: Hook) -> Extras { std.json.decode<Extras>(h.options) catch { std.json.Bad { .. } => Extras {} } }
+
+pub const MANIFEST: str = ".build.yml"
+priv const MOST_TARGET: u64 = 255
+
+/// The address that is meant when nobody names one.
+priv fn usual_address(kind: str) -> str {
+    match kind {
+        "telegram" => "https://api.telegram.org",
+        "packagist" => "https://packagist.org",
+        "sourcehut_builds" => "https://builds.sr.ht",
+        _ => "",
+    }
+}
+
+/// `w` for a webhook of this kind, with what an address in the form of Forgejo has in it at its place: there, the token
+/// and the chat of Telegram and the room of Matrix are parts of the address.
+priv fn tidied(kind: str, w: Wish) -> Wish {
+    let .Some(url) = w.url else { return w.clone() }
+    let out = w.clone()
+    let end = std.bytes.find_byte(url, 0, url.len(), '?')
+    let (path, query): (str, str) = (url[0..end].clone(), if end < url.len() { url[end + 1..url.len()].clone() } else { "" })
+    if kind == "telegram" && (try path.find("/bot")).ok() is .Some(at) {
+        let tail = path[at + 4..path.len()].clone() // slice: behind the four signs that were found.
+        let rest = tail.split("/")
+        if out.secret is .None && rest[0] != "" { out.secret = .Some(rest[0].clone()) }
+        for part in query.split("&") {
+            let sign = std.bytes.find_byte(part, 0, part.len(), '=')
+            if sign == part.len() { continue }
+            let (name, value): (str, str) = (part[0..sign].clone(), plain(part[sign + 1..part.len()].clone()))
+            if name == "chat_id" && out.target is .None { out.target = .Some(value) } else if name == "message_thread_id" && out.thread is .None { out.thread = .Some(value) }
+        }
+        out.url = .Some(path[0..at].clone())
+        return out
+    }
+    if kind == "matrix" && (try path.find("/_matrix/")).ok() is .Some(at) {
+        if (try path.find("/rooms/")).ok() is .Some(room) && out.target is .None {
+            let tail = path[room + 7..path.len()].clone() // slice: behind the seven signs that were found.
+            let rest = tail.split("/")
+            out.target = .Some(plain(rest[0].clone()))
+        }
+        out.url = .Some(path[0..at].clone())
+        return out
+    }
+    // The rest of these addresses is ours to add.
+    let whole = url.clone()
+    if has_token(kind) { while whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() } }
+    out.url = .Some(whole)
+    out
+}
+
+/// A part of an address without its `%`.
+priv fn plain(text: str) -> str { std.text.from_utf8_lossy(bs.web.unescape(text)) }
+
+/// Makes `h`, which has what `w` says, fit for its service, or says what is missing. `is_other` is whether it was of
+/// another kind before, or is new.
+priv fn fit_service(mut h: Hook, w: Wish, is_other: bool) fails { bs.work.Failure } {
+    if h.url == "" { h.url = usual_address(h.kind) }
+    let e = if is_other { Extras {} } else { h.extras() }
+    e.target = (w.target.clone() ?? e.target).trim()
+    e.thread = (w.thread.clone() ?? e.thread).trim()
+    e.login = (w.login.clone() ?? e.login).trim()
+    e.manifest = (w.manifest.clone() ?? e.manifest).trim()
+    e.visibility = std.text.ascii_lower_str(w.visibility.clone() ?? e.visibility)
+    e.with_secrets = w.with_secrets ?? e.with_secrets
+    if h.method != "POST" || h.content_type != "json" { fail part(.Format) }
+    if has_token(h.kind) && h.url.contains("?") { fail part(.Address) }
+    if h.kind == "telegram" && !is_chat_id(e.target) { fail part(.Chat) }
+    if h.kind == "matrix" && (!e.target.starts_with("!") || e.target.len() < 2 || !is_word(e.target, MOST_TARGET)) { fail part(.Room) }
+    if h.kind == "packagist" && e.target != "" && read_url(e.target) is .None { fail part(.Package) }
+    if h.kind == "packagist" && !h.has_authorization && (e.login == "" || e.login.contains(":") || !is_word(e.login, MOST_TARGET)) { fail part(.Login) }
+    if (h.kind == "discord" || h.kind == "telegram") && !is_digits(e.thread) { fail part(.Thread) }
+    if h.kind == "sourcehut_builds" {
+        if e.manifest == "" { e.manifest = MANIFEST.clone() }
+        if e.visibility == "" { e.visibility = "private" }
+        if e.manifest.len() > 1000 || has_control(e.manifest) || bs.vcs.TreePath.of(e.manifest) is .None { fail part(.Manifest) }
+        if !["public", "unlisted", "private"].any({ v => v == e.visibility }) { fail part(.Visibility) }
+    }
+    if has_token(h.kind) {
+        // Telegram has the token in the address, and the others in a header, which can be given as a whole instead.
+        if !h.has_secret && (h.kind == "telegram" || !h.has_authorization) { fail part(.Token) }
+        if w.secret is .Some(token) && token != "" && (if h.kind == "telegram" { !is_bot_token(token) } else { !is_word(token, MOST_SECRET) }) { fail part(.Token) }
+    } else if h.has_secret && !is_signed(h.kind) { fail part(.NoSecret) }
+    if is_fetcher(h.kind) && h.wanted() != ["push"] { fail part(.Events) }
+    // Only what this service has is kept, so that nothing old comes back with another kind.
+    h.options = std.json.encode(Extras {
+        target: if ["telegram", "matrix", "packagist"].any({ k => k == h.kind }) { e.target.clone() } else { "" },
+        thread: if h.kind == "discord" || h.kind == "telegram" { e.thread.clone() } else { "" },
+        login: if h.kind == "packagist" { e.login.clone() } else { "" },
+        manifest: if h.kind == "sourcehut_builds" { e.manifest.clone() } else { "" },
+        visibility: if h.kind == "sourcehut_builds" { e.visibility.clone() } else { "" },
+        with_secrets: h.kind == "sourcehut_builds" && e.with_secrets,
+    })
+}
+
+priv fn part(what: bs.errors.HookPart) -> bs.work.Failure { .Bad(.HookPart { what }) }
+
+/// Printable ASCII without blanks, and not longer than `most`.
+priv fn is_word(text: str, most: u64) -> bool {
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) >= 127 { return false } }
+    text.len() <= most
+}
+
+/// Digits of a number that an `i64` holds, or nothing at all.
+priv fn is_digits(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    if text == "" { return true }
+    let number: Option<i64> = try std.num.parse_i64(text)
+    number is .Some(_)
+}
+
+/// The number of a chat, or `@` and the name of a public channel.
+priv fn is_chat_id(text: str) -> bool {
+    if text.starts_with("@") {
+        for i in 1..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) && text.byte(i) != '_' { return false } }
+        return text.len() > 1 && text.len() <= 64
+    }
+    let digits = if text.starts_with("-") { text[1..text.len()].clone() } else { text.clone() }
+    digits != "" && is_digits(digits)
+}
+
+/// `123456:ABC-DEF_1`. It goes into an address, so nothing else can be in it.
+priv fn is_bot_token(text: str) -> bool {
+    let at = std.bytes.find_byte(text, 0, text.len(), ':')
+    if at == 0 || at + 1 >= text.len() || text.len() > MOST_TARGET || !is_digits(text[0..at].clone()) { return false }
+    for i in at + 1..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) && text.byte(i) != '_' && text.byte(i) != '-' { return false } }
+    true
+}

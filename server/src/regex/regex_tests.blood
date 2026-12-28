@@ -1,0 +1,36 @@
+/// What the expressions find. The table is compared with Python's `re` in tests/keys/run.py.
+namespace bs.regex
+
+priv fn finds(expression: str, text: str) -> Option<bool> {
+    let .Some(x) = compile(expression) else { return .None }
+    let steps: u64 = 0
+    .Some(x.finds(text, mut steps))
+}
+
+test "what is found" {
+    for (expression, text, want) in [
+        ("v", "a v b", true), ("^v", "av", false), ("^v[0-9]+$", "v12", true), ("^v[0-9]+$", "v12a", false), ("^v[0-9]+$", "v", false), ("", "", true), ("", "x", true),
+        ("a|b", "xb", true), ("^(a|bc)$", "bc", true), ("^(a|bc)$", "b", false), ("^(a|)$", "", true), ("^a{2}$", "aa", true), ("^a{2}$", "aaa", false),
+        ("^a{2,}$", "aaaa", true), ("^a{2,3}$", "aaaa", false), ("^a{0,2}$", "", true), ("^(ab)*$", "abab", true), ("^(ab)*$", "aba", false), ("^(a*)*$", "aaa", true),
+        ("^(a*)+b$", "aab", true), ("^(?:v)?\\d+\\.\\d+$", "1.2", true), ("^(?:v)?\\d+\\.\\d+$", "1x2", false), ("^[^a-c]+$", "xyz", true), ("^[^a-c]+$", "xbz", false),
+        ("^[]a]+$", "a]", true), ("^[a-]+$", "a-", true), ("^[\\w.-]+$", "a_1.-", true), ("^[\\w.-]+$", "a/b", false), ("^\\W$", "/", true), ("^.$", "é", true), ("^é+$", "éé", true),
+        ("\\$$", "a$", true), ("a$$b", "a$$b", false), ("^rel/.*$", "rel/1/2", true), ("a*?b", "aab", true), ("^\\S+$", "a b", false), ("x^a", "xa", false),
+    ] { assert "$expression in $text ${finds(expression, text) ?? !want}" == "$expression in $text $want" }
+}
+
+test "what is refused" {
+    for bad in ["(", ")", "a)", "(a", "[", "[a", "[b-a]", "*", "+a", "a**", "a{", "a{x}", "a{2", "a{3,2}", "a{101}", "a{02}", "a{00}", "a{1,02}", "a{01,2}", "a{,3}", "a{}", "a{,}", "a{1", "a{1,", "a{1,2", "a{ 1}", "a{1 }", "a{1, 2}", "a{1,2,3}", "a{-1}", "a{+1}", "a{1}{2}", "{1}", "a{１}", "a}",
+        "\\", "\\b", "\\1", "\\pL", "(?i)a", "(?=a)", "(?P<n>a)", "[[:alpha:]]", "[\\D]", "^*", "}",
+        "(a{100}){100}", "((((){100}){100}){100}){100}", "${"(".repeat(30)}${")".repeat(30)}", "a".repeat(1001)] {
+        assert compile(bad) is .None
+    }
+}
+
+test "no expression takes long" {
+    for expression in ["^(a|a)*b$", "^(a*)*b$", "^(a?){50}a{50}b$", "(a+)+b", "(.*)*(.*)*(.*)*x", "(x|a|aa|aaa)*y"] {
+        let .Some(x) = compile(expression) else { return std.test.fail_msg(expression) }
+        let steps: u64 = 0
+        assert !x.finds("a".repeat(250), mut steps)
+        if steps > 251 * (x.parts.len() * 2 + 2) { std.test.fail_msg("$expression took $steps") }
+    }
+}

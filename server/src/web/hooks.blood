@@ -129,7 +129,12 @@ priv fn reply_hook(mut call: httpd.Call, status: u16, ours: bool, h: bs.hooks.Ho
 
 /// `config` in `CreateHookOption` and `EditHookOption` of both. What else is in it is not looked at.
 @derive(std.Json)
-priv struct Settings { url: Option<str>, content_type: Option<str>, http_method: Option<str>, secret: Option<str> }
+priv struct Settings {
+    url: Option<str>, content_type: Option<str>, http_method: Option<str>, secret: Option<str>,
+    // Of services. The descriptions of both name no fields for them, so these are the words of the services themselves.
+    token: Option<str>, chat_id: Option<str>, thread_id: Option<str>, room_id: Option<str>, package_url: Option<str>, username: Option<str>, manifest_path: Option<str>,
+    visibility: Option<str>, secrets: Option<str>,
+}
 
 /// `CreateHookOption` and `EditHookOption` of both.
 @derive(std.Json)
@@ -144,11 +149,22 @@ priv struct HookBody {
 }
 
 priv fn wish_of(b: HookBody) -> bs.hooks.Wish {
-    let c = b.config.clone() ?? Settings { url: .None, content_type: .None, http_method: .None, secret: .None }
-    bs.hooks.Wish {
-        name: b.name.clone(), url: c.url.clone(), method: c.http_method.clone(), content_type: c.content_type.clone(), secret: c.secret.clone(),
-        authorization: b.authorization_header.clone(), events: b.events.clone() ?? [], branch_filter: b.branch_filter.clone(), is_active: b.active,
+    let c = b.config.clone() ?? Settings {
+        url: .None, content_type: .None, http_method: .None, secret: .None, token: .None, chat_id: .None, thread_id: .None, room_id: .None, package_url: .None,
+        username: .None, manifest_path: .None, visibility: .None, secrets: .None,
     }
+    bs.hooks.Wish {
+        name: b.name.clone(), url: c.url.clone(), method: c.http_method.clone(), content_type: c.content_type.clone(), secret: first_of([c.token, c.secret]),
+        authorization: b.authorization_header.clone(), events: b.events.clone() ?? [], branch_filter: b.branch_filter.clone(), is_active: b.active,
+        target: first_of([c.chat_id, c.room_id, c.package_url]), thread: c.thread_id.clone(), login: c.username.clone(),
+        manifest: c.manifest_path.clone(), visibility: c.visibility.clone(), with_secrets: if c.secrets is .Some(word) { .Some(word == "true") } else { .None },
+    }
+}
+
+/// The first that is there.
+priv fn first_of(all: Vec<Option<str>>) -> Option<str> {
+    for one in all { if one is .Some(text) { return .Some(text.clone()) } }
+    .None
 }
 
 priv fn new_wish(b: HookBody) -> bs.hooks.Wish fails { bs.web.Refusal } {
@@ -195,7 +211,7 @@ priv fn delivery_of(d: bs.hooks.Delivery) -> DeliveryShape {
     DeliveryShape {
         uuid: d.uuid.clone(), event_type: d.event.clone(), is_delivered: d.state != "waiting", is_succeeded: d.state == "done",
         delivered_at: bs.web.time_or_none(d.tried_at),
-        request: Asked { url: d.url.clone(), http_method: d.method.clone(), headers: headers_in(d.request_headers), body: d.payload.clone() },
+        request: Asked { url: d.url.clone(), http_method: d.method.clone(), headers: headers_in(d.request_headers), body: if d.sent == "" { d.payload.clone() } else { d.sent.clone() } },
         response: if d.status is .Some(status) { .Some(Answered { status, headers: headers_in(d.answer_headers), body: d.answer_body.clone() }) } else { .None },
     }
 }
@@ -232,12 +248,20 @@ priv struct OwnBody {
     events: Option<Vec<str>>,
     branch_filter: Option<str>,
     is_active: Option<bool>,
+    // Of a service.
+    target: Option<str>,
+    thread: Option<str>,
+    login: Option<str>,
+    manifest: Option<str>,
+    visibility: Option<str>,
+    with_secrets: Option<bool>,
 }
 
 priv fn own_wish(b: OwnBody) -> bs.hooks.Wish {
     bs.hooks.Wish {
         kind: b.kind.clone(), name: b.name.clone(), url: b.url.clone(), method: b.method.clone(), content_type: b.content_type.clone(), secret: b.secret.clone(),
         authorization: b.authorization.clone(), events: b.events.clone() ?? [], branch_filter: b.branch_filter.clone(), is_active: b.is_active,
+        target: b.target.clone(), thread: b.thread.clone(), login: b.login.clone(), manifest: b.manifest.clone(), visibility: b.visibility.clone(), with_secrets: b.with_secrets,
     }
 }
 
@@ -252,15 +276,19 @@ pub struct OwnHook {
     maker: Option<str>,
     /// Why the server switched it off: `maker`, who may not administer this place any more. Nothing if somebody did.
     off_because: Option<str>,
+    /// Of a service: the chat, the room or the package, and what else it has to know. Empty for the others.
+    target: str, thread: str, login: str, manifest: str, visibility: str, with_secrets: bool,
 }
 
 pub fn own_shape(h: bs.hooks.Hook) -> OwnHook {
+    let e = h.extras()
     OwnHook {
         id: h.id, kind: h.kind.clone(), name: h.name.clone(), url: h.url.clone(), method: h.method.clone(), content_type: h.content_type.clone(),
         has_secret: h.has_secret, has_authorization: h.has_authorization, events: h.wanted(), branch_filter: h.branch_filter.clone(), is_active: h.is_active,
         created_at: bs.web.time_text(h.created_at), updated_at: bs.web.time_text(h.updated_at),
         last_state: if h.last_state == "" { .None } else { .Some(h.last_state.clone()) }, last_at: bs.web.time_or_none(h.last_at),
         maker: h.maker.clone(), off_because: h.off_because.clone(),
+        target: e.target.clone(), thread: e.thread.clone(), login: e.login.clone(), manifest: e.manifest.clone(), visibility: e.visibility.clone(), with_secrets: e.with_secrets,
     }
 }
 

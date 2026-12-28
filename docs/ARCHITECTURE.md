@@ -66,6 +66,7 @@ In `server/src/`, one directory per namespace:
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
 | `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
+| `bs.deploykeys`, `bs.makers`, `bs.regex` | SSH keys that open one repository ([SSH.md](SSH.md#deploy-keys)); switching off what somebody made who lost the repository; regular expressions that always end | 4b |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
 | `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
 | `bs.logs` | What jobs print, in numbered lines, and the text of it made safe to show | 5 |

@@ -1,0 +1,33 @@
+/// Deploy keys: SSH keys that open one repository and belong to nobody. docs/SSH.md says what they may do.
+namespace bs.store
+
+priv const M0017: str = r#"
+CREATE TABLE deploy_keys (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    title          TEXT    NOT NULL,
+    kind           TEXT    NOT NULL,
+    content        TEXT    NOT NULL,
+    -- As ssh-keygen -l shows it. The same key may open several repositories, but it is never in ssh_keys too.
+    fingerprint    TEXT    NOT NULL,
+    can_write      INTEGER NOT NULL CHECK (can_write IN (0, 1)),
+    is_active      INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    -- 'maker': who answers for it may not administer the repository any more.
+    off_because    TEXT CHECK (off_because IN ('maker')),
+    -- Who answers for it: who added it, or switched it on last. NULL for the command line.
+    created_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    last_used_at   INTEGER,
+    UNIQUE (repository_id, fingerprint)
+) STRICT;
+CREATE INDEX deploy_keys_by_fingerprint ON deploy_keys (fingerprint, id);
+CREATE INDEX deploy_keys_by_maker ON deploy_keys (created_by) WHERE created_by IS NOT NULL;
+
+-- Whether deploy keys that may write are on the list of those who may push, or rewrite the history.
+ALTER TABLE protected_branches ADD COLUMN push_deploy_keys INTEGER NOT NULL DEFAULT 0 CHECK (push_deploy_keys IN (0, 1));
+ALTER TABLE protected_branches ADD COLUMN force_push_deploy_keys INTEGER NOT NULL DEFAULT 0 CHECK (force_push_deploy_keys IN (0, 1));
+
+-- The deploy key whose push started the run, and which stands behind it. Not a reference: the key can be deleted, and
+-- then nobody stands behind the run any more.
+ALTER TABLE runs ADD COLUMN deploy_key_id INTEGER;
+"#

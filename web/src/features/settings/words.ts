@@ -43,3 +43,14 @@ export function browserInWords(agent: string): string {
   if (!browser) return agent.trim() ? agent : t.unknownProgram;
   return system ? t.browserOn({ browser, system }) : browser;
 }
+
+/** A mistake that is easy to make, and bad: the half that must stay secret. */
+const PRIVATE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|^PuTTY-User-Key-File/;
+
+/** What is wrong with a public key that somebody pasted, before it is sent. `none` if there is nothing. */
+export function badPublicKey(typed: string, none: string): string | undefined {
+  const text = typed.trim();
+  if (!text) return none;
+  if (PRIVATE.test(text)) return t.privateKey;
+  return text.includes('\n') ? t.pasteOneKey : undefined;
+}
