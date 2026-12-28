@@ -21,6 +21,7 @@ pub layer Watching.Live: Watching {
 
 priv fn new_watching() -> std.sync.Shared<std.sync.Semaphore> { std.sync.Shared.new(std.sync.Semaphore.new(MOST_WATCHING)) }
 
+@derive(Copy)
 pub enum Waited { Something, Nothing, NoPlace }
 
 /// The bell can be missed by a hair, and a job can end without a line. So nobody sleeps longer than this at once.

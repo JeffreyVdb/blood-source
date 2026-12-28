@@ -101,8 +101,9 @@ priv fn copy_logs(from: bs.store.Layout, to: str, older: Option<Older>) -> Copie
             }
             let target = target_in(to, k.path())?
             if link_older(source, k.path(), older, target, mut out)? { continue }
-            if copy_log(source, target, k)? is .Some(sum) { out.files.push(File { path: k.path(), size: sum.size, sha256: sum.sha256 }) }
-            if wrong_with(target, k, true) is .Some(why) { out.damaged.push(damaged(k.path(), log_words(k), why)) }
+            let copied = copy_log(source, target, k)?
+            if copied is .Some(sum) { out.files.push(File { path: k.path(), size: sum.size, sha256: sum.sha256.clone() }) }
+            if wrong_with(if copied is .Some(_) { target } else { source }, k, true) is .Some(why) { out.damaged.push(damaged(k.path(), log_words(k), why)) }
         }
         finish_part(std.path.join(to, LOGS))?
     } catch {
@@ -136,7 +137,10 @@ priv fn link_older(source: str, path: str, older: Option<Older>, target: str, mu
 
 /// Copies a log up to its last whole batch. Nothing is there if the log cannot be read.
 priv fn copy_log(source: str, target: str, k: KnownLog) -> Option<Digest> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let seen = bs.logs.examine(source, k.id, false) catch { _ => return .None }
+    let seen = bs.logs.examine(source, k.id, false) catch {
+        // The caller asks what is wrong with it.
+        bs.logs.Failure.Broken { .. } | bs.logs.Failure.Gap { .. } | bs.logs.Failure.Complete | bs.logs.Failure.Full | bs.logs.Failure.Bad => return .None,
+    }
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, PRIVATE_FILE)?
     defer std.sys.Fs.close_quiet(move fd)
     let hash = std.crypto.Sha256.new()

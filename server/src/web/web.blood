@@ -102,7 +102,10 @@ pub bundle Services = {
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door, bs.logs.Memory, bs.artifacts.Turns, Watching }
+pub bundle Shared = {
+    std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door,
+    bs.logs.Memory, bs.artifacts.Turns, Watching,
+}
 
 /// What the web server has to know of the settings.
 pub struct Setup {

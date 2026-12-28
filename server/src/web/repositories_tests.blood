@@ -58,7 +58,7 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     furnish_run(t, name)
 }
 
-/// A run with a job, a log of one line and an artifact, which all have the number of the repository.
+/// The run 2 with a job, a log of one line and an artifact. In the database all of them have the number of the repository.
 priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let (id, _) = ids_in(t, name)
     let l = bs.store.Layout.new(t.data)
@@ -67,7 +67,7 @@ priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
         try {
             let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
-                VALUES ($id, $id, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
+                VALUES ($id, $id, 2, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
             let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, timeout_ms)
                 SELECT id, id, id, owner_id, 1, 'a', 'a', 'running', 'claim ' || id, 1 FROM repositories WHERE id = $id".exec()?
             let _ = sql"INSERT INTO artifacts (id, repository_id, run_id, job_id, attempt, name, media_type, state, size, sha256, created_at, finished_at, expires_at)
@@ -302,6 +302,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /actions/artifacts/{artifact_id}", 401, 403, 204, 204),
         ("GET /actions/artifacts/{artifact_id}/zip", 200, 200, 200, 200),
         ("GET /actions/runs/{run_id}/artifacts", 200, 200, 200, 200),
+        ("GET /actions/runs/{number}/artifacts/{artifact}", 200, 200, 200, 200),
 
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
@@ -356,7 +357,7 @@ priv fn line_of(r: Route) -> str {
 
 /// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
 priv fn is_about_repository(r: Route) -> bool {
-    let is_file = ["raw", "media", "archive"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
+    let is_file = ["raw", "media", "archive", "actions"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
     is_file || r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
 
@@ -372,6 +373,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
+        "{artifact}" => "out",
         "{comment}" => "1000000000001",
         "{section}" => "people",
         "{head}" => "topic",

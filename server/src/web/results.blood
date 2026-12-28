@@ -129,7 +129,7 @@ priv fn do_function(mut call: httpd.Call, id: u32, job: bs.artifacts.Job, asked:
         },
         LIST => {
             let wanted: Option<i64> = if asked.id_filter is .Some(text) { .Some(std.num.parse_i64(text) ?? 0) } else { .None }
-            let found = done(try bs.artifacts.Artifacts.of_run(job, asked.name_filter.clone(), wanted))?
+            let found = done(try bs.artifacts.Artifacts.of_run(job, asked.name_filter, wanted))?
             try bs.web.reply_json(mut call, 200, All { artifacts: [One {
                 workflow_run_backend_id: "${a.run}", workflow_job_run_backend_id: "${a.job}", database_id: "${a.id}", name: a.name.clone(),
                 size: "${a.size}", created_at: bs.web.time_text(a.created_at), digest: "sha256:${std.enc.hex_str(a.sha256)}",
@@ -218,7 +218,7 @@ priv fn put(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error,
     answer_stored(mut call)?
 }
 
-priv fn answer_stored(mut call: httpd.Call) needs { httpd.Io, std.sys.Clock } fails { httpd.Error } {
+priv fn answer_stored(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
     // The client of Azure expects these.
     let _ = call.set_header("ETag", "\"0\"")
     let _ = call.set_header("x-ms-request-server-encrypted", "false")

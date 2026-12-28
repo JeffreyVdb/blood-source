@@ -51,7 +51,8 @@ test "a batch is stored once, however often and however it overlaps" {
             assert (try Logs.append(8, 1, numbered(1, 1))) is .Err(.Gap { want: 0 })
             for (job, first) in [(0i64, 0i64), (-1, 0), (7, -1), (7, std.i64.MAX)] { assert (try Logs.append(job, first, numbered(0, 1))) is .Err(.Bad) }
             assert has_all(7, 8)?
-            let t = tail(7, 3)?
+            assert tail(7, 0)? == 8 && tail(7, 100)? == 0 && tail(7, -1)? == 8 && tail(9, 3)? == 0
+            let t = Logs.read(7, tail(7, 3)?, 10, .None)?
             assert t.lines.len() == 3 && t.lines[0].number == 5 && t.is_end && !t.is_complete
             assert [n.number for n in Logs.read(7, 1, 10, .Some(2))?.lines] == [2, 5]
             // Another log is another one.

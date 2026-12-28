@@ -258,8 +258,6 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // The secret in the address opens them, and here there is none.
         ("PUT /api/blood-source/v1/artifacts/{id}/content", 403, 403),
         ("GET /api/blood-source/v1/artifacts/{id}/content", 403, 403),
-        // A repository that is not there.
-        ("GET /{owner}/{repo}/actions/runs/{number}/artifacts/{artifact}", 404, 404),
 
         // Of an organisation that neither may know of.
         ("GET /api/v1/orgs/{org}", 404, 404),

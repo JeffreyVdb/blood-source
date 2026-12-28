@@ -72,7 +72,17 @@ priv fn content_of(a: Artifact) -> str needs { Artifacts } fails { Failure } {
     out.into_str_lossy()
 }
 
-priv fn why<T>(move r: Result<T, Failure>) -> str { match move r { .Ok(_) => "fine", .Err(.TooMuch { .. }) => "too much", .Err(.Bad { .. }) => "bad", .Err(.NotFound) => "missing", .Err(.Closed) => "closed", .Err(.Exists) => "exists", .Err(e) => "$e" } }
+priv fn why<T>(move r: Result<T, Failure>) -> str {
+    match move r {
+        .Ok(_) => "fine",
+        .Err(.TooMuch { .. }) => "too much",
+        .Err(.Bad { .. }) => "bad",
+        .Err(.NotFound) => "missing",
+        .Err(.Closed) => "closed",
+        .Err(.Exists) => "exists",
+        .Err(e) => "$e",
+    }
+}
 
 test "an artifact arrives in blocks, and is there once the job says so" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
@@ -89,7 +99,7 @@ test "an artifact arrives in blocks, and is there once the job says so" {
             put_block(a, "MQ==", "wrong")?
             put_block(a, "MQ==", "hello ")?
             put_block(a, "Mw==", "never named")?
-            assert why(try Artifacts.create(job(1), "out", ZIP, .None)) == "exists"
+            assert why(try Artifacts.create(job(2), "out", ZIP, .None)) == "exists"
             assert why(try Artifacts.finalize(job(1), "out", 11, .None)) == "bad"
             assert why(try Artifacts.join(a.secret, a.artifact, ["MQ==", "MQ=="])) == "bad" && why(try Artifacts.join(a.secret, a.artifact, ["MQ==", "NA=="])) == "bad"
             assert Artifacts.of_run(job(2), .None, .None)?.is_empty() && Artifacts.list(bob, 1, .None, .None, bs.db.Page {})?.total == 0
@@ -110,6 +120,14 @@ test "an artifact arrives in blocks, and is there once the job says so" {
             std.sys.Fs.make_dir_all(l.unfinished(a.artifact))?
             let _ = Artifacts.clean()?
             assert std.sys.Fs.list("${l.artifacts}/${bs.store.UNFINISHED}")?.is_empty() && number(sql"SELECT count(*) FROM artifact_blocks")? == 0
+            assert why(try Artifacts.create(job(1), "out", ZIP, .None)) == "exists"
+            // One that was cut short is no obstacle: for the same job at once, and for others when that job is over.
+            let cut = Artifacts.create(job(1), "again", ZIP, .None)?
+            put_block(cut, "MQ==", "x")?
+            let new = Artifacts.create(job(1), "again", ZIP, .None)?
+            assert new.artifact != cut.artifact && why(try put_block(cut, "MQ==", "x")) == "closed"
+            put_block(new, "MQ==", "x")?
+            assert why(try Artifacts.create(job(2), "again", ZIP, .None)) == "exists"
             // Without any content.
             let empty = Artifacts.create(job(1), "empty", "text/plain", .None)?
             Artifacts.join(empty.secret, empty.artifact, [])?

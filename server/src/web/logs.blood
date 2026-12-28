@@ -37,7 +37,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 @derive(std.Json)
 priv struct Batch { first: i64, lines: Vec<Vec<std.json.Value>> }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Stored { next: i64, cancel: bool }
 
 priv fn append(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -87,13 +87,13 @@ priv fn count_in(call: httpd.Call, name: str) -> Option<i64> {
 }
 
 /// Which lines somebody wants.
+@derive(Copy)
 priv struct Wanted { from: i64, step: Option<i64>, end: Option<i64> }
 
 priv fn wanted_lines(call: httpd.Call, job: i64) -> Wanted needs { bs.web.Services } fails { bs.web.Refusal } {
     let w = Wanted { from: count_in(call, "from") ?? 0, step: count_in(call, "step"), end: .None }
     if count_in(call, "tail") is .Some(n) {
-        let there = from_logs(try bs.logs.Logs.state(job))?
-        if there is .Some(s) { w.from = std.num.max(w.from, s.lines - std.num.min(n, s.lines)) }
+        w.from = std.num.max(w.from, from_logs(try bs.logs.tail(job, n))?)
     }
     if w.step is .Some(n) && bs.web.from_work(try bs.logs.Records.step(job, n))? is .Some(span) {
         // This only spares reading the rest. Which line belongs to a step, the line itself says.

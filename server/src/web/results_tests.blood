@@ -11,6 +11,14 @@ priv fn path_in(json: str, name: str) -> str {
     url[at..url.len()].clone()
 }
 
+/// The value of `ACTIONS_RUNTIME_TOKEN`. The client of GitHub takes it for a JWT and reads the numbers of the run and
+/// of the job from it. The part for the signature is the token of the job, and the server looks at nothing else.
+priv fn runtime_token(run: i64, job: i64, token: str) -> str {
+    let head = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"none\",\"typ\":\"JWT\"}"), .UrlNoPad)
+    let claims = std.enc.base64_str(std.bytes.of_str("{\"scp\":\"Actions.Results:$run:$job\"}"), .UrlNoPad)
+    "$head.$claims.$token"
+}
+
 test "a job sends lines and an artifact, and people get them" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
@@ -74,8 +82,8 @@ test "a job sends lines and an artifact, and people get them" {
         let _ = expect(t, stranger(), "PUT", "$read&comp=block&blockid=x", "x", 403)?
 
         // Whatever the job calls it, it is a file to be saved.
-        for path in [read.clone(), "/api/v1/repos/bob/vault/actions/artifacts/$artifact/zip", "/bob/vault/actions/runs/1/artifacts/%C3%A9%20%27b"] {
-            let got = send(t, if path == read { stranger() } else { t.bob.clone() }, "GET", path, "")?
+        for (who, path) in [(stranger(), read.clone()), (t.bob.clone(), "/api/v1/repos/bob/vault/actions/artifacts/$artifact/zip"), (t.bob.clone(), "/bob/vault/actions/runs/2/artifacts/%C3%A9%20%27b")] {
+            let got = send(t, who, "GET", path, "")?
             if got.status != 200 || got.text() != "hello world" { std.test.fail_msg("$path answers ${got.status} ${got.text()}") }
             assert got.header("Content-Type") == .Some("application/octet-stream") && got.header("X-Content-Type-Options") == .Some("nosniff")
             assert (got.header("Content-Disposition") ?? "").starts_with("attachment") && (got.header("Content-Security-Policy") ?? "").contains("sandbox")

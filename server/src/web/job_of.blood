@@ -18,7 +18,8 @@ pub layer JobTokens.Live: JobTokens needs { sql.Db, bs.secrets.Secrets } {
     }
 }
 
-/// The running job whose token the request has, also in the form of [[runtime_token]].
+/// The running job whose token the request has, also in the form that docs/ACTIONS.md has for `ACTIONS_RUNTIME_TOKEN`:
+/// three parts with dots between them, of which the last one is the token.
 pub fn job_of(call: httpd.Call) -> Option<bs.artifacts.Job> needs { JobTokens } fails { Refusal } {
     if call.header_count("Authorization") != 1 { return .None }
     let .Some(.Token { secret }) = read_authorization(call.header("Authorization") ?? "", "") else { return .None }
@@ -26,12 +27,4 @@ pub fn job_of(call: httpd.Call) -> Option<bs.artifacts.Job> needs { JobTokens } 
     // Whatever stands before the last dot is never looked at: anybody can write it.
     if parts.len() != 1 && parts.len() != 3 { return .None }
     from_work(try JobTokens.find(parts[parts.len() - 1]))?
-}
-
-/// The value of `ACTIONS_RUNTIME_TOKEN`. The client of GitHub takes it for a JWT and reads the numbers of the run and
-/// of the job from it. The part for the signature is the token of the job, and the server looks at nothing else.
-pub fn runtime_token(run: i64, job: i64, token: str) -> str {
-    let head = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"none\",\"typ\":\"JWT\"}"), .UrlNoPad)
-    let claims = std.enc.base64_str(std.bytes.of_str("{\"scp\":\"Actions.Results:$run:$job\"}"), .UrlNoPad)
-    "$head.$claims.$token"
 }

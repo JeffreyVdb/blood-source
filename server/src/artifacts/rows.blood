@@ -66,8 +66,8 @@ priv fn require_running(job: Job) needs { sql.Db } fails { Failure } {
     if number(sql"SELECT count(*) FROM jobs WHERE id = ${job.id} AND state = 'running'")? == 0 { fail Failure.Closed }
 }
 
-@derive(sql.Row)
-priv struct Same { id: i64, job_id: i64, state: str, blocks: i64 }
+@derive(Copy, sql.Row)
+priv struct Same { id: i64, is_ready: bool, is_mine: bool, is_over: bool, is_new: bool }
 
 priv fn create_one(rules: Rules, job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
     check_name(name)?
@@ -78,14 +78,17 @@ priv fn create_one(rules: Rules, job: Job, name: str, media_type: str, expires_a
     let kind = media_type_of(media_type)
     let id = write_rows<i64>({ tx => provide { sql.InTx(tx) } {
         require_running(job)?
-        let same = row<Same>(sql"SELECT id, job_id, state, (SELECT count(*) FROM artifact_blocks b WHERE b.artifact_id = a.id) AS blocks
-            FROM artifacts a WHERE run_id = ${job.run} AND attempt = ${job.attempt} AND name = $name AND state <> 'gone'")?
-        let id = if same is .Some(s) {
+        let same = row<Same>(sql"SELECT a.id, a.state = 'ready' AS is_ready, a.job_id = ${job.id} AS is_mine, j.state <> 'running' AS is_over,
+            a.state = 'open' AND NOT EXISTS (SELECT 1 FROM artifact_blocks b WHERE b.artifact_id = a.id) AS is_new
+            FROM artifacts a JOIN jobs j ON j.id = a.job_id WHERE a.run_id = ${job.run} AND a.attempt = ${job.attempt} AND a.name = $name AND a.state <> 'gone'")?
+        if same is .Some(s) && (s.is_ready || !(s.is_mine || s.is_over)) { fail Failure.Exists }
+        let id = if same is .Some(s) && s.is_mine && s.is_new {
             // The job may not have heard the first answer. Nothing was sent yet, so this is the same one.
-            if s.job_id != job.id || s.state != "open" || s.blocks > 0 { fail Failure.Exists }
             let _ = run(sql"UPDATE artifacts SET media_type = $kind, expires_at = $expires WHERE id = ${s.id}")?
             s.id
         } else {
+            // One that was cut short, by this job or by one that is over, makes room. Its files go later.
+            if same is .Some(s) { let _ = run(sql"DELETE FROM artifacts WHERE id = ${s.id}")? }
             let have = number(sql"SELECT count(*) FROM artifacts WHERE run_id = ${job.run} AND state <> 'gone'")?
             let had = number(sql"SELECT count(*) FROM artifacts WHERE run_id = ${job.run}")?
             if have >= MOST_IN_RUN || had >= MOST_ROWS { fail Failure.TooMuch { why: "A run can have $MOST_IN_RUN artifacts, and this one has no place for another." } }

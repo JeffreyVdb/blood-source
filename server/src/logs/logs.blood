@@ -105,10 +105,8 @@ pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Ran
     fn release(job: i64) { Memory.release(job) }
 }
 
-/// The last `most` lines.
-pub fn tail(job: i64, most: u64) -> Piece needs { Logs } fails { Failure } {
-    let there = Logs.state(job)?
-    let lines = if there is .Some(s) { s.lines } else { 0 }
-    let count = std.num.min(most, MOST_LINES.to_u64()).to_i64()
-    Logs.read(job, std.num.max(lines - count, 0), most, .None)?
+/// Where the last `most` lines begin.
+pub fn tail(job: i64, most: i64) -> i64 needs { Logs } fails { Failure } {
+    let .Some(s) = Logs.state(job)? else { return 0 }
+    s.lines - std.num.clamp(most, 0, s.lines)
 }

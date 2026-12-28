@@ -19,11 +19,11 @@ priv const JOB_CHECK: str = "jobs"
 priv fn check_job_files(p: Patient, l: bs.store.Layout, running: bool) -> Vec<Finding> needs { Machine } {
     // If the database cannot be read, `check_open_database` has said so.
     if (try bs.store.check_database_files(l.root)).is_err() || !((try std.sys.Fs.exists(l.database)) is .Ok(true)) { return [] }
-    let seen = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], _ => return [] }
+    let seen = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
     if running && !(seen.missing.is_empty() && seen.broken.is_empty() && seen.stray.is_empty()) {
         // One may have come or gone just now.
         std.time.sleep(std.time.millis(SETTLE_MS))
-        let again = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], _ => return [] }
+        let again = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
         seen.missing.retain({ m => again.missing.contains(m) })
         seen.broken.retain({ m => again.broken.contains(m) })
         seen.stray.retain({ m => again.stray.contains(m) })

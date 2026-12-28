@@ -53,6 +53,9 @@ Blood Source takes each setting from the first place that has it:
 | `git.push_cpu_seconds` | `BLOOD_SOURCE_GIT_PUSH_CPU_SECONDS` | none | `10800` | How many seconds of processor time one push may take, up to 604800. `0` sets no limit. The whole history of the Linux kernel, 12 million objects, took 580 on a fast machine. Whoever pushes is told when it was not enough |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing in memory, and each page asks Git again. Up to 64 MiB in `cache/` of the data directory hold what takes Git long, whatever this says |
 | `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
+| `actions.artifact_days` | `BLOOD_SOURCE_ACTIONS_ARTIFACT_DAYS` | none | `90` | How many days artifacts of jobs are kept, 1 to 3650. A workflow can ask for fewer with `retention-days`, never for more |
+| `actions.log_days` | `BLOOD_SOURCE_ACTIONS_LOG_DAYS` | none | `365` | How many days after its end the log of a job is kept, 1 to 3650 |
+| `actions.artifacts_mb` | `BLOOD_SOURCE_ACTIONS_ARTIFACTS_MB` | none | `10240` | How many MiB all artifacts of one repository may have together, up to 104857600. More are refused until old ones are deleted or their time is over. `0` takes none |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
