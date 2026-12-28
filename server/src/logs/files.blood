@@ -1,0 +1,219 @@
+/// Reading and writing the files of logs.
+namespace bs.logs
+
+priv const PRIVATE_FILE: u32 = 384 // 0600
+/// The end of the name of a file that has no beginning yet.
+priv const NEW: str = ".new"
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { Failure } { std.sys.Fs.exists(path) catch { e => fail broken("look for a log", e) } }
+
+/// For reading.
+priv fn open_log(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Failure } {
+    match move try std.sys.Fs.open(path, .ReadNonBlockNoFollow) {
+        .Ok(fd) => .Some(move fd),
+        .Err(e) => if e.kind is .NotFound { .None } else { fail broken("open a log", e) },
+    }
+}
+
+/// Makes the file of a log with its beginning. It gets its name once that is on the disk.
+priv fn make_log(l: bs.store.Layout, job: i64) needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let path = l.log(job)
+    let shelf = std.path.parent(path) ?? l.logs
+    let salt = std.sys.Random.bytes(SALT) catch { e => fail Failure.Broken { reason: "The system has no random numbers: $e." } }
+    try {
+        bs.store.need_shelf(l.root, shelf)?
+        // A crash may have left one. Nobody else is at this log now.
+        {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path$NEW"), .ReadWriteCreateNoFollow, PRIVATE_FILE)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, 0)?
+            std.sys.Fs.write_all(fd, top_of(job, salt))?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+        std.sys.Fs.rename("$path$NEW", path)?
+        bs.store.sync_shelf(shelf)?
+    } catch { e => fail broken("begin a log", e) }
+}
+
+/// The file, and how far it goes, ready for another batch: without what a crash left half done. The caller has
+/// entered.
+priv fn ready_extent(l: bs.store.Layout, fd: std.os.Fd, job: i64) -> Extent needs { std.sys.Fs, Memory } fails { Failure } {
+    let path = l.log(job)
+    let size = std.sys.Fs.size(fd) catch { e => fail broken("read a log", e) }
+    if Memory.known(job) is .Some(x) && x.end == size { return x }
+    let x = look_through(fd, path, job, false)?
+    try {
+        if x.is_torn && !x.is_complete {
+            std.sys.Fs.truncate(fd, x.end)?
+            x.is_torn = false
+        }
+        // A server that was killed may have written these lines, and not have come to this.
+        std.sys.Fs.sync(fd, .Stable)?
+        bs.store.need_shelf(l.root, std.path.parent(path) ?? l.logs)?
+        bs.store.sync_shelf(std.path.parent(path) ?? l.logs)?
+    } catch { e => fail broken("repair the end of a log", e) }
+    Memory.keep(job, x)
+    x
+}
+
+/// Writes one batch behind the last one, and answers when it is on the disk. If that fails, the file is as before.
+priv fn write_frame(fd: std.os.Fd, job: i64, mut x: Extent, frame: Vec<u8>) needs { std.sys.Fs, Memory } fails { Failure } {
+    let written = try {
+        let done: u64 = 0
+        while done < frame.len() {
+            // slice: `done` is smaller than the length.
+            let n = std.sys.Fs.write_at(fd, x.end + done, frame[done..frame.len()])?
+            if n == 0 { fail std.sys.io_of(std.os.ENOSPC, "") }
+            done += n
+        }
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    if written is .Err(e) {
+        // What is left of it is found again by its length, also if this fails.
+        let _ = (try std.sys.Fs.truncate(fd, x.end)).is_ok()
+        Memory.forget(job)
+        fail broken("write a log", e)
+    }
+    x.end += frame.len()
+}
+
+priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory } fails { Failure } {
+    if job <= 0 || first < 0 || first > MOST_LINES || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
+    Memory.enter(job)
+    defer Memory.leave(job)
+    let path = l.log(job)
+    if !is_there(path)? {
+        if first > 0 { fail Failure.Gap { want: 0 } }
+        if lines.is_empty() { return 0 }
+        make_log(l, job)?
+    }
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) catch { e => fail broken("open a log", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let x = ready_extent(l, fd, job)?
+    if first > x.next { fail Failure.Gap { want: x.next } }
+    let had = (x.next - first).to_u64()
+    if had >= lines.len() { return x.next }
+    if x.is_complete { fail Failure.Complete }
+    let fresh: Vec<Line> = []
+    let size = HEAD
+    for i in had..lines.len() {
+        let line = Line { at: lines[i].at, step: std.num.clamp(lines[i].step, 0, 1_000_000), text: bs.system.beginning(lines[i].text, LONGEST_LINE) }
+        size += size_of(line)
+        fresh.push(line)
+    }
+    if size > LARGEST - std.num.min(x.end, LARGEST) { fail Failure.Full }
+    let at = x.end
+    write_frame(fd, job, mut x, frame_of(x.salt, LINES, x.next, fresh))?
+    add_mark(mut x, x.next, at)
+    x.next += fresh.len().to_i64()
+    Memory.keep(job, x)
+    x.next
+}
+
+priv fn complete_log(l: bs.store.Layout, job: i64, lines: Option<i64>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory } fails { Failure } {
+    if job <= 0 { fail Failure.Bad }
+    Memory.enter(job)
+    defer Memory.leave(job)
+    let path = l.log(job)
+    if !is_there(path)? {
+        if (lines ?? 0) != 0 { fail Failure.Gap { want: 0 } }
+        make_log(l, job)?
+    }
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) catch { e => fail broken("open a log", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let x = ready_extent(l, fd, job)?
+    if lines is .Some(n) && n != x.next { fail if n > x.next { Failure.Gap { want: x.next } } else { Failure.Bad } }
+    if x.is_complete { return x.next }
+    write_frame(fd, job, mut x, frame_of(x.salt, END, x.next, []))?
+    x.is_complete = true
+    Memory.keep(job, x)
+    x.next
+}
+
+/// How far a log goes, from memory if that is still true.
+priv fn known_extent(l: bs.store.Layout, job: i64) -> Option<Extent> needs { std.sys.Fs, Memory } fails { Failure } {
+    if job <= 0 { return .None }
+    let .Some(fd) = open_log(l.log(job))? else { return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    .Some(extent_of(l, fd, job)?)
+}
+
+priv fn extent_of(l: bs.store.Layout, fd: std.os.Fd, job: i64) -> Extent needs { std.sys.Fs, Memory } fails { Failure } {
+    // A batch that is being written is not there yet, and what is known stays true.
+    if Memory.known(job) is .Some(x) { return x }
+    Memory.enter(job)
+    defer Memory.leave(job)
+    if Memory.known(job) is .Some(x) { return x }
+    let x = look_through(fd, l.log(job), job, false)?
+    // Writing has to see that the end is torn, and does by the length of the file.
+    Memory.keep(job, x)
+    x
+}
+
+priv fn read_lines(l: bs.store.Layout, job: i64, from: i64, most: u64, step: Option<i64>) -> Piece needs { std.sys.Fs, Memory } fails { Failure } {
+    let nothing = Piece { lines: [], next: std.num.max(from, 0), is_end: true, is_complete: false }
+    if job <= 0 || most == 0 { return nothing }
+    // It stays open until the end, so nobody can take it away meanwhile.
+    let .Some(fd) = open_log(l.log(job))? else { return nothing }
+    defer std.sys.Fs.close_quiet(move fd)
+    let x = extent_of(l, fd, job)?
+    let out = Piece { lines: [], next: std.num.clamp(from, 0, x.next), is_end: false, is_complete: x.is_complete }
+    // Nothing behind the end counts, even if it looks right.
+    let w = Window { path: l.log(job), size: x.end, bytes: std.bytes.Bytes.new() }
+    let at = TOP
+    for m in x.marks { if m.first <= out.next { at = m.at } else { break } }
+    let bytes: u64 = 0
+    // Looking for the lines of one step can take long. The caller comes again.
+    let looked: u64 = 0
+    try {
+        while out.next < x.next {
+            let .Some((f, place)) = frame_from(mut w, fd, x.salt, at)? else { break }
+            at = place + HEAD + f.length
+            let behind = f.first + f.count.to_i64()
+            if behind <= out.next { continue }
+            looked += f.length
+            // Damaged ones are missing, which their numbers show.
+            let lines = lines_of(mut w, fd, x.salt, place, f)? ?? []
+            for i in 0..lines.len() {
+                let number = f.first + i.to_i64()
+                if number < out.next { continue }
+                if out.lines.len() >= most || bytes >= PIECE_BYTES { return out }
+                out.next = number + 1
+                if step is .Some(s) && s != lines[i].step { continue }
+                bytes += size_of(lines[i])
+                out.lines.push(Numbered { number, line: lines[i].clone() })
+            }
+            out.next = behind
+            if looked >= MOST_LOOKED && out.next < x.next { return out }
+        }
+    } catch { e => fail broken("read a log", e) }
+    out.next = x.next
+    out.is_end = true
+    out
+}
+
+/// So much of a log is read for one piece, at most.
+priv const MOST_LOOKED: u64 = 16_777_216
+
+priv fn remove_log(l: bs.store.Layout, job: i64) -> bs.repositories.Removal needs { std.sys.Fs, Memory } fails { Failure } {
+    if job <= 0 { fail Failure.Bad }
+    let path = l.log(job)
+    Memory.enter(job)
+    defer Memory.leave(job)
+    try {
+        let fd = bs.repositories.open_maintenance_lock(l)?
+        // Closing it gives the lock back.
+        defer std.sys.Fs.close_quiet(move fd)
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => (),
+            .Err(e) => if e.kind is .WouldBlock { return .InUse } else { fail e },
+        }
+        for name in [path.clone(), "$path$NEW"] {
+            match try std.sys.Fs.remove(name) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+        }
+        let shelf = std.path.parent(path) ?? l.logs
+        if std.sys.Fs.exists(shelf)? { bs.store.sync_shelf(shelf)? }
+    } catch { e => fail broken("delete a log", e) }
+    Memory.forget(job)
+    .Gone
+}

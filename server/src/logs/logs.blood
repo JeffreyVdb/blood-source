@@ -1,0 +1,109 @@
+/// What jobs print, line by line.
+///
+/// Whoever uses this knows nothing of files: batches go in with the number of their first line, lines come
+/// out by their numbers, a log that is complete never changes, and it is deleted as a whole. So another store can
+/// take the place of this one.
+///
+/// Now it is one file for each job, see `frames.blood`. Lines are counted from 0.
+namespace bs.logs
+
+/// A line as a runner sends it.
+@derive(Eq, Show)
+pub struct Line {
+    /// In milliseconds since 1970, by the clock of the runner.
+    pub at: i64,
+    /// The number of the step that printed it.
+    pub step: i64,
+    /// Without the end of the line. Anything can be in it: see [[plain]] before it is shown.
+    pub text: str,
+}
+
+/// A line that was read, with its number.
+@derive(Eq, Show)
+pub struct Numbered {
+    pub number: i64,
+    pub line: Line,
+}
+
+/// Some lines that follow each other.
+@derive(Eq, Show)
+pub struct Piece {
+    /// The number of a line is one more than that of the line before, unless something is damaged.
+    pub lines: Vec<Numbered>,
+    /// Where to go on.
+    pub next: i64,
+    /// There is nothing behind `next`, for now.
+    pub is_end: bool,
+    /// And there never will be.
+    pub is_complete: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct State {
+    /// How many lines there are, which is the number of the next one.
+    pub lines: i64,
+    pub bytes: u64,
+    pub is_complete: bool,
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// Lines are missing before this batch. It has to begin with this one.
+    Gap { want: i64 },
+    /// The log is complete, and this would change it.
+    Complete,
+    /// The log has as much as one may have.
+    Full,
+    /// Numbers that make no sense.
+    Bad,
+    /// The disk refused, or the file is not one of ours.
+    Broken { reason: str },
+}
+
+/// The longest line. The rest is cut.
+pub const LONGEST_LINE: u64 = 65_536
+/// The largest log.
+pub const LARGEST: u64 = 268_435_456
+/// So many lines go in at once.
+pub const MOST_IN_BATCH: u64 = 10_000
+/// So much text comes out at once, more or less one line.
+pub const PIECE_BYTES: u64 = 1_048_576
+/// No log has more lines than this. JSON can say it.
+priv const MOST_LINES: i64 = 1_000_000_000_000
+
+/// All logs.
+pub service Logs {
+    /// Adds lines, of which the first has the number `first`, and answers which number comes next. Lines that are
+    /// there already are not added again. They are on the disk when this answers.
+    fn append(job: i64, first: i64, lines: Vec<Line>) -> i64 fails { Failure };
+    /// At most `most` lines from the number `from` on, of all steps or of one. Fewer do not mean that it is the end.
+    /// Of a log that does not exist there are none.
+    fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure };
+    /// `None` if there is no log.
+    fn state(job: i64) -> Option<State> fails { Failure };
+    /// Nothing can be added after this. Fails with `Gap` if there are not `lines` lines. `None` takes what there is,
+    /// for a job that was lost. Answers how many there are. Doing it twice does no harm.
+    fn complete(job: i64, lines: Option<i64>) -> i64 fails { Failure };
+    /// Deletes the log, if there is one, unless a backup holds it. Who reads it at this moment can go on.
+    fn remove(job: i64) -> bs.repositories.Removal fails { Failure };
+}
+
+/// The files below `<data>/logs/`.
+pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Memory } {
+    fn append(job: i64, first: i64, lines: Vec<Line>) -> i64 fails { Failure } { append_lines(layout, job, first, lines)? }
+    fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure } { read_lines(layout, job, from, most, step)? }
+    fn state(job: i64) -> Option<State> fails { Failure } {
+        let .Some(x) = known_extent(layout, job)? else { return .None }
+        .Some(State { lines: x.next, bytes: x.end, is_complete: x.is_complete })
+    }
+    fn complete(job: i64, lines: Option<i64>) -> i64 fails { Failure } { complete_log(layout, job, lines)? }
+    fn remove(job: i64) -> bs.repositories.Removal fails { Failure } { remove_log(layout, job)? }
+}
+
+/// The last `most` lines.
+pub fn tail(job: i64, most: u64) -> Piece needs { Logs } fails { Failure } {
+    let there = Logs.state(job)?
+    let lines = if there is .Some(s) { s.lines } else { 0 }
+    let count = std.num.min(most, MOST_LINES.to_u64()).to_i64()
+    Logs.read(job, std.num.max(lines - count, 0), most, .None)?
+}
