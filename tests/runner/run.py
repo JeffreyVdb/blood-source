@@ -955,7 +955,11 @@ class Crashes(Ends):
             podman("network", "rm", third)
         work = self.runner.data / "rooms" / str(one.id) / "work"
         (work / "peer").write_text(peer)
-        (work / "dns").write_text(re.search(r"^dns ([0-9.]+)$", other.text(), re.MULTILINE)[1])
+        gateway = re.search(r"^dns ([0-9.]+)$", other.text(), re.MULTILINE)[1]
+        (work / "dns").write_text(gateway)
+        # Older name servers listen on UDP only. Check every transport that is actually listening.
+        listeners = podman("unshare", "--rootless-netns", "ss", "-Hln", "-t", "sport = :53")
+        own = ["udp-open", "tcp-open"] if f"{gateway}:53" in listeners.split() else ["udp-open"]
         self.let_go(one)
         self.done(one)
         self.let_go(other)
@@ -963,7 +967,7 @@ class Crashes(Ends):
         for job in (one, other):
             self.assertEqual(job.end["result"], "success", job.text())
             self.assertIn("\nrefused", job.text())
-        for job, expected in ((other, ["udp-open", "tcp-open"]), (one, [])):
+        for job, expected in ((other, own), (one, [])):
             self.assertEqual([line for line in job.text().splitlines() if line.endswith("-open")], expected, job.text())
         self.assertIn("no servers could be reached", one.text())
         self.assertIn("\nheard", one.text())
