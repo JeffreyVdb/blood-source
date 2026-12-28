@@ -75,6 +75,8 @@ pub shareable service VersionControl {
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
     /// Whether and by which key these commits are signed, in this order, at most [[MAX_COMMITS]].
     fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error };
+    /// Checks every commit or fails, returning the proofs and the bytes left for the next batch.
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error };
     /// The commits that led to `from`, itself included, and not to any of `without`. `None` if there are more than `most`.
     fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error };
     /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
@@ -329,7 +331,13 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
 
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { in_room(repo, { r => try read_annotated_tag(r, id) })? }
-    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error } { in_room(repo, { r => try read_proofs(r, ids) })? }
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error } {
+        let (proofs, _) = in_room(repo, { r => try read_proofs(r, ids, .None) })?
+        proofs
+    }
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error } {
+        in_room(repo, { r => try read_proofs(r, ids, .Some(left)) })?
+    }
     fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error } {
         in_room(repo, { r => try list_only_in(r, from, without, most) })?
     }

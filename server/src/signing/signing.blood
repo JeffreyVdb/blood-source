@@ -107,6 +107,7 @@ pub struct Signed { pub commit: str, pub proof: bs.vcs.Proof }
 /// One push shares this across all protected branches. A commit counts when it first appears in a branch's range.
 pub struct Allowance {
     priv seen: Set<str>,
+    priv bytes_left: u64 = 268_435_456,
     pub effort: bs.vcs.Effort,
 }
 
@@ -136,12 +137,14 @@ pub fn new_signatures(mut room: Allowance, repo: bs.vcs.Repository, new: bs.vcs.
     let out: Vec<Signed> = []
     let at: u64 = 0
     while at < ids.len() {
+        // Each commit can have up to 1 MiB, so one batch reads at most 64 MiB.
         // slice: a list, and never more than there are.
-        let some = ids[at..std.num.min(at + bs.vcs.MAX_COMMITS, ids.len())].to_vec()
-        let proofs = bs.vcs.VersionControl.proofs(git, some.clone()) catch {
-            bs.vcs.Error.TooSlow => return .None,
+        let some = ids[at..std.num.min(at + 64, ids.len())].to_vec()
+        let (proofs, left) = bs.vcs.VersionControl.required_proofs(git, some.clone(), room.bytes_left) catch {
+            bs.vcs.Error.TooSlow | bs.vcs.Error.TooLarge { .. } => return .None,
             e => fail e,
         }
+        room.bytes_left = left
         for i in 0..some.len() { out.push(Signed { commit: some[i].hex(), proof: proofs[i].clone() }) }
         at += some.len()
     }

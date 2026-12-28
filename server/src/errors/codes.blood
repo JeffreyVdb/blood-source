@@ -813,7 +813,7 @@ pub fn Code.said(c: Code) -> Said {
         .ChangesAsked => said("changes-asked", "Somebody asked for changes."),
         .ReviewsOpen => said("reviews-open", "Somebody who was asked for a review has not given one yet."),
         .CommitsUnsigned { count } => said_with("commits-unsigned", [("count", .Count(count))], "The base branch only takes signed commits. Commits that have no valid signature: $count. Sign them with an SSH key of the account that has the committer's confirmed or noreply address."),
-        .TooManyToCheck { most } => said_with("too-many-to-check", [("most", .Count(most.to_i64()))], "The base branch only takes signed commits, and at most $most can be checked at once. Merge them in smaller parts."),
+        .TooManyToCheck { most } => said_with("too-many-to-check", [("most", .Count(most.to_i64()))], "The base branch only takes signed commits. Checking this merge exceeds the limit of $most commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."),
         .CannotSign => said("cannot-sign", "The base branch only takes signed commits, and the server has no key to sign the new commit. Fast-forward if you can, or ask an administrator to look at the server's log."),
         .MergeBehind => said("merge-behind", "The base branch has new commits. Update the branch of this merge request first."),
         .ChecksMissing { count } => said_with("checks-missing", [("count", .Count(count))], "$count checks have not passed yet."),

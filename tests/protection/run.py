@@ -446,6 +446,18 @@ class Signing(Case):
         n = w.ask("bob", "POST", f"{ONE}/pulls", {"title": "many", "base": "main", "head": "many"}, 201)["number"]
         self.refused(w, "bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "squash"}, 405, "too-many-to-check")
 
+    def test_large_signed_commits(self):
+        w = self.world(ssh=False)
+        _, here = self.tool(w)
+        self.sign(w, here, "bob")
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
+        # More than one batch of valid signatures must pass.
+        for _ in range(68):
+            w.git(None, "commit", "-q", "--allow-empty", "-F", "-", stdin="x" * 1_000_000, cwd=here, **self.names)
+        self.push(w, "bob", here, "main")
+        w.git(None, "commit", "-q", "--allow-empty", "-F", "-", stdin="x" * 1_048_576, cwd=here, **self.names)
+        self.push(w, "bob", here, "main", says="exceed the limit")
+
     def test_what_the_server_makes(self):
         w = self.world(ssh=False)
         made, here = self.tool(w)

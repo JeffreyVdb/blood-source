@@ -128,7 +128,7 @@ base-private {} The base is private, and more people can read the repository of 
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
-branch-protected {"from":"commits"} This branch only takes signed commits, and these are too many to check at once. Push them in smaller parts.
+branch-protected {"from":"commits"} This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts.
 branch-protected {"from":"create"} A rule protects branches of this name, and you may not create one. Choose another name.
 branch-protected {"from":"delete"} This branch is protected, and you may not delete it.
 branch-protected {"from":"files"} This branch is protected, and some of these files cannot be changed in it. Take those changes out first.
@@ -441,7 +441,7 @@ too-many-checks {"most":1000} One commit can have at most 1000 different context
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
 too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.
-too-many-to-check {"most":1000} The base branch only takes signed commits, and at most 1000 can be checked at once. Merge them in smaller parts.
+too-many-to-check {"most":1000} The base branch only takes signed commits. Checking this merge exceeds the limit of 1000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.

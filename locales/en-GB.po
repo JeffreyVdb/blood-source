@@ -2451,7 +2451,7 @@ msgid "A rule protects branches of this name, and you may not create one. Choose
 msgstr ""
 
 msgctxt "errors.branch-protected.commits"
-msgid "This branch only takes signed commits, and these are too many to check at once. Push them in smaller parts."
+msgid "This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts."
 msgstr ""
 
 msgctxt "errors.branch-protected.delete"
@@ -3067,7 +3067,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.too-many-to-check"
-msgid "The base branch only takes signed commits, and at most {most} can be checked at once. Merge them in smaller parts."
+msgid "The base branch only takes signed commits. Checking this merge exceeds the limit of {most} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
 msgstr ""
 
 #. {most} is a number.
@@ -12038,8 +12038,8 @@ msgstr[1] ""
 
 #. <base/> is the name of a branch.
 msgctxt "merging.tooManyToCheck"
-msgid "<base/> only takes signed commits, and at most {count} can be checked at once. Merge them in smaller parts."
-msgid_plural "<base/> only takes signed commits, and at most {count} can be checked at once. Merge them in smaller parts."
+msgid "<base/> only takes signed commits. Checking this merge exceeds the limit of {count} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
+msgid_plural "<base/> only takes signed commits. Checking this merge exceeds the limit of {count} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
 msgstr[0] ""
 msgstr[1] ""
 

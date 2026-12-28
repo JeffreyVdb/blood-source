@@ -16,7 +16,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
         .Delete => term("delete", "This branch is protected, and you may not delete it."),
         .Files => term("files", "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."),
         .Unsigned => term("unsigned", "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."),
-        .Commits => term("commits", "This branch only takes signed commits, and these are too many to check at once. Push them in smaller parts."),
+        .Commits => term("commits", "This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts."),
     }
 }
 

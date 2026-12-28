@@ -220,7 +220,7 @@ priv fn Guard.message(g: Guard, branch: str) -> str {
             }
             "The branch $name only takes signed commits, and $short $what. Sign your commits with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."
         },
-        .Commits => "The branch $name only takes signed commits, and checking these would exceed the limit of ${bs.signing.MOST_CHECKED} commits or 30 seconds. Push them in smaller parts.",
+        .Commits => "The branch $name only takes signed commits, and checking this push would exceed the limit of ${bs.signing.MOST_CHECKED} commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts.",
     }
 }
 

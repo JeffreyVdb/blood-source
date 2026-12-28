@@ -37,7 +37,7 @@ pub struct SigningKey { pub seed: Vec<u8> }
 @derive(Copy, Eq, Show)
 pub enum Checked { Good, Wrong, Unable }
 
-/// The bytes of commits that are read to check signatures for one question. What is behind that is `Unchecked`.
+/// Bytes for a page of commits. A branch rule supplies its own remaining allowance and refuses an incomplete answer.
 priv const MOST_CHECKED: u64 = 67_108_864
 /// The longest signature: one by a key of RSA with 8192 bits has less than 4 KB.
 priv const MOST_ARMOR: u64 = 16_384
@@ -46,19 +46,20 @@ priv const END: str = "-----END SSH SIGNATURE-----"
 priv const MAGIC: str = "SSHSIG"
 priv const FOR_GIT: str = "git"
 
-priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> needs { Machine } fails { Error } {
-    if ids.is_empty() { return [] }
+priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>, required: Option<u64>) -> (Vec<Proof>, u64) needs { Machine } fails { Error } {
+    let left = required ?? MOST_CHECKED
+    if ids.is_empty() { return ([], left) }
     if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
     flush_questions(mut t)
     let out: Vec<Proof> = []
-    let left = MOST_CHECKED
     for id in ids {
         let .Some(head) = read_head(mut t)? else { fail .NotFound }
         if !(head.kind is .Commit) { fail .WrongKind }
         if head.size > MAX_MESSAGE || head.size > left {
+            if required is .Some(_) { fail .TooLarge { max: std.num.min(MAX_MESSAGE, left) } }
             skip_body(mut t, head)?
             out.push(Proof { kind: "unknown", state: .Unchecked, key: "", email: "" })
             continue
@@ -66,7 +67,7 @@ priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> needs { 
         left -= head.size
         out.push(proof_of(read_body(mut t, head)?, id.hash()))
     }
-    out
+    (out, left)
 }
 
 priv fn skip_body(mut t: Talk, head: Head) needs { Machine } fails { Error } {
