@@ -502,6 +502,8 @@ class Jobs(Case):
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual((job("beat")[0], job("beat")[1]["code"]), (409, "job-done"))
         self.assertEqual(self.as_job("GET", ONE), 401)
+        # The run ends when the server has read that its last job did, a moment later.
+        self.until(lambda: self.rows("SELECT count(*) FROM runs WHERE id = ? AND state = 'done'", self.run_id) == [(1,)], "the run did not end")
         run = self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", shape="ActionRun")
         self.assertEqual((run["status"], run["conclusion"]), ("completed", "cancelled"))
         self.ask("bob", "GET", f"{ONE}/actions/runs", shape="ActionRunsResponse")
