@@ -61,10 +61,12 @@ In `server/src/`, one directory per namespace:
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
 | `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
-| `bs.actions`, `bs.runners`, `bs.values` | Runs and jobs, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
+| `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
 | `bs.logs` | What jobs print, in numbered lines, and the text of it made safe to show | 5 |
 | `bs.artifacts` | Files that jobs leave behind: uploads in blocks, addresses for them, limits, and when they go | 5 |
 | `bs.runner` | The program on the machine that does jobs, `blood-source runner`. It uses nothing of the server and no database, only `pkg/workflow`: [RUNNERS.md](RUNNERS.md) | 5 |
+| `bs.runner.setup` | Making a machine a runner and taking it back, its firewall rules, and the self-test. Each file has one part, and what computes is apart from what changes the machine | 5 |
+| `bs.tailnet` | Reading what the `tailscale` of this machine says, and the listener with which machines of a tailnet find the server | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules

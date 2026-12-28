@@ -82,7 +82,7 @@ priv fn who_asks(call: httpd.Call) -> bs.access.Subject needs { bs.web.Services 
     let proof = bs.web.read_authorization(call.header("Authorization") ?? "", "")
     let secret = match proof {
         .Some(.Token { secret }) => secret.clone(),
-        .Some(.Password { password, .. }) if password.starts_with(bs.tokens.PREFIX) => password.clone(),
+        .Some(.Password { password, .. }) if bs.identify.is_token(password) => password.clone(),
         // The same whether the password is right or not, and it is not looked at.
         .Some(.Password { .. }) => fail no(401, TOKEN_HELP),
         _ => fail no(401, "The Authorization header is not valid. Use \"Basic\", \"Bearer\" or \"token\"."),

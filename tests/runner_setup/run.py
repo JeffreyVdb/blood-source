@@ -265,6 +265,18 @@ class Tailnet(unittest.TestCase):
             self.assertEqual(self.ask(other)[0], 404, other)
         self.assertGreaterEqual(self.ask("/api/blood-source/v1/runner/join", "x" * 20_000)[0], 400)
 
+    def test_an_administrator_sees_what_tailscale_says(self):
+        path = "/api/blood-source/v1/runner/join"
+        body = {"secret_hash": "ab" * 32, "name": "a name that anybody can choose", "labels": ["docker"], "system": "linux", "processor": "x86_64", "version": "1"}
+        status, said = self.ask(path, json.dumps(body))
+        self.assertEqual((status, said["state"]), (200, "waiting"))
+        self.assertEqual(self.ask(path, "{")[0], 422)
+        self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "x"}))[0], 422)
+        self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "cd" * 32, "code": CODE}))[0], 403)
+        said = subprocess.run([*self.inside, str(BINARY), "--data", str(self.directory / "data"), "admin", "runner", "list", "--json"], capture_output=True, text=True, check=True).stdout
+        only, = json.loads(said)["runners"]
+        self.assertEqual((only["name"], only["address"], only["tailnet_name"]), (body["name"], self.OWN, "attic.example.ts.net (erin@example.com)"))
+
     def test_whom_tailscale_does_not_know(self):
         place = self.directory / "whois"
         for text in ("", "{}", "[" * 5000, json.dumps(self.whois("100.101.1.9"))):
@@ -642,15 +654,14 @@ class Killed(Machine):
         self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
 
     def test_remove_and_then_remove_again(self):
-        line = 0
-        while True:
+        """Each time one step further, with what the last one left. What is gone is no step any more, so once more from the middle."""
+        for line, most in ((0, 3), (3, 4)):
             self.set_up()
-            if not self.cut(["remove", "--yes"], line):
-                break
+            while self.cut(["remove", "--yes"], line):
+                line += 1
+            self.assertGreater(line, most)
             said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left()), (0, []), f"after step {line}\n{said.stderr}")
-            line += 1
-        self.assertGreater(line, 4)
+            self.assertEqual((said.returncode, left()), (0, []), said.stderr)
 
 
 def main():

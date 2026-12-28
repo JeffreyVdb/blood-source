@@ -53,7 +53,8 @@ RootDirectory=/var/lib/NAME/root
 MountAPIVFS=yes
 BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
 # Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
-BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state /var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
+BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state
+BindPaths=/var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
 InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
 ProtectSystem=strict
 ReadWritePaths=/run/NAME /srv/NAME /var/lib/NAME/home /var/lib/NAME/state /tmp /var/tmp /dev/shm

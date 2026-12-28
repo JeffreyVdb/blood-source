@@ -127,7 +127,7 @@ def fj_repositories(s):
     do("repo", "units", "bob/tool", "projects", "--enable", "true")
     do("repo", "units", "bob/tool", "wiki", "--enable", "true", no=True)
     do("repo", "units", "bob/tool", "releases", "--enable", "true", no=True)
-    do("repo", "units", "bob/tool", "actions", "--enable", "true", no=True)
+    do("repo", "units", "bob/tool", "actions", "--enable", "true")
     do("repo", "units", "bob/tool", "packages", "--enable", "true", no=True)
     do("tag", "create", "v0.2", "--body", "Second")
     do("tag", "list", says="v0.2")
@@ -141,9 +141,6 @@ def fj_repositories(s):
     do("release", "list", no=True)
     do("release", "create", "v0.1", "--tag", "v0.1", no=True)
     do("wiki", "contents", no=True)
-    do("actions", "tasks", no=True)
-    do("actions", "variables", "list", no=True)
-    do("actions", "secrets", "list", no=True)
 
 
 def fj_issues(s):
@@ -368,10 +365,6 @@ def gt_repositories(s):
     do("search", "repo", "gear", says="carol/gear")
     do("search", "code", "line", no=True)
     do("release", "list", no=True)
-    do("run", "list", no=True)
-    do("workflow", "list", no=True)
-    do("secret", "list", no=True)
-    do("variable", "list", no=True)
     do("wiki", "list", no=True)
     do("package", "list", no=True)
 
@@ -620,6 +613,58 @@ def t3_code(s):
     ask("PATCH", f"{own}/pulls/{behind}", {"state": "closed"}, 201)
 
 
-FJ = [fj_accounts, fj_repositories, fj_issues, fj_pulls]
-GT = [gt_accounts, gt_repositories, gt_issues, gt_pulls, gt_webhooks]
+def fj_actions(s):
+    w, do = s.world, s.do
+    do("auth", "add-token", w.tokens["bob"], name="auth add-token")
+    w.api("bob", "PATCH", "repos/bob/tool", {"has_actions": True})
+    do("actions", "tasks")
+    do("actions", "variables", "list")
+    do("actions", "variables", "create", "stage", "test")
+    do("actions", "variables", "create", "stage", "live", code=1)
+    do("actions", "variables", "create", "stage", "live", "--force", code=1)
+    do("actions", "variables", "list", says="test")
+    do("actions", "variables", "delete", "stage")
+    do("actions", "variables", "delete", "stage", code=1)
+    do("actions", "secrets", "list")
+    do("actions", "secrets", "create", "deploy_key", "a long secret")
+    do("actions", "secrets", "create", "GITHUB_KEY", "x", code=1)
+    do("actions", "secrets", "list", says="DEPLOY_KEY")
+    do("actions", "secrets", "delete", "deploy_key")
+    do("actions", "secrets", "delete", "deploy_key", code=1)
+    do("actions", "dispatch", "none.yml", "main", code=1)
+
+
+def gt_actions(s):
+    w, do = s.world, s.do
+    w.api("bob", "PATCH", "repos/bob/tool", {"has_actions": True})
+    for where in ([], ["--org", "acme"], ["--account"]):
+        # gt itself refuses to list those of an account, because Gitea cannot.
+        do("secret", "list", *where, code=2 if where == ["--account"] else 0)
+        do("secret", "set", "deploy_key", *where, "--description", "For the site", stdin="a long secret\n")
+        do("secret", "set", "deploy_key", *where, stdin="another secret\n")
+        if where != ["--account"]:
+            do("secret", "list", *where, says="DEPLOY_KEY")
+        do("secret", "delete", "deploy_key", *where, "--yes")
+        do("variable", "list", *where)
+        do("variable", "set", "stage", *where, "--body", "test")
+        do("variable", "set", "stage", *where, "--body", "live", "--description", "Where it runs")
+        do("variable", "get", "stage", *where, says="live")
+        do("variable", "view", "stage", *where, says="live")
+        do("variable", "list", *where, says="live")
+        do("variable", "delete", "stage", *where, "--yes")
+        do("runner", "list", *where)
+    do("secret", "set", "GITHUB_KEY", "--body", "x", code=2)
+    do("secret", "delete", "nothing", "--yes", code=1)
+    do("variable", "get", "nothing", code=1)
+    do("runner", "token", name="runner token")
+    do("run", "list")
+    do("run", "list", "--status", "failure", "--event", "push", "--branch", "main")
+    do("run", "view", 99, code=1)
+    do("workflow", "list")
+    do("workflow", "view", "none.yml", code=1)
+    do("workflow", "run", "none.yml", code=1)
+
+
+FJ = [fj_accounts, fj_repositories, fj_issues, fj_pulls, fj_actions]
+GT = [gt_accounts, gt_repositories, gt_issues, gt_pulls, gt_webhooks, gt_actions]
 T3 = [t3_code]

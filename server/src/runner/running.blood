@@ -125,7 +125,8 @@ priv fn work(
     let is_debug = text_in(given.contexts[1].1, "ACTIONS_STEP_DEBUG") == "true" || value_in(given.secrets, "ACTIONS_STEP_DEBUG") == "true"
     let spool = Spool.open("$place/lines", 0)?
     let j = Job {
-        given: given.copy_of(), config: c.copy_of(), home: Home { root: home.root.clone(), room: home.room.clone() }, podman: podman.copy_of(), place: place.clone(), room: home.room_of(given.id), masks, spool, lines: Lines.new(), reader: Reader.new(),
+        given: given.copy_of(), config: c.copy_of(), home: Home { root: home.root.clone(), room: home.room.clone() }, podman: podman.copy_of(),
+        place: place.clone(), room: home.room_of(given.id), masks, spool, lines: Lines.new(), reader: Reader.new(),
         reports: [new_report(0, "Set up job")], notes: [], now: 0, log_left: c.bounds.log, is_debug, runner_name: name.clone(), architecture: architecture(), shell_for_all: "", directory_for_all: "",
         env: Variables.new(), added: Variables.new(), paths: [], container_env: Variables.new(), container: podman.name(id, "job"), address: "", network: podman.name(id, "net"),
         companions: [], has_bash: false, node: [], later: [], fetched: [], built: [], states: [], summary: "", cache_url: "", cache_far_url: "",

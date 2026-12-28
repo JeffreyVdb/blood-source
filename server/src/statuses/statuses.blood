@@ -47,11 +47,11 @@ pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
         list_statuses(who, repository, commit, state, order, page)?
     }
     fn last(who: bs.access.Subject, repository: i64, commit: str) -> Vec<Status> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadStatuses)?
         latest(repository, commit)?
     }
     fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadStatuses)?
         [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM
             (SELECT context FROM commit_statuses WHERE repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
     }
@@ -88,7 +88,7 @@ priv struct Told { commit: str, context: str, state: str }
 
 priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: New) -> Status needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
-        let _ = bs.work.allowed(who, repository, .WriteRepository)?
+        let _ = bs.work.allowed(who, repository, .WriteStatuses)?
         let by = bs.work.doer(who)?
         let context = if new.context.trim() == "" { NO_CONTEXT.clone() } else { new.context.trim().clone() }
         if !is_state(new.state) { fail bs.work.Failure.Bad(.BadCheckState) }
@@ -142,7 +142,7 @@ pub fn report(repository: i64, commit: str, new: New) needs { sql.Db, std.sys.Cl
 }
 
 priv fn list_statuses(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    let _ = bs.work.allowed(who, repository, .ReadStatuses)?
     if state != "" && !is_state(state) { fail bs.work.Failure.Bad(.BadCheckState) }
     let place = sql"repository_id = $repository AND commit_id = $commit AND ($state = '' OR state = $state)"
     let by = if order is .NewestFirst { sql"id DESC" } else { sql"id" }

@@ -187,7 +187,7 @@ priv fn write_known(repository: i64, commit: str, all: [Known]) needs { sql.Db, 
 /// The runs that an event starts. Reads with Git, so outside of any transaction.
 priv fn runs_for(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { Reading } fails { bs.work.Failure } {
     // A job starts nothing with what it does. Starting by hand is no event.
-    if e.account_id == .Some(bs.runners.account()) { return [] }
+    if e.account_id == .Some(bs.access.ACTIONS) { return [] }
     if e.kind == "run.created" || e.kind == "run.changed" { return runs_after(e, repository)? }
     if e.kind == "settings.changed" || (e.kind.starts_with("repository.") && e.kind != "repository.forked") { return [] }
     let .Some(place) = place_of(repository)? else { return [] }

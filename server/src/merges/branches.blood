@@ -82,7 +82,7 @@ priv fn is_needed(m: MergeRequest, from: i64) -> bool needs { sql.Db } fails { b
 }
 
 priv fn delete_head(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .ReadRepository)?
+    let _ = open_to(who, repository, .ReadMerges)?
     let m = numbered(repository, number)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
     // Not for maintainers of the base: the branch belongs to the fork.
@@ -110,7 +110,7 @@ priv fn delete_after(who: bs.access.Subject, issue: i64) needs { Parts } {
 }
 
 priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .ReadRepository)?
+    let _ = open_to(who, repository, .ReadMerges)?
     let m = numbered(repository, number)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
     let _ = bs.work.allowed(who, from, .WriteRepository)?

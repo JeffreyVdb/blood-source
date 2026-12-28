@@ -1,0 +1,15 @@
+namespace bs.cli
+
+test "one line loses its line end, several lines keep theirs" {
+    for (given, want) in [
+        ("", ""), ("a", "a"), ("a\n", "a"), ("a\r\n", "a"), ("\n", ""), (" a ", " a "), ("a\n\n", "a\n\n"), ("a\nb\n", "a\nb\n"), ("a\nb", "a\nb"),
+    ] { assert without_line_end(given) == want }
+}
+
+test "a value is no argument" {
+    for words in ["secret set NAME value", "secret set NAME --value x", "secret set NAME --body x", "variable set NAME value"] {
+        assert (try cli.parse<Arguments>(std.text.split_whitespace(words))) is .Err(_)
+    }
+    let parsed = cli.parse<Arguments>(std.text.split_whitespace("secret set NAME --file f --org acme"))?
+    assert parsed.command is .Secret(.Set(s)) && s.file == .Some("f") && s.whose.org == .Some("acme")
+}

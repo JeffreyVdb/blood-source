@@ -1,0 +1,884 @@
+/// Actions for people and programs: secrets, variables and runners of repositories, organisations, people and the server, and runs, jobs
+/// and workflows. The addresses are those of Forgejo and those of Gitea. Where one address has two shapes, an answer has the fields of both.
+/// Where the same field means two things, it is as in Gitea, because `gt` shows runs and jobs and `fj` does not: see docs/COMPATIBILITY.md.
+///
+/// Artifacts and logs are not here yet.
+namespace bs.web.actions
+
+// The kinds of address. Whose things one speaks of is in the hundreds of its id.
+priv const SECRETS: u32 = 1
+priv const SET_SECRET: u32 = 2
+priv const DELETE_SECRET: u32 = 3
+priv const VARIABLES: u32 = 4
+priv const VARIABLE: u32 = 5
+priv const CREATE_VARIABLE: u32 = 6
+priv const CHANGE_VARIABLE: u32 = 7
+priv const DELETE_VARIABLE: u32 = 8
+
+priv const RUNNERS: u32 = 10
+priv const MAKE_RUNNER: u32 = 11
+priv const RUNNER: u32 = 12
+priv const CHANGE_RUNNER: u32 = 13
+priv const DELETE_RUNNER: u32 = 14
+priv const CODE_BY_GET: u32 = 15
+priv const CODE: u32 = 16
+priv const WAITING_JOBS: u32 = 17
+priv const APPROVE_RUNNER: u32 = 18
+priv const REFUSE_RUNNER: u32 = 19
+priv const WAITING_JOBS_OLD: u32 = 20
+priv const CODE_OLD: u32 = 21
+
+priv const RUNS: u32 = 30
+priv const JOBS: u32 = 31
+priv const RUN: u32 = 32
+priv const DELETE_RUN: u32 = 33
+priv const JOBS_OF_RUN: u32 = 34
+priv const CANCEL: u32 = 35
+priv const FORCE_CANCEL: u32 = 36
+priv const APPROVE: u32 = 37
+priv const AGAIN: u32 = 38
+priv const AGAIN_FAILED: u32 = 39
+priv const ATTEMPT: u32 = 40
+priv const JOBS_OF_ATTEMPT: u32 = 41
+priv const AGAIN_JOB_OF_RUN: u32 = 42
+priv const JOB: u32 = 43
+priv const AGAIN_JOB: u32 = 44
+priv const TASKS: u32 = 45
+priv const OWN_RUN: u32 = 46
+
+priv const WORKFLOWS: u32 = 50
+priv const WORKFLOW: u32 = 51
+priv const ENABLE: u32 = 52
+priv const DISABLE: u32 = 53
+priv const START: u32 = 54
+priv const RUNS_OF_WORKFLOW: u32 = 55
+
+priv const OF_REPOSITORY: u32 = 0
+priv const OF_ORGANISATION: u32 = 1
+priv const OF_SELF: u32 = 2
+priv const OF_SERVER: u32 = 3
+/// Our own addresses have these numbers and this one more.
+priv const OURS: u32 = 4
+
+/// A secret or variable of [[bs.values.MOST_VALUE]], in which each byte may be escaped.
+priv const MOST_VALUE_JSON: u64 = 409_600
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = []
+    let long = http.RoutePolicy { max_body: .Some(MOST_VALUE_JSON) }
+    for (home, base) in [
+        (OF_REPOSITORY, "/api/v1/repos/{owner}/{repo}/actions"), (OF_ORGANISATION, "/api/v1/orgs/{org}/actions"), (OF_SELF, "/api/v1/user/actions"),
+        (OF_SERVER, "/api/v1/admin/actions"),
+    ] {
+        let first = home * 100
+        if home != OF_SERVER {
+            all.push(bs.web.Route { method: .Get, path: "$base/secrets", id: first + SECRETS })
+            all.push(bs.web.Route { method: .Put, path: "$base/secrets/{name}", id: first + SET_SECRET, policy: long })
+            all.push(bs.web.Route { method: .Delete, path: "$base/secrets/{name}", id: first + DELETE_SECRET })
+            all.push(bs.web.Route { method: .Get, path: "$base/variables", id: first + VARIABLES })
+            all.push(bs.web.Route { method: .Get, path: "$base/variables/{name}", id: first + VARIABLE })
+            all.push(bs.web.Route { method: .Post, path: "$base/variables/{name}", id: first + CREATE_VARIABLE, policy: long })
+            all.push(bs.web.Route { method: .Put, path: "$base/variables/{name}", id: first + CHANGE_VARIABLE, policy: long })
+            all.push(bs.web.Route { method: .Delete, path: "$base/variables/{name}", id: first + DELETE_VARIABLE })
+        }
+        all.push(bs.web.Route { method: .Get, path: "$base/runners", id: first + RUNNERS })
+        all.push(bs.web.Route { method: .Post, path: "$base/runners", id: first + MAKE_RUNNER })
+        all.push(bs.web.Route { method: .Get, path: "$base/runners/registration-token", id: first + CODE_BY_GET })
+        all.push(bs.web.Route { method: .Post, path: "$base/runners/registration-token", id: first + CODE })
+        all.push(bs.web.Route { method: .Get, path: "$base/runners/jobs", id: first + WAITING_JOBS })
+        all.push(bs.web.Route { method: .Get, path: "$base/runners/{id}", id: first + RUNNER })
+        all.push(bs.web.Route { method: .Patch, path: "$base/runners/{id}", id: first + CHANGE_RUNNER })
+        all.push(bs.web.Route { method: .Delete, path: "$base/runners/{id}", id: first + DELETE_RUNNER })
+        all.push(bs.web.Route { method: .Get, path: "$base/runs", id: first + RUNS })
+        all.push(bs.web.Route { method: .Get, path: "$base/jobs", id: first + JOBS })
+    }
+    all.push(bs.web.Route { method: .Get, path: "/api/v1/admin/runners/jobs", id: OF_SERVER * 100 + WAITING_JOBS_OLD })
+    all.push(bs.web.Route { method: .Get, path: "/api/v1/admin/runners/registration-token", id: OF_SERVER * 100 + CODE_OLD })
+    all.push(bs.web.Route { method: .Get, path: "/api/v1/actions/run", id: OF_SELF * 100 + OWN_RUN })
+    for (home, base) in [
+        (OURS + OF_REPOSITORY, "/api/blood-source/v1/repos/{owner}/{repo}/runners"), (OURS + OF_ORGANISATION, "/api/blood-source/v1/organisations/{org}/runners"),
+        (OURS + OF_SELF, "/api/blood-source/v1/user/runners"), (OURS + OF_SERVER, "/api/blood-source/v1/admin/runners"),
+    ] {
+        let first = home * 100
+        all.push(bs.web.Route { method: .Get, path: base.clone(), id: first + RUNNERS })
+        all.push(bs.web.Route { method: .Post, path: "$base/codes", id: first + CODE })
+        all.push(bs.web.Route { method: .Get, path: "$base/{id}", id: first + RUNNER })
+        all.push(bs.web.Route { method: .Patch, path: "$base/{id}", id: first + CHANGE_RUNNER })
+        all.push(bs.web.Route { method: .Delete, path: "$base/{id}", id: first + DELETE_RUNNER })
+        all.push(bs.web.Route { method: .Post, path: "$base/{id}/approve", id: first + APPROVE_RUNNER })
+        all.push(bs.web.Route { method: .Post, path: "$base/{id}/refuse", id: first + REFUSE_RUNNER })
+    }
+    let base = "/api/v1/repos/{owner}/{repo}/actions"
+    for (method, path, id) in [
+        (http.Method.Get, "runs/{run}", RUN), (.Delete, "runs/{run}", DELETE_RUN), (.Get, "runs/{run}/jobs", JOBS_OF_RUN), (.Post, "runs/{run}/cancel", CANCEL),
+        (.Post, "runs/{run}/force-cancel", FORCE_CANCEL), (.Post, "runs/{run}/approve", APPROVE), (.Post, "runs/{run}/rerun", AGAIN),
+        (.Post, "runs/{run}/rerun-failed-jobs", AGAIN_FAILED), (.Get, "runs/{run}/attempts/{attempt}", ATTEMPT), (.Get, "runs/{run}/attempts/{attempt}/jobs", JOBS_OF_ATTEMPT),
+        (.Post, "runs/{run}/jobs/{job}/rerun", AGAIN_JOB_OF_RUN), (.Get, "jobs/{job}", JOB), (.Post, "jobs/{job}/rerun", AGAIN_JOB), (.Get, "tasks", TASKS),
+        (.Get, "workflows", WORKFLOWS),
+    ] { all.push(bs.web.Route { method, path: "$base/$path", id }) }
+    // A workflow can be named by its path, with `%2F` in it.
+    let named = http.RoutePolicy { encoding: .Encoded }
+    for (method, path, id) in [
+        (http.Method.Get, "workflows/{workflow}", WORKFLOW), (.Put, "workflows/{workflow}/enable", ENABLE), (.Put, "workflows/{workflow}/disable", DISABLE),
+        (.Get, "workflows/{workflow}/runs", RUNS_OF_WORKFLOW),
+    ] { all.push(bs.web.Route { method, path: "$base/$path", id, policy: named }) }
+    all.push(bs.web.Route { method: .Post, path: "$base/workflows/{workflow}/dispatches", id: START, policy: http.RoutePolicy { encoding: .Encoded, max_body: .Some(MOST_VALUE_JSON) } })
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (of, what) = (id / 100, id % 100)
+    if what == OWN_RUN { return own_run(mut call)? }
+    if what >= RUN { return in_repository(mut call, what)? }
+    let action: bs.access.Action = if what == RUNS || what == JOBS { .ReadActions } else { .AdminRepository }
+    let h = home_at(call, of, action)?
+    if what <= DELETE_VARIABLE { return values(mut call, h, what)? }
+    if what == RUNS || what == JOBS { return list(mut call, h, what, .None)? }
+    runners(mut call, h, what, of >= OURS)?
+}
+
+/// Whose things an address speaks of.
+priv struct At {
+    who: bs.access.Subject,
+    home: bs.runners.Home,
+    /// Whether they came with the cookie of a browser.
+    is_browser: bool,
+}
+
+/// The services decide again who may.
+priv fn home_at(call: httpd.Call, of: u32, action: bs.access.Action) -> At needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let (who, is_browser) = (asker.subject(), asker.session() is .Some(_))
+    let home: bs.runners.Home = match of % OURS {
+        OF_ORGANISATION => .Account(bs.web.organisation_at(call, who, "org")?.id),
+        OF_SELF => .Account(bs.web.signed_in(call)?.account),
+        OF_SERVER => {
+            let _ = bs.web.signed_in(call)?
+            bs.accounts.require(who, .AdminSite, .Site)?
+            .Server
+        },
+        _ => .Repository(bs.web.repository_at(call, action)?.it.id),
+    }
+    At { who, home, is_browser }
+}
+
+// Secrets and variables
+
+/// `Secret` of both. `description` is Gitea's.
+@derive(std.Json)
+priv struct SecretShape { name: str, description: str, created_at: str }
+
+/// `CreateOrUpdateSecretOption` of both.
+@derive(std.Json)
+priv struct SecretBody { data: Option<str>, description: Option<str> }
+
+/// `ActionVariable` of both. The one of the two numbers that says nothing is 0.
+@derive(std.Json)
+priv struct VariableShape { owner_id: i64, repo_id: i64, name: str, data: str, description: str }
+
+/// `CreateVariableOption` and `UpdateVariableOption` of both.
+@derive(std.Json)
+priv struct VariableBody { name: Option<str>, value: Option<str>, description: Option<str> }
+
+priv fn values_of(h: bs.runners.Home) -> bs.values.Home fails { bs.web.Refusal } {
+    match h { .Repository(id) => .Repository(id), .Account(id) => .Account(id), .Server => fail bs.web.missing() }
+}
+
+priv fn variable_shape(h: bs.values.Home, v: bs.values.Variable) -> VariableShape {
+    let (owner_id, repo_id): (i64, i64) = match h { .Repository(id) => (0, id), .Account(id) => (id, 0) }
+    VariableShape { owner_id, repo_id, name: v.name.clone(), data: v.value.clone(), description: v.description.clone() }
+}
+
+priv fn values(mut call: httpd.Call, at: At, what: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, home) = (at.who.clone(), values_of(at.home)?)
+    let page = bs.web.wanted_page(call)
+    if what == SECRETS {
+        let found = bs.web.from_work(try bs.values.Values.secrets(who, home, page))?
+        bs.web.set_page_headers(mut call, page, found.total)
+        return bs.web.reply_json(mut call, 200, [SecretShape { name: s.name.clone(), description: s.description.clone(), created_at: bs.web.time_text(s.created_at) } for s in found.items])?
+    }
+    if what == VARIABLES {
+        let found = bs.web.from_work(try bs.values.Values.variables(who, home, page))?
+        bs.web.set_page_headers(mut call, page, found.total)
+        return bs.web.reply_json(mut call, 200, [variable_shape(home, v) for v in found.items])?
+    }
+    let name = bs.web.word(call, "name")?
+    // Before the body is read: whoever may not do it hears that, and not what is wrong with the body.
+    let _ = bs.web.from_work(try bs.values.Values.variables(who, home, bs.db.Page { page: 1, limit: 1 }))?
+    match what {
+        SET_SECRET => {
+            let b = bs.web.read_large_json<SecretBody>(mut call, MOST_VALUE_JSON)?
+            let .Some(value) = b.data else { fail bs.web.refuse(422, .BadField { field: "data" }) }
+            let saved = of_value(what, try bs.values.Values.set_secret(who, home, name, value, b.description))?
+            // Clients show nothing of it, but somebody who looks does.
+            if saved.is_short { let _ = call.set_header("Warning", "199 - \"This secret is too short to be hidden in logs.\"") }
+            reply_status(mut call, if saved.is_new { 201 } else { 204 })?
+        },
+        DELETE_SECRET => {
+            of_value(what, try bs.values.Values.delete_secret(who, home, name))?
+            bs.web.reply_nothing(mut call)?
+        },
+        VARIABLE => bs.web.reply_json(mut call, 200, variable_shape(home, of_value(what, try bs.values.Values.variable(who, home, name))?))?,
+        CREATE_VARIABLE => {
+            let b = bs.web.read_large_json<VariableBody>(mut call, MOST_VALUE_JSON)?
+            let .Some(value) = b.value else { fail bs.web.refuse(422, .BadField { field: "value" }) }
+            of_value(what, try bs.values.Values.create_variable(who, home, name, value, b.description ?? ""))?
+            reply_status(mut call, 201)?
+        },
+        CHANGE_VARIABLE => {
+            let b = bs.web.read_large_json<VariableBody>(mut call, MOST_VALUE_JSON)?
+            let renamed: Option<str> = if b.name is .Some(n) && n != "" { .Some(n.clone()) } else { .None }
+            of_value(what, try bs.values.Values.change_variable(who, home, name, bs.values.Change { name: renamed, value: b.value.clone(), description: b.description.clone() }))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => {
+            of_value(what, try bs.values.Values.delete_variable(who, home, name))?
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+/// Whoever comes this far may set things here, so `NotFound` is about the secret or the variable. Clients take another answer for a repository
+/// that is missing. Both APIs say 400 for a name or a value that is refused.
+priv fn of_value<T>(what: u32, move r: Result<T, bs.work.Failure>) -> T fails { bs.web.Refusal } {
+    match move r {
+        .Ok(value) => value,
+        .Err(.NotFound) => fail bs.web.refuse(404, if what == SET_SECRET || what == DELETE_SECRET { .NoSuchSecret } else { .NoSuchVariable }),
+        .Err(.Bad(code)) => fail bs.web.refuse(400, code),
+        .Err(f) => fail bs.web.refusal_of_work(f),
+    }
+}
+
+/// Neither API has a body here.
+priv fn reply_status(mut call: httpd.Call, status: u16) needs { httpd.Io } fails { httpd.Error } { call.reply(http.Response.empty(status))? }
+
+// Runners
+
+@derive(std.Json)
+priv struct LabelShape { id: i64, name: str, r#type: str }
+
+/// `ActionRunner` of both. `labels` and `status` are those of Gitea: `online` or `offline`, and `busy` beside it.
+@derive(std.Json)
+priv struct RunnerShape {
+    id: i64, uuid: str, name: str, description: str, version: str, owner_id: i64, repo_id: i64, status: str, busy: bool, disabled: bool, ephemeral: bool,
+    labels: Vec<LabelShape>, runner_group_id: i64,
+}
+
+/// `ActionRunnersResponse` of Gitea. Forgejo has only the list.
+@derive(std.Json)
+priv struct RunnersShape { runners: Vec<RunnerShape>, total_count: i64 }
+
+priv fn runner_shape(r: bs.runners.Runner, now: i64) -> RunnerShape {
+    let labels: Vec<LabelShape> = []
+    for name in r.label_list() { labels.push(LabelShape { id: labels.len().to_i64() + 1, name: name.clone(), r#type: "custom" }) }
+    RunnerShape {
+        id: r.id, uuid: r.uuid.clone(), name: r.name.clone(), description: r.description.clone(), version: r.version.clone(), owner_id: r.account_id ?? 0,
+        repo_id: r.repository_id ?? 0, status: if r.state == "approved" && r.is_online(now) { "online" } else { "offline" }, busy: r.jobs > 0,
+        // One that nobody approved takes no jobs either.
+        disabled: r.is_paused || r.state != "approved", ephemeral: false, labels, runner_group_id: 0,
+    }
+}
+
+/// A runner at our own addresses.
+@derive(std.Json)
+pub struct OwnRunner {
+    id: i64, uuid: str,
+    /// `server`, `account` or `repository`, and the number of the last two.
+    home: str, home_id: Option<i64>,
+    name: str, description: str,
+    /// `waiting`, `approved` or `refused`.
+    state: str,
+    is_paused: bool, takes_outside: bool, is_online: bool, labels: Vec<str>, system: str, processor: str, version: str,
+    /// From where it asked to join, for whoever decides. Empty for runners of others.
+    address: str, tailnet_name: str,
+    created_at: str, approved_at: Option<str>, approver: Option<str>, last_seen_at: Option<str>,
+    /// How many jobs it has now.
+    jobs: i64,
+}
+
+pub fn own_shape(r: bs.runners.Runner, now: i64) -> OwnRunner {
+    let (home, home_id): (str, Option<i64>) = match r.home() { .Server => ("server", .None), .Account(id) => ("account", .Some(id)), .Repository(id) => ("repository", .Some(id)) }
+    OwnRunner {
+        id: r.id, uuid: r.uuid.clone(), home, home_id, name: r.name.clone(), description: r.description.clone(), state: r.state.clone(), is_paused: r.is_paused,
+        takes_outside: r.takes_outside, is_online: r.is_online(now), labels: r.label_list(), system: r.system.clone(), processor: r.processor.clone(), version: r.version.clone(),
+        address: r.address.clone(), tailnet_name: r.tailnet_name.clone(), created_at: bs.web.time_text(r.created_at), approved_at: bs.web.time_or_none(r.approved_at),
+        approver: r.approver.clone(), last_seen_at: bs.web.time_or_none(r.last_seen_at), jobs: r.jobs,
+    }
+}
+
+/// `EditActionRunnerOption` of Gitea, and what our own addresses take beside it.
+@derive(std.Json)
+priv struct RunnerBody {
+    disabled: Option<bool>, name: Option<str>, description: Option<str>, labels: Option<Vec<str>>, is_paused: Option<bool>, takes_outside: Option<bool>,
+}
+
+/// `RegisterRunnerOptions` of Forgejo.
+@derive(std.Json)
+priv struct NewRunner { name: Option<str>, description: Option<str>, ephemeral: Option<bool> }
+
+/// `RegisterRunnerResponse` of Forgejo.
+@derive(std.Json)
+priv struct MadeShape { id: i64, uuid: str, token: str }
+
+/// `RegistrationToken` of both. When it ends is ours.
+@derive(std.Json)
+priv struct CodeShape { token: str, expires_at: str }
+
+/// For whom a machine is let in. Nothing is the place at whose address it is approved.
+@derive(std.Json)
+priv struct ForWhom { account: Option<str>, repository: Option<str> }
+
+priv fn runners(mut call: httpd.Call, at: At, what: u32, ours: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, home) = (at.who.clone(), at.home)
+    let now = bs.db.now()
+    match what {
+        RUNNERS => {
+            let page = bs.web.wanted_page(call)
+            let usable = bs.web.flag(call, "visible", false)
+            let (items, total) = if call.query("disabled") is .Some(_) { switched(who, home, usable, bs.web.flag(call, "disabled", false), page)? } else {
+                let found = bs.web.from_work(try bs.runners.Runners.list(who, home, usable, page))?
+                (found.items.clone(), found.total)
+            }
+            bs.web.set_page_headers(mut call, page, total)
+            if ours { return bs.web.reply_json(mut call, 200, [own_shape(r, now) for r in items])? }
+            bs.web.reply_json(mut call, 200, RunnersShape { runners: [runner_shape(r, now) for r in items], total_count: total })?
+        },
+        MAKE_RUNNER => {
+            may_manage(who, home)?
+            let b = bs.web.read_json<NewRunner>(mut call)?
+            if b.ephemeral == .Some(true) { fail bs.web.refuse(422, .NoShortRunners) }
+            let made = bs.web.from_work(try bs.runners.Runners.make(who, home, b.name ?? "", b.description ?? ""))?
+            bs.web.reply_json(mut call, 201, MadeShape { id: made.id, uuid: made.uuid.clone(), token: made.secret.clone() })?
+        },
+        CODE | CODE_BY_GET | CODE_OLD => {
+            // Forgejo makes one for a GET. A page of another site could cause that in a browser, so there it has to come from ours.
+            if what != CODE && at.is_browser { bs.web.require_this_site(call)? }
+            let made = bs.web.from_work(try bs.runners.Runners.make_code(who, home))?
+            bs.web.reply_json(mut call, if ours { 201 } else { 200 }, CodeShape { token: made.code.clone(), expires_at: bs.web.time_text(made.expires_at) })?
+        },
+        WAITING_JOBS | WAITING_JOBS_OLD => waiting_jobs(mut call, at)?,
+        _ => one_runner(mut call, at, what, ours)?,
+    }
+}
+
+priv fn may_manage(who: bs.access.Subject, home: bs.runners.Home) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let _ = bs.web.from_work(try bs.runners.Runners.list(who, home, false, bs.db.Page { page: 1, limit: 1 }))?
+}
+
+/// Those that are off, or those that are on. There are few, so all of them are read.
+priv fn switched(who: bs.access.Subject, home: bs.runners.Home, usable: bool, is_off: bool, page: bs.db.Page) -> (Vec<bs.runners.Runner>, i64) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let kept: Vec<bs.runners.Runner> = []
+    let n: u64 = 1
+    loop {
+        let found = bs.web.from_work(try bs.runners.Runners.list(who, home, usable, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
+        for r in found.items { if (r.is_paused || r.state != "approved") == is_off { kept.push(r.clone()) } }
+        if found.items.len() < bs.db.MOST_ON_PAGE { break }
+        n += 1
+    }
+    (bs.web.on_page(kept, page), kept.len().to_i64())
+}
+
+priv fn one_runner(mut call: httpd.Call, at: At, what: u32, ours: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, home) = (at.who.clone(), at.home)
+    may_manage(who, home)?
+    // What is no number is no runner, and that is said only to who may know.
+    let r = bs.web.from_work(try bs.runners.Runners.get(who, home, bs.web.number(call, "id")?))?
+    let after = match what {
+        CHANGE_RUNNER => {
+            let b = bs.web.read_json<RunnerBody>(mut call)?
+            let c = if ours {
+                bs.runners.Change { name: b.name.clone(), description: b.description.clone(), labels: b.labels.clone(), is_paused: b.is_paused, takes_outside: b.takes_outside }
+            } else { bs.runners.Change { is_paused: .Some(b.disabled ?? fail bs.web.refuse(422, .BadField { field: "disabled" })) } }
+            bs.web.from_work(try bs.runners.Runners.change(who, home, r.id, c))?
+        },
+        DELETE_RUNNER => {
+            bs.web.from_work(try bs.runners.Runners.remove(who, home, r.id))?
+            return bs.web.reply_nothing(mut call)?
+        },
+        APPROVE_RUNNER => {
+            let wanted = bs.web.read_json<ForWhom>(mut call)?
+            bs.web.from_work(try bs.runners.Runners.approve(who, home, r.id, for_whom(call, who, wanted)?))?
+        },
+        REFUSE_RUNNER => bs.web.from_work(try bs.runners.Runners.refuse(who, home, r.id))?,
+        _ => r.clone(),
+    }
+    let now = bs.db.now()
+    if ours { bs.web.reply_json(mut call, 200, own_shape(after, now))? } else { bs.web.reply_json(mut call, 200, runner_shape(after, now))? }
+}
+
+priv fn for_whom(call: httpd.Call, who: bs.access.Subject, w: ForWhom) -> Option<bs.runners.Home> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    if w.repository is .Some(name) {
+        let slash = std.bytes.find_byte(name, 0, name.len(), '/')
+        if slash == name.len() { fail bs.web.refuse(422, .BadField { field: "repository" }) }
+        // slice: around a slash that was found.
+        let found = bs.web.from_repositories(try bs.repositories.Repositories.find(who, name[0..slash].clone(), name[slash + 1..name.len()].clone(), .ReadRepository))?
+        return .Some(.Repository(found.repository.id))
+    }
+    if w.account is .Some(name) { return .Some(.Account(bs.web.account_at(call, who, name)?.id)) }
+    .None
+}
+
+/// Forgejo's `/runners/jobs`: what waits for a runner with one of these labels.
+priv fn waiting_jobs(mut call: httpd.Call, at: At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let wanted = [l.trim().clone() for l in (call.query("labels") ?? "").split(",") if l.trim() != ""]
+    let found = bs.web.from_work(try bs.runs.Runs.jobs(at.who, at.home, bs.runs.Filter { states: ["waiting"], is_oldest_first: true }, bs.web.wanted_page(call)))?
+    let around = Around.new(call, at.who)
+    let out: Vec<JobShape> = []
+    for j in found.items {
+        let labels = j.label_list()
+        if !wanted.is_empty() && !labels.all({ l => wanted.contains(l) }) { continue }
+        if around.job_shape(j, false)? is .Some(shape) { out.push(shape) }
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+// Runs and jobs
+
+/// What Gitea calls a state, and with what it ended.
+priv fn state_words(state: str, result: Option<str>) -> (str, Option<str>) {
+    match state { "blocked" => ("waiting", .None), "waiting" => ("queued", .None), "running" => ("in_progress", .None), _ => ("completed", .Some((result ?? "failure").clone())) }
+}
+
+/// The word that Forgejo has for both together.
+priv fn state_word(state: str, result: Option<str>) -> str { if state == "done" { (result ?? "failure").clone() } else { state.clone() } }
+
+/// `status` in a query, in the words of either. `waiting` means one thing here and another there, so it finds both.
+priv fn read_states(call: httpd.Call) -> Vec<str> fails { bs.web.Refusal } {
+    let out: Vec<str> = []
+    for (name, query) in http.Form.parse(call.raw_query()) {
+        if name != "status" { continue }
+        for word in query.split(",") {
+            let found: Vec<str> = match word.trim() {
+                "" => [],
+                "waiting" | "pending" => ["waiting", "blocked"],
+                "queued" | "requested" => ["waiting"],
+                "blocked" | "action_required" => ["blocked"],
+                "in_progress" | "running" => ["running"],
+                "completed" => ["done"],
+                "success" => ["success"],
+                "failure" => ["failure"],
+                "cancelled" | "canceled" => ["cancelled"],
+                "skipped" => ["skipped"],
+                _ => fail bs.web.refuse(422, .BadField { field: "status" }),
+            }
+            for f in found { out.push(f.clone()) }
+        }
+    }
+    out
+}
+
+/// What a list may ask for. Both have `status`, `event` and `head_sha`. The rest is of one of them.
+priv fn read_filter(call: httpd.Call) -> bs.runs.Filter fails { bs.web.Refusal } {
+    let number: Option<i64> = if given(call, "run_number") is .Some(text) { .Some(std.num.parse_i64(text) ?? fail bs.web.refuse(422, .BadField { field: "run_number" })) } else { .None }
+    bs.runs.Filter {
+        states: read_states(call)?, event: given(call, "event"), ref: if given(call, "branch") is .Some(b) { .Some(b) } else { given(call, "ref") }, commit: given(call, "head_sha"), number, actor: given(call, "actor"),
+        workflow: given(call, "workflow_id"), is_oldest_first: call.query("order") == .Some("asc"),
+    }
+}
+
+priv fn given(call: httpd.Call, name: str) -> Option<str> { if call.query(name) is .Some(text) && text != "" { .Some(text.clone()) } else { .None } }
+
+/// `ActionRun` of Forgejo and `ActionWorkflowRun` of Gitea.
+@derive(std.Json)
+priv struct RunShape {
+    /// Of Forgejo: which schedule began it.
+    ScheduleID: i64,
+    id: i64, repository_id: i64, repository: Option<bs.web.RepositoryShape>, head_repository: Option<bs.web.RepositoryShape>,
+    run_number: i64, index_in_repo: i64, run_attempt: i64, title: str, display_title: str, path: str, workflow_id: str,
+    event: str, trigger_event: str, event_payload: str, status: str, conclusion: Option<str>,
+    head_branch: str, prettyref: str, head_sha: str, commit_sha: str, is_ref_deleted: bool, is_fork_pull_request: bool, need_approval: bool, approved_by: i64,
+    actor: Option<bs.web.UserShape>, trigger_actor: Option<bs.web.UserShape>, trigger_user: Option<bs.web.UserShape>, pull_requests: Vec<bs.web.Never>,
+    created: str, created_at: str, started: Option<str>, started_at: Option<str>, stopped: Option<str>, completed_at: Option<str>, updated: str, updated_at: str,
+    /// Nanoseconds, as Go counts them.
+    duration: i64,
+    html_url: str, url: str, jobs_url: str, logs_url: str, artifacts_url: str, cancel_url: str, rerun_url: str, previous_attempt_url: Option<str>,
+}
+
+/// `ListActionRunResponse` and `ActionWorkflowRunsResponse`.
+@derive(std.Json)
+priv struct RunsShape { total_count: i64, workflow_runs: Vec<RunShape> }
+
+/// `ActionRunJobStep` and `ActionWorkflowStep`.
+@derive(std.Json)
+priv struct StepShape {
+    number: i64, name: str, status: str, conclusion: Option<str>, started: Option<str>, started_at: Option<str>, stopped: Option<str>, completed_at: Option<str>,
+}
+
+/// `ActionRunJob` and `ActionWorkflowJob`.
+@derive(std.Json)
+priv struct JobShape {
+    id: i64, task_id: i64, run_id: i64, run_url: str, attempt: i64, run_attempt: i64, handle: str, name: str, needs: Vec<str>, runs_on: Vec<str>, labels: Vec<str>,
+    owner_id: i64, repo_id: i64, status: str, conclusion: Option<str>, runner_id: Option<i64>, runner_name: Option<str>, head_sha: str, head_branch: str, steps: Vec<StepShape>,
+    created_at: str, started_at: Option<str>, completed_at: Option<str>, html_url: str, url: str,
+}
+
+/// `ActionWorkflowJobsResponse` of Gitea. Forgejo has only the list.
+@derive(std.Json)
+priv struct JobsShape { total_count: i64, jobs: Vec<JobShape> }
+
+/// `ActionTask` of both. The words of `status` are Forgejo's, and so are those of `fj actions tasks`.
+@derive(std.Json)
+priv struct TaskShape {
+    id: i64, name: str, head_branch: str, head_sha: str, run_number: i64, event: str, display_title: str, status: str, workflow_id: str, url: str, created_at: str,
+    updated_at: str, run_started_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct TasksShape { total_count: i64, workflow_runs: Vec<TaskShape> }
+
+/// Without the kind of ref in front.
+priv fn short_ref(ref: str) -> str {
+    for kind in ["refs/heads/", "refs/tags/", "refs/pull/"] {
+        // slice: it begins with these ASCII characters.
+        if ref.starts_with(kind) { return ref[kind.len()..ref.len()].clone() }
+    }
+    ref.clone()
+}
+
+/// The branch that a run is about: of a merge request, the one that is merged.
+priv fn branch_of(r: bs.runs.Run) -> str { if r.head_ref != "" { r.head_ref.clone() } else { short_ref(r.ref) } }
+
+priv fn file_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// What stands around runs in an answer. Each repository and person is asked for once.
+priv struct Around {
+    who: bs.access.Subject,
+    site: str,
+    repositories: Map<i64, bs.repositories.Repository>,
+    shapes: Map<i64, bs.web.RepositoryShape>,
+    people: Map<i64, bs.web.UserShape>,
+    runs: Map<i64, bs.runs.Run>,
+}
+
+priv fn Around.new(call: httpd.Call, who: bs.access.Subject) -> Around needs { bs.web.Front } {
+    Around { who: who.clone(), site: bs.web.site_url(call), repositories: Map.new(), shapes: Map.new(), people: Map.new(), runs: Map.new() }
+}
+
+/// `None` if they may not see it, or it went a moment ago.
+priv fn Around.repository(mut a: Around, id: i64) -> Option<bs.repositories.Repository> needs { bs.web.Services } fails { bs.web.Refusal } {
+    if !a.repositories.contains(id) {
+        match try bs.repositories.Repositories.get(a.who, id, .ReadRepository) {
+            .Ok(r) => a.repositories.insert(id, r.clone()),
+            .Err(.NotFound) | .Err(.Refused(_)) => return .None,
+            .Err(e) => fail bs.web.refusal_of_repository(e),
+        }
+    }
+    a.repositories.lookup(id)
+}
+
+priv fn Around.person(mut a: Around, id: Option<i64>) -> Option<bs.web.UserShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let .Some(number) = id else { return .None }
+    if !a.people.contains(number) {
+        match try bs.accounts.Accounts.get(.Stranger, number) {
+            .Ok(p) => a.people.insert(number, bs.web.user_shape(p, "", a.site)),
+            .Err(.NotFound) | .Err(.Refused(_)) => return .None,
+            .Err(e) => fail e,
+        }
+    }
+    a.people.lookup(number)
+}
+
+priv fn Around.run(mut a: Around, repository: i64, id: i64) -> bs.runs.Run needs { bs.web.Services } fails { bs.web.Refusal } {
+    if a.runs.lookup(id) is .Some(r) { return r }
+    let r = bs.web.from_work(try bs.runs.Runs.get(a.who, repository, id))?
+    a.runs.insert(id, r.clone())
+    r
+}
+
+priv fn Around.run_shape(mut a: Around, call: httpd.Call, r: bs.runs.Run) -> Option<RunShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let .Some(place) = a.repository(r.repository_id)? else { return .None }
+    if !a.shapes.contains(place.id) { a.shapes.insert(place.id, bs.web.show_repository(call, a.who, place)?) }
+    let person = a.person(r.actor_id)?
+    let (status, conclusion) = state_words(r.state, r.result)
+    let url = "${bs.web.api_url(a.site, place)}/actions/runs/${r.id}"
+    let created = bs.web.time_text(r.created_at)
+    let (started, stopped) = (bs.web.time_or_none(r.started_at), bs.web.time_or_none(r.finished_at))
+    let updated = bs.web.time_text(r.finished_at ?? r.started_at ?? r.created_at)
+    let took: i64 = if r.started_at is .Some(from) && r.finished_at is .Some(to) { std.num.clamp<i64>(to - from, 0, 9_000_000_000_000) * 1_000_000 } else { 0 }
+    let earlier: Option<str> = if r.attempt > 1 { .Some("$url/attempts/${r.attempt - 1}") } else { .None }
+    .Some(RunShape {
+        ScheduleID: 0, id: r.id, repository_id: place.id, repository: a.shapes.lookup(place.id),
+        // Where the head of an outside run is may be private.
+        head_repository: if r.is_outside { .None } else { a.shapes.lookup(place.id) }, run_number: r.number, index_in_repo: r.number, run_attempt: r.attempt,
+        title: r.title.clone(), display_title: r.title.clone(), path: "${r.path}@${r.ref}", workflow_id: file_of(r.path), event: r.event.clone(),
+        trigger_event: r.event.clone(), event_payload: "", status, conclusion, head_branch: branch_of(r), prettyref: branch_of(r), head_sha: r.commit_id.clone(),
+        commit_sha: r.commit_id.clone(), is_ref_deleted: false, is_fork_pull_request: r.is_outside, need_approval: r.approved_at is .None && r.state != "done",
+        approved_by: r.approved_by ?? 0, actor: person.clone(), trigger_actor: person.clone(), trigger_user: person.clone(), pull_requests: [],
+        created: created.clone(), created_at: created, started: started.clone(), started_at: started, stopped: stopped.clone(), completed_at: stopped, updated: updated.clone(),
+        updated_at: updated, duration: took, html_url: "${bs.web.page_url(a.site, place)}/actions/runs/${r.number}", url: url.clone(), jobs_url: "$url/jobs", logs_url: "$url/logs",
+        artifacts_url: "$url/artifacts", cancel_url: "$url/cancel", rerun_url: "$url/rerun", previous_attempt_url: earlier,
+    })
+}
+
+priv fn step_shape(s: bs.runs.Step) -> StepShape {
+    let (status, conclusion) = state_words(s.state, s.result)
+    let (started, stopped) = (bs.web.time_or_none(s.started_at), bs.web.time_or_none(s.finished_at))
+    StepShape { number: s.number, name: s.name.clone(), status, conclusion, started: started.clone(), started_at: started, stopped: stopped.clone(), completed_at: stopped }
+}
+
+priv fn Around.job_shape(mut a: Around, j: bs.runs.Job, with_steps: bool) -> Option<JobShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let .Some(place) = a.repository(j.repository_id)? else { return .None }
+    let r = a.run(place.id, j.run_id)?
+    let (status, conclusion) = state_words(j.state, j.result)
+    let steps: Vec<StepShape> = if with_steps { [step_shape(s) for s in bs.web.from_work(try bs.runs.Runs.steps(a.who, place.id, j.id))?] } else { [] }
+    let api = "${bs.web.api_url(a.site, place)}/actions"
+    let labels = j.label_list()
+    .Some(JobShape {
+        id: j.id, task_id: j.id, run_id: j.run_id, run_url: "$api/runs/${j.run_id}", attempt: j.attempt, run_attempt: j.attempt, handle: "", name: j.name.clone(), needs: j.need_list(),
+        runs_on: labels.clone(), labels, owner_id: j.owner_id, repo_id: j.repository_id, status, conclusion, runner_id: j.runner_id, runner_name: j.runner_name.clone(),
+        head_sha: r.commit_id.clone(), head_branch: branch_of(r), steps, created_at: bs.web.time_text(j.created_at), started_at: bs.web.time_or_none(j.started_at),
+        completed_at: bs.web.time_or_none(j.finished_at), html_url: "${bs.web.page_url(a.site, place)}/actions/runs/${r.number}/jobs/${j.place}", url: "$api/jobs/${j.id}",
+    })
+}
+
+/// Runs or jobs of a home, or the runs of one workflow.
+priv fn list(mut call: httpd.Call, at: At, what: u32, workflow: Option<str>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let filter = read_filter(call)?
+    if workflow is .Some(file) { filter.workflow = .Some(file.clone()) }
+    let page = bs.web.wanted_page(call)
+    let around = Around.new(call, at.who)
+    if what == JOBS {
+        let found = bs.web.from_work(try bs.runs.Runs.jobs(at.who, at.home, filter, page))?
+        return reply_jobs(mut call, mut around, page, found)?
+    }
+    let found = bs.web.from_work(try bs.runs.Runs.list(at.who, at.home, filter, page))?
+    let out: Vec<RunShape> = []
+    for r in found.items { if around.run_shape(call, r)? is .Some(shape) { out.push(shape) } }
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, RunsShape { total_count: found.total, workflow_runs: out })?
+}
+
+priv fn reply_jobs(mut call: httpd.Call, mut around: Around, page: bs.db.Page, found: bs.db.Listed<bs.runs.Job>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let out: Vec<JobShape> = []
+    for j in found.items { if around.job_shape(j, true)? is .Some(shape) { out.push(shape) } }
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, JobsShape { total_count: found.total, jobs: out })?
+}
+
+/// Forgejo's `/actions/run`: the run of the job whose token asks.
+priv fn own_run(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    let .Known { credential: .Job { id: job, repository, .. }, .. } = who else { fail bs.web.missing() }
+    let j = bs.web.from_work(try bs.runs.Runs.job(who, repository, job))?
+    let r = bs.web.from_work(try bs.runs.Runs.get(who, repository, j.run_id))?
+    reply_run(mut call, who, r, 200, true)?
+}
+
+priv fn reply_run(mut call: httpd.Call, who: bs.access.Subject, r: bs.runs.Run, status: u16, with_payload: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let around = Around.new(call, who)
+    let shape = around.run_shape(call, r)? ?? fail bs.web.missing()
+    if with_payload { shape.event_payload = bs.web.from_work(try bs.runs.Runs.payload(who, r.repository_id, r.id))? }
+    bs.web.reply_json(mut call, status, shape)?
+}
+
+priv fn action_for(what: u32) -> bs.access.Action {
+    match what {
+        CANCEL | FORCE_CANCEL | START => .WriteActions,
+        // Not for jobs: they must not let themselves, or others, have more.
+        APPROVE | AGAIN | AGAIN_FAILED | AGAIN_JOB | AGAIN_JOB_OF_RUN | DELETE_RUN | ENABLE | DISABLE => .ApproveRuns,
+        _ => .ReadActions,
+    }
+}
+
+priv fn in_repository(mut call: httpd.Call, what: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, action_for(what))?
+    let (who, id) = (at.who.clone(), at.it.id)
+    match what {
+        TASKS => return tasks(mut call, at)?,
+        WORKFLOWS | WORKFLOW | ENABLE | DISABLE | START | RUNS_OF_WORKFLOW => return workflows(mut call, at, what)?,
+        JOB => {
+            let j = bs.web.from_work(try bs.runs.Runs.job(who, id, bs.web.number(call, "job")?))?
+            return reply_job(mut call, who, j, 200)?
+        },
+        AGAIN_JOB => {
+            let j = bs.web.from_work(try bs.runs.Runs.job(who, id, bs.web.number(call, "job")?))?
+            return again_job(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, j.run_id))?, j)?
+        },
+        _ => (),
+    }
+    let r = bs.web.from_work(try bs.runs.Runs.get(who, id, bs.web.number(call, "run")?))?
+    match what {
+        RUN => reply_run(mut call, who, r, 200, true)?,
+        DELETE_RUN => {
+            let _ = bs.web.from_work(try bs.actions.Actions.delete(who, id, r.number))?
+            bs.web.reply_nothing(mut call)?
+        },
+        CANCEL | FORCE_CANCEL => {
+            // Whoever asks twice, or a moment too late, has what they wanted.
+            if r.state != "done" { bs.web.from_work(try bs.actions.Actions.cancel(who, id, r.number))? }
+            reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 200, false)?
+        },
+        APPROVE => {
+            // The commit of a run never changes, so its number says which one was looked at.
+            bs.web.from_work(try bs.actions.Actions.approve(who, id, r.number, r.commit_id, false))?
+            reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 200, false)?
+        },
+        AGAIN | AGAIN_FAILED => {
+            bs.web.from_work(try bs.actions.Actions.again(who, id, r.number, if what == AGAIN { .All } else { .Failed }))?
+            reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 201, false)?
+        },
+        AGAIN_JOB_OF_RUN => {
+            let j = bs.web.from_work(try bs.runs.Runs.job(who, id, bs.web.number(call, "job")?))?
+            if j.run_id != r.id { fail bs.web.missing() }
+            again_job(mut call, who, r, j)?
+        },
+        ATTEMPT => {
+            let wanted = bs.web.number(call, "attempt")?
+            if wanted == r.attempt { return reply_run(mut call, who, r, 200, true)? }
+            reply_run(mut call, who, earlier(who, r, wanted)?, 200, true)?
+        },
+        _ => {
+            let attempt: Option<i64> = if what == JOBS_OF_ATTEMPT { .Some(bs.web.number(call, "attempt")?) } else { .None }
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, id, r.id, attempt, bs.runs.Filter { states: read_states(call)? }, page))?
+            let around = Around.new(call, who)
+            reply_jobs(mut call, mut around, page, found)?
+        },
+    }
+}
+
+/// An attempt that is over, put together from its jobs: only the last one has a state of its own.
+priv fn earlier(who: bs.access.Subject, r: bs.runs.Run, attempt: i64) -> bs.runs.Run needs { bs.web.Services } fails { bs.web.Refusal } {
+    let out = r.clone()
+    out.attempt = attempt
+    out.state = "done"
+    out.result = .Some("success")
+    out.started_at = .None
+    out.finished_at = .None
+    let n: u64 = 1
+    loop {
+        let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, r.repository_id, r.id, .Some(attempt), bs.runs.Filter {}, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
+        for j in found.items {
+            let worst = out.result ?? ""
+            if j.is_forgiven { () } else if j.result == .Some("failure") || (j.result == .Some("cancelled") && worst != "failure") { out.result = j.result.clone() }
+            if j.started_at is .Some(t) { out.started_at = .Some(std.num.min(out.started_at ?? t, t)) }
+            if j.finished_at is .Some(t) { out.finished_at = .Some(std.num.max(out.finished_at ?? t, t)) }
+        }
+        if found.items.len() < bs.db.MOST_ON_PAGE { break }
+        n += 1
+    }
+    out
+}
+
+priv fn reply_job(mut call: httpd.Call, who: bs.access.Subject, j: bs.runs.Job, status: u16) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let around = Around.new(call, who)
+    bs.web.reply_json(mut call, status, around.job_shape(j, true)? ?? fail bs.web.missing())?
+}
+
+/// Runs a job again, and answers with the one that runs in its place.
+priv fn again_job(mut call: httpd.Call, who: bs.access.Subject, r: bs.runs.Run, j: bs.runs.Job) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    // An old attempt is over for good, and its places are not those of the last one.
+    if j.attempt != r.attempt { fail bs.web.refuse(409, .JobDone) }
+    bs.web.from_work(try bs.actions.Actions.again(who, r.repository_id, r.number, .One { place: j.place }))?
+    let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, r.repository_id, r.id, .None, bs.runs.Filter {}, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
+    let new = found.items.find({ n => n.key == j.key && n.name == j.name }) ?? j.clone()
+    reply_job(mut call, who, new, 201)?
+}
+
+priv fn tasks(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.runs.Runs.jobs(at.who, .Repository(at.it.id), bs.runs.Filter { states: read_states(call)? }, page))?
+    let around = Around.new(call, at.who)
+    let out: Vec<TaskShape> = []
+    for j in found.items {
+        let r = around.run(at.it.id, j.run_id)?
+        out.push(TaskShape {
+            id: j.id, name: j.name.clone(), head_branch: branch_of(r), head_sha: r.commit_id.clone(), run_number: r.number, event: r.event.clone(), display_title: r.title.clone(),
+            status: state_word(j.state, j.result), workflow_id: file_of(r.path), url: "${bs.web.page_url(around.site, at.it)}/actions/runs/${r.number}",
+            created_at: bs.web.time_text(j.created_at), updated_at: bs.web.time_text(j.finished_at ?? j.started_at ?? j.created_at), run_started_at: bs.web.time_or_none(j.started_at),
+        })
+    }
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, TasksShape { total_count: found.total, workflow_runs: out })?
+}
+
+// Workflows
+
+/// `ActionWorkflow` of Gitea. Its id is the name of the file.
+@derive(std.Json)
+priv struct WorkflowShape {
+    id: str, name: str, path: str, state: str, created_at: str, updated_at: str, deleted_at: Option<str>, url: str, html_url: str, badge_url: str,
+}
+
+@derive(std.Json)
+priv struct WorkflowsShape { total_count: i64, workflows: Vec<WorkflowShape> }
+
+priv fn workflow_shape(at: bs.web.At, site: str, w: bs.actions.Flow) -> WorkflowShape {
+    let page = bs.web.page_url(site, at.it)
+    WorkflowShape {
+        id: file_of(w.path), name: if w.name == "" { file_of(w.path) } else { w.name.clone() }, path: w.path.clone(),
+        state: if w.gone_at is .Some(_) { "deleted" } else if w.is_on { "active" } else { "disabled_manually" }, created_at: bs.web.time_text(w.created_at),
+        updated_at: bs.web.time_text(w.updated_at), deleted_at: bs.web.time_or_none(w.gone_at), url: "${bs.web.api_url(site, at.it)}/actions/workflows/${escaped(file_of(w.path))}",
+        html_url: "$page/src/branch/${escaped(at.it.default_branch).replace("%2F", "/")}/${escaped(w.path).replace("%2F", "/")}", badge_url: "",
+    }
+}
+
+priv fn escaped(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+/// `DispatchWorkflowOption` of Forgejo and `CreateActionWorkflowDispatch` of Gitea.
+@derive(std.Json)
+priv struct StartBody { ref: Option<str>, inputs: Option<std.json.Value>, return_run_info: Option<bool> }
+
+/// `DispatchWorkflowRun` of Forgejo.
+@derive(std.Json)
+priv struct StartedShape { id: i64, run_number: i64, jobs: Vec<str> }
+
+/// `RunDetails` of Gitea.
+@derive(std.Json)
+priv struct DetailsShape { workflow_run_id: i64, run_url: str, html_url: str }
+
+priv fn workflows(mut call: httpd.Call, at: bs.web.At, what: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id, site) = (at.who.clone(), at.it.id, bs.web.site_url(call))
+    if what == WORKFLOWS {
+        let all = bs.web.from_work(try bs.actions.Actions.workflows(who, id))?
+        return bs.web.reply_json(mut call, 200, WorkflowsShape { total_count: all.len().to_i64(), workflows: [workflow_shape(at, site, w) for w in all] })?
+    }
+    let name = bs.web.word(call, "workflow")?
+    let found = try bs.actions.Actions.workflow(who, id, name)
+    // One that is not there is 404 in an address, whatever the engine calls it.
+    if found is .Err(.Conflict(.NoWorkflow)) { fail bs.web.missing() }
+    let w = bs.web.from_work(found)?
+    match what {
+        WORKFLOW => bs.web.reply_json(mut call, 200, workflow_shape(at, site, w))?,
+        ENABLE | DISABLE => {
+            bs.web.from_work(try bs.actions.Actions.set_workflow_on(who, id, w.path, what == ENABLE))?
+            bs.web.reply_nothing(mut call)?
+        },
+        RUNS_OF_WORKFLOW => list(mut call, At { who, home: .Repository(id), is_browser: false }, RUNS, .Some(w.path))?,
+        _ => start(mut call, at, w)?,
+    }
+}
+
+priv fn start(mut call: httpd.Call, at: bs.web.At, w: bs.actions.Flow) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let b = bs.web.read_large_json<StartBody>(mut call, MOST_VALUE_JSON)?
+    let .Some(ref) = b.ref else { fail bs.web.refuse(422, .BadField { field: "ref" }) }
+    let inputs: Vec<(str, str)> = []
+    if b.inputs is .Some(given) {
+        // Clients send texts, numbers and yes or no. For the engine all are texts, as in a form.
+        match workflow.from_json(std.json.encode(given)) catch { _ => fail bs.web.refuse(422, .BadField { field: "inputs" }) } {
+            .Null => (),
+            .Map(fields) => for f in fields { inputs.push((f.0.clone(), f.1.as_text())) },
+            _ => fail bs.web.refuse(422, .BadField { field: "inputs" }),
+        }
+    }
+    let number = bs.web.from_work(try bs.actions.Actions.start(at.who, at.it.id, bs.actions.Start { workflow: w.path.clone(), ref, inputs, from_job: at.who.job() }))?
+    let (as_forgejo, as_gitea) = (b.return_run_info == .Some(true), bs.web.flag(call, "return_run_details", false))
+    if !as_forgejo && !as_gitea { return bs.web.reply_nothing(mut call)? }
+    let made = bs.web.from_work(try bs.runs.Runs.list(at.who, .Repository(at.it.id), bs.runs.Filter { number: .Some(number) }, bs.db.Page { page: 1, limit: 1 }))?
+    let r = made.items.get_view(0) ?? fail bs.web.missing()
+    let site = bs.web.site_url(call)
+    if as_gitea {
+        return bs.web.reply_json(mut call, 200, DetailsShape {
+            workflow_run_id: r.id, run_url: "${bs.web.api_url(site, at.it)}/actions/runs/${r.id}", html_url: "${bs.web.page_url(site, at.it)}/actions/runs/${r.number}",
+        })?
+    }
+    let jobs = bs.web.from_work(try bs.runs.Runs.jobs_of(at.who, at.it.id, r.id, .None, bs.runs.Filter {}, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
+    bs.web.reply_json(mut call, 201, StartedShape { id: r.id, run_number: r.number, jobs: [j.key.clone() for j in jobs.items] })?
+}

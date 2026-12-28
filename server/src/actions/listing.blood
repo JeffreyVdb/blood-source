@@ -39,6 +39,10 @@ pub struct JobShown {
 @derive(sql.Row, Eq, Show)
 pub struct Annotation { pub step: i64, pub level: str, pub title: str, pub message: str, pub path: str, pub line: Option<i64> }
 
+priv fn annotations_of(job: i64) -> Vec<Annotation> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = $job ORDER BY id")?
+}
+
 /// Which runs. Everything empty is all of them.
 pub struct Filter {
     /// The path of the workflow, or only the name of its file.

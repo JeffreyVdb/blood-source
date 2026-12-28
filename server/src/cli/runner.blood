@@ -99,7 +99,7 @@ priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } f
         .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
         .Fence { as_name } => {
             let n = names_of(as_name)?
-            for note in bs.runner.setup.raise(n) catch { t => fail told(t) } { warn(note) }
+            for note in bs.runner.setup.raise(n) catch { t => fail trouble_told(t) } { warn(note) }
             .Fine
         },
         .Probe { task } => {
@@ -114,7 +114,7 @@ priv fn names_of(name: Option<str>) -> bs.runner.setup.Names fails { Problem } {
     bs.runner.setup.Names.new(name ?? bs.runner.setup.USUAL_NAME) ?? fail Problem { what: "An installation cannot be called that.", next: "Use small letters, digits and -.", exit: .Misused }
 }
 
-priv fn told(t: bs.runner.setup.Trouble) -> Problem {
+priv fn trouble_told(t: bs.runner.setup.Trouble) -> Problem {
     Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: if t.next == "" { "docs/RUNNERS.md explains how a runner is set up." } else { t.next.clone() } }
 }
 
@@ -167,7 +167,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     let server = bs.runner.setup.Server.new(w.server, ca) ?? fail Problem { what: "${bs.system.quoted(w.server)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
     w.server = server.site.text()
     if found is .Some(o) { server.via = o.address.clone() }
-    bs.runner.setup.greet(server) catch { t => fail told(t) }
+    bs.runner.setup.greet(server) catch { t => fail trouble_told(t) }
 
     std.sys.Stdio.eprintln(plan_words(n, w, is_new, server.site.is_plain && !is_this_machine(server.site.host)))
     if !a.yes && !is_agreed("Do this?")? {
@@ -288,7 +288,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if a.ca_file is .Some(_) { w.has_ca = true }
     if a.name is .Some(t) { w.title = t.trim().clone() }
     if w.title == "" { w.title = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
-    if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title { bad.push("--name has to be at most 100 plain characters.") }
+    if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title || has_control(w.title) { bad.push("--name has to be at most 100 plain characters.") }
     for m in bs.runner.setup.mistakes(w, room, !has_disk) { bad.push(m.clone()) }
     if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
 
@@ -300,6 +300,11 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     }
     if w.server == "" { fail Problem { what: "It is not said which server this is for.", next: "Name it with --server https://git.example.com.", exit: .Misused } }
     (w, is_new)
+}
+
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return true } }
+    false
 }
 
 priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem } {
@@ -344,7 +349,7 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
         return if is_known { .Fine } else { .Waiting }
     }
     require_root("check")?
-    let f = bs.runner.setup.check_now(n) catch { t => fail told(t) }
+    let f = bs.runner.setup.check_now(n) catch { t => fail trouble_told(t) }
     answer(f, Output { json })?
     if f.good { .Fine } else { .Found }
 }

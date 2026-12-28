@@ -104,6 +104,16 @@ It runs on any machine, and asks the server over HTTP. Set BLOOD_SOURCE_URL to i
 address and BLOOD_SOURCE_TOKEN to a token of your account. In a clone, the
 repository is known."#)
     Mr(MergeRequestArguments),
+    @cli.Command(help: r#"Set the secrets that workflows on a server use
+
+Secrets of a repository, of an organisation with --org, or of your account with
+--mine. The value comes from standard input or a file, never from an argument.
+The server is found as for "issue"."#)
+    Secret(SecretArguments),
+    @cli.Command(help: r#"Set the variables that workflows on a server use
+
+Like "secret", for what everybody who may see the repository's settings can read."#)
+    Variable(VariableArguments),
     @cli.Command(help: r#"Show what waits for you on a server
 
 Issues and merge requests assigned to you, reviews that others want from you, and
@@ -152,6 +162,8 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Tasks(a) => tasks(globals, a)?,
         .Issue(a) => issue(a)?,
         .Mr(a) => merge_request(a)?,
+        .Secret(a) => secret_command(a)?,
+        .Variable(a) => variable_command(a)?,
         .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,

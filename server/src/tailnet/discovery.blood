@@ -24,11 +24,6 @@ pub shareable service Joining {
     fn join(body: str, address: str, tailnet_name: str) -> (u16, str)
 }
 
-/// While this server has no runners.
-pub layer Joining.Nowhere: Joining {
-    fn join(body: str, address: str, tailnet_name: str) -> (u16, str) { (404, "{\"code\":\"not-found\",\"message\":\"This server takes no runners.\"}") }
-}
-
 /// This server for one that looks for it. Everything else, and everybody else, gets nothing.
 pub layer Desk(which: Which): httpd.Site needs { httpd.Io, Tailscale, bs.system.Programs, Joining } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -105,7 +100,10 @@ pub fn answer_searches(where: Listening, which: Which, desk: std.sync.Channel<ht
                 .Ok(listener) => {
                     std.Log.log(.Info, "tailnet", "machines of the private network can find this server", [.Str("address", listener.address().text())])
                     // Few: whoever asks waits for a program.
-                    let few = httpd.Config { workers: 2, exchanges: 1, downloads: 1, costly: 1, max_connections: 64, max_queue: 32, max_body: MOST_JOIN, max_held: 1_048_576, idle_ms: 5_000, drain_ms: 5_000, signals: false }
+                    let few = httpd.Config {
+                        workers: 2, exchanges: 1, downloads: 1, costly: 1, max_connections: 64, max_queue: 32, max_body: MOST_JOIN, max_held: 1_048_576,
+                        idle_ms: 5_000, drain_ms: 5_000, signals: false,
+                    }
                     match try { provide { Desk(which) } { httpd.serve(move listener, stopper, few)? } } {
                         .Ok(_) => return,
                         .Err(e) => { why = reason_of(e) },

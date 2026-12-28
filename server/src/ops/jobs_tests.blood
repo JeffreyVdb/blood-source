@@ -18,7 +18,7 @@ priv fn furnish(dir: str) -> bs.store.Layout needs { TestMachine } fails { bs.st
         let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
             VALUES (1, 1, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
         for id in [1i64, 2, 3, 4, 5] {
-            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, timeout_ms) VALUES ($id, 1, 1, 1, 1, 'j' || $id, 'j', 'running', 'c' || $id, 1)".exec()?
+            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, claim, timeout_ms) VALUES ($id, 1, 1, 1, 1, 0, 'j' || $id, 'j', 'running', 'c' || $id, 1)".exec()?
             if id < 5 { let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "line $n" } for n in 0..3])? }
         }
         for id in [1i64, 2] {

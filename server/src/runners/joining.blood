@@ -1,0 +1,161 @@
+/// How a machine becomes a runner.
+namespace bs.runners
+
+@derive(sql.Row)
+priv struct Known { uuid: str, state: str, is_gone: bool, labels: str, id: i64 }
+
+@derive(sql.Row, Copy)
+priv struct Scope { account_id: Option<i64>, repository_id: Option<i64>, created_by: Option<i64> }
+
+priv fn join_in(w: Joining) -> Joined needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let hash = w.secret_hash.clone()
+    let known = bs.work.first<Known>(sql"SELECT n.uuid, n.state, (n.deleted_at IS NOT NULL) AS is_gone, n.labels, n.id FROM runners n WHERE n.secret_hash = $hash")?
+    if known is .Some(k) {
+        // A machine that was removed is not let in again with the same secret.
+        if k.is_gone { fail bs.work.Failure.Refused(.Permission) }
+        // One that somebody made here says who it is when it calls for the first time. After that only people change it.
+        if k.state == "approved" && k.labels == "[]" {
+            let _ = bs.work.run(sql"UPDATE runners SET labels = ${checked_labels(w.labels)?}, system = ${w.system}, processor = ${w.processor},
+                version = ${w.version}, address = ${w.address}, tailnet_name = ${w.tailnet_name} WHERE id = ${k.id}")?
+        }
+        // The answer to the first wish was lost. A code that came with it is not used up by this one.
+        return Joined { uuid: k.uuid.clone(), state: k.state.clone() }
+    }
+    if w.code is .Some(code) {
+        let scope = take_code(code, now)?
+        let id = add(w, "approved", scope, now)?
+        note(scope.created_by, home_of(scope), id)?
+        return Joined { uuid: uuid_of(id)?, state: "approved" }
+    }
+    let _ = forget_old(now)?
+    // Refused ones do not count: otherwise a stranger could keep others out by being refused.
+    let waiting = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL")?
+    let from_here = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL AND address = ${w.address}")?
+    if waiting >= MOST_WAITING || from_here >= MOST_FROM_ONE { fail bs.work.Failure.Conflict(.TooMany { what: .WaitingRunners, most: MOST_WAITING.to_u64() }) }
+    let id = add(w, "waiting", Scope { account_id: .None, repository_id: .None, created_by: .None }, now)?
+    note(.None, .Server, id)?
+    Joined { uuid: uuid_of(id)?, state: "waiting" }
+}
+
+priv fn home_of(s: Scope) -> Home {
+    if s.repository_id is .Some(id) { return .Repository(id) }
+    if s.account_id is .Some(id) { return .Account(id) }
+    .Server
+}
+
+priv fn uuid_of(id: i64) -> str needs { sql.Db } fails { bs.work.Failure } {
+    sql"SELECT uuid FROM runners WHERE id = $id".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
+}
+
+priv fn add(w: Joining, state: str, s: Scope, now: i64) -> i64 needs { sql.Db, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let there = bs.work.number(sql"SELECT count(*) FROM runners n WHERE ${at(home_of(s))} AND n.state = 'approved' AND n.deleted_at IS NULL")?
+    if state == "approved" && there >= MOST_RUNNERS { fail bs.work.Failure.Conflict(.TooMany { what: .Runners, most: MOST_RUNNERS.to_u64() }) }
+    let approved: Option<i64> = if state == "approved" { .Some(now) } else { .None }
+    let hash = w.secret_hash.clone()
+    bs.work.insert(sql"INSERT INTO runners (uuid, account_id, repository_id, name, secret_hash, state, labels, system, processor, version, address, tailnet_name,
+            created_at, approved_at, approved_by)
+        VALUES (${new_uuid()}, ${s.account_id}, ${s.repository_id}, ${w.name}, $hash, $state, ${checked_labels(w.labels)?}, ${w.system}, ${w.processor}, ${w.version},
+            ${w.address}, ${w.tailnet_name}, $now, $approved, ${s.created_by}) RETURNING id")?
+}
+
+priv fn new_uuid() -> str needs { bs.secrets.Secrets } {
+    let b = bs.secrets.Secrets.random(16).view_of().to_vec()
+    b[6] = (b[6] & 0x0f) | 0x40
+    b[8] = (b[8] & 0x3f) | 0x80
+    let h = std.text.to_hex(b)
+    // slice: 16 bytes are 32 hexadecimal digits.
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// What the code is for. It is gone afterwards. Whoever made it must still be allowed to let machines in there.
+priv fn take_code(code: str, now: i64) -> Scope needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    if !bs.secrets.is_secret(code, CODE_PREFIX) { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
+    let found = bs.work.changed<Scope>(sql"DELETE FROM runner_codes WHERE code_hash = ${bs.secrets.stored(code)} AND expires_at > $now
+        RETURNING account_id, repository_id, created_by")?
+    let .Some(s) = found else { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
+    if s.created_by is .Some(id) {
+        let .Some(a) = bs.values.from_accounts(try bs.accounts.load_actor(id))? else { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
+        let maker = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+        match try require_managing(maker, home_of(s)) {
+            .Ok(_) => (),
+            .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+            .Err(_) => fail bs.work.Failure.Forbidden(.BadRunnerCode),
+        }
+    }
+    s
+}
+
+priv fn make_code_in(who: bs.access.Subject, home: Home) -> NewCode needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let now = bs.db.now()
+    let (repository, account) = columns_of(home)
+    let _ = bs.work.run(sql"DELETE FROM runner_codes WHERE expires_at <= $now")?
+    // Scripts ask for one each time and use few of them, so the oldest makes room.
+    let _ = bs.work.run(sql"DELETE FROM runner_codes WHERE code_hash IN (SELECT code_hash FROM runner_codes WHERE account_id IS $account AND repository_id IS $repository
+        ORDER BY expires_at DESC LIMIT -1 OFFSET ${MOST_CODES - 1})")?
+    let code = "$CODE_PREFIX${bs.secrets.new_text()}"
+    let expires_at = now + CODE_MS
+    let _ = bs.work.run(sql"INSERT INTO runner_codes (code_hash, account_id, repository_id, created_by, created_at, expires_at)
+        VALUES (${bs.secrets.stored(code)}, $account, $repository, ${who.account_id()}, $now, $expires_at)")?
+    NewCode { code, expires_at }
+}
+
+priv fn columns_of(home: Home) -> (Option<i64>, Option<i64>) {
+    match home { .Repository(id) => (.Some(id), .None), .Account(id) => (.None, .Some(id)), .Server => (.None, .None) }
+}
+
+priv fn make_in(who: bs.access.Subject, home: Home, name: str, description: str) -> Made needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let secret = "$PREFIX${bs.secrets.new_text()}"
+    let (repository_id, account_id) = columns_of(home)
+    let wish = Joining { secret_hash: bs.secrets.stored(secret), name: checked_name(name)? }
+    let id = add(wish, "approved", Scope { account_id, repository_id, created_by: who.account_id() }, bs.db.now())?
+    let _ = bs.work.run(sql"UPDATE runners SET description = ${checked_description(description)?} WHERE id = $id")?
+    tell(who, home, id)?
+    Made { id, uuid: uuid_of(id)?, secret }
+}
+
+priv fn approve_in(who: bs.access.Subject, home: Home, id: i64, for_whom: Option<Home>) -> Runner needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let r = load(home, id)?
+    if r.state == "approved" { fail bs.work.Failure.Conflict(.RunnerNotWaiting) }
+    let target = for_whom ?? r.home()
+    // It gets the secrets of whatever it is let in for, so that has to be up to `who` too.
+    require_managing(who, target)?
+    let (repository, account) = columns_of(target)
+    let _ = bs.work.run(sql"UPDATE runners SET state = 'approved', account_id = $account, repository_id = $repository, approved_at = ${bs.db.now()},
+        approved_by = ${who.account_id()} WHERE id = $id")?
+    tell(who, target, id)?
+    load(target, id)?
+}
+
+priv fn change_in(who: bs.access.Subject, home: Home, id: i64, change: Change) -> Runner needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let r = load(home, id)?
+    let name = if change.name is .Some(text) { checked_name(text)? } else { r.name.clone() }
+    let description = if change.description is .Some(text) { checked_description(text)? } else { r.description.clone() }
+    let labels = if change.labels is .Some(all) { checked_labels(all)? } else { r.labels.clone() }
+    let _ = bs.work.run(sql"UPDATE runners SET name = $name, description = $description, labels = $labels, is_paused = ${change.is_paused ?? r.is_paused},
+        takes_outside = ${change.takes_outside ?? r.takes_outside} WHERE id = $id")?
+    tell(who, r.home(), id)?
+    load(home, id)?
+}
+
+/// Forgets machines that nobody let in for a day.
+priv fn forget_old(now: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${now - WAITING_MS}")?
+}
+
+/// Deletes what is over: machines that nobody let in, old codes, and runners of accounts that are gone for good. Answers how many.
+pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let gone = bs.db.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${now - WAITING_MS}")?
+    gone += bs.db.run(sql"DELETE FROM runner_codes WHERE expires_at <= $now")?
+    let lost = sql"account_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND a.deleted_at IS NOT NULL)"
+    gone += bs.db.run(sql"DELETE FROM runner_codes WHERE $lost")?
+    // The rows of removed runners stay: jobs that they did name them.
+    gone += bs.db.run(sql"UPDATE runners SET deleted_at = $now WHERE deleted_at IS NULL AND $lost
+        AND NOT EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = runners.account_id)")?
+    gone
+}

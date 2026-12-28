@@ -2,7 +2,7 @@
 namespace bs.admin
 
 test "an account with a password from the command line can sign in" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let made = run(.CreatePerson { name: "ada", email: .Some("ada@example.com"), is_admin: true, password: .Some("a good long password") }, .None)
         assert made is .Account(a) && a.is_admin && a.email_verified && a.email == Option.Some("ada@example.com")
@@ -23,7 +23,7 @@ test "an account with a password from the command line can sign in" {
 }
 
 test "agents get tokens and keys, organisations do not" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.administrator("ada")?
         let _ = bs.fixtures.agent(ada, "bot")?
@@ -43,7 +43,7 @@ test "agents get tokens and keys, organisations do not" {
 }
 
 test "a deleted account is brought back by its name, and by its number if several had it" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ids: Vec<i64> = []
         for _ in 0..2u64 {
@@ -63,7 +63,7 @@ test "a deleted account is brought back by its name, and by its number if severa
 }
 
 test "an invitation is a link when the address of the server is known" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let task: Task = .Invite { email: .None, is_admin: false, days: 7 }
         assert run(task, .None) is .Invitation(i) && i.url is .None
@@ -81,7 +81,7 @@ test "a request survives the socket, and nonsense is refused" {
 }
 
 test "tasks are listed, shown and begun by hand" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         assert run(.ListTasks { state: .None, page: 1 }, .None) is .Tasks { schedules, tasks, total } && schedules.is_empty() && tasks.is_empty() && total == 0
         let _ = bs.db.run(sql"INSERT INTO tasks (kind, subject, state, due_at, created_at, attempts, last_error, failed_at)
@@ -100,5 +100,36 @@ test "tasks are listed, shown and begun by hand" {
         for wrong in [Task.ShowTask { id: 99 }, Task.RunTask { id: 99 }, Task.StartTask { kind: "hook" }] {
             assert run(wrong, .None) is .Refused(r) && r.misused
         }
+    }
+}
+
+priv fn waiting_machine(name: str) -> i64 needs { sql.Db, bs.runners.Runners, bs.secrets.Secrets } {
+    let secret = "${bs.runners.PREFIX}${bs.secrets.new_text()}"
+    let _ = try bs.runners.Runners.join(bs.runners.Joining { secret_hash: bs.secrets.stored(secret), name: name.clone(), address: "192.0.2.7" })
+    (try sql"SELECT id FROM runners WHERE name = $name".scalar<i64>()).ok() ?? 0
+}
+
+test "runners are let in, refused and removed, and codes are made" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.administrator("ada")?
+        let _ = bs.fixtures.repository(ada, "tool", true)?
+        let (one, two, three) = (waiting_machine("one"), waiting_machine("two"), waiting_machine("three"))
+        assert run(.ListRunners { page: 1 }, .None) is .Runners { runners, total } && total == 3 && runners.all({ r => r.state == "waiting" && r.address == "192.0.2.7" })
+
+        assert run(.ApproveRunner { id: one, whose: .None }, .None) is .OneRunner(r) && r.state == "approved" && r.whose is .None
+        assert run(.ApproveRunner { id: two, whose: .Some("ada/tool") }, .None) is .OneRunner(r) && r.whose == .Some("ada/tool")
+        assert run(.RefuseRunner { id: three }, .None) is .OneRunner(r) && r.state == "refused"
+        // Not twice, and nobody that is not there.
+        assert run(.RefuseRunner { id: one }, .None) is .Refused(_)
+        for whose in ["nobody", "ada/nothing", "/", "ada/", "ada/tool/x"] {
+            assert run(.ApproveRunner { id: three, whose: .Some(whose.clone()) }, .None) is .Refused(_)
+            assert run(.RunnerCode { whose: .Some(whose.clone()) }, .None) is .Refused(_)
+        }
+        assert run(.RemoveRunner { id: 999 }, .None) is .Refused(r) && r.what.contains("999")
+        assert run(.RemoveRunner { id: one }, .None) is .OneRunner(r) && r.state == "removed" && r.name == "one"
+        assert run(.RemoveRunner { id: one }, .None) is .Refused(_)
+
+        assert run(.RunnerCode { whose: .Some("ada") }, .None) is .RunnerCode(c) && c.code.starts_with(bs.runners.CODE_PREFIX) && c.whose == .Some("ada")
     }
 }

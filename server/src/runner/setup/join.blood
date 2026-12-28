@@ -2,8 +2,6 @@
 namespace bs.runner.setup
 
 priv const API: str = "/api/blood-source/v1/runner"
-/// What this runner can do. The same as `bs.runner` takes when its settings name no labels.
-priv const LABELS: [str; 3] = ["ubuntu-latest", "ubuntu-24.04", "docker"]
 priv const MOST_ANSWER: u64 = 65_536
 
 /// A server, and how to know it.
@@ -66,7 +64,7 @@ pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs 
     if hash == "" { fail Trouble { what: "OpenSSL cannot make the hash of the secret" } }
     let processor = (call("", ["uname", "--machine"]) ?? "").trim().clone()
     let body = std.json.encode(JoinSent {
-        secret_hash: hash, name: title.clone(), labels: [l.clone() for l in LABELS], system: "linux", processor, version: bs.build_info.VERSION, code: code.clone(),
+        secret_hash: hash, name: title.clone(), labels: [l.clone() for l in bs.runner.USUAL_LABELS], system: "linux", processor, version: bs.build_info.VERSION, code: code.clone(),
     })
     let near: Option<bs.cli.Site> = if s.via != "" { bs.cli.read_site("http://${if s.via.contains(":") { "[${s.via}]" } else { s.via }}:${bs.tailnet.PORT}") } else { .None }
     let door = if near is .Some(site) { Server { site } } else { Server { site: s.site.clone(), ca_file: s.ca_file.clone() } }
@@ -75,7 +73,7 @@ pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs 
     (try std.json.decode<Joined>(text)).ok() ?? fail Trouble { what: "${s.site.text()} answered something that this program does not understand", next: "Check that both have the same version." }
 }
 
-/// What the server thinks of this runner: `approved`, `pending`, or `""` if it does not know it.
+/// What the server thinks of this runner: `approved`, `waiting`, `refused`, or `""` if it does not know it.
 pub fn state(n: Names, s: Server) -> str needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
     let (status, text) = ask(s, .Get, "self", secret_of(n), "")?
     if status == 401 || status == 403 { return "" }

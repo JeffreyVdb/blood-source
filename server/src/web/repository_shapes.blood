@@ -148,7 +148,7 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
         wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
-        has_releases: false, has_packages: false, has_actions: false, ignore_whitespace_conflicts: k.ignore_blanks,
+        has_releases: false, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),

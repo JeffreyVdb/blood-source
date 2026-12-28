@@ -111,4 +111,8 @@ priv fn has_tags(v: workflow.Value) -> bool { v.get("Tags") is .Some(.List(tags)
 priv fn text_in(v: workflow.Value, name: str) -> str { match v.get(name) { .Some(w) => w.as_text(), _ => "" } }
 
 /// A name that somebody else chose, for one line.
-priv fn plain(text: str) -> str { bs.system.shortened(bs.system.without_hazards(text.trim()).replace("\n", " "), 200) }
+priv fn plain(text: str) -> str {
+    let out = ""
+    for c in bs.system.beginning(text.trim(), 1000).chars() { out.push(if c < 32 || c == 127 { " " } else { std.text.from_scalar(c) }) }
+    bs.system.shortened(bs.system.without_hazards(out), 200)
+}

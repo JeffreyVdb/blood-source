@@ -228,7 +228,7 @@ test "the log keeps the last hundred for thirty days, and all that waits" {
         assert bs.work.number(sql"SELECT count(*) FROM webhook_payloads")? == 1
         // The webhooks of an account that is gone for good go too.
         let _ = bs.work.run(sql"INSERT INTO webhooks (account_id, name, kind, url, method, content_type, events, branch_filter, is_active, since_event, created_at, updated_at)
-            SELECT id, '', 'gitea', 'http://x/', 'POST', 'json', '[]', '*', 1, 0, 0, 0 FROM accounts")?
+            SELECT id, '', 'gitea', 'http://x/', 'POST', 'json', '[]', '*', 1, 0, 0, 0 FROM accounts WHERE id > 0")?
         assert clear_log()? == 0
         let _ = bs.work.run(sql"UPDATE accounts SET deleted_at = 1")?
         assert clear_log()? == 1

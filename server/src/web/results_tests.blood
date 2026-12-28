@@ -82,7 +82,7 @@ test "a job sends lines and an artifact, and people get them" {
         let _ = expect(t, stranger(), "PUT", "$read&comp=block&blockid=x", "x", 403)?
 
         // Whatever the job calls it, it is a file to be saved.
-        for (who, path) in [(stranger(), read.clone()), (t.bob.clone(), "/api/v1/repos/bob/vault/actions/artifacts/$artifact/zip"), (t.bob.clone(), "/bob/vault/actions/runs/2/artifacts/%C3%A9%20%27b")] {
+        for (who, path) in [(stranger(), read.clone()), (t.bob.clone(), "/api/v1/repos/bob/vault/actions/artifacts/$artifact/zip"), (t.bob.clone(), "/bob/vault/actions/runs/1/artifacts/%C3%A9%20%27b")] {
             let got = send(t, who, "GET", path, "")?
             if got.status != 200 || got.text() != "hello world" { std.test.fail_msg("$path answers ${got.status} ${got.text()}") }
             assert got.header("Content-Type") == .Some("application/octet-stream") && got.header("X-Content-Type-Options") == .Some("nosniff")

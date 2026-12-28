@@ -91,7 +91,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
         CHANGE => {
             let e = bs.web.read_json<Edited>(mut call)?
-            let r = change(at, read_change(e)?, read_settings(e)?)?
+            let r = change(at, read_change(e)?, read_settings(e)?, e.has_actions)?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
         },
         DELETE => {
@@ -342,14 +342,15 @@ priv struct Tracker {
 
 /// Changes the repository and its settings. The settings are checked first, so that a request which makes no
 /// sense changes nothing, and an archived repository takes no changes, so archiving comes last.
-priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, has_actions: Option<bool>) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
     let (who, id) = (at.who.clone(), at.it.id)
-    if s == (bs.settings.Change {}) { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
+    if s == (bs.settings.Change {}) && has_actions is .None { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
     bs.web.from_work(try bs.settings.Settings.check(who, id, s))?
     let is_archiving = c.is_archived == .Some(true) && at.it.archived_at is .None
     let first = bs.repositories.Change { is_archived: if is_archiving { .None } else { c.is_archived }, ..c.clone() }
     let r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, first))?
     let _ = bs.web.from_work(try bs.settings.Settings.change(who, id, s))?
+    if has_actions is .Some(on) { bs.web.from_work(try bs.actions.Actions.set_on(who, id, on))? }
     if is_archiving { r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, bs.repositories.Change { is_archived: .Some(true) }))? }
     r
 }
@@ -388,7 +389,7 @@ priv fn is_there(v: Option<std.json.Value>) -> bool { if v is .Some(some) { !som
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
         (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki), (e.has_releases, .Releases),
-        (e.has_packages, .Packages), (e.has_actions, .Actions), (e.template, .Templates),
+        (e.has_packages, .Packages), (e.template, .Templates),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }

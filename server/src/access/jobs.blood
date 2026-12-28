@@ -1,0 +1,96 @@
+/// What the token of a job may do. docs/ACTIONS.md says why.
+///
+/// A job acts as an account that is part of the server, for one repository. Everywhere else it is a
+/// stranger. What it may do is decided here alone, and never from what that account has: it has nothing.
+namespace bs.access
+
+/// The account in whose name jobs act. The database never gives a number below 1 to anybody, so whatever
+/// carries this one was done by a job. Nobody can sign in as it: see [[bs.accounts.acting]].
+pub const ACTIONS: i64 = -2
+
+/// What `permissions:` can leave of one subject.
+@derive(Copy, Eq, Show)
+pub enum Level { None, Read, Write }
+
+priv fn height(l: Level) -> u32 { match l { .None => 0, .Read => 1, .Write => 2 } }
+pub fn Level.includes(l: Level, other: Level) -> bool { height(l) >= height(other) }
+
+/// What a job may do in its repository, by the names that `permissions:` has for it.
+@derive(Copy, Eq, Show)
+pub struct JobRights {
+    pub contents: Level = Level.None,
+    pub issues: Level = Level.None,
+    pub pulls: Level = Level.None,
+    pub statuses: Level = Level.None,
+    pub actions: Level = Level.None,
+    pub packages: Level = Level.None,
+}
+
+priv fn all_of(l: Level) -> JobRights { JobRights { contents: l, issues: l, pulls: l, statuses: l, actions: l, packages: l } }
+
+/// The rights of a job from its row. `may_write` was decided when the run was made and is the most there can be.
+/// `permissions` is JSON: `null` takes nothing away, `"read-all"` and `"write-all"` are what they say, and an object
+/// names what is left, so that what it does not name is gone. Whatever else stands there leaves nothing.
+pub fn job_rights(may_write: bool, permissions: str) -> JobRights {
+    let most: Level = if may_write { .Write } else { .Read }
+    let .Ok(value) = try std.json.decode<std.json.Value>(permissions) else { return JobRights {} }
+    match value {
+        .Null => all_of(most),
+        .Str { value: word } => match word { "read-all" => all_of(.Read), "write-all" => all_of(most), _ => JobRights {} },
+        .Object { .. } => {
+            JobRights {
+                contents: level_in(value, "contents", most), issues: level_in(value, "issues", most), pulls: level_in(value, "pull-requests", most),
+                statuses: level_in(value, "statuses", most), actions: level_in(value, "actions", most), packages: level_in(value, "packages", most),
+            }
+        },
+        _ => JobRights {},
+    }
+}
+
+priv fn level_in(all: std.json.Value, name: str, most: Level) -> Level {
+    match try all.get(name) { .Ok(.Str { value: "write" }) => most, .Ok(.Str { value: "read" }) => .Read, _ => .None }
+}
+
+/// Which kind of thing an action on issues is about, where that is known.
+@derive(Copy, Eq, Show)
+pub enum About { Either, Issue, Merge }
+
+/// Issues and merge requests share their addresses, and `permissions:` has a word for each. Where nobody knows yet
+/// which of the two it is, either is enough. Whoever finds out has to ask again.
+priv fn on_issues(j: JobRights, about: About) -> Level {
+    match about { .Issue => j.issues, .Merge => j.pulls, .Either => if j.issues.includes(j.pulls) { j.issues } else { j.pulls } }
+}
+
+/// What a job may do to a repository. The caller has seen that it is not deleted.
+priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
+    // Like a stranger: what is public can be read, whatever `permissions:` says.
+    if !r.in_job {
+        if r.is_private { return .Hide }
+        return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
+    }
+    let (has, needs): (Level, Level) = match action {
+        .ReadRepository => (j.contents, .Read),
+        .ReadIssues => (on_issues(j, r.about), .Read),
+        .ReadMerges => (j.pulls, .Read),
+        .ReadStatuses => (j.statuses, .Read),
+        .ReadActions => (j.actions, .Read),
+        .WriteRepository => (j.contents, .Write),
+        .Discuss | .ManageIssues => (on_issues(j, r.about), .Write),
+        .Propose | .ManageMerges => (j.pulls, .Write),
+        .WriteStatuses => (j.statuses, .Write),
+        .WriteActions => (j.actions, .Write),
+        // Settings, secrets, people, hooks, protected branches, approving runs, and whatever comes later.
+        _ => return .Refuse(.Permission),
+    }
+    if is_reading(action) { return if !r.is_private || has.includes(needs) { .Allow } else { .Refuse(.Permission) } }
+    if !has.includes(needs) { return .Refuse(.Permission) }
+    if r.is_archived { .Refuse(.Archived) } else { .Allow }
+}
+
+/// Whether it changes nothing, and is open to all in a public repository.
+priv fn is_reading(action: Action) -> bool {
+    match action { .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => true, _ => false }
+}
+
+/// The job whose token somebody came with.
+pub fn Subject.job(who: Subject) -> Option<i64> { if who is .Known { credential: .Job { id, .. }, .. } { .Some(id) } else { .None } }

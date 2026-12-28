@@ -29,7 +29,9 @@ priv struct Child { pid: i32, job: u64 }
 pub fn own_words(kind: str, what: str, config: str) -> Vec<str> { ["/proc/self/exe", "runner", kind.clone(), what.clone(), "--config", config.clone()] }
 
 /// Does the work of a runner until a signal ends it. `config` is the path of the file that `c` comes from.
-pub fn serve(c: Config, name: str, config: str) needs { Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process } fails { Trouble } {
+pub fn serve(c: Config, name: str, config: str) needs {
+    Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
+} fails { Trouble } {
     let secret = std.sys.Fs.read_text(c.secret_file) catch { _ => fail Trouble { what: "The file with the secret, ${c.secret_file}, cannot be read" } }
     if secret.trim() == "" { fail Trouble { what: "The file with the secret, ${c.secret_file}, is empty" } }
     let home = Home.of(c)
@@ -41,7 +43,9 @@ pub fn serve(c: Config, name: str, config: str) needs { Host, bs.runner.setup.Sy
     match out { .Ok(_) => (), .Err(e) => fail e }
 }
 
-priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) needs { Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process } fails { Trouble } {
+priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) needs {
+    Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
+} fails { Trouble } {
     let podman = Podman.new(c, home.identity()?, "${home.room}/temporary")
     let missing = podman.missing_limits()?
     if !missing.is_empty() {

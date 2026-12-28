@@ -57,6 +57,7 @@ priv fn github_of(r: Run, p: Place) -> workflow.Value needs { sql.Db, Language, 
         ("actor", text(actor)),
         ("actor_id", text(if r.actor_id is .Some(id) { "$id" } else { "" })),
         ("triggering_actor", text(actor)),
+        ("retention_days", number_text(ARTIFACT_DAYS)),
         ("server_url", text(site)),
         ("api_url", text("$site/api/v1")),
     ])

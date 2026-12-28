@@ -1,0 +1,217 @@
+/// Runs and jobs as the API of Forgejo and Gitea asks for them: by the numbers that are theirs alone on the whole server, and for a
+/// repository, an owner or the server together. It only reads. What changes them is `bs.actions`, which knows a run by its number in
+/// the repository and a job by its place in the run.
+namespace bs.runs
+
+/// A run with its present attempt, without what the workflow is and what `github.event` holds: those are large.
+@derive(sql.Row, Eq, Show)
+pub struct Run {
+    pub id: i64,
+    pub repository_id: i64,
+    pub number: i64,
+    /// Such as `.forgejo/workflows/test.yml`.
+    pub path: str,
+    pub name: str,
+    pub title: str,
+    /// Such as `push`, and what of it, such as `opened`, or ``.
+    pub event: str,
+    pub action: str,
+    pub commit_id: str,
+    pub ref: str,
+    pub head_ref: str,
+    pub actor_id: Option<i64>,
+    pub is_outside: bool,
+    pub approved_at: Option<i64>,
+    pub approved_by: Option<i64>,
+    pub attempt: i64,
+    /// `blocked`, `waiting`, `running` or `done`, and if it is done, `success`, `failure`, `cancelled` or `skipped`.
+    pub state: str,
+    pub result: Option<str>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Job {
+    pub id: i64,
+    pub run_id: i64,
+    pub repository_id: i64,
+    pub owner_id: i64,
+    pub attempt: i64,
+    /// Where it stands in its attempt, from 0.
+    pub place: i64,
+    pub key: str,
+    pub name: str,
+    /// JSON lists of words.
+    pub needs: str,
+    pub labels: str,
+    /// As those of a run.
+    pub state: str,
+    pub result: Option<str>,
+    /// A failure that `continue-on-error` allows.
+    pub is_forgiven: bool,
+    pub runner_id: Option<i64>,
+    pub runner_name: Option<str>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+pub fn Job.label_list(j: Job) -> Vec<str> { words(j.labels) }
+pub fn Job.need_list(j: Job) -> Vec<str> { words(j.needs) }
+priv fn words(json: str) -> Vec<str> { std.json.decode<Vec<str>>(json) catch { std.json.Bad { .. } => [] } }
+
+@derive(sql.Row, Eq, Show)
+pub struct Step { pub number: i64, pub name: str, pub state: str, pub result: Option<str>, pub started_at: Option<i64>, pub finished_at: Option<i64> }
+
+/// Which runs or jobs a list has.
+@derive(Eq, Show)
+pub struct Filter {
+    /// Each is one of the four states, or a result. None is all.
+    pub states: Vec<str> = [],
+    pub event: Option<str> = .None,
+    /// A full name such as `refs/heads/main`, or a branch alone.
+    pub ref: Option<str> = .None,
+    pub commit: Option<str> = .None,
+    pub number: Option<i64> = .None,
+    /// The name of an account.
+    pub actor: Option<str> = .None,
+    /// The path of a workflow, or the name of its file.
+    pub workflow: Option<str> = .None,
+    pub is_oldest_first: bool = false,
+}
+
+pub service Runs {
+    /// The newest first. `home` is a repository, everything of an account, or all of the server.
+    fn list(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure };
+    /// What `github.event` holds, in JSON.
+    fn payload(who: bs.access.Subject, repository: i64, id: i64) -> str fails { bs.work.Failure };
+    /// The jobs of the last attempts.
+    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
+    /// The jobs of one attempt, of the last one if it is not said.
+    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
+    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure };
+    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure };
+    /// The caches of a job. Asks for no rights: for the runner that was given the job.
+    fn caches(job: i64) -> Caches fails { bs.work.Failure };
+}
+
+/// Which caches a job may use: it writes for one ref, and reads those of several, the most important first.
+@derive(Eq, Show)
+pub struct Caches { pub write: str, pub read: Vec<str> }
+
+pub layer Runs.Live: Runs needs { sql.Db } {
+    fn list(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure } {
+        let state = in_state("r", filter)
+        let wanted = sql"${reach(who, home)?} AND ${fits(filter)} AND $state"
+        let total = bs.work.number(sql"SELECT count(*) FROM runs r WHERE $wanted")?
+        bs.db.Listed { items: bs.work.all<Run>(sql"${select_runs()} WHERE $wanted ORDER BY r.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+    }
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure } { one_run(who, repository, id)? }
+    fn payload(who: bs.access.Subject, repository: i64, id: i64) -> str fails { bs.work.Failure } {
+        let r = one_run(who, repository, id)?
+        sql"SELECT payload FROM runs WHERE id = ${r.id}".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
+    }
+    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
+        list_jobs(sql"${reach(who, home)?} AND j.attempt = r.attempt", filter, page)?
+    }
+    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
+        let r = one_run(who, repository, run)?
+        let which = attempt ?? r.attempt
+        if which < 1 || which > r.attempt { fail bs.work.Failure.NotFound }
+        list_jobs(sql"r.id = ${r.id} AND j.attempt = $which", Filter { is_oldest_first: true, ..filter.clone() }, page)?
+    }
+    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure } { one_job(who, repository, id)? }
+    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure } {
+        let j = one_job(who, repository, job)?
+        bs.work.all<Step>(sql"SELECT number, name, state, result, started_at, finished_at FROM steps
+            WHERE job_id = (SELECT COALESCE(same_as, id) FROM jobs WHERE id = ${j.id}) ORDER BY number")?
+    }
+    fn caches(job: i64) -> Caches fails { bs.work.Failure } { caches_of(job)? }
+}
+
+priv fn select_runs() -> sql.Query {
+    sql"SELECT r.id, r.repository_id, r.number, r.path, r.name, r.title, r.event, r.action, r.commit_id, r.ref, r.head_ref, r.actor_id, r.is_outside, r.approved_at,
+        r.approved_by, r.attempt, r.state, r.result, r.created_at, r.started_at, r.finished_at FROM runs r"
+}
+
+priv fn select_jobs() -> sql.Query {
+    sql"SELECT j.id, j.run_id, j.repository_id, j.owner_id, j.attempt, j.place,
+        j.key, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.runner_id,
+        (SELECT n.name FROM runners n WHERE n.id = j.runner_id) AS runner_name, r.created_at, j.started_at, j.finished_at
+        FROM jobs j JOIN runs r ON r.id = j.run_id"
+}
+
+/// Where Actions are off, there is nothing to see.
+priv fn see(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadActions)?
+    if bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? == 0 { fail bs.work.Failure.NotFound }
+}
+
+/// The condition for what `who` may see of `home`.
+priv fn reach(who: bs.access.Subject, home: bs.runners.Home) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    match home {
+        .Repository(id) => {
+            see(who, id)?
+            sql"r.repository_id = $id"
+        },
+        .Account(id) => {
+            bs.values.require_owner(who, id)?
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.owner_id = $id AND o.deleted_at IS NULL AND o.has_actions = 1)"
+        },
+        .Server => {
+            bs.work.require(bs.access.decide(who, .AdminSite, .Site))?
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.deleted_at IS NULL AND o.has_actions = 1)"
+        },
+    }
+}
+
+priv fn fits(f: Filter) -> sql.Query {
+    sql"(${f.event} IS NULL OR r.event = ${f.event}) AND (${f.ref} IS NULL OR r.ref = ${f.ref} OR r.ref = 'refs/heads/' || ${f.ref} OR r.head_ref = ${f.ref})
+        AND (${f.commit} IS NULL OR r.commit_id = ${f.commit}) AND (${f.number} IS NULL OR r.number = ${f.number})
+        AND (${f.workflow} IS NULL OR r.path = ${f.workflow} OR substr(r.path, -length(${f.workflow}) - 1) = '/' || ${f.workflow})
+        AND (${f.actor} IS NULL OR r.actor_id = (SELECT a.id FROM accounts a WHERE a.name_key = lower(${f.actor}) AND a.deleted_at IS NULL))"
+}
+
+priv fn in_state(table: str, f: Filter) -> sql.Query {
+    if f.states.is_empty() { return sql"1 = 1" }
+    let all = std.json.encode(f.states)
+    let of = sql.ident(table)
+    sql"($of.state IN (SELECT value FROM json_each($all)) OR $of.result IN (SELECT value FROM json_each($all)))"
+}
+
+priv fn list_jobs(which: sql.Query, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> needs { sql.Db } fails { bs.work.Failure } {
+    let state = in_state("j", filter)
+    let wanted = sql"$which AND ${fits(filter)} AND $state"
+    let total = bs.work.number(sql"SELECT count(*) FROM jobs j JOIN runs r ON r.id = j.run_id WHERE $wanted")?
+    let order = if filter.is_oldest_first { sql"j.place" } else { sql"j.id DESC" }
+    bs.db.Listed { items: bs.work.all<Job>(sql"${select_jobs()} WHERE $wanted ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+}
+
+priv fn one_run(who: bs.access.Subject, repository: i64, id: i64) -> Run needs { sql.Db } fails { bs.work.Failure } {
+    see(who, repository)?
+    bs.work.first<Run>(sql"${select_runs()} WHERE r.id = $id AND r.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn one_job(who: bs.access.Subject, repository: i64, id: i64) -> Job needs { sql.Db } fails { bs.work.Failure } {
+    see(who, repository)?
+    bs.work.first<Job>(sql"${select_jobs()} WHERE j.id = $id AND j.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+}
+
+@derive(sql.Row)
+priv struct Origin { run: i64, ref: str, base_ref: str, default_branch: str, is_outside: bool, issue: Option<i64> }
+
+/// A run from outside writes for its merge request only, also when it runs at the base branch: otherwise a stranger could leave something
+/// there that a run with secrets takes for its own.
+priv fn caches_of(job: i64) -> Caches needs { sql.Db } fails { bs.work.Failure } {
+    let o = bs.work.first<Origin>(sql"SELECT r.id AS run, r.ref, r.base_ref, p.default_branch, r.is_outside, (SELECT i.number FROM issues i WHERE i.id = r.issue_id) AS issue
+        FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id WHERE j.id = $job")? ?? fail bs.work.Failure.NotFound
+    let write = if !o.is_outside { o.ref.clone() } else if o.issue is .Some(n) { "outside/issue/$n" } else { "outside/run/${o.run}" }
+    let read: Vec<str> = [write.clone()]
+    for ref in [o.ref.clone(), if o.base_ref == "" { "" } else { "refs/heads/${o.base_ref}" }, "refs/heads/${o.default_branch}"] {
+        if ref != "" && !read.contains(ref) { read.push(ref.clone()) }
+    }
+    Caches { write, read }
+}
