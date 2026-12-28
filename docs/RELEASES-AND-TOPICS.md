@@ -1,6 +1,6 @@
 # Releases and topics
 
-`bs.releases`, `bs.topics`, and for the files `bs.attachments`. The tables are `releases`, `release_intents` and `repository_topics` (migration 30). `tests/releases/` tests all of it against the real program, with kills and a full disk.
+`bs.releases`, `bs.topics`, and for the files `bs.attachments`. The tables are `releases`, `release_intents` and `repository_topics` (migration 17). `tests/releases/` tests all of it against the real program, with kills and a full disk.
 
 ## Releases
 

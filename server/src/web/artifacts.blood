@@ -1,0 +1,131 @@
+/// Artifacts for people and their programs.
+namespace bs.web.artifacts
+
+priv const LIST: u32 = 1
+priv const GET: u32 = 2
+priv const DELETE: u32 = 3
+priv const ZIP: u32 = 4
+priv const OF_RUN: u32 = 5
+priv const BY_NAME: u32 = 6
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all = "/api/v1/repos/{owner}/{repo}/actions"
+    [
+        bs.web.Route { method: .Get, path: "$all/artifacts", id: LIST },
+        bs.web.Route { method: .Get, path: "$all/artifacts/{artifact_id}", id: GET },
+        bs.web.Route { method: .Delete, path: "$all/artifacts/{artifact_id}", id: DELETE },
+        bs.web.Route { method: .Get, path: "$all/artifacts/{artifact_id}/zip", id: ZIP },
+        bs.web.Route { method: .Get, path: "$all/runs/{run}/artifacts", id: OF_RUN },
+        bs.web.Route { method: .Get, path: "/{owner}/{repo}/actions/runs/{number}/artifacts/{artifact}", id: BY_NAME },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, if id == DELETE { .WriteRepository } else { .ReadRepository })?
+    match id {
+        LIST => list(mut call, at, .None)?,
+        OF_RUN => list(mut call, at, .Some(bs.web.number(call, "run")?))?,
+        GET => bs.web.reply_json(mut call, 200, describe(call, at, one(call, at)?))?,
+        DELETE => {
+            from_artifacts(try bs.artifacts.Artifacts.delete(at.who, at.it.id, bs.web.number(call, "artifact_id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        ZIP => send(mut call, one(call, at)?)?,
+        BY_NAME => {
+            let (run, name) = (bs.web.number(call, "number")?, bs.web.word(call, "artifact")?)
+            send(mut call, from_artifacts(try bs.artifacts.Artifacts.named(at.who, at.it.id, run, name))?)?
+        },
+        _ => (),
+    }
+}
+
+priv fn one(call: httpd.Call, at: bs.web.At) -> bs.artifacts.Artifact needs { bs.web.Services } fails { bs.web.Refusal } {
+    from_artifacts(try bs.artifacts.Artifacts.get(at.who, at.it.id, bs.web.number(call, "artifact_id")?))?
+}
+
+/// As Forgejo's API describes it, with `digest` as GitHub has it.
+@derive(std.Json)
+priv struct Described {
+    id: i64,
+    name: str,
+    size_in_bytes: i64,
+    archive_download_url: str,
+    created_at: str,
+    updated_at: str,
+    expires_at: str,
+    expired: bool,
+    run_id: i64,
+    digest: str,
+}
+
+priv fn describe(call: httpd.Call, at: bs.web.At, a: bs.artifacts.Artifact) -> Described needs { bs.web.Services } {
+    Described {
+        id: a.id, name: a.name.clone(), size_in_bytes: a.size,
+        archive_download_url: "${bs.web.site_url(call)}/api/v1/repos/${at.it.owner}/${at.it.name}/actions/artifacts/${a.id}/zip",
+        created_at: bs.web.time_text(a.created_at), updated_at: bs.web.time_text(a.finished_at), expires_at: bs.web.time_text(a.expires_at),
+        expired: a.is_gone, run_id: a.run, digest: "sha256:${std.enc.hex_str(a.sha256)}",
+    }
+}
+
+priv fn list(mut call: httpd.Call, at: bs.web.At, run: Option<i64>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let page = bs.web.wanted_page(call)
+    let found = from_artifacts(try bs.artifacts.Artifacts.list(at.who, at.it.id, run, call.query("name"), page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    let out: Vec<Described> = []
+    for a in found.items { out.push(describe(call, at, a)) }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+priv const PIECE: u64 = 65_536
+
+/// Sends the file. It is always for saving, and nothing in it runs, whatever the job said that it is.
+pub fn send(mut call: httpd.Call, a: bs.artifacts.Artifact) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    if a.is_gone { fail bs.web.refuse(410, .ArtifactGone) }
+    if call.method() != .Head { bs.web.leave_pages(mut call, .Some(std.num.max(a.size, 0).to_u64()))? }
+    let content = opened(move try bs.artifacts.Artifacts.open(a))?
+    let sent = try send_pieces(mut call, mut content, a)
+    bs.artifacts.Artifacts.close(move content)
+    if sent is .Err(e) { fail e }
+}
+
+priv fn send_pieces(mut call: httpd.Call, mut content: bs.artifacts.Reading, a: bs.artifacts.Artifact) needs { bs.web.Services } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", if a.is_zip() { bs.artifacts.ZIP } else { "application/octet-stream" })
+    let _ = headers.set("Content-Security-Policy", bs.web.NOTHING_RUNS)
+    let _ = headers.set("Content-Disposition", bs.web.disposition("attachment", std.bytes.of_str(a.file_name())))
+    call.start_sized(200, headers, content.size())?
+    if call.method() is .Head { return }
+    let piece = std.bytes.Bytes.new()
+    loop {
+        piece.clear()
+        let n = bs.artifacts.Artifacts.read(mut content, mut piece, PIECE) catch {
+            e => {
+                std.Log.log(.Error, "http", "an artifact could not be sent whole", [.Str("reason", e.message()), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? "")])
+                fail httpd.Error.Misuse
+            },
+        }
+        if n == 0 { return }
+        call.write(piece)?
+    }
+}
+
+pub fn from_artifacts<T>(move r: Result<T, bs.artifacts.Failure>) -> T fails { bs.web.Refusal } {
+    match move r {
+        .Ok(value) => value,
+        .Err(e) => fail refusal_of(e),
+    }
+}
+
+/// The same for a file, which has to be closed.
+priv fn opened(move r: Result<bs.artifacts.Reading, bs.artifacts.Failure>) -> bs.artifacts.Reading fails { bs.web.Refusal } {
+    match move r { .Ok(value) => value, .Err(e) => fail refusal_of(e) }
+}
+
+priv fn refusal_of(e: bs.artifacts.Failure) -> bs.web.Refusal {
+    match e {
+        .NotFound | .Closed => bs.web.missing(),
+        .Work(w) => bs.web.refusal_of_work(w),
+        // The rest is said only to jobs, in `bs.web.results`.
+        _ => bs.web.broken(e.message()),
+    }
+}

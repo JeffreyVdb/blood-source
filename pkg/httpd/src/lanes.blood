@@ -3,7 +3,8 @@
 /// A request in one of these lanes keeps a thread, and mostly a process too, for as long as its client
 /// takes. So:
 ///
-/// - One address has at most three quarters of a lane.
+/// - One address has at most three quarters of a lane, except of the one for requests that wait: whoever moves a request there has counted before,
+///   and knows better than an address who somebody is. Many can be behind one address, and one of them must not stand in line for the others.
 /// - While others wait, clients that are slow have at most half of a lane, and half of what one address may
 ///   have. The slowest of those with the most places end first. So the other half always goes from hand to
 ///   hand, and somebody with a slow line is left alone as long as there are not many of them.
@@ -73,7 +74,7 @@ priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
 
 priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {
     let (from, to) = lanes_range(l, lane)
-    std.num.max<u64>(1, (to - from) * 3 / 4)
+    if lane == .Waiting { to - from } else { std.num.max<u64>(1, (to - from) * 3 / 4) }
 }
 
 priv fn lanes_wait(mut l: Lanes, slot: u64) {

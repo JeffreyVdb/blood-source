@@ -35,6 +35,19 @@ priv struct Left {
     problem: Option<str>,
 }
 
+/// Artifacts and logs whose time is over, and the files of those that are gone.
+priv fn clean_jobs(mut left: Left) needs { std.Log, bs.artifacts.Artifacts } {
+    let reason: Option<str> = match try bs.artifacts.Artifacts.clean() {
+        .Ok(c) => {
+            if c.artifacts + c.logs > 0 { std.Log.log(.Info, "maintenance", "ended artifacts and logs of jobs", [.Int("artifacts", c.artifacts), .Int("logs", c.logs)]) }
+            if c.waiting > 0 { left.waiting = true }
+            if c.problems.is_empty() { .None } else { .Some(c.problems[0].clone()) }
+        },
+        .Err(e) => .Some(e.message()),
+    }
+    if reason is .Some(why) { left.problem = .Some("Could not delete artifacts and logs of jobs. $why") }
+}
+
 /// Everything that is over. What fails does not keep the rest from being deleted.
 priv fn clean() -> Left needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories, bs.browse.Answers } {
     let left = Left { waiting: false, problem: .None }

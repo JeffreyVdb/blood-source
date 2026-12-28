@@ -65,6 +65,10 @@ priv const TEMPLATES: u32 = 60
 priv const ACTIONS: u32 = 62
 priv const RUNNER: u32 = 63
 
+priv const LOGS: u32 = 70
+priv const ARTIFACTS: u32 = 71
+priv const RESULTS: u32 = 72
+
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
 
@@ -106,12 +110,14 @@ pub bundle Services = {
     bs.releases.Releases, bs.topics.Topics,
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
+    // What jobs print and leave behind
+    bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, bs.store.Bell,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
-    std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers,
-    bs.previews.Previews, Large, bs.setup.Door, bs.runs.Waiting, bs.large.Traffic,
+    std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.setup.Door,
+    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.large.Traffic,
 }
 
 /// What the web server has to know of the settings.
@@ -125,6 +131,8 @@ pub struct Setup {
     pub data: str = "",
     /// For the addresses that people clone from over SSH.
     pub ssh: SshAddress = SshAddress {},
+    /// For artifacts.
+    pub rules: bs.artifacts.Rules = bs.artifacts.Rules {},
     pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
     pub attachments: bs.attachments.Limits = bs.attachments.Limits {},
     pub releases: bs.attachments.AssetLimits = bs.attachments.AssetLimits {},
@@ -206,6 +214,9 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, LOGS, bs.web.logs.routes())
+    add_subject(mut all, ARTIFACTS, bs.web.artifacts.routes())
+    add_subject(mut all, RESULTS, bs.web.results.routes())
     add_subject(mut all, ACTIONS, bs.web.actions.routes())
     add_subject(mut all, RUNNER, bs.web.runner.routes())
     all
@@ -283,6 +294,9 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        LOGS => bs.web.logs.handle(mut call, id)?,
+        ARTIFACTS => bs.web.artifacts.handle(mut call, id)?,
+        RESULTS => bs.web.results.handle(mut call, id)?,
         ACTIONS => bs.web.actions.handle(mut call, id)?,
         RUNNER => bs.web.runner.handle(mut call, id)?,
         _ => (),
@@ -341,7 +355,7 @@ priv struct SiteState {
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
-    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads, bs.vcs.Engine, bs.store.Bell,
+    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads, bs.vcs.Engine, bs.store.Bell, std.sys.Poll,
 } {
     let state: std.sync.Shared<SiteState> = new_site_state(setup)
     defer release_site_state(move state)
@@ -409,6 +423,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Actions
             bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, bs.store.Layout.new(setup.data)), bs.actions.Site.Of(setup),
             bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
+            // What jobs print and leave behind
+            bs.logs.Logs.On(bs.store.Layout.new(setup.data)), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new(setup.data), setup.rules),
             // Large files
             bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
             bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,

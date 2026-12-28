@@ -15,6 +15,17 @@ pub bundle Live = {
     bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
 }
 
+/// Logs that nobody writes: whoever closes one is told what they said.
+pub layer NoLogs: bs.logs.Logs {
+    fn append(_: i64, _: i64, _: Vec<bs.logs.Line>) -> i64 fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn read(_: i64, _: i64, _: u64, _: Option<i64>) -> bs.logs.Piece fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn state(_: i64) -> Option<bs.logs.State> fails { bs.logs.Failure } { .None }
+    fn complete(_: i64, lines: Option<i64>) -> i64 fails { bs.logs.Failure } { lines ?? 0 }
+    fn remove(_: i64) -> bs.repositories.Removal fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn hold(_: i64) { () }
+    fn release(_: i64) { () }
+}
+
 test "fixture" {
     provide { Live, csqlite.Open("", .{ access: .Memory }) } { prepare()? }
 }

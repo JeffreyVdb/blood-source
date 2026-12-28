@@ -153,6 +153,8 @@ pub struct Restored {
 @derive(std.Json, Eq, Show)
 pub struct Runner {
     pub id: i64,
+    /// What the machine shows as its ID when it asks to join.
+    pub uuid: str,
     pub name: str,
     /// `waiting`, `approved`, `refused` or `removed`.
     pub state: str,
@@ -189,7 +191,7 @@ pub struct Refused {
 /// What [[run]] works with.
 pub bundle Needs = {
     sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.access.Operator, bs.accounts.Accounts, bs.signin.SignIn, bs.tokens.Tokens, bs.keys.Keys,
-    bs.invitations.Invitations, bs.maintenance.Orders, bs.tasks.Tasks, bs.runners.Runners,
+    bs.invitations.Invitations, bs.maintenance.Orders, bs.tasks.Tasks, bs.runners.Runners, bs.logs.Logs,
 }
 
 /// Its services, on an open store.
@@ -208,13 +210,15 @@ pub fn run(task: Task, site: Option<str>) -> Answer needs { Needs } {
 }
 
 /// [[run]] for the control socket of a server.
-pub layer ToServer(db: bs.store.Handle, site: Option<str>): bs.link.Admin needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, bs.maintenance.Orders } {
+pub layer ToServer(db: bs.store.Handle, l: bs.store.Layout, site: Option<str>): bs.link.Admin needs {
+    csqlite.Sys, std.sys.Clock, std.sys.Fs, std.sys.Random, bs.secrets.Secrets, bs.maintenance.Orders, bs.logs.Memory,
+} {
     fn answer(request: str) -> str fails { bs.link.NotNow } {
         // An older or newer command may ask for what this server does not know.
         let asked = std.json.decode<Request>(request) catch {
             _ => fail bs.link.NotNow { message: "The server does not know this request. Restart it if Blood Source was just updated." },
         }
-        provide { bs.store.Database(db), Local } { std.json.encode(run(asked.task, site)) }
+        provide { bs.store.Database(db), bs.logs.Logs.On(l), Local } { std.json.encode(run(asked.task, site)) }
     }
 }
 

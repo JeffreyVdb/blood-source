@@ -1,0 +1,158 @@
+/// Secrets in what a job prints become `***` before a line is written down anywhere.
+///
+/// It works on whole lines, so it does not matter how the bytes arrived. It is against accidents: whoever
+/// writes a workflow can still get a secret out. docs/ACTIONS.md says what is found.
+namespace bs.runner
+
+/// Shorter values are not masked: they would hide half of a log.
+priv const LEAST_MASKED: u64 = 3
+/// Of an encoding only a middle part can be looked for, and a short one is in every text.
+priv const LEAST_ENCODED: u64 = 4
+/// What `::add-mask::` may add, in values and in bytes. A job can print that as often as it likes.
+priv const MOST_MASKS: u64 = 20_000
+priv const MOST_MASK_BYTES: u64 = 4_194_304
+
+pub const HIDDEN: str = "***"
+
+/// What to look for: every value in all its forms.
+pub struct Masks {
+    /// By first byte, so that most places in a line cost one look.
+    priv by_first: Vec<Vec<std.bytes.Bytes>>,
+    priv known: Set<Vec<u8>>,
+    priv longest: u64 = 0,
+    priv bytes: u64 = 0,
+}
+
+pub fn Masks.new() -> Masks {
+    let by_first: Vec<Vec<std.bytes.Bytes>> = []
+    for _ in 0u64..256 { by_first.push([]) }
+    Masks { by_first, known: Set.new<Vec<u8>>() }
+}
+
+/// The length of the longest thing that is looked for.
+pub fn Masks.longest(m: Masks) -> u64 { m.longest }
+
+/// Hides `value` from now on: as it is, each of its lines, and as base64, in an address and in JSON.
+pub fn Masks.add(mut m: Masks, value: str) {
+    m.add_forms(value)
+    // As a shell gives it, without the line end of a file that it came from.
+    m.add_forms(value.trim())
+    if value.contains("\n") || value.contains("\r") {
+        for line in value.replace("\r", "\n").split("\n") { m.add_forms(line.trim()) }
+    }
+}
+
+priv fn Masks.add_forms(mut m: Masks, value: str) {
+    if value.len() < LEAST_MASKED { return }
+    let bytes = std.bytes.of_str(value)
+    if m.known.contains(bytes) { return }
+    m.add_one(bytes)
+    for alphabet in [std.enc.Base64.Standard, std.enc.Base64.Url] {
+        for before in 0u64..3 {
+            let form = inside_base64(bytes, before, alphabet)
+            if form.len() >= LEAST_ENCODED { m.add_one(std.bytes.of_str(form)) }
+        }
+        m.add_one(std.bytes.of_str(std.enc.base64_str(bytes, alphabet)))
+    }
+    for form in [in_address(value, false, false), in_address(value, true, false), in_address(value, false, true)] {
+        if form != value { m.add_one(std.bytes.of_str(form)) }
+    }
+    let json = std.json.encode<str>(value)
+    // slice: without the quotes that encode puts around it.
+    let inside = json[1..json.len() - 1].clone()
+    if inside != value { m.add_one(std.bytes.of_str(inside)) }
+}
+
+priv fn Masks.add_one(mut m: Masks, form: Vec<u8>) {
+    if form.is_empty() || m.known.len() >= MOST_MASKS || m.bytes + form.len() > MOST_MASK_BYTES { return }
+    if !m.known.insert(form.clone()) { return }
+    m.bytes += form.len()
+    m.longest = std.num.max(m.longest, form.len())
+    let first = form[0].to_u64()
+    m.by_first[first].push(std.bytes.Bytes.from_vec(form.clone()))
+}
+
+/// The characters of base64 that are the same whatever stands around `bytes`, when `before` bytes (0 to 2)
+/// of the group that it begins in belong to something else.
+priv fn inside_base64(bytes: [u8], before: u64, alphabet: std.enc.Base64) -> str {
+    let all = std.bytes.Bytes.zeroed(before)
+    all.push_bytes(bytes)
+    let text = std.enc.base64_str(all, alphabet)
+    let begin = (before * 8 + 5) / 6
+    let end = all.len() * 8 / 6
+    // slice: base64 is ASCII, and has at least all.len() * 8 / 6 characters.
+    if end <= begin { "" } else { text[begin..end].clone() }
+}
+
+/// `value` as part of an address. `small` writes %2f and not %2F, `form` writes a blank as +.
+priv fn in_address(value: str, small: bool, form: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' {
+            out.push_byte(b)
+        } else if form && b == ' ' {
+            out.push_byte('+')
+        } else {
+            let case = if small { std.enc.Case.Lower } else { std.enc.Case.Upper }
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_in((b >> 4).to_u64(), case))
+            out.push_byte(std.enc.hex_digit_in((b & 15).to_u64(), case))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// `line` with everything hidden that is to be. What overlaps becomes one `***`.
+pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(line.len())
+    let at: u64 = 0
+    // Everything before this belongs to something that is hidden.
+    let until: u64 = 0
+    while at < line.len() {
+        let found: u64 = 0
+        for form in m.by_first[line[at].to_u64()] {
+            let n = form.len()
+            if n > found && n <= line.len() - at && std.bytes.cmp(line[at..at + n], form.view_of()) == .Equal { found = n }
+        }
+        found = std.num.max(found, if line[at] == 's' { signature_at(line, at) } else { 0 })
+        if found > 0 {
+            if at >= until { out.push_str(HIDDEN) }
+            until = std.num.max(until, at + found)
+        }
+        if at >= until { out.push_byte(line[at]) }
+        at += 1
+    }
+    out
+}
+
+/// The length of `sig=` and what follows it, if that begins at `at`: addresses for artifacts have a secret there, ours and
+/// those of others.
+priv fn signature_at(line: [u8], at: u64) -> u64 {
+    // Not within a word, unless what is before it is \u0026 or %26.
+    let is_coded = at >= 5 && line[at - 5] == 'u' || at >= 3 && line[at - 3] == '%'
+    if at > 0 && !is_coded && (std.text.is_ascii_alnum(line[at - 1]) || line[at - 1] == '_') { return 0 }
+    let begin: u64 = 0
+    for front in ["sig=", "sig%3D", "sig%3d", "sig\\u003d"] {
+        let n = front.len()
+        if n <= line.len() - at && std.bytes.cmp(line[at..at + n], std.bytes.of_str(front)) == .Equal { begin = at + n }
+    }
+    if begin == 0 { return 0 }
+    let end = begin
+    while end < line.len() && (std.text.is_ascii_alnum(line[end]) || is_one_of(line[end], "-_%.~+/=")) { end += 1 }
+    if end - begin < 8 { 0 } else { end - at }
+}
+
+priv fn is_one_of(b: u8, all: str) -> bool {
+    for i in 0..all.len() { if all.byte(i) == b { return true } }
+    false
+}
+
+/// The same for text.
+pub fn Masks.hide_text(m: Masks, text: str) -> str { std.text.from_utf8_lossy(m.hide(text)) }
+
+/// Whether something in `text` is to be hidden.
+pub fn Masks.is_in(m: Masks, text: str) -> bool {
+    let bytes: [u8] = text
+    std.bytes.cmp(m.hide(bytes), bytes) != .Equal
+}

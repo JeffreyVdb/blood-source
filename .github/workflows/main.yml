@@ -111,9 +111,10 @@ jobs:
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
-        git crash merges limits runs
-        hooks tasks worker repositories whole
-        board activity issues references clients signin forks accounts server protection repos scripts reviews agents actions templates cli answers setup install lfs attachments releases
+        git crash merges logs limits runs
+        hooks tasks worker repositories whole runner_setup
+        board activity issues references clients signin forks accounts server protection repos scripts reviews agents actions templates cli answers setup install lfs attachments releases actions_whole
+      PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

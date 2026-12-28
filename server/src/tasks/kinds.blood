@@ -57,9 +57,8 @@ pub fn known_kinds() -> Vec<Kind> needs { More } {
 /// What the work of all kinds may use.
 pub bundle Tools = {
     sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders, bs.browse.Answers, bs.previews.Previews,
-    bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host,
-    bs.hooks.Payloads, bs.actions.Language, bs.actions.Sources, bs.actions.Site,
-    bs.lfs.Looking,
+    bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host, bs.artifacts.Artifacts,
+    bs.hooks.Payloads, bs.actions.Language, bs.actions.Sources, bs.actions.Site, bs.logs.Logs, bs.lfs.Looking,
 }
 
 priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {

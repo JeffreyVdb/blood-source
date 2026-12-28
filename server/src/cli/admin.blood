@@ -300,7 +300,7 @@ priv fn do_here(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answe
     }
     let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
     let done = provide { bs.secrets.Secrets.Live, bs.store.Database(store.handle()) } {
-        provide { bs.admin.Local, bs.maintenance.Orders.Live } { bs.admin.run(task, config.public_url) }
+        provide { bs.logs.Memory.Live, bs.logs.Logs.On(bs.store.Layout.new(config.data)), bs.admin.Local, bs.maintenance.Orders.Live } { bs.admin.run(task, config.public_url) }
     }
     let is_new = store.migrated().from == 0
     bs.store.Store.close(move store)
