@@ -389,9 +389,11 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 The page for `/{owner}/{repo}/settings/issues` gets `switches` alongside `repo`. The seven booleans are `has_code`, `has_issues`, `has_pull_requests`, `has_projects` (the board), `has_releases`, `has_wiki` and `has_actions`. Packages are still to come. For the switches together in `IssuesSection.tsx`, use these saved values. For tabs and links keep using `repo.has`, which says what is available to this reader now. An outside tracker counts as issues in `switches` and has its own link in `repo.has.tracker`.
 
+The section is called "Parts", and its address stays `/settings/issues`. It is the only place that switches a part: the wiki and Actions sections say whether theirs is on and link there. Below the switches, where the issues are and dependencies with time tracking are forms of their own. So `internal_tracker`, which together with `has_issues` means the issues on this server and forgets the address of another tracker, never goes along with a switch.
+
 Send just the changed fields in a flat object to `PATCH /api/v1/repos/{owner}/{repo}`. Reload the settings after success. The reply to PATCH is a repository with the effective values. Explain when code is keeping merge requests, releases, Actions and forks out of sight, or when the board is waiting for local issues or merge requests. Keep the saved choices visible. Warn before stopping jobs. See [what a switch does](SETTINGS.md#what-a-switch-does). While archived the switches are read-only (423). When a save fails, keep the edits and show the error.
 
-With code off, the home page is `without-code`. Clone addresses, the object format and default branch are empty, and there are no branch names in general settings. Use `sections` to decide which settings to offer. The Actions section still gives the saved `on` and the wiki section gives its saved address.
+With code off, the home page is `without-code`, with a link to the switches for whoever administers the repository. Clone addresses, the object format and default branch are empty, and there are no branch names in general settings. Use `sections` to decide which settings to offer. The Actions section still gives the saved `on` and the wiki section gives its saved address.
 
 ### Webhooks
 
