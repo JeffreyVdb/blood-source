@@ -96,9 +96,10 @@ def killed(test, command, options=(), step=0, hold="", full=""):
     """Kills a setup or removal at a step, by number or by name. Whether there was such a step. From the step `full` on, no file
     can grow, as on a full disk: then it has to fail by itself, and this answers what it said."""
     words = [helper("test_server"), "runner", command, *options, "--yes", "--as-name", NAME]
-    said = sudo("env", f"BS_TEST_STEP={step}", f"BS_TEST_HOLD={hold}", f"BS_TEST_FULL={full}", "sh", "-c", 'trap "" XFSZ; exec "$@"' if full else 'exec "$@"', "sh", *words)
+    said = sudo("env", "--ignore-signal=XFSZ", f"BS_TEST_STEP={step}", f"BS_TEST_HOLD={hold}", f"BS_TEST_FULL={full}", *words)
     if full:
         test.assertEqual(said.returncode, 1, said.stderr)
+        test.assertIn(f"Full at: {full}\n", said.stderr)
         return said.stderr
     if said.returncode == 0 and step:
         return False
@@ -447,10 +448,13 @@ class Machine(unittest.TestCase):
             raise AssertionError(said.stderr)
 
     @classmethod
-    def set_up(cls, *more, code=True, check=True):
+    def setup_options(cls, more, code=True):
         usual = [word for i in range(0, len(cls.options), 2) if cls.options[i] not in more for word in cls.options[i:i + 2]]
-        words = ["setup", "--server", cls.server.url, *usual, *(["--code", CODE] if code else []), "--yes", "--no-wait", *more]
-        return runner(*words, check=check)
+        return ["--server", cls.server.url, *usual, *(["--code", CODE] if code else []), "--no-wait", *more]
+
+    @classmethod
+    def set_up(cls, *more, code=True, check=True):
+        return runner("setup", *cls.setup_options(more, code), "--yes", check=check)
 
     @classmethod
     def use_small_image(cls):
@@ -795,8 +799,10 @@ class Installed(Machine):
                         sudo("rm", f"{BASE}/home/runner/reserve", check=True)
                         self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
                     # The service and the process of the job. The container goes on, and goes on writing.
-                    sudo("pkill", "-KILL", "-u", NAME, "-f", "runner job /", check=True)
-                    sudo("systemctl", "kill", "--signal=KILL", "--kill-whom=main", NAME, check=True)
+                    pid, = sudo("fuser", f"{BASE}/state/runner/jobs/{job.id}/lock", check=True).stdout.split()
+                    service = sudo("systemctl", "show", "--property=MainPID", "--value", NAME, check=True).stdout.strip()
+                    self.assertTrue(int(pid) > 1 and int(service) > 1)
+                    sudo("kill", "-KILL", pid, service, check=True)
                 self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
                 self.nothing_is_left([job.id])
                 self.assertEqual(self.job("echo again").end["result"], "success", self.log())
@@ -1298,7 +1304,7 @@ class Killed(Machine):
 
     def cut(self, command, step=0, hold="", full="", more=()):
         """As [[killed]], with the usual options."""
-        options = ["--server", self.server.url, *self.options, "--code", CODE, "--no-wait", *more] if command == "setup" else []
+        options = self.setup_options(more) if command == "setup" else []
         return killed(self, command, options, step, hold, full)
 
     def test_setup_and_then_remove(self):

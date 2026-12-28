@@ -48,7 +48,10 @@ pub fn main() -> u8 {
 priv layer StopAt(hold: str, at: u64, full: str): bs.runner.setup.Progress needs { bs.system.Programs, std.sys.Process, std.sys.Stdio } {
     let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     fn reached(step: str) {
-        if step == full { let _ = bs.system.run_program(["prlimit", "--pid=${std.sys.Process.pid()}", "--fsize=0"], 10_000, 4096) }
+        if step == full {
+            let set = bs.system.run_program(["prlimit", "--pid=${std.sys.Process.pid()}", "--fsize=0"], 10_000, 4096)
+            if set is .Some(s) && s.code == 0 { std.sys.Stdio.eprintln("Full at: $step") }
+        }
         if hold == step || count.fetch_add(1, .SeqCst) + 1 == at {
             std.sys.Stdio.eprintln("Reached: $step")
             let _ = bs.system.run_program(["kill", "-KILL", "${std.sys.Process.pid()}"], 10_000, 4096)
