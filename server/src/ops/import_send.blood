@@ -99,7 +99,7 @@ priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
     let plan = std.json.decode_bytes<ImportPlan>(buf.view_range(0, n.to_u64())) catch { _ => fail import_error("Cannot read this version of the plan.") }
     let seal = plan.seal.clone()
     plan.seal = ""
-    if plan.protocol != 2 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
+    if plan.protocol != 3 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
         fail import_error("Use an unchanged plan made for this Blood Source installation.")
     }
     plan
@@ -184,7 +184,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             let size = read_old(old, "${paths.lfs}/$below", f.oid, { bytes => send_bytes(fd, bytes)? })?
             if f.size < 0 || size != f.size.to_u64() { fail cannot_send() }
         }
-        let rows = read_discussion(old, paths, r, plan.source.starts_with("Forgejo"), { batch => send_note(fd, batch)? })?
+        let rows = read_discussion(old, paths, r, plan.source, { batch => send_note(fd, batch)? })?
         if std.json.encode(rows) != std.json.encode(r.discussion) { fail cannot_send() }
         send_note(fd, "")?
         for upload in rows.uploads {

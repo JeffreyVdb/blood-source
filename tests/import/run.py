@@ -38,6 +38,13 @@ def example(old):
         db.execute(f'CREATE TABLE "{table}" ({",".join(fields)})')
         db.executemany(f'INSERT INTO "{table}" VALUES ({",".join("?" for _ in fields)})', sample["rows"][table])
     # The fixture excludes URLs. Model the empty links used by the filler.
+    from servers import picture
+
+    for table, directory in (("user", "avatars"), ("repository", "repo-avatars")):
+        path = old / "data" / directory
+        path.mkdir()
+        for (name,) in db.execute(f"SELECT avatar FROM {table} WHERE avatar!=''"):
+            (path / name).write_bytes(picture())
     db.execute("ALTER TABLE commit_status ADD COLUMN target_url TEXT DEFAULT ''")
     for table, count in sample["counts"].items():
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
@@ -166,6 +173,8 @@ def history(old, db):
         head = git("commit-tree", tree, "-m", "First")
         git("update-ref", "refs/heads/main", head)
         if name == "red.cell":
+            git("update-ref", "refs/tags/v1", head)
+            db.execute("UPDATE release SET sha1=? WHERE tag_name='v1'", (head,))
             other = git("mktree", data=f"100644 blob {blob}\tSecond.md\n".encode())
             change = git("commit-tree", other, "-p", head, "-m", "New page")
             git("update-ref", "refs/heads/work/open", change)
@@ -256,7 +265,10 @@ def publication(top):
         assert rows("SELECT count(*) FROM commit_statuses WHERE historical=1") == [(3,)]
         assert rows("SELECT count(*) FROM line_comments") == [(3,)]
         assert rows("SELECT sum(maintainers_may_edit) FROM merge_requests") == [(0,)]
-        assert rows("SELECT count(*) FROM attachment_uses") == [(2,)]
+        assert rows("SELECT count(*) FROM attachment_uses") == [(3,)]
+        assert rows("SELECT tag,is_draft,is_prerelease FROM releases ORDER BY tag") == [("v1", 0, 0), ("v2", 1, 1)]
+        assert rows("""SELECT r.tag,a.is_asset FROM attachment_uses u JOIN attachments a ON a.id=u.attachment_id
+                       JOIN releases r ON r.id=u.release_id""") == [("v1", 1)]
         assert rows("SELECT count(*) FROM revisions") == [(3,)]
         assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]

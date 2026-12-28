@@ -55,7 +55,7 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
         ("tracked_time", "id issue_id user_id time deleted created_unix"),
         ("reaction", "id issue_id comment_id user_id type created_unix original_author"),
         ("commit_status", "id repo_id state sha context description creator_id created_unix target_url"),
-        ("release", "is_tag is_draft"), ("protected_branch", "require_signed_commits"),
+        ("release", "id repo_id publisher_id tag_name original_author target title sha1 note is_tag is_draft is_prerelease created_unix"), ("protected_branch", "require_signed_commits"),
         ("lfs_meta_object", "repository_id oid size"),
     ] {
         let missing = missing_in(table, fields)?

@@ -153,6 +153,19 @@ class Server:
             raise RuntimeError(f"{request.get_method()} {path}: {error.code}") from None
 
 
+def picture():
+    """An opaque blue square, made here."""
+    import struct
+    import zlib
+
+    def chunk(name, body):
+        return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+
+    header = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
+    pixels = (b"\0" + b"\x20\x50\x90" * 16) * 16
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
+
+
 def fill(s):
     api = s.api
     loopback = "127.0.0.1:3000"
@@ -316,9 +329,12 @@ def fill(s):
             "config": {"url": f"http://{loopback}/unused", "content_type": "json", "secret": secrets.token_hex(16)},
         },
     )
+    avatar = {"image": base64.b64encode(picture()).decode()}
+    api("/user/avatar", avatar)
+    at("/avatar", avatar)
     at("/actions/secrets/BUILD_KEY", {"data": secrets.token_hex(16)}, method="PUT")
     key = str(s.root / "example")
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-C", "test@example.invalid", "-N", "", "-f", key], check=True)
     at("/keys", {"key": Path(key + ".pub").read_text().strip(), "title": "Build", "read_only": True})
     if s.program == "forgejo":
         at(
@@ -359,13 +375,24 @@ COLUMNS = {
     "reaction": "id issue_id comment_id user_id type created_unix original_author",
     "commit_status": "id repo_id state sha context description creator_id created_unix",
     "version": "id version",
-    "user": "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description",
+    "user": "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description avatar use_custom_avatar",
     "user_redirect": "lower_name redirect_user_id",
     "repo_redirect": "owner_id lower_name redirect_repo_id",
-    "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror default_branch description created_unix updated_unix archived_unix fork_id",
+    "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror default_branch description created_unix updated_unix archived_unix fork_id website avatar",
     "lfs_meta_object": "repository_id oid size",
-    "release": "id repo_id is_tag is_draft is_prerelease",
-    "protected_branch": "repo_id require_signed_commits",
+    "release": "id repo_id is_tag is_draft is_prerelease publisher_id tag_name original_author target title sha1 note created_unix",
+    "protected_branch": ("id repo_id branch_name can_push enable_whitelist enable_merge_whitelist enable_status_check "
+                         "status_check_contexts enable_approvals_whitelist required_approvals block_on_rejected_reviews "
+                         "block_on_official_review_requests block_on_outdated_branch dismiss_stale_approvals ignore_stale_approvals "
+                         "require_signed_commits protected_file_patterns unprotected_file_patterns created_unix updated_unix"),
+    "protected_tag": "id repo_id name_pattern allowlist_user_i_ds allowlist_team_i_ds created_unix updated_unix",
+    "webhook": "id repo_id owner_id is_system_webhook http_method content_type events type created_unix updated_unix",
+    "deploy_key": "id key_id repo_id name mode created_unix",
+    "public_key": "id content type",
+    "topic": "id name",
+    "repo_topic": "repo_id topic_id",
+    "mirror": "id repo_id",
+    "push_mirror": "id repo_id",
     "secret": "name owner_id repo_id",
     "team": "id org_id name description authorize includes_all_repositories",
     "team_repo": "id org_id team_id repo_id",
@@ -377,13 +404,6 @@ COLUMNS = {
 COUNTS = [
     "star",
     "watch",
-    "repo_topic",
-    "deploy_key",
-    "public_key",
-    "mirror",
-    "push_mirror",
-    "webhook",
-    "protected_tag",
     "lfs_lock",
     "action_run",
     "action_schedule",
@@ -403,10 +423,14 @@ def facts(server):
         if server.program == "forgejo":
             columns.update(forgejo_version="id version", forgejo_sem_ver="version", forgejo_migration="id")
             columns["issue"] += " pin_order"
+            columns["release"] += " hide_archive_links"
         else:
             columns["issue"] += " time_estimate"
             columns["issue_pin"] = "id issue_id repo_id pin_order"
-        columns["repo_unit"] = "id repo_id type " + (
+            if db.execute("SELECT version FROM version").fetchone()[0] in (356, 358):
+                columns["release"] += " published_unix"
+                columns["protected_branch"] += " block_on_codeowner_reviews"
+        columns["repo_unit"] = "id repo_id type config " + (
             "default_permissions" if server.program == "forgejo" else "anonymous_access_mode everyone_access_mode"
         )
         def names(cols):

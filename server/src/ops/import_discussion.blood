@@ -56,12 +56,17 @@ priv fn old_lines(table: str, fields: str, scope: sql.Query) -> sql.Query {
         FROM ${sql.ident(table)} x WHERE ($scope)"
 }
 
-priv fn discussion_queries(r: OldRepository, forgejo: bool) -> Vec<(str, sql.Query)> {
+priv fn discussion_queries(r: OldRepository, product: str) -> Vec<(str, sql.Query)> {
     let id = r.id
     let here = sql"x.repo_id=$id"
     let on_issue = sql"x.issue_id IN (SELECT id FROM issue WHERE repo_id=$id)"
     let project = sql"x.project_id IN (SELECT id FROM project WHERE repo_id=$id)"
     let entries: Vec<(str, sql.Query)> = []
+    let forgejo = product.starts_with("Forgejo")
+    let archive = if forgejo { "locked=hide_archive_links" } else { "" }
+    let published = if product.starts_with("Gitea 28") { "updated=published_unix" } else { "updated=created_unix" }
+    let release = "id actor=publisher_id branch=tag_name base=target title body=note original=original_author commit=sha1"
+    let flags = "done=is_draft code=is_prerelease created=created_unix $published"
     let extras = if forgejo { "pin=pin_order" } else { "estimate=time_estimate" }
     let issue = "id number=index actor=poster_id title=name body=content original=original_author peer=milestone_id code=is_pull done=is_closed"
     let times = "created=created_unix updated=updated_unix"
@@ -89,7 +94,8 @@ priv fn discussion_queries(r: OldRepository, forgejo: bool) -> Vec<(str, sql.Que
         ("project_issue", "id issue=issue_id peer=project_board_id number=sorting", on_issue.clone()),
         ("issue_content_history", "id issue=issue_id peer=comment_id actor=poster_id created=edited_unix body=content_text code=is_deleted", on_issue.clone()),
         ("commit_status", "id title=context body=description color=state commit=sha actor=creator_id created=created_unix", here.clone()),
-        ("attachment", "id issue=issue_id peer=comment_id actor=uploader_id title=name uuid size downloads=download_count created=created_unix", sql"$here AND x.release_id=0"),
+        ("release", "$release $flags $archive".trim().clone(), sql"$here AND x.is_tag=0"),
+        ("attachment", "id issue=issue_id peer=comment_id number=release_id actor=uploader_id title=name uuid size downloads=download_count created=created_unix", here.clone()),
     ] { entries.push((table.clone(), old_lines(table, fields, scope))) }
     if !forgejo { entries.push(("issue_pin", old_lines("issue_pin", "id issue=issue_id pin=pin_order", here))) }
     entries
@@ -109,7 +115,7 @@ priv fn upload_digest(root: i32, paths: OldPaths, row: OldEntry) -> OldUpload ne
     OldUpload { old_id: row.id, uuid: row.uuid.clone(), file: OldLarge { oid: std.enc.hex_str(hash.finish()), size: row.size } }
 }
 
-priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: bool, send: |str| -> () from { send } fails E) -> Discussion needs {
+priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: str, send: |str| -> () from { send } fails E) -> Discussion needs {
     sql.Db, Disk, std.sys.Fs,
 } fails { Error, E } {
     let result = Discussion {}
@@ -119,7 +125,7 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: b
     let scanned: u64 = 0
     let activity: u64 = 0
     let size: u64 = 0
-    for (kind, query) in discussion_queries(r, forgejo) {
+    for (kind, query) in discussion_queries(r, product) {
         let cursor: i64 = 0
         let first = true
         loop {

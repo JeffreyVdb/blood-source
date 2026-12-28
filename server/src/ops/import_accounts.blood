@@ -50,7 +50,7 @@ priv fn roster_digest(begin: Introduction) -> str {
 /// A replay does not re-grant a role somebody here has taken away.
 priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skipped: Vec<u64>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
     let marks = begin.roster.marks.clone()
-    if begin.protocol != 2 || begin.roster.units.len() > 40000 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
+    if begin.protocol != 3 || begin.roster.units.len() > 40000 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
         || begin.roster.teams.len() > 10000 || begin.roster.members.len() > 20000 || begin.roster.secrets.len() > 10000
         || begin.roster.redirects.len() > 10000 || bs.db.number(sql"SELECT count(*) FROM instance WHERE id=${begin.destination}")? != 1 {
         fail mismatch()

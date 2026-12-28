@@ -4,7 +4,7 @@ namespace bs.ops
 @derive(std.Json)
 pub struct ImportPlan {
     pub source: str = "",
-    pub protocol: i64 = 2,
+    pub protocol: i64 = 3,
     pub directory: str = "",
     pub config: Option<str> = .None,
     pub choices: ImportChoices = ImportChoices {},
@@ -144,7 +144,7 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
     plan.limits = [
-        "Only a plan. Apply verifies Git and large files before publication. Pictures and release assets are left for later.",
+        "Only a plan. Apply verifies Git and large files before publication.",
         "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",
         "Check access to code, issues, merge requests, wikis and other repository parts separately (repo_unit).",
         "Confirm the sign-in policy. Environment overrides are invisible to this command.",
@@ -313,7 +313,7 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
         for i in 0..plan.repositories.len() {
             if plan.repositories[i].decision != "Copy" { continue }
             let r = plan.repositories[i].clone()
-            let discussion = read_discussion(old, found, r, plan.source.starts_with("Forgejo"), { _ => () })?
+            let discussion = read_discussion(old, found, r, plan.source, { _ => () })?
             total += discussion.losses.len() + discussion.notes.len() + discussion.uploads.len()
             if total > 50000 { fail import_error("Too many attachments or losses for one reviewed plan.") }
             for note in discussion.notes { plan.losses.push("${r.name}: $note") }
