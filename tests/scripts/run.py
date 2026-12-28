@@ -574,8 +574,10 @@ class CiWorkflow(Case):
         self.fails(self.check_ci(), "a pull request can have 12 jobs")
 
     def test_what_a_pull_request_has_to_run_on_x64(self):
-        self.broken("ci.yml", "scripts/check asan tsan test ubsan", "scripts/check asan test ubsan", "step 'tsan' does not run on linux-x64 for a pull request")
-        self.broken("ci.yml", "scripts/check asan tsan test ubsan", "scripts/check asan tsan test", "step 'ubsan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "checks: external tsan ubsan", "checks: external ubsan", "step 'tsan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "checks: external tsan ubsan", "checks: external tsan", "step 'ubsan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "checks: check lint asan test", "checks: check lint test", "step 'asan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "checks: check lint asan test", "checks: check lint asan", "step 'test' does not run on linux-x64 for a pull request")
         self.broken("ci.yml", "scripts/check parts format", "scripts/check parts", "step 'format' does not run on linux-x64")
         self.broken("ci.yml", "tests/smoke/run.py --container \"$EL9\" build/linux-x64", "echo build/linux-x64", "step 'smoke --container' does not run on linux-x64")
         self.broken("ci.yml", "git crash merges", "git merges", "external suite 'crash' (tests/crash/run.py) does not run on linux-x64 for a pull request")
