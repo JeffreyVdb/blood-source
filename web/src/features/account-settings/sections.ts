@@ -1,6 +1,7 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/account-settings';
 import * as settings from '#texts/settings';
+import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { HOOK_SECTIONS } from '../hooks/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
@@ -42,6 +43,8 @@ export const SECTIONS: Section[] = [
     below: 'agents',
     component: sectionPage(lazy(() => import('./AgentSection'))),
   },
+  ...VALUE_SECTIONS,
+  ...RUNNER_SECTIONS,
   ...HOOK_SECTIONS,
   {
     name: 'deleted',

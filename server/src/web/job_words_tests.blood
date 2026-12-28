@@ -40,6 +40,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "GET /actions/runs/{run}/attempts/{attempt}", "GET /actions/runs/{run}/attempts/{attempt}/jobs", "POST /actions/runs/{run}/cancel",
             "POST /actions/runs/{run}/force-cancel", "GET /actions/runs/{run}/jobs", "GET /actions/tasks", "GET /actions/workflows",
             "GET /actions/workflows/{workflow}", "POST /actions/workflows/{workflow}/dispatches", "GET /actions/workflows/{workflow}/runs",
+            "PAGE /actions", "PAGE /actions/workflows", "PAGE /actions/runs/{number}", "GET /actions/workflows/{workflow}/form", "GET /actions/runs/{number}/brief",
+            "PAGE /actions/runs/{number}/jobs/{place}", "GET /actions/runs/{number}/jobs/{place}", "POST /actions/runs/{number}/jobs/{place}/cancel",
         ]),
         // Only issues.
         ("issues", [
@@ -106,6 +108,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
         ]),
         // Settings, secrets, people, runners, hooks, deploy keys, rules for tags, and whatever lets a run have more: no permission gives any of it.
         ("", [
+            "POST /actions/runs/{number}/approve", "POST /actions/approvals", "GET /actions/trusted", "PUT /actions/trusted/{username}", "DELETE /actions/trusted/{username}",
             "DELETE ", "PATCH ", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
             "GET /actions/runners/registration-token", "POST /actions/runners/registration-token", "DELETE /actions/runners/{id}", "GET /actions/runners/{id}",
             "PATCH /actions/runners/{id}", "DELETE /actions/runs/{run}", "POST /actions/runs/{run}/approve", "POST /actions/runs/{run}/jobs/{job}/rerun",
@@ -130,7 +133,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
 }
 
 /// Where reading takes the right to write, because it names people, is a form, or shows what is not published.
-priv const FOR_WRITERS: [str; 10] = [
+priv const FOR_WRITERS: [str; 11] = [
+    "GET /actions/workflows/{workflow}/form",
     "PAGE /issues/new", "PAGE /pulls/new", "GET /assignees", "GET /issues/{index}/assignees/{assignee}", "GET /reviewers", "PAGE /releases/new",
     "PAGE /releases/edit/{tag}", "PAGE /releases/deleted", "GET /releases/deleted", "GET /releases/{id}/deleted-assets",
 ]

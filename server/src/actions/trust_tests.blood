@@ -125,6 +125,24 @@ test "a run waits for somebody who may write, and for the commit that they saw" 
             assert (try Actions.approve(bob, c.repository, second, ONE, false)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit))
             assert (try Actions.approve(eve, c.repository, second, FORK, false)).err() == .Some(bs.work.Failure.Refused(.Permission))
             assert (try Actions.again(bob, c.repository, first, .All)).err() == .Some(bs.work.Failure.Conflict(.RunNotWaiting))
+            // The merge request has moved on, and the run of the new commit is not there yet.
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $TWO WHERE issue_id = $issue")?
+            assert (try Actions.approve(bob, c.repository, second, FORK, true)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit)) && Actions.trusted(bob, c.repository)?.is_empty()
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $FORK WHERE issue_id = $issue")?
+            // Nobody looks at what is closed or deleted, merged or not, unless the closing itself started the run.
+            for (gone, back) in [
+                (sql"UPDATE issues SET closed_at = 1 WHERE id = $issue", sql"UPDATE issues SET closed_at = NULL WHERE id = $issue"),
+                (sql"UPDATE merge_requests SET merged_at = 1 WHERE issue_id = $issue", sql"UPDATE merge_requests SET merged_at = NULL WHERE issue_id = $issue"),
+                (sql"UPDATE issues SET deleted_at = 1, purge_after = 2 WHERE id = $issue", sql"UPDATE issues SET deleted_at = NULL, purge_after = NULL WHERE id = $issue"),
+                (sql"UPDATE runs SET issue_id = NULL WHERE number = $second", sql"UPDATE runs SET issue_id = $issue WHERE number = $second"),
+            ] {
+                let _ = bs.work.run(gone)?
+                for trust in [false, true] { assert (try Actions.approve(bob, c.repository, second, FORK, trust)).err() == .Some(bs.work.Failure.Conflict(.RunMergeClosed)) }
+                let _ = bs.work.run(back)?
+            }
+            assert Actions.trusted(bob, c.repository)?.is_empty() && state_of(second)? == "blocked"
+            let _ = bs.work.run(sql"UPDATE issues SET closed_at = 1 WHERE id = $issue")?
+            let _ = bs.work.run(sql"UPDATE runs SET action = 'closed' WHERE number = $second")?
             Actions.approve(bob, c.repository, second, FORK, true)?
             assert Actions.trusted(bob, c.repository)? == [c.eve]
             drive()?
@@ -135,6 +153,56 @@ test "a run waits for somebody who may write, and for the commit that they saw" 
             let _ = bs.work.run(sql"UPDATE runners SET takes_outside = 1 WHERE id = $r")?
             let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
             assert p.is_outside && !p.may_write && Actions.run(bob, c.repository, second)?.approved_by == .Some(c.bob)
+        }
+    }
+}
+
+test "several runs are approved together, or none of them" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(with_fork(PULL)), Actions.Live } {
+            let c = furnish()?
+            let (bob, eve) = (who(c.bob)?, who(c.eve)?)
+            let fork_ = bs.fixtures.repository(c.eve, "thing", false)?
+            let (one, two) = (propose(c, 1, c.eve, fork_, c.eve)?, propose(c, 2, c.eve, fork_, c.eve)?)
+            let (first, second) = (strange(c, one)?, strange(c, two)?)
+            let both: Vec<Looked> = [Looked { number: first, commit: FORK.clone() }, Looked { number: second, commit: FORK.clone() }]
+            let _ = bs.work.run(sql"UPDATE issues SET closed_at = 1 WHERE id = $two")?
+            let wrong: Vec<(Vec<Looked>, bs.work.Failure)> = [
+                (both.clone(), .Conflict(.RunMergeClosed)),
+                ([both[0].clone(), Looked { number: second, commit: ONE.clone() }], .Conflict(.RunOtherCommit)),
+                ([both[0].clone(), both[0].clone()], .Conflict(.RunNotWaiting)),
+                ([both[0].clone(), Looked { number: 99, commit: FORK.clone() }], .NotFound),
+            ]
+            for (runs, why) in wrong {
+                assert (try Actions.approve_all(bob, c.repository, runs, true)).err() == .Some(why.clone())
+                assert state_of(first)? == "blocked" && state_of(second)? == "blocked" && Actions.trusted(bob, c.repository)?.is_empty()
+            }
+            let _ = bs.work.run(sql"UPDATE issues SET closed_at = NULL WHERE id = $two")?
+            assert (try Actions.approve_all(eve, c.repository, both, true)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            Actions.approve_all(bob, c.repository, both, true)?
+            assert Actions.trusted(bob, c.repository)? == [c.eve]
+            for number in [first, second] { assert Actions.run(bob, c.repository, number)?.approved_by == .Some(c.bob) }
+        }
+    }
+}
+
+test "what each of several runs changes" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = with_fork(PULL)
+        s.changed = .Some([FILE.clone(), "src/a", "tools/action.yml"])
+        let (c, numbers) = provide { Shelf(s) } {
+            let c = furnish()?
+            let fork_ = bs.fixtures.repository(c.eve, "thing", false)?
+            let (one, two) = (propose(c, 1, c.eve, fork_, c.eve)?, propose(c, 2, c.eve, fork_, c.eve)?)
+            (c, [strange(c, one)?, strange(c, two)?])
+        }
+        // The base branch of the second is gone.
+        let _ = bs.work.run(sql"UPDATE runs SET base_ref = 'gone' WHERE number = ${numbers[1]}")?
+        provide { Shelf(s), Actions.Live } {
+            let bob = who(c.bob)?
+            let all = Actions.touched_by_each(bob, c.repository, [numbers[0], numbers[1], numbers[0]])?
+            assert all.len() == 3 && all[1] is .None && all[0] == all[2]
+            assert all[0] is .Some(t) && t.paths == [FILE.clone(), "tools/action.yml"]
         }
     }
 }

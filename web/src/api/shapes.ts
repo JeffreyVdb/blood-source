@@ -27,7 +27,13 @@ export interface Repo {
   topics: string[];
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
-  has: { issues: boolean; merge_requests: boolean; board: boolean; releases: boolean };
+  has: {
+    issues: boolean;
+    merge_requests: boolean;
+    board: boolean;
+    releases: boolean;
+    actions: boolean;
+  };
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }

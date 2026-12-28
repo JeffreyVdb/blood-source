@@ -11,6 +11,8 @@ pub struct Flow {
     /// Its schedules were stopped, because nobody changed anything for 60 days.
     pub is_asleep: bool,
     pub next_at: Option<i64>,
+    /// Its text speaks of starting by hand. [[Actions.form]] knows for sure.
+    pub is_by_hand: bool,
 }
 
 @derive(sql.Row, Eq, Show)
@@ -21,6 +23,8 @@ pub struct RunShown {
     /// Why there are no jobs, or "".
     pub mistake: str,
     pub created_at: i64, pub started_at: Option<i64>, pub finished_at: Option<i64>,
+    /// The number of the issue or merge request that it is about.
+    pub issue: Option<i64>,
 }
 
 @derive(sql.Row, Eq, Show)
@@ -30,9 +34,11 @@ pub struct JobShown {
     pub needs: str, pub labels: str, pub state: str, pub result: Option<str>, pub is_forgiven: bool,
     /// Why it ended so, if no step says it: a word such as `lost`, or a sentence.
     pub reason: str,
-    pub runner_id: Option<i64>, pub is_cancelled: bool, pub is_call: bool, pub parent: Option<i64>,
+    pub runner_id: Option<i64>, pub runner: Option<str>, pub is_cancelled: bool, pub is_call: bool, pub parent: Option<i64>,
     /// The job whose steps and log it has. Its own number, unless it was not run again in this attempt.
     pub log_of: i64,
+    /// Its id in the workflow, with those of the callers in front.
+    pub key: str,
     pub log_lines: Option<i64>, pub log_gone_at: Option<i64>, pub ready_at: Option<i64>, pub started_at: Option<i64>, pub finished_at: Option<i64>,
 }
 
@@ -43,29 +49,75 @@ priv fn annotations_of(job: i64) -> Vec<Annotation> needs { sql.Db } fails { bs.
     bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = $job ORDER BY id")?
 }
 
+/// One of a run, with the place of its job.
+@derive(sql.Row, Eq, Show)
+pub struct Remark { pub place: i64, pub step: i64, pub level: str, pub title: str, pub message: str, pub path: str, pub line: Option<i64> }
+
+/// Those of an attempt, failures first and then warnings.
+priv fn remarks_of(run: i64, attempt: i64, most: i64) -> Vec<Remark> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Remark>(sql"SELECT j.place, a.step, a.level, a.title, a.message, a.path, a.line FROM jobs j JOIN annotations a ON a.job_id = COALESCE(j.same_as, j.id)
+        WHERE j.run_id = $run AND j.attempt = $attempt ORDER BY CASE a.level WHEN 'failure' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, j.place, a.id LIMIT $most")?
+}
+
+/// What the steps of one job wrote for people, in Markdown.
+@derive(sql.Row, Eq, Show)
+pub struct Told { pub place: i64, pub content: str }
+
+/// Those of an attempt in the order of its jobs, as long as they are together no larger than one may be.
+priv fn told_in(run: i64, attempt: i64) -> Vec<Told> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Told>(sql"SELECT place, content FROM (SELECT j.place, s.content, sum(length(CAST(s.content AS BLOB))) OVER (ORDER BY j.place) AS so_far
+        FROM jobs j JOIN summaries s ON s.job_id = COALESCE(j.same_as, j.id) WHERE j.run_id = $run AND j.attempt = $attempt) WHERE so_far <= $MOST_SUMMARY ORDER BY place")?
+}
+
 /// Which runs. Everything empty is all of them.
 pub struct Filter {
     /// The path of the workflow, or only the name of its file.
     pub workflow: str = "",
     pub event: str = "",
     /// `blocked`, `waiting`, `running`, or a result.
+    /// Of the run, or what it ended with. `approval` are those that wait for that.
     pub state: str = "",
     /// Without `refs/heads/`.
     pub branch: str = "",
     pub commit: str = "",
     pub actor: Option<i64> = .None,
+    /// The number of a merge request or an issue.
+    pub issue: Option<i64> = .None,
 }
+
+/// What the newest runs of a repository have, to choose from in a list of them. Those that ran last come first.
+pub struct Having { pub branches: Vec<str>, pub events: Vec<str>, pub actors: Vec<i64> }
+
+/// So many runs are looked at, and so many branches and people are named.
+priv const LOOKED_AT: i64 = 1000
+priv const MOST_NAMED: i64 = 50
+
+priv fn having_in(repository: i64) -> Having needs { sql.Db } fails { bs.work.Failure } {
+    let last = sql"SELECT id, event, actor_id, CASE WHEN head_ref <> '' THEN head_ref WHEN ref LIKE 'refs/heads/%' THEN substr(ref, 12) ELSE '' END AS branch
+        FROM runs WHERE repository_id = $repository ORDER BY id DESC LIMIT $LOOKED_AT"
+    Having {
+        branches: bs.work.all<Named>(sql"SELECT branch AS name FROM ($last) WHERE branch <> '' GROUP BY branch ORDER BY max(id) DESC LIMIT $MOST_NAMED")?.map({ n => n.name.clone() }),
+        events: bs.work.all<Named>(sql"SELECT event AS name FROM ($last) GROUP BY event ORDER BY event")?.map({ n => n.name.clone() }),
+        actors: bs.work.ids(sql"SELECT actor_id AS id FROM ($last) WHERE actor_id IS NOT NULL GROUP BY actor_id ORDER BY max(id) DESC LIMIT $MOST_NAMED")?,
+    }
+}
+
+@derive(sql.Row)
+priv struct Named { name: str }
 
 priv fn shown_where(which: sql.Query, size: i64, offset: i64) -> Vec<RunShown> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.all<RunShown>(sql"SELECT id, number, path, name, title, event, action, commit_id, ref, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at,
-        approved_by, attempt, state, result, mistake, created_at, started_at, finished_at FROM runs WHERE $which ORDER BY id DESC LIMIT $size OFFSET $offset")?
+        approved_by, attempt, state, result, mistake, created_at, started_at, finished_at,
+        (SELECT i.number FROM issues i WHERE i.id = runs.issue_id) AS issue FROM runs WHERE $which ORDER BY id DESC LIMIT $size OFFSET $offset")?
 }
 
 priv fn list_runs(repository: i64, f: Filter, page: bs.db.Page) -> bs.db.Listed<RunShown> needs { sql.Db } fails { bs.work.Failure } {
     let which = sql"repository_id = $repository AND (${f.workflow} = '' OR path = ${f.workflow} OR substr(path, -length(${f.workflow}) - 1) = '/' || ${f.workflow})
-        AND (${f.event} = '' OR event = ${f.event}) AND (${f.state} = '' OR state = ${f.state} OR result = ${f.state})
+        AND (${f.event} = '' OR event = ${f.event}) AND (${f.state} = '' OR state = ${f.state} OR result = ${f.state}
+            OR (${f.state} = 'approval' AND state = 'blocked' AND approved_at IS NULL))
         AND (${f.branch} = '' OR ref = ${"refs/heads/${f.branch}"} OR head_ref = ${f.branch}) AND (${f.commit} = '' OR commit_id = ${f.commit} OR status_commit = ${f.commit})
-        AND (${f.actor} IS NULL OR actor_id = ${f.actor})"
+        AND (${f.actor} IS NULL OR actor_id = ${f.actor})
+        AND (${f.issue} IS NULL OR issue_id = (SELECT id FROM issues WHERE repository_id = $repository AND number = ${f.issue}))"
     let total = bs.work.number(sql"SELECT count(*) FROM runs WHERE $which")?
     bs.db.Listed { items: shown_where(which, page.size().to_i64(), page.offset().to_i64())?, total }
 }
@@ -77,8 +129,9 @@ priv fn run_numbered(repository: i64, number: i64) -> Run needs { sql.Db } fails
 }
 
 priv fn jobs_shown(which: sql.Query) -> Vec<JobShown> needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.all<JobShown>(sql"SELECT j.id, j.place, j.attempt, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.reason, j.runner_id, j.cancel_at IS NOT NULL AS is_cancelled,
-        j.calls IS NOT NULL AS is_call, j.parent, COALESCE(j.same_as, j.id) AS log_of, COALESCE(o.log_lines, j.log_lines) AS log_lines, COALESCE(o.log_gone_at, j.log_gone_at) AS log_gone_at,
+    bs.work.all<JobShown>(sql"SELECT j.id, j.place, j.attempt, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.reason, j.runner_id,
+            (SELECT m.name FROM runners m WHERE m.id = j.runner_id) AS runner, j.cancel_at IS NOT NULL AS is_cancelled,
+        j.calls IS NOT NULL AS is_call, j.parent, COALESCE(j.same_as, j.id) AS log_of, j.key, COALESCE(o.log_lines, j.log_lines) AS log_lines, COALESCE(o.log_gone_at, j.log_gone_at) AS log_gone_at,
         j.ready_at, j.started_at, j.finished_at FROM jobs j LEFT JOIN jobs o ON o.id = j.same_as WHERE $which ORDER BY j.place")?
 }
 
@@ -91,7 +144,8 @@ priv fn job_placed(r: Run, attempt: i64, place: i64) -> JobShown needs { sql.Db 
 priv fn flows_shown(which: sql.Query) -> Vec<Flow> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.all<Flow>(sql"SELECT w.id, w.path, w.name, w.mistake, w.is_on, w.gone_at, w.created_at, w.updated_at,
         EXISTS (SELECT 1 FROM action_schedules s WHERE s.workflow_id = w.id AND s.next_at IS NULL) AS is_asleep,
-        (SELECT min(s.next_at) FROM action_schedules s WHERE s.workflow_id = w.id) AS next_at FROM workflows w WHERE $which ORDER BY w.path")?
+        (SELECT min(s.next_at) FROM action_schedules s WHERE s.workflow_id = w.id) AS next_at,
+        instr(w.content, 'workflow_dispatch') > 0 AS is_by_hand FROM workflows w WHERE $which ORDER BY w.path")?
 }
 
 /// By its number, its path, or the name of its file.

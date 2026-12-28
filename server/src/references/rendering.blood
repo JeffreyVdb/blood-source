@@ -6,9 +6,10 @@ priv const MOST_WORDS: u64 = 5000
 /// Commits that are looked for on one page. The others stay text.
 priv const MOST_COMMITS: u64 = 300
 
-priv fn render_texts(who: bs.access.Subject, repository: i64, read: bs.access.Action, texts: Vec<str>, site: str) -> Vec<str>
+/// `reads` is what somebody needs to see the texts at all. What they speak of is looked up for `who` by itself, one kind after the other.
+priv fn render_texts(who: bs.access.Subject, repository: i64, reads: bs.access.Action, texts: Vec<str>, site: str) -> Vec<str>
     needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
-    let it = bs.work.allowed(who, repository, read)?
+    let it = bs.work.allowed(who, repository, reads)?
     let all: std.Map<str, markdown.Candidate> = std.Map.new()
     let each: Vec<Vec<str>> = []
     for text in texts {

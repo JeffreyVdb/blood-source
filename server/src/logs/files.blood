@@ -85,7 +85,7 @@ priv fn require_room(l: bs.store.Layout, all: u64) needs { bs.ops.Spaces } fails
 }
 
 priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory, bs.ops.Spaces } fails { Failure } {
-    if job <= 0 || first < 0 || first > MOST_LINES || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
+    if job <= 0 || first < 0 || first > MOST_IN_LOG || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
     Memory.enter(job)
     defer Memory.leave(job)
     let path = l.log(job)
@@ -161,46 +161,56 @@ priv fn extent_of(l: bs.store.Layout, fd: std.os.Fd, job: i64) -> Extent needs {
     x
 }
 
-priv fn read_lines(l: bs.store.Layout, job: i64, from: i64, most: u64, step: Option<i64>) -> Piece needs { std.sys.Fs, Memory } fails { Failure } {
-    let nothing = Piece { lines: [], next: std.num.max(from, 0), is_end: true, is_complete: false }
-    if job <= 0 || most == 0 { return nothing }
+/// Without `most` it ends only behind a batch.
+priv fn read_lines(l: bs.store.Layout, job: i64, from: i64, most: Option<u64>, step: Option<i64>) -> Piece needs { std.sys.Fs, Memory } fails { Failure } {
+    let nothing = Piece { lines: [], next: std.num.max(from, 0), is_end: true, is_complete: false, read: 0 }
+    if job <= 0 || most == .Some(0) { return nothing }
     // It stays open until the end, so nobody can take it away meanwhile.
     let .Some(fd) = open_log(l.log(job))? else { return nothing }
     defer std.sys.Fs.close_quiet(move fd)
     let x = extent_of(l, fd, job)?
-    let out = Piece { lines: [], next: std.num.clamp(from, 0, x.next), is_end: false, is_complete: x.is_complete }
+    let out = Piece { lines: [], next: std.num.clamp(from, 0, x.next), is_end: false, is_complete: x.is_complete, read: 0 }
     // Nothing behind the end counts, even if it looks right.
     let w = Window { path: l.log(job), size: x.end, bytes: std.bytes.Bytes.new() }
     let at = TOP
     for m in x.marks { if m.first <= out.next { at = m.at } else { break } }
     let bytes: u64 = 0
-    // Looking for the lines of one step can take long. The caller comes again.
-    let looked: u64 = 0
     try {
         while out.next < x.next {
             let .Some((f, place)) = frame_from(mut w, fd, x.salt, at)? else { break }
+            // Finding the next batch behind damage reads what is between.
+            out.read += place - at
             at = place + HEAD + f.length
             let behind = f.first + f.count.to_i64()
             if behind <= out.next { continue }
-            looked += f.length
+            out.read += f.length
             // Damaged ones are missing, which their numbers show.
             let lines = lines_of(mut w, fd, x.salt, place, f)? ?? []
             for i in 0..lines.len() {
                 let number = f.first + i.to_i64()
                 if number < out.next { continue }
-                if out.lines.len() >= most || bytes >= PIECE_BYTES { return out }
+                if most is .Some(m) && (out.lines.len() >= m || bytes >= PIECE_BYTES) { return out }
                 out.next = number + 1
                 if step is .Some(s) && s != lines[i].step { continue }
                 bytes += size_of(lines[i])
                 out.lines.push(Numbered { number, line: lines[i].clone() })
             }
             out.next = behind
-            if looked >= MOST_LOOKED && out.next < x.next { return out }
+            // Looking for the lines of one step can take long. The caller comes again.
+            if (out.read >= MOST_LOOKED || (most is .None && bytes >= PIECE_BYTES)) && out.next < x.next { return out }
         }
     } catch { e => fail broken("read a log", e) }
     out.next = x.next
     out.is_end = true
     out
+}
+
+/// The last place that is remembered before `line`. Between two of them are about [[MARK_EVERY]] bytes, or one batch that is larger.
+priv fn place_before(l: bs.store.Layout, job: i64, line: i64) -> i64 needs { std.sys.Fs, Memory } fails { Failure } {
+    let .Some(x) = known_extent(l, job)? else { return 0 }
+    let out: i64 = 0
+    for m in x.marks { if m.first < line { out = m.first } else { break } }
+    std.num.max(out, 0)
 }
 
 /// So much of a log is read for one piece, at most.

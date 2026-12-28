@@ -4,6 +4,7 @@ import type { Point, PointKind, Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
 import { pointName } from '../../app/addresses';
 import { Icon } from '../../design/Icon';
+import { ahead } from '../../design/ahead';
 import { soon } from '../../design/near';
 
 /** Not needed to draw a page, so it comes when the browser has time, or when it is opened. */
@@ -49,7 +50,7 @@ export function RefSwitcher(props: SwitcherProps) {
     if (props.about) return props.about[point?.kind ?? 'other']({ name });
     return point ? SWITCH[point.kind]({ name }) : t.switchFromAll;
   };
-  onSettled(() => soon(() => void loadSwitch()));
+  onSettled(() => soon(() => ahead(loadSwitch)));
   useActions(() => [
     {
       words: props.label ?? t.switchRef,

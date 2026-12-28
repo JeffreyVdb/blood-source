@@ -35,6 +35,26 @@ pub fn without_hazards(text: str) -> str {
     out
 }
 
+/// Whether `c` shows nothing at all, so that two different texts look the same. The joiners U+200C and U+200D and the variation selectors are
+/// not among them, because emoji and some scripts are written with them.
+priv fn is_unseen(c: u32) -> bool {
+    c == 0xad || c == 0x34f || c == 0x17b4 || c == 0x17b5 || c == 0x200b || (c >= 0x2060 && c <= 0x2065) || (c >= 0x206a && c <= 0x206f) || c == 0xfeff
+        || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe007f)
+}
+
+/// As [[without_hazards]], and also without what shows nothing. Only for text that is shown and never for what is stored or compared: there
+/// it would change what a name or a path means.
+pub fn without_unseen(text: str) -> str {
+    let clean = without_hazards(text)
+    let has_some = for c in clean.chars() {
+        if is_unseen(c) { break true }
+    } else { false }
+    if !has_some { return clean }
+    let out: str = ""
+    for c in clean.chars() { out.push(std.text.from_scalar(if is_unseen(c) { 0xfffd } else { c })) }
+    out
+}
+
 /// `text` without any of these characters, for the name of a file: there, a sign in their place would only be in the way.
 pub fn drop_hazards(text: str) -> str {
     if !has_hazard(text) { return text.clone() }

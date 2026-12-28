@@ -3,6 +3,7 @@ namespace bs.logs
 
 @derive(Eq, Show, sql.Row)
 pub struct Owner {
+    /// The one that wrote the log. A job that was kept, when others of its run ran again, has that of the first time.
     pub job: i64,
     pub name: str,
     pub attempt: i64,
@@ -17,24 +18,44 @@ pub struct Span { pub first: i64, pub lines: i64, pub is_done: bool }
 
 /// The rows about logs.
 pub service Records {
-    /// The job, if it is one of this repository. `attempt` asks for the same job in another attempt of its run.
+    /// The job, if it is one of this repository and Actions are switched on there. `attempt` asks for the same job in another attempt of its run.
     fn owner(who: bs.access.Subject, repository: i64, job: i64, attempt: Option<i64>) -> Owner fails { bs.work.Failure };
+    /// Whether [[Records.owner]] would still find it, for the account and the rights of `who` as they are now.
+    fn may_still_read(who: bs.access.Subject, repository: i64, job: i64) -> bool fails { bs.work.Failure };
     fn step(job: i64, number: i64) -> Option<Span> fails { bs.work.Failure };
     /// Whether the runner has to stop this job.
     fn is_cancelled(job: i64) -> bool fails { bs.work.Failure };
     fn is_done(job: i64) -> bool fails { bs.work.Failure };
 }
 
-pub layer Records.Live: Records needs { sql.Db } {
+pub layer Records.Live: Records needs { sql.Db, std.sys.Clock } {
     fn owner(who: bs.access.Subject, repository: i64, job: i64, attempt: Option<i64>) -> Owner fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadActions)?
-        bs.work.first<Owner>(sql"SELECT j.id AS job, j.name, j.attempt, j.state = 'done' AS is_done, j.log_gone_at IS NOT NULL AS is_gone
+        see(who, repository)?
+        bs.work.first<Owner>(sql"SELECT l.id AS job, j.name, j.attempt, l.state = 'done' AS is_done, l.log_gone_at IS NOT NULL AS is_gone
             FROM jobs o JOIN jobs j ON j.run_id = o.run_id AND j.key = o.key AND j.entry = o.entry AND j.attempt = COALESCE($attempt, o.attempt)
+            JOIN jobs l ON l.id = COALESCE(j.same_as, j.id)
             WHERE o.id = $job AND o.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+    }
+    fn may_still_read(who: bs.access.Subject, repository: i64, job: i64) -> bool fails { bs.work.Failure } {
+        let .Some(now) = bs.identify.renewed(who, .None) catch {
+            bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+            e => fail bs.work.Failure.Git { reason: "an account cannot be read: $e" },
+        } else { return false }
+        match try see(now, repository) {
+            .Ok(_) => bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND repository_id = $repository")? > 0,
+            .Err(.NotFound) | .Err(.Refused(_)) => false,
+            .Err(e) => fail e,
+        }
     }
     fn step(job: i64, number: i64) -> Option<Span> fails { bs.work.Failure } {
         bs.work.first<Span>(sql"SELECT first_line AS first, lines, state = 'done' AS is_done FROM steps WHERE job_id = $job AND number = $number AND first_line IS NOT NULL")?
     }
     fn is_cancelled(job: i64) -> bool fails { bs.work.Failure } { bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND cancel_at IS NOT NULL")? > 0 }
     fn is_done(job: i64) -> bool fails { bs.work.Failure } { bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'done'")? > 0 }
+}
+
+/// Where Actions are off, there is nothing to see, for anybody.
+priv fn see(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadActions)?
+    if !bs.actions.is_switched_on(repository)? { fail bs.work.Failure.NotFound }
 }
