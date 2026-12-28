@@ -1,6 +1,6 @@
 # Architecture
 
-One binary, one data directory, and one process that writes the database. A second one beside it does what takes long: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
+One binary, one data directory, and one process that writes the database. A second one beside it, which the server does not trust, works with what comes from other servers: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
 
 ```
  HTTP ──> httpd ──> bs.web (routes) ──> services (bs.*) ──> sql.Db ──> csqlite ──> SQLite (C)
@@ -53,7 +53,7 @@ In `server/src/`, one directory per namespace:
 | `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory, and bounded files for who last changed what in slow directories (`answers.blood`, `earlier.blood`). It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Keeping repositories packed in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
-| `bs.worker` | What takes long, in a process of its own: jobs as directories, and who does them. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
+| `bs.worker` | Work with what strangers send, in a process of its own: orders and results as directories, who does them, and who may read what. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
@@ -93,17 +93,20 @@ In `server/src/`, one directory per namespace:
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories are deleted or backed up
-  work/                      jobs of the worker, one directory each. Links to packs, and new packs that the server has not checked yet
+  packing/                   <k>/ for each repository that is being packed: links to its packs, and new ones. For the server only
+  work/                      for the worker, which has a user of its own if install.sh set it up
     server.sock              there while the server runs. A worker asks it for work
-    worker.lock              held with flock by the one worker, and says who it is
-    git.lock                 held with flock by the worker and every Git that it started
+    orders/                  what the worker has to do, one directory each. Only the server writes here
+    results/                 what the worker made. Only the worker writes here, and the server believes none of it
+      worker.lock            held with flock by the one worker, and says who it is
+      git.lock               held with flock by the worker and every Git that it started
   cache/last-commits/        <k>/<hash of a path>: who last changed what in a directory that Git takes long for.
                              Checked by a hash when read, written without a sync, and never missed: it can go at any time
 ```
 
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
 
-Only the holder of `lock` writes, except in `work/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
+Only the holder of `lock` writes, except in `work/results/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
 

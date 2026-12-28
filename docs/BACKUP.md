@@ -171,6 +171,7 @@ Good to know:
 - The restored files are copies. They share nothing with the backup.
 - **Only restore a backup from a place that you trust.** Whoever can change a backup can change everything in it: accounts, rights, keys and code. The hashes in the manifest find damage, not intent, because whoever changes a file can change its hash as well. Backups are not signed.
 - Git's settings in each repository are the one thing that is not taken over, because they can start programs. `restore` writes the server's own. Files that change how Git works, such as hooks, are refused. `doctor` says so if any of these appear later.
+- What waits for its deletion [waits for its whole time again](BACKGROUND-WORK.md#what-is-deleted-for-its-age), because the server cannot tell how old the backup is from a clock that may be wrong.
 - After the first start, the server writes the indexes that make repositories fast. Large repositories are slower until then.
 - A directory with anything in it is refused, so nothing is overwritten. The only exception is a file `lock` that Blood Source left there and no process uses.
 - A directory inside the backup is refused too.
@@ -193,7 +194,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
-- `work/`, where repositories are packed. A backup can run during packing and is still complete without `work/`. The work begins again after a restore.
+- `packing/`, where repositories are packed, and `work/`, where the [worker](BACKGROUND-WORK.md#the-worker) has its jobs. A backup can run during both and is still complete without them. The work begins again after a restore.
 - `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.

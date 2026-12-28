@@ -202,7 +202,7 @@ pub const PASSED_ON: [str; 7] = ["PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "NO_C
 
 priv fn environment() -> Vec<Vec<u8>> needs { std.sys.Env } {
     let out: Vec<Vec<u8>> = []
-    for name in PASSED_ON { if std.sys.Env.var(name) is .Some(value) { 
+    for name in PASSED_ON { if std.sys.Env.var(name) is .Some(value) {
         let b = std.bytes.Bytes.new()
         b.push_str("$name=$value")
         out.push(b.into_vec())

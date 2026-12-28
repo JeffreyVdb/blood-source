@@ -48,7 +48,7 @@ priv fn check_worker(l: bs.store.Layout, running: bool) -> Vec<Finding> needs { 
             let there = match w.whose {
                 .Service => "A worker is running as its own service.",
                 .Server => "A worker is running. The server started it.",
-                .Nobody => if running { "No worker is running now. The server starts one when there is work." } else { "No worker is running." },
+                .Nobody => if running { "No worker is running now. Without a service for it, the server starts one when there is work." } else { "No worker is running." },
             }
             out.push(ok(name, "$there${if w.doing is .Some(d) { " It works on repository ${d.repository}." } else { "" }}"))
         }

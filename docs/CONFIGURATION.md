@@ -62,6 +62,7 @@ Blood Source takes each setting from the first place that has it:
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
 | `lfs.locks` | `BLOOD_SOURCE_LFS_LOCKS` | none | `10000` | How many locks of Git LFS a repository may have |
 | `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
+| `worker.user` | `BLOOD_SOURCE_WORKER_USER` | none | not set | The user of this machine that [the worker](INSTALL.md#the-worker) runs as, if it is a service of its own. `blood-source.service` sets it. The server then lets this user ask for work and read what a job needs, and starts no worker itself. The user of the server has to be in its group. Without it, the server starts a worker as its own user |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 

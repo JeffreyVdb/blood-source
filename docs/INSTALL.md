@@ -30,7 +30,7 @@ docker compose up --detach --wait
 docker compose logs blood-source
 ```
 
-The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way. One container is enough: the server in it starts [its worker](#the-worker) by itself.
+The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way. One container is enough: the server in it starts [its worker](#the-worker) by itself. That worker is then [not isolated from the server](BACKGROUND-WORK.md#what-the-isolation-gives).
 
 Settings go into a file `.env` beside `compose.yaml`:
 
@@ -170,7 +170,7 @@ It looks at your machine first and says what is missing. Until everything is rig
 | `/var/lib/blood-source` | All data |
 | `/var/backups/blood-source` | Backups from before upgrades |
 | `/usr/lib/blood-source` | After an upgrade: the program from before |
-| The user `blood-source`, and `git` with `--ssh` | |
+| The users `blood-source` and `blood-source-worker`, and `git` with `--ssh` | The first is in the group of the second, and not the other way round |
 
 The signature is made with an Ed25519 key of OpenSSH, whose public half is in the script. A machine in FIPS mode may refuse that kind of key. The script then stops; there is no option to go on without the check.
 
@@ -180,8 +180,8 @@ Get the new script and run it again, in the same way. It
 
 1. gets and checks the new release, and lets it look at your settings and data without changing them,
 2. makes a backup with the **old** program while the server runs, and checks it with `backup verify`,
-3. stops the server and makes a second backup, so that nothing is missing that was pushed in between. [The worker](#the-worker) goes on with what it is packing,
-4. puts the new program in place in one moment, starts it, and waits until it is ready. The new server uses what the old worker packs, and that worker then makes room for the new one.
+3. stops the server and makes a second backup, so that nothing is missing that was pushed in between. [The worker](#the-worker) is stopped too,
+4. puts the new program in place in one moment, starts it, and waits until it is ready.
 
 If something goes wrong before step 4, the old version goes on as before. In our tests with small repositories nobody waited longer than a second or two for a push. With large ones the second backup takes longer, because it reads the packs of the first one again.
 
@@ -230,25 +230,29 @@ This removes the program, the services and the settings of sshd. The data, the b
 
 ### The service
 
-It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.4, "OK", on all three systems. The filter permits `setpriority`, `ioprio_set` and `prlimit64` so the server can lower the priority of background Git and set limits for each child. The service has no capabilities to raise hard limits. Keep `SystemCallErrorNumber=EPERM` so a refused call returns an error instead of ending the server. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
+It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.5, "OK", on all three systems. The filter permits `setpriority`, `ioprio_set` and `prlimit64` so the server can lower the priority of background Git and set limits for each child, and `fchown`, `fchownat` and `lchown` so it can give files to the group of the worker. Without a capability, that works for groups that it is in itself, and for no others. The service has no capabilities to raise hard limits. Keep `SystemCallErrorNumber=EPERM` so a refused call returns an error instead of ending the server. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
 
 - Your own changes: `systemctl edit blood-source`, and `systemctl edit blood-source-worker` for the worker. The script never touches these files.
 - Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is. The script puts that directory into the unit of the worker by itself; run it again after moving the data.
+- The server and the worker keep other processes of their user from reading their memory. So the system writes no core dump of them either.
 - `TasksMax=4096` is there because the server works out from that number how many requests it can answer at the same time, and some systems give a service so few that it would not start.
 - `OOMPolicy=continue` keeps the server running when one Git process gets more memory than there is and the kernel ends it. Otherwise systemd would stop the whole service with it. It is not a guarantee: in 9 of 30 tries on the machines of CI the kernel ended the server too, a few milliseconds later, before the memory of the first process was free. Then `Restart=` starts it again.
-- `MemoryMax=80%` is for the server and all its Gits together, in per cent of the memory of the machine, so that they cannot take it from other programs. If other programs need more than a fifth, set less: `MemoryMax=2G` in `systemctl edit blood-source`. Under load we measured 134 MB with the page cache of the server, and about 900 MB without: [BENCHMARK.md](BENCHMARK.md). Packing a very large repository can take more.
+- `MemoryMax=65%` is for the server and all its Gits together, in per cent of the memory of the machine, so that they cannot take it from other programs. With the 25% of the worker, a tenth is left for everything else. If other programs need more, set less: `MemoryMax=2G` in `systemctl edit blood-source`. Under load we measured 134 MB with the page cache of the server, and about 900 MB without: [BENCHMARK.md](BENCHMARK.md). Packing a very large repository can take more.
 
 ### The worker
 
-`blood-source-worker.service` packs the repositories, beside the server and not in it. So restarting or upgrading the server does not lose an hour of packing, and if memory runs out, the kernel ends the packing and not the server. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how the two work together. The page `/admin/tasks` and `blood-source tasks list` show whether it is there and what it does. Its log is `journalctl -u blood-source-worker`.
+`blood-source-worker.service` is for work with what comes from other servers, such as mirrors. The server packs repositories itself, and works without this service. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how the two work together. The page `/admin/tasks` and `blood-source tasks list` show whether it is there and what it does. Its log is `journalctl -u blood-source-worker`.
 
-- It is locked in as the server is, and more: of the data it sees `work/`, where it writes, and the repositories, which it can only read. [What that protects from](BACKGROUND-WORK.md#what-the-isolation-gives), and what not. The database, `secret-key`, `snapshots/` and whatever else is or will be there do not exist for it. `systemd-analyze security` gave 1.4, "OK".
-- The unit of the server makes `work/` and `repositories/` before the first start. If they are missing, the worker does not start, and systemd tries again every five seconds.
-- An upgrade does not stop it. If you restore a backup or move the data by hand, stop both services first: it keeps the directories open that were there when it started.
-- `MemoryMax=60%` is for the worker and its Git. It is a limit and not a reservation. Together with the 80% of the server that is more than there is. So `OOMScoreAdjust=300` makes the kernel end the work first when both need much. For very small machines, set less for both.
+- **It has a user of its own, `blood-source-worker`, because the server does not trust it.** [What that protects from](BACKGROUND-WORK.md#what-the-isolation-gives), and what not. The server is in the group of that user, so that it can let it read a repository for as long as a job is about it. Do not put `blood-source-worker` into the group `blood-source`, or into any other.
+- **It is locked in** as the server is, and more: of the data it sees `work/` and `repositories/`, and it can write into `work/results/` only. `systemd-analyze security` gave 1.4, "OK".
+- `worker.user` in the unit of the server (`BLOOD_SOURCE_WORKER_USER`) names it. With that, the server starts no worker by itself, and jobs fail as long as the service does not run.
+- The server makes the directories. If they are missing, the worker does not start, and systemd tries again every five seconds.
+- If you restore a backup or move the data by hand, stop both services first: the worker keeps the directories open that were there when it started.
+- `MemoryMax=25%` is for the worker and its Git. `OOMScoreAdjust=300` makes the kernel end its work first if the machine runs out of memory.
 - `CPUWeight=20` and `IOWeight=20` count only while others need the processor or the disk.
-- Settings come from the same configuration file. If you give the server settings with `Environment=` in its unit, give them to the worker as well.
-- **It may be missing.** If you have a unit of your own, use a container, or replace the program alone, there is nothing to do: the server starts a worker as its child when there is work. The same happens when the service does not run. Then restarting the server begins that packing again, and both share the limits of the server.
+- Its settings come from the server. It cannot read the configuration file, which may hold secrets.
+- **The directories above the data have to let it through.** For data in `/srv/blood-source`, others need the right to enter `/srv`.
+- **Without the service it is not isolated.** If you have a unit of your own, use a container, or replace the program alone, the server starts a worker as its child when there is work. That one is the same user and can do what the server can.
 
 ### By hand
 
@@ -256,6 +260,8 @@ Build it, or unpack the archive of a release after checking it, and then do what
 
 ```sh
 useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home --shell /sbin/nologin blood-source
+useradd --system --user-group --home-dir / --no-create-home --shell /sbin/nologin blood-source-worker
+usermod -aG blood-source-worker blood-source
 install -m 755 build/linux-x64/blood-source /usr/bin/blood-source
 install -m 644 contrib/systemd/blood-source.service contrib/systemd/blood-source-worker.service /usr/lib/systemd/system/
 systemctl daemon-reload
@@ -263,4 +269,4 @@ systemctl enable --now blood-source blood-source-worker
 journalctl -u blood-source
 ```
 
-To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program, start them. For data in another directory, the unit of the server needs `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.
+To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program and both units, start them. For data in another directory, the unit of the server needs `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.

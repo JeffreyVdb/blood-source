@@ -135,7 +135,8 @@ def the_worker_is_locked_in(data=DATA, first=False):
         assert run("journalctl", "-u", WORKER, "--no-pager", "-o", "cat").stdout.count(" ready ") == 1
     inside = as_worker()
     late = [data / name for name in ("blood-source.db-late", "late-key", "snapshots/late")]
-    owner("mkdir", "-p", data / "snapshots", data / "repositories/zz/late.git")
+    # Whatever the server makes is for its user only.
+    owner("mkdir", "-p", "-m", "700", data / "snapshots", data / "repositories/zz/late.git")
     for path in late:
         owner("touch", path)
     try:

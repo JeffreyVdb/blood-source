@@ -92,7 +92,7 @@ priv fn worker_words(w: WorkerLine) -> str {
     let who = match w.whose {
         "service" => "running as its own service$version",
         "server" => "started by the server$version",
-        _ => "none now. The server starts one when there is work",
+        _ => "none now. Without a service for it, the server starts one when there is work",
     }
     let what = if w.doing is .Some(d) { " Running: ${d.kind} for repository ${d.repository} since ${d.since}." } else { "" }
     let rest = if w.waiting > 0 { " Waiting: ${w.waiting}." } else { "" }
