@@ -271,4 +271,4 @@ systemctl enable --now blood-source blood-source-worker
 journalctl -u blood-source
 ```
 
-To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program and both units, start them. For data in another directory, the unit of the server needs `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.
+To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program and both units, start them. If the user `blood-source-worker` is not there yet, create it first with the second and third line above. The script does that by itself. For data in another directory, the unit of the server needs `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.
