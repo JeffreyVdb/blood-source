@@ -71,7 +71,19 @@ priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
 priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
-    let setup = Setup { data: data.clone() }
+    let setup = Setup { data: data.clone(), prebake_assets: false }
+    provide {
+        NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+        Site(db, setup),
+    } { r.send()? }
+}
+
+/// As [[ask]], with pre-baked immutable asset headers enabled (matching production `serve`).
+priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let setup = Setup { prebake_assets: true }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
@@ -315,19 +327,19 @@ test "pre-baked immutable assets answer plain, compressed, 304 and HEAD" {
             }
         }
         if target != "" {
-            let plain = ask(httpd.Request.get(target), db)?
+            let plain = ask_prebaked(httpd.Request.get(target), db)?
             assert plain.status == 200 && plain.header("Content-Encoding") is .None
             assert (plain.header("Cache-Control") ?? "").contains("immutable")
-            let gz = ask(httpd.Request.get(target).with_header("Accept-Encoding", "gzip"), db)?
+            let gz = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip"), db)?
             assert gz.status == 200 && gz.header("Content-Encoding") == Option.Some("gzip")
             let tag = gz.header("ETag") ?? ""
-            let not_mod = ask(httpd.Request.get(target).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag), db)?
+            let not_mod = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag), db)?
             assert not_mod.status == 304 && not_mod.body.len() == 0
-            let head = ask(httpd.Request.new("HEAD", target), db)?
+            let head = ask_prebaked(httpd.Request.new("HEAD", target), db)?
             assert head.status == 200 && head.body.len() == 0 && head.header("Content-Length") == Option.Some("${plain.body.len()}")
-            assert ask(httpd.Request.post(target, b""), db)?.status == 405
+            assert ask_prebaked(httpd.Request.post(target, b""), db)?.status == 405
         }
-        assert ask(httpd.Request.get("/assets/does-not-exist.js"), db)?.status == 404
+        assert ask_prebaked(httpd.Request.get("/assets/does-not-exist.js"), db)?.status == 404
     }
 }
 
@@ -551,14 +563,21 @@ test "timed-out last_change does not cache partial dir page and allows patient r
             assert initial.status == 200
             let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
             let repo_id = std.json.Cursor.new(initial.body).field("repo")?.field("id")?.as_i64()?
-            // Start a fresh shared Cache with a pre-seeded `last_change` timeout sentinel.
+            // Start a fresh shared Cache with `last_commits` warmed via `PATIENT_MS` (machine-speed
+            // independent even under TSan) and a pre-seeded `last_change` timeout sentinel.
             provide { bs.browse.Cache.Live(8_388_608), Site(db, setup) } {
-                let place_key = provide {
-                    bs.store.Database(db), bs.access.Operator.Local, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.repositories.Repositories.Live,
+                let place = provide {
+                    bs.store.Database(db), bs.access.Operator.Local, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)),
+                    bs.repositories.Repositories.Live, bs.repositories.Places.Live,
                 } {
-                    bs.repositories.Repositories.get(bs.access.Operator.subject(), repo_id, .ReadRepository)?.storage_key
+                    let repo = bs.repositories.Repositories.get(bs.access.Operator.subject(), repo_id, .ReadRepository)?
+                    let git = bs.repositories.Places.of(repo)?
+                    bs.browse.Place { git, key: repo.storage_key.clone(), hash: repo.object_format }
                 }
-                bs.browse.Cache.put("$place_key/change/$commit/dir", [])
+                let oid = bs.vcs.ObjectId.parse(commit) ?? fail bs.vcs.Error.NotFound
+                let dir_path = bs.vcs.TreePath.parse(b"dir") ?? fail bs.vcs.Error.NotFound
+                let _ = bs.browse.last_commits(place, oid, dir_path, bs.browse.PATIENT_MS)?
+                bs.browse.Cache.put("${place.key}/change/$commit/dir", [])
                 // Non-patient request sees `last: null` (timed out) while `last_commits` completes.
                 let fast = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
                 assert fast.status == 200

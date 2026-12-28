@@ -111,6 +111,10 @@ pub struct Setup {
     pub data: str = "",
     /// For the addresses that people clone from over SSH.
     pub ssh: SshAddress = SshAddress {},
+    /// Pre-bake immutable `/assets/*` headers on startup. Always true in production; tests that
+    /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
+    /// every call.
+    pub prebake_assets: bool = true,
 }
 
 @derive(Eq, Show)
@@ -461,7 +465,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
 priv fn new_site_state(setup: Setup) -> std.sync.Shared<SiteState> needs { bs.assets.Packed } {
     std.sync.Shared.new<SiteState>(SiteState {
         stop_told: std.sync.Atomic.new<u32>(0),
-        prebaked: bs.assets.prebake_immutable(),
+        prebaked: if setup.prebake_assets { bs.assets.prebake_immutable() } else { bs.assets.empty_prebaked() },
         gates: build_gates(all_routes()),
         layout: bs.store.Layout.new(setup.data),
     })

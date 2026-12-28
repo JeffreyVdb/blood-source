@@ -68,6 +68,10 @@ pub struct PrebakedTable {
     priv assets: Vec<PrebakedAsset>,
 }
 
+/// An empty pre-baked table (used by in-memory test helpers that construct a fresh `Site` per
+/// request without exercising `/assets/*`).
+pub fn empty_prebaked() -> PrebakedTable { PrebakedTable { index: Map.new(), assets: [] } }
+
 /// Builds the immutable asset table from `Packed`.
 pub fn prebake_immutable() -> PrebakedTable needs { Packed } {
     let index: Map<str, u64> = Map.new()
