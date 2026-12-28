@@ -1141,7 +1141,8 @@ class Killed(Machine):
         step = 1
         while self.cut("setup", step):
             step += 1
-        self.assertGreater(step, 30)
+        # What is done already has no steps any more.
+        self.assertGreater(step, 20)
         self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
         self.assertEqual(len(self.server.runners), 1)
         self.clear()
