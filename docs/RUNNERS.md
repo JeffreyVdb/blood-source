@@ -12,6 +12,8 @@ sudo ./blood-source runner setup --server https://git.example.com
 
 It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If a step fails, the ones before it are undone. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
 
+Setup keeps a copy of the program in `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
+
 An administrator then lets the machine in. On the server:
 
 ```sh

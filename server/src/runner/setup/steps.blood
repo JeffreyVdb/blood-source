@@ -223,13 +223,13 @@ pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 
 /// Tests at once, in the running service or by starting it.
 pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
-    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "Make it one: sudo blood-source runner setup" } }
+    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
     if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
         let _ = try start(n)
         return last_found(n) ?? fail no_answer(n)
     }
-    let a = account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing", next: "Repair it: sudo blood-source runner setup" }
+    let a = account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing", next: "Repair it: sudo ${n.program()} runner setup" }
     let _ = try std.sys.Fs.remove(n.found())
     // This process joins the jobs, so that the test has their limits. What it starts inherits that.
     enter(n)?
