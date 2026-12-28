@@ -79,6 +79,20 @@ processors = 4
 
 Everything else runs, also `ssh` and `smoke --container` with a container inside of the job, the browser, and the full disks, which are mounted in a user namespace.
 
+**How long it takes**, with 4 processors and 6 GB for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too:
+
+| Job | Without caches | With caches |
+|---|---|---|
+| Check and build | 362 s | 110 s |
+| Blood tests, sanitizers, httpd | 1091 s | 1151 s |
+| SSH, sign-in and the rest of that job | not measured | 357 s |
+| Git, crashes, merges | not measured | 333 s |
+| API, commands and the rest of that job | not measured | 246 s |
+| Browser 1 and 2 | 210 and 129 s | 220 and 133 s |
+| `main.yml`, ubsan | 469 s | 362 s |
+
+The first run was on the slower half of the processors. Three jobs failed in it, so their times say nothing.
+
 `nproc` counts all processors of the machine inside of a job. `processors` in `scripts/lib/common.sh` knows the limit of the job, so use that.
 
 ## Rules
@@ -105,7 +119,18 @@ A suite that is skipped where a program is missing must not be skipped on GitHub
 
 `scripts/check tsan` is one `blood test` where there are fewer than 8 processors or less than 10 GB of memory, as on GitHub. Otherwise it is four at a time, each with some of the packages, with its own store in `build/db` and its own number of tests at once. `blood test` waits for the last test of each package before it begins the next, so that for most of the time one or two processors worked. It also decides at its start how many tests it runs at once, from what other `blood` processes of the same person leave: that was a single one at times, until the end. A list of all tests is compared with those of the four, so none can be left out.
 
-TSAN_NUMBERS
+The shares together run as many tests at once as there are processors, because the longest test takes half a minute there and has one minute. Nothing else runs beside them for the same reason.
+
+Measured with 972 tests on 16 threads of an i9-14900KF with 31 GB, which other work kept busy, so take them as rough:
+
+| | One `blood test` | Four shares |
+|---|---|---|
+| `tsan`, compiled before | 127 to 266 s | 69 to 106 s |
+| `tsan`, all compiled anew | 189 s, 439 s when very busy | 120 s, 170 s when very busy |
+| `test asan ubsan tsan` together, compiled before | 453 s | 304 s |
+| Most memory of `tsan` | 3.8 GB | 6.8 GB |
+
+On 4 processors shares were hardly faster (324 s instead of 346 s, `asan` and `tsan` together), and the longest test ran into its limit. So nothing changes there.
 
 ## Caches
 

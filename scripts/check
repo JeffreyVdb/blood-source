@@ -260,8 +260,9 @@ run_in_shares() { # name, options of blood test...
     for share in "${!dirs[@]}"; do
         db=$name
         [ "$share" = 1 ] || db=$name-$share
-        lanes=$(($(processors) / 4))
-        [ "$share" != 2 ] || lanes=$((lanes * 2))
+        # Together as many as there are processors: one test takes half a minute, and has a minute.
+        lanes=$((($(processors) + 2) / 5))
+        [ "$share" != 2 ] || lanes=$(($(processors) - 3 * lanes))
         (
             local selected
             export BLOOD_JOBSERVER=0 BLOOD_JOBS=$lanes
@@ -368,13 +369,17 @@ run_step() { # name
 }
 
 # The four runs of the Blood tests share nothing, so they run side by side: all of them where there are
-# processors for that, else two at a time.
+# processors for that, else two at a time. In shares tsan uses all processors, so nothing runs beside it.
 side_by_side() { # names
-    local name bad='' most=4 running=0
+    local name bad='' most=4 running=0 alone=
     if [ "$(processors)" -lt 8 ]; then most=2; fi
+    if shares_fit; then alone=tsan; fi
     for name in "$@"; do
         rm -f "$build_dir/check-$name.ok"
-        if [ "$running" -ge "$most" ]; then
+        if [ "$name" = "$alone" ]; then
+            wait || true
+            running=0
+        elif [ "$running" -ge "$most" ]; then
             wait -n || true
             running=$((running - 1))
         fi
@@ -384,6 +389,10 @@ side_by_side() { # names
             : > "$build_dir/check-$name.ok"
         ) &
         running=$((running + 1))
+        if [ "$name" = "$alone" ]; then
+            wait || true
+            running=0
+        fi
     done
     wait || true
     for name in "$@"; do
