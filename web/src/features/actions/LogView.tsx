@@ -108,7 +108,7 @@ export function LogView(props: { data: JobData; job: number; now: number }) {
   );
   const setStep = (number: number, open: boolean) =>
     setOpenSteps((all) => new Map([...all, [number, open]]));
-  const groups = (lines: Lines) => groupsOf(log.marks(), lines);
+  const groups = (lines: Lines) => groupsOf(log.marks(), lines, log.groupsEnd());
   /** The last thing in a step that failed or still runs is what people came for. */
   const isGroupOpen = (step: Step, lines: Lines) => (group: Group) =>
     openGroups().get(group.head) ??
@@ -331,6 +331,9 @@ export function LogView(props: { data: JobData; job: number; now: number }) {
             {words()}
           </p>
         )}
+      </Show>
+      <Show when={log.groupsEnd()}>
+        {(line) => <p class="muted act-log-note">{t.manyGroups({ line: line() + 1 })}</p>}
       </Show>
       <div class="act-steps">
         <For each={steps()} keyed={({ step }) => step.number}>

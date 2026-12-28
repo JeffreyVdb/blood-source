@@ -6,6 +6,7 @@ import { readText } from '../../api/session';
 import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
 import { Time } from '../../design/Time';
 import { useLookingAgain } from '../actions/look-again';
 import { jobAddress } from '../actions/places';
@@ -41,10 +42,16 @@ export default function RunnersSection(props: { data: RunnersData }) {
       'PATCH',
       `${place().runners}/${id}`,
       { is_paused: !is_paused },
-      is_paused ? t.goesOn({ name }) : t.isPaused({ name }),
+      is_paused ? t.goesOn({ name: inText(name) }) : t.isPaused({ name: inText(name) }),
     );
   const refuse = ({ id, name }: Machine) =>
-    send(`refuse ${id}`, 'POST', `${place().runners}/${id}/refuse`, {}, t.isRefused({ name }));
+    send(
+      `refuse ${id}`,
+      'POST',
+      `${place().runners}/${id}/refuse`,
+      {},
+      t.isRefused({ name: inText(name) }),
+    );
 
   return (
     <>
@@ -58,7 +65,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
                   <Icon name="wait" />
                   <div class="thing">
                     <span class="thing-name">
-                      <bdi>{one().name}</bdi>
+                      <Name of={one().name} />
                     </span>
                     <From of={one()} />
                     <span class="muted">
@@ -68,14 +75,14 @@ export default function RunnersSection(props: { data: RunnersData }) {
                   </div>
                   <div class="thing-ends">
                     <ActButton
-                      label={t.letInOne({ name: one().name })}
+                      label={t.letInOne({ name: inText(one().name) })}
                       onClick={() => setAdmitting(one())}
                     >
                       {t.letIn}
                     </ActButton>
                     <ActButton
                       busy={busy(`refuse ${one().id}`)}
-                      label={t.refuseOne({ name: one().name })}
+                      label={t.refuseOne({ name: inText(one().name) })}
                       onClick={() => void refuse(one())}
                     >
                       {t.refuse}
@@ -124,10 +131,10 @@ export default function RunnersSection(props: { data: RunnersData }) {
       <Show when={removing()} keyed>
         {(one) => (
           <Confirm
-            title={t.removeTitle({ name: one.name })}
+            title={t.removeTitle({ name: inText(one.name) })}
             action={t.removeIt}
             act={() => changeRunner('DELETE', `${place().runners}/${one.id}`)}
-            done={t.isRemoved({ name: one.name })}
+            done={t.isRemoved({ name: inText(one.name) })}
             onClose={() => setRemoving(undefined)}
           >
             <p>{t.removeAbout({ command: () => <code>{REMOVE}</code> })}</p>
@@ -178,7 +185,7 @@ function Labels(props: { of: Machine }) {
         <For each={props.of.labels}>
           {(label) => (
             <li class="label">
-              <bdi>{label}</bdi>
+              <Name of={label} />
             </li>
           )}
         </For>
@@ -203,7 +210,7 @@ function MachineRow(props: {
     <li>
       <div class="thing">
         <span class="thing-name">
-          <bdi>{one().name}</bdi>
+          <Name of={one().name} />
           <Show when={!one().takes_outside}>
             <span class="label">{t.notOutside}</span>
           </Show>
@@ -235,14 +242,17 @@ function MachineRow(props: {
           <Show
             when={one().state === 'approved'}
             fallback={
-              <ActButton label={t.letInOne({ name: one().name })} onClick={() => props.onLetIn()}>
+              <ActButton
+                label={t.letInOne({ name: inText(one().name) })}
+                onClick={() => props.onLetIn()}
+              >
                 {t.letIn}
               </ActButton>
             }
           >
             <ActButton
               busy={props.isPausing}
-              label={(one().is_paused ? t.goOnOne : t.pauseOne)({ name: one().name })}
+              label={(one().is_paused ? t.goOnOne : t.pauseOne)({ name: inText(one().name) })}
               onClick={() => props.onPause()}
             >
               {one().is_paused ? t.goOn : t.pause}
@@ -250,8 +260,8 @@ function MachineRow(props: {
             <button
               class="icon-button"
               type="button"
-              aria-label={t.changeOne({ name: one().name })}
-              title={t.changeOne({ name: one().name })}
+              aria-label={t.changeOne({ name: inText(one().name) })}
+              title={t.changeOne({ name: inText(one().name) })}
               onClick={() => props.onChange()}
             >
               <Icon name="gear" />
@@ -260,8 +270,8 @@ function MachineRow(props: {
           <button
             class="icon-button"
             type="button"
-            aria-label={t.removeOne({ name: one().name })}
-            title={t.removeOne({ name: one().name })}
+            aria-label={t.removeOne({ name: inText(one().name) })}
+            title={t.removeOne({ name: inText(one().name) })}
             onClick={() => props.onRemove()}
           >
             <Icon name="bin" />
@@ -374,9 +384,8 @@ function Queued(props: { queue: Queue }) {
                         one().run,
                         one().place,
                       )}
-                      dir="auto"
                     >
-                      {one().name}
+                      <Name of={one().name} />
                     </a>
                   </span>
                   <span class="muted">
@@ -392,7 +401,7 @@ function Queued(props: { queue: Queue }) {
                       <For each={one().labels}>
                         {(label) => (
                           <li class="label">
-                            <bdi>{label}</bdi>
+                            <Name of={label} />
                           </li>
                         )}
                       </For>

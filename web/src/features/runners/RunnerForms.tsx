@@ -5,6 +5,7 @@ import type { Machine } from '../../api/shapes-actions';
 import { createForm } from '../../app/form';
 import { Dialog } from '../../design/Dialog';
 import { FormError, NameField, SendButton, TextField } from '../../design/Field';
+import { inText } from '../../design/Name';
 import { toast } from '../../design/toast';
 import type { Place } from '../actions/settings-place';
 import { keepPlace } from '../settings/act';
@@ -39,14 +40,14 @@ export function LetIn(props: { of: Machine; place: Place; onClose: () => void })
       const body = whose && { [whose.includes('/') ? 'repository' : 'account']: whose };
       await changeRunner('POST', `${path}/approve`, body || {});
       onClose();
-      toast(t.isIn({ name: one.name }));
+      toast(t.isIn({ name: inText(one.name) }));
       setTimeout(back);
     },
     explain: (error) =>
       error.status === 404 ? { at: 'only-for', text: t.nobodyLikeThat } : undefined,
   });
   return (
-    <Dialog title={t.letInTitle({ name: props.of.name })} onClose={() => props.onClose()}>
+    <Dialog title={t.letInTitle({ name: inText(props.of.name) })} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <p>{t.letInAbout}</p>
@@ -89,12 +90,12 @@ export function ChangeRunner(props: { of: Machine; place: Place; onClose: () => 
         takes_outside: values['takes-outside'] === 'on',
       });
       onClose();
-      toast(t.isSaved({ name }));
+      toast(t.isSaved({ name: inText(name) }));
       setTimeout(back);
     },
   });
   return (
-    <Dialog title={t.changeOne({ name: props.of.name })} onClose={() => props.onClose()}>
+    <Dialog title={t.changeOne({ name: inText(props.of.name) })} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <TextField

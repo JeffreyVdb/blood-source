@@ -10,6 +10,7 @@ import { repoAddress } from '../../app/addresses';
 import { createForm } from '../../app/form';
 import { Dialog } from '../../design/Dialog';
 import { FormError, SelectField, SendButton, TextField } from '../../design/Field';
+import { Name, shown } from '../../design/Name';
 import { toast } from '../../design/toast';
 import { actionsAddress, changeRuns, fileName, flowName, ours, runAddress, theirs } from './places';
 
@@ -131,8 +132,10 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
             when={!props.path}
             fallback={
               <p>
-                <strong dir="auto">
-                  {flows()?.find((flow) => flow.path === path())?.name ?? fileName(path())}
+                <strong>
+                  <Name
+                    of={flows()?.find((flow) => flow.path === path())?.name ?? fileName(path())}
+                  />
                 </strong>
               </p>
             }
@@ -186,7 +189,7 @@ const isMissing = (error: unknown) => (error as ApiError).status === 404;
 /** One thing that a workflow asks for. Its name and description come from the file. */
 function Input(props: { of: StartForm['inputs'][number]; error?: string }) {
   const name = () => INPUT + props.of.name;
-  const label = () => props.of.description || props.of.name;
+  const label = () => shown(props.of.description || props.of.name);
   const hint = () => (props.of.required ? t.required : undefined);
   return (
     <Show
@@ -210,7 +213,7 @@ function Input(props: { of: StartForm['inputs'][number]; error?: string }) {
             label={label()}
             value={props.of.default || props.of.options[0]}
             error={props.error}
-            options={props.of.options.map((value) => ({ value, words: value }))}
+            options={props.of.options.map((value) => ({ value, words: shown(value) }))}
           />
         </Show>
       }

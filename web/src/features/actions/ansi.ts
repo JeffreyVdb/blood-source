@@ -22,7 +22,11 @@ interface Look {
 
 const SEQUENCE = /\x1b(?:\[([\d;:]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.?)/g;
 
-export function readColours(line: string): Piece[] {
+/**
+ * The pieces of a line, each with another look than the one before. After `most` of them the rest of the line
+ * is one plain piece: a line can change its colour thousands of times, and the page would stand still.
+ */
+export function readColours(line: string, most = Infinity): Piece[] {
   if (!line.includes('\x1b')) return line ? [{ text: line, looks: [] }] : [];
   const pieces: Piece[] = [];
   let look: Look = {};
@@ -37,6 +41,11 @@ export function readColours(line: string): Piece[] {
   for (const found of line.matchAll(SEQUENCE)) {
     add(line.slice(done, found.index));
     done = found.index + found[0].length;
+    if (pieces.length >= most) {
+      look = {};
+      add(withoutColours(line.slice(done)));
+      return pieces;
+    }
     if (found[2] === 'm') look = changed(look, found[1] ?? '');
   }
   add(line.slice(done));

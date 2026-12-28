@@ -1,7 +1,8 @@
 import { flush } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/client';
-import { Log, type Answer, type Ask, type LogLine } from './log';
+import { Log, MOST_LOOKS, MOST_MARKS, type Answer, type Ask, type LogLine } from './log';
+import { groupsOf } from './rows';
 
 const line = (number: number, text = `line ${number}`): LogLine => ({
   number,
@@ -126,6 +127,79 @@ describe('a long log', () => {
       [2, false],
       [5, true],
     ]);
+  });
+});
+
+describe('the groups of a log', () => {
+  /** A server that searches as the real one does: so many lines in one answer, and exact words. */
+  const searching = (text: (number: number) => string, total: number, atOnce = 1000) =>
+    vi.fn<Ask>(({ from, q }) => {
+      const found: LogLine[] = [];
+      let number = Number(from);
+      for (; number < total && found.length < atOnce; number += 1)
+        if (text(number).includes(String(q))) found.push(line(number, text(number)));
+      return Promise.resolve(answer({ lines: found, next: number, is_complete: number >= total }));
+    });
+
+  it('are looked for by their exact marks', async () => {
+    const texts = ['##[group]A', 'a group] b', '##[GROUP]', '##[endgroup]', 'x ##[group]'];
+    const ask = searching((number) => texts[number]!, texts.length);
+    const { log } = make(ask, texts.length);
+    await log.findGroups();
+    flush();
+    expect(ask.mock.calls.map(([query]) => query)).toEqual([
+      { from: 0, q: '##[group]' },
+      { from: 0, q: '##[endgroup]' },
+    ]);
+    expect(log.marks().map(({ number }) => number)).toEqual([0, 3]);
+    expect(log.groupsEnd()).toBeUndefined();
+  });
+
+  it('are some thousands at most, in few requests, and none folds what comes after them', async () => {
+    const total = 200_000;
+    const texts = ['##[group]A', 'a', '##[endgroup]'];
+    const ask = searching((number) => texts[number % 3]!, total);
+    const { log } = make(ask, total);
+    await log.findGroups();
+    flush();
+    expect(log.marks()).toHaveLength(2 * MOST_MARKS);
+    expect(log.marks().at(-1)).toMatchObject({ number: 3 * MOST_MARKS - 1, isEnd: true });
+    expect(log.groupsEnd()).toBe(3 * MOST_MARKS);
+    expect(ask.mock.calls.length).toBeLessThanOrEqual(2 * MOST_LOOKS);
+  });
+
+  it('are not looked for without end among lines that only name them', async () => {
+    const total = 200_000;
+    const ask = searching((n) => (n === 0 ? '##[group]A' : 'x ##[group] ##[endgroup]'), total);
+    const { log } = make(ask, total);
+    await log.findGroups();
+    flush();
+    expect(ask).toHaveBeenCalledTimes(2 * MOST_LOOKS);
+    // Its end can be anywhere behind that, so it would fold everything.
+    expect(log.marks()).toHaveLength(1);
+    expect(groupsOf(log.marks(), { from: 0, to: total }, log.groupsEnd())).toEqual([]);
+    expect(log.groupsEnd()).toBe(1000 * MOST_LOOKS);
+  });
+
+  it('are as few when they come while the job runs, and each is there once', async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      Array.from({ length: 1000 }, (_, n) => line(at * 1000 + n, '##[group]A')),
+    );
+    let turn = 0;
+    const ask = vi.fn<Ask>(({ q }) => {
+      // The search finds what came in as new lines too.
+      if (q) return Promise.resolve(answer({ lines: all[0]!, next: 1000, is_complete: true }));
+      const lines = all[turn]!;
+      turn += 1;
+      return Promise.resolve(answer({ lines, next: turn * 1000, is_complete: turn === 30 }));
+    });
+    const { log } = make(ask, 0);
+    await log.follow();
+    await log.findGroups();
+    flush();
+    expect(log.marks()).toHaveLength(2 * MOST_MARKS);
+    expect(new Set(log.marks().map(({ number }) => number)).size).toBe(2 * MOST_MARKS);
+    expect([log.groupsEnd(), log.total()]).toEqual([2 * MOST_MARKS, 30_000]);
   });
 });
 

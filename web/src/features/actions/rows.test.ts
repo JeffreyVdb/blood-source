@@ -12,6 +12,16 @@ describe('groups', () => {
       { head: 8, end: 12, closed: false },
     ]);
   });
+  it('fold nothing of which nobody knows whether it is theirs', () => {
+    const marks = [mark(1), mark(6)];
+    const known = [{ head: 1, end: 6, closed: false }];
+    expect(groupsOf(marks, { from: 0, to: 12 }, 8)).toEqual(known);
+    // Of a step that ends before that, all is known.
+    expect(groupsOf(marks, { from: 0, to: 8 }, 8)).toEqual([
+      ...known,
+      { head: 6, end: 8, closed: false },
+    ]);
+  });
   it('need no beginning', () => {
     expect(groupsOf([mark(3, true)], { from: 0, to: 5 })).toEqual([]);
   });

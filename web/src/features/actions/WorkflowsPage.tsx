@@ -7,6 +7,7 @@ import { usePage } from '../../app/use-page';
 import { Empty } from '../../design/Empty';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
 import { createAct } from '../settings/act';
@@ -38,11 +39,12 @@ function Workflows(props: { data: WorkflowsData }) {
   const { run, busy, error } = createAct();
   const [starting, setStarting] = createSignal<string>();
   const repo = () => props.data.repo;
-  const mayChange = () => props.data.may.change && !repo().archived;
+  const mayStart = () => props.data.may.change && !repo().archived;
+  const maySwitch = () => props.data.may.decide && !repo().archived;
 
   const turn = ({ path, on, ...flow }: Workflow) => {
     const here = repo();
-    const name = flowName(flow.name, path);
+    const name = inText(flowName(flow.name, path));
     const at = `${theirs(here)}/workflows/${encodeURIComponent(path)}/${on ? 'disable' : 'enable'}`;
     return run(path, () => changeRuns(here, 'PUT', at), on ? t.isOff({ name }) : t.isOn({ name }));
   };
@@ -72,9 +74,8 @@ function Workflows(props: { data: WorkflowsData }) {
                   <span class="thing-name">
                     <a
                       href={`${actionsAddress(repo())}?workflow=${encodeURIComponent(flow().path)}`}
-                      dir="auto"
                     >
-                      {flowName(flow().name, flow().path)}
+                      <Name of={flowName(flow().name, flow().path)} />
                     </a>
                     <Show when={!flow().on}>
                       <span class="label">{t.off}</span>
@@ -85,10 +86,16 @@ function Workflows(props: { data: WorkflowsData }) {
                   </span>
                   <Show
                     when={!flow().gone}
-                    fallback={<code class="muted small">{flow().path}</code>}
+                    fallback={
+                      <code class="muted small">
+                        <Name of={flow().path} />
+                      </code>
+                    }
                   >
                     <a class="act-file" href={fileAddress(repo(), flow().path)}>
-                      <code>{flow().path}</code>
+                      <code>
+                        <Name of={flow().path} />
+                      </code>
                     </a>
                   </Show>
                   <Show when={flow().mistake}>
@@ -99,26 +106,28 @@ function Workflows(props: { data: WorkflowsData }) {
                   </Show>
                   <Schedules of={flow()} />
                 </div>
-                <Show when={mayChange() && !flow().gone}>
+                <Show when={(mayStart() || maySwitch()) && !flow().gone}>
                   <div class="thing-ends">
-                    <Show when={flow().by_hand && flow().on}>
+                    <Show when={mayStart() && flow().by_hand && flow().on}>
                       <ActButton
-                        label={t.startOne({ name: flowName(flow().name, flow().path) })}
+                        label={t.startOne({ name: inText(flowName(flow().name, flow().path)) })}
                         onClick={() => setStarting(flow().path)}
                       >
                         <Icon name="play" />
                         {t.start}
                       </ActButton>
                     </Show>
-                    <ActButton
-                      busy={busy(flow().path)}
-                      label={(flow().on ? t.switchOffOne : t.switchOnOne)({
-                        name: flowName(flow().name, flow().path),
-                      })}
-                      onClick={() => void turn(flow())}
-                    >
-                      {flow().on ? t.switchOff : t.switchOn}
-                    </ActButton>
+                    <Show when={maySwitch()}>
+                      <ActButton
+                        busy={busy(flow().path)}
+                        label={(flow().on ? t.switchOffOne : t.switchOnOne)({
+                          name: inText(flowName(flow().name, flow().path)),
+                        })}
+                        onClick={() => void turn(flow())}
+                      >
+                        {flow().on ? t.switchOff : t.switchOn}
+                      </ActButton>
+                    </Show>
                   </div>
                 </Show>
               </li>

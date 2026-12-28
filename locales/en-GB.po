@@ -15303,3 +15303,45 @@ msgstr ""
 msgctxt "actions-words.waitsAllOffline"
 msgid "No runner that fits has been heard of in the last 3 minutes."
 msgstr ""
+
+#. Of several runs of one change by somebody who may not write here. The files of the others are in a list below.
+msgctxt "actions-approval.unknownSome"
+msgid "For at least one of these runs, the server couldn’t find out which workflow or action files it changes. Look at the whole change."
+msgstr ""
+
+#. Below a list of files, in which each of these says why. The changes of all others are further down on the page.
+msgctxt "actions-approval.hidden"
+msgid "The change of {count} file is not on this page. Its line in the list says why, and leads to it. Look at it before you approve."
+msgid_plural "The changes of {count} files are not on this page. Their lines in the list say why, and lead to them. Look at them before you approve."
+msgstr[0] ""
+msgstr[1] ""
+
+#. After the name of a changed file.
+msgctxt "actions-words.hiddenMany"
+msgid "not shown, there are too many files"
+msgstr ""
+
+#. After the name of a changed file.
+msgctxt "actions-words.hiddenSlow"
+msgid "not shown, comparing it took too long"
+msgstr ""
+
+#. After the name of a changed file.
+msgctxt "actions-words.hiddenBusy"
+msgid "not shown, the server was too busy"
+msgstr ""
+
+#. After the name of a changed file.
+msgctxt "actions-words.hiddenLarge"
+msgid "not shown, it is too large"
+msgstr ""
+
+#. After the name of a changed file.
+msgctxt "actions-words.hiddenUnknown"
+msgid "not shown, the server couldn’t find its change"
+msgstr ""
+
+#. Above a log. A group is a piece of it with a heading that folds it.
+msgctxt "actions-log.manyGroups"
+msgid "This log has very many groups. From line {line} on, they are not folded, and all lines are there."
+msgstr ""

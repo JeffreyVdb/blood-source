@@ -10,7 +10,7 @@ import {
 } from 'solid-js';
 import * as t from '#texts/actions-approval';
 import type { Repo } from '../../api/shapes';
-import type { RunLine } from '../../api/shapes-actions';
+import type { Hidden, RunLine } from '../../api/shapes-actions';
 import type { Diff as DiffData } from '../../api/shapes-history';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
@@ -50,8 +50,12 @@ const isSame = (asked: Asked, runs: RunLine[], by: Causer | null) =>
 export function Approval(props: {
   repo: Repo;
   runs: RunLine[];
-  /** The files of workflows that it changes. Null if the server could not say. */
+  /** The files of workflows that it changes, as far as the server could say. Null if it could not at all. */
   paths: string[] | null;
+  /** The server could not say it for one of the runs from outside, whatever is known of the others. */
+  isUnknown: boolean;
+  /** Those of `paths` whose change is not in `diff`. */
+  hidden?: Hidden[];
   diff?: DiffData | null;
   /** Whether whoever sees this may decide. */
   may: boolean;
@@ -110,11 +114,11 @@ export function Approval(props: {
   const approve = async (runs: Asked['runs'], trust: boolean) => {
     const { repo } = props;
     try {
-      for (const [index, { number, commit }] of runs.entries()) {
-        // To trust somebody once is enough.
-        const body = { commit, trust: trust && index === 0 };
-        await changeRuns(repo, 'POST', `${ours(repo)}/runs/${number}/approve`, body);
-      }
+      // All together: if one of them cannot be approved, none is, and nobody is trusted.
+      await changeRuns(repo, 'POST', `${ours(repo)}/approvals`, {
+        runs: runs.map(({ number, commit }) => ({ number, commit })),
+        trust,
+      });
     } catch (error) {
       // Mostly there is another commit by now, and the page shows the old one.
       void forget(repoAddress(repo));
@@ -138,23 +142,37 @@ export function Approval(props: {
               }
             </Show>
           </p>
-          <Show
-            when={props.paths}
-            fallback={
-              <Show when={props.changes && !isInside()}>
-                <p class="prose">{t.unknownFiles}</p>
-              </Show>
-            }
-          >
+          <Show when={props.isUnknown}>
+            <p class="notice">
+              <Icon name="issue" />
+              <span>{props.paths ? t.unknownSome : t.unknownFiles}</span>
+            </p>
+          </Show>
+          <Show when={props.paths}>
             {(paths) => (
-              <Show when={paths().length > 0} fallback={<p class="prose">{t.noFiles}</p>}>
+              <Show
+                when={paths().length > 0}
+                fallback={
+                  <Show when={!props.isUnknown}>
+                    <p class="prose">{t.noFiles}</p>
+                  </Show>
+                }
+              >
                 <div>
                   <p>
                     <strong>{t.changesFiles({ count: paths().length })}</strong>
                   </p>
-                  <Paths paths={paths()} />
+                  <Paths paths={paths()} hidden={props.hidden} changes={props.changes} />
                 </div>
               </Show>
+            )}
+          </Show>
+          <Show when={props.hidden?.length}>
+            {(count) => (
+              <p class="notice">
+                <Icon name="issue" />
+                <span>{t.hidden({ count: count() })}</span>
+              </p>
             )}
           </Show>
           <Show when={props.changes}>
@@ -201,10 +219,10 @@ export function Approval(props: {
           </Confirm>
         )}
       </Show>
-      <Show when={props.diff}>
+      <Show when={props.diff?.files.length ? props.diff : null}>
         {(diff) => (
           <Loading fallback={null}>
-            <Diff repo={props.repo} diff={diff()} ignoresSpace={false} />
+            <Diff repo={props.repo} diff={diff()} ignoresSpace={false} isPart />
           </Loading>
         )}
       </Show>

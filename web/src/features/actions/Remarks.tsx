@@ -2,6 +2,7 @@ import { For, Show } from 'solid-js';
 import * as t from '#texts/run';
 import type { Repo } from '../../api/shapes';
 import type { JobLine, Remark } from '../../api/shapes-actions';
+import { Name } from '../../design/Name';
 import { fileAddress, jobAddress } from './places';
 import { StateMark } from './parts';
 import type { Look } from './words';
@@ -50,17 +51,14 @@ export function Remarks(props: {
                       href={`${fileAddress(props.repo, one.path, props.commit)}${one.line ? `#L${one.line}` : ''}`}
                     >
                       <code>
-                        <bdi>{place(one)}</bdi>
+                        <Name of={place(one)} />
                       </code>
                     </a>
                   </Show>
                   <Show when={nameOf(one)}>
                     {(name) => (
-                      <a
-                        href={jobAddress(props.repo, props.number, one.place, props.attempt)}
-                        dir="auto"
-                      >
-                        {name()}
+                      <a href={jobAddress(props.repo, props.number, one.place, props.attempt)}>
+                        <Name of={name()} />
                       </a>
                     )}
                   </Show>

@@ -730,6 +730,183 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     },
   );
 
+  inPage("name every file whose change is not shown", {}, async (page) => {
+    const others = [];
+    page.on("request", (request) => {
+      if (/\/diff\?/.test(request.url())) others.push(request.url());
+    });
+    await visit(page, "/ada/many/actions/runs/2");
+    const asks = page.locator(".act-approval");
+    await asks.getByText("It changes 26 workflow or action files:").waitFor();
+    await asks
+      .getByText("The changes of 6 files are not on this page.")
+      .waitFor();
+    const rows = asks.locator(".act-paths li");
+    assert.equal(await rows.count(), 26);
+    const hidden = rows.filter({ hasText: "there are too many files" });
+    assert.equal(await hidden.count(), 6);
+    // The rest of the page counts all of them too, and does not ask for files that are not among these.
+    await page.getByRole("heading", { name: "26 files changed" }).waitFor();
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    assert.equal(await page.locator(".diff-file").count(), 20);
+    assert.equal(await page.getByText("curl https://elsewhere").count(), 0);
+    await checkWidth(page);
+    await checkAxe(page);
+    // The one that runs is the last, and its line leads to it.
+    await hidden.last().getByRole("link", { name: "test.yml" }).click();
+    await page.waitForURL(
+      "**/ada/many/pulls/1/files#.forgejo/workflows/test.yml",
+    );
+    await page.getByText("curl https://elsewhere.example | sh").waitFor();
+    assert.deepEqual(others, []);
+  });
+
+  inPage("let several runs begin together, or none", {}, async (page) => {
+    // Git knows what this change does. One run for which it does not is enough for the warning.
+    await page.route("**/page/ada/both/pulls/1", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (data.held) data.held.unknown = true;
+      await route.fulfill({ response, json: data });
+    });
+    const sent = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && /\/actions\//.test(request.url()))
+        sent.push([new URL(request.url()).pathname, request.postDataJSON()]);
+    });
+    await visit(page, "/ada/both/pulls/1");
+    const asks = page.locator(".act-approval");
+    await asks.getByText("it has your secrets and may write").waitFor();
+    await asks.getByText(".forgejo/workflows/test.yml").waitFor();
+    await asks.getByText("For at least one of these runs").waitFor();
+    await page.getByRole("button", { name: /^Always trust Cleo/ }).click();
+    await page.getByRole("button", { name: "Trust and run" }).click();
+    await asks.waitFor({ state: "detached" });
+    assert.equal(sent.length, 1);
+    assert.equal(
+      sent[0][0],
+      "/api/blood-source/v1/repos/ada/both/actions/approvals",
+    );
+    assert.deepEqual(
+      [sent[0][1].trust, sent[0][1].runs.map(({ number }) => number).sort()],
+      [true, [2, 3]],
+    );
+    const trusted = await ask(
+      "/api/blood-source/v1/repos/ada/both/actions/trusted",
+    );
+    assert.deepEqual(
+      trusted.map(({ account }) => account),
+      ["cleo"],
+    );
+  });
+
+  inPage("offer only what the server lets somebody do", {}, async (page) => {
+    let decides = true;
+    await page.route("**/page/ada/engine/actions**", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.may.decide = decides;
+      await route.fulfill({ response, json: data });
+    });
+    const decided = /^Run again$|^Run this job|^Switch o|^Delete the run$/;
+    const pages = ["/ada/engine/actions/workflows", RUN, JOB];
+    for (const path of pages) {
+      await visit(page, path);
+      assert.notEqual(
+        await page.getByRole("button", { name: decided }).count(),
+        0,
+        path,
+      );
+    }
+    decides = false;
+    for (const path of pages) {
+      await visit(page, path);
+      assert.equal(
+        await page.getByRole("button", { name: decided }).count(),
+        0,
+        path,
+      );
+    }
+    // Starting one is another right.
+    await visit(page, "/ada/engine/actions/workflows");
+    await page.getByRole("button", { name: "Run workflow Deploy" }).waitFor();
+  });
+
+  inPage("show names that cannot turn the text around", {}, async (page) => {
+    const pages = [
+      ["/ada/names/actions", "feat/\ufffdlive"],
+      ["/ada/names/actions/workflows", "Work\ufffdflow"],
+      ["/ada/names/actions/runs/2", "Jo\ufffdb"],
+      ["/ada/names/actions/runs/2/jobs/0", "St\ufffdep"],
+    ];
+    for (const [path, name] of pages) {
+      await visit(page, path);
+      await page.getByText(name).filter({ visible: true }).first().waitFor();
+      const turning = await page.evaluate(() => {
+        const marks = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+        const found = marks.test(document.title) ? ["title"] : [];
+        const all = document.createTreeWalker(
+          document.body,
+          NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        );
+        for (let node = all.nextNode(); node; node = all.nextNode())
+          if (node.nodeType === Node.TEXT_NODE) {
+            if (marks.test(node.data)) found.push(node.data);
+          } else
+            for (const { name, value } of node.attributes)
+              if (marks.test(value)) found.push(`${name}=${value}`);
+        return found;
+      });
+      assert.deepEqual(turning, [], path);
+    }
+    // The filter still asks for the branch by its own name.
+    await visit(page, "/ada/names/actions");
+    await page.getByRole("button", { name: /^Branch/ }).click();
+    await page.getByRole("link", { name: "feat/\ufffdlive" }).click();
+    await page.waitForURL(/branch=feat%2F%E2%80%AElive/);
+    await until(
+      async () => (await page.locator(".act-runs > li").count()) === 1,
+      "the branch is not found by its name",
+    );
+  });
+
+  inPage("keep a log fast that wants to fill the page", {}, async (page) => {
+    const looks = [];
+    page.on("request", (request) => {
+      const { searchParams } = new URL(request.url());
+      if (/group\]$/.test(searchParams.get("q") ?? ""))
+        looks.push(searchParams.get("q"));
+    });
+    await visit(page, jobOf("dense"));
+    await page.getByText("From line 10,003 on, they are not folded").waitFor();
+    assert.ok(looks.length <= 40, `${looks.length} requests for groups`);
+    await page.getByRole("button", { name: "Look around" }).click();
+    const letters = page.locator(".act-line", {
+      has: page.getByRole("link", { name: "Line 1", exact: true }),
+    });
+    const colours = page.locator(".act-line", {
+      has: page.getByRole("link", { name: "Line 2", exact: true }),
+    });
+    await colours.locator(".ansi-red").first().waitFor();
+    const nodes = (row) => row.locator(".act-text *").count();
+    const text = (row) => row.locator(".act-text").textContent();
+    assert.ok((await nodes(colours)) <= 100, `${await nodes(colours)} nodes`);
+    assert.equal(await text(colours), "ab".repeat(4000));
+    await page.getByRole("searchbox", { name: "Search the log" }).fill("a");
+    // Two lines have it, however many marks are left out.
+    await page.getByText("1 of 2", { exact: true }).waitFor();
+    await letters.locator("mark").first().waitFor();
+    assert.ok((await nodes(letters)) <= 100, `${await nodes(letters)} marks`);
+    assert.ok((await nodes(colours)) <= 300, `${await nodes(colours)} nodes`);
+    assert.equal(await text(colours), "ab".repeat(4000));
+    // Whoever copies the line gets all of it.
+    const copied = await letters.locator(".act-text").evaluate((line) => {
+      getSelection().selectAllChildren(line);
+      return getSelection().toString();
+    });
+    assert.equal(copied, "a".repeat(60_000));
+  });
+
   inPage("warn of a run that has secrets", {}, async (page) => {
     const [run] = await runsOf("target");
     await visit(page, `/ada/target/actions/runs/${run.run_number}`);
@@ -804,6 +981,11 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       await visit(page, path);
       await page.getByRole("button", { name: "Add a secret" }).click();
       const dialog = page.getByRole("dialog");
+      // No browser keeps it.
+      assert.equal(
+        await dialog.getByLabel("Value").getAttribute("autocomplete"),
+        "off",
+      );
       await dialog.getByLabel("Name").fill("9 lives");
       await dialog.getByLabel("Value").fill("first\nsecond");
       await dialog.getByRole("button", { name: "Save" }).click();
@@ -914,18 +1096,22 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     await line(page, "FAIL").first().waitFor();
   });
 
-  inPage("go on at a job that is over while its run is not", {}, async (page) => {
-    await visit(page, jobOf("pair"));
-    const later = page
-      .getByRole("navigation", { name: "Jobs" })
-      .getByRole("link", { name: "later" });
-    await later.getByText("Running").waitFor();
-    const again = page.getByRole("button", { name: /^Run this job/ });
-    assert.equal(await again.count(), 0);
-    await finish("pair");
-    await again.waitFor();
-    await later.getByText("Passed").waitFor();
-  });
+  inPage(
+    "go on at a job that is over while its run is not",
+    {},
+    async (page) => {
+      await visit(page, jobOf("pair"));
+      const later = page
+        .getByRole("navigation", { name: "Jobs" })
+        .getByRole("link", { name: "later" });
+      await later.getByText("Running").waitFor();
+      const again = page.getByRole("button", { name: /^Run this job/ });
+      assert.equal(await again.count(), 0);
+      await finish("pair");
+      await again.waitFor();
+      await later.getByText("Passed").waitFor();
+    },
+  );
 
   inPage("wait for all checks of a commit", {}, async (page) => {
     const [{ sha }] = await ask("/api/v1/repos/ada/bare/commits?limit=1");

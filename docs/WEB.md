@@ -131,7 +131,7 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 - **`merging`** says all that the box at the end shows: whether it fits (`fit`, with the files of `conflicts`), which `obstacles` there are with their numbers and names, which `ways` whoever asks can use, with the title and message that the server would write, and what they may do with the branch. The page decides nothing about rights. `ways` is empty for those who may not merge.
 - **`merge.head.paused`** has the code of why the merge request does not follow its branch at the moment, or is empty. `merging.may_share_head` and `may_unshare_head` say whether whoever asks can agree to go on, or take that back. [Commits between repositories](ISSUES-AND-MERGE-REQUESTS.md#commits-between-repositories) has the rules.
 - **`may_delete_after`** is false where the branch would stay anyway: it is the default one, another merge request needs it, or whoever merges may not write to the fork. A rule for that branch can still keep it.
-- **`held`** is a change from outside whose runs wait for somebody to approve them: which workflow files it changes, and the runs. It is `null` for everybody who may not approve.
+- **`held`** is a change from outside whose runs wait for somebody to approve them: which workflow files it changes, and the runs. `paths` is what Git could say, or `null`. `unknown` is true as soon as Git could not say it for one of the runs from outside. It is `null` for everybody who may not approve.
 - **`talks`** has the reviews that were sent, all conversations at lines, and `pending_review`, which only its author gets. A conversation has the lines as they were (`hunk`), and in `now` where they are in the present diff. That is `null` once they changed. Accounts are names, and `people` has the rest of them.
 - With the merge requests of a repository switched off, all of these are 404, also for its owner.
 
@@ -143,7 +143,7 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 |---|---|---|
 | `/actions` | `actions` | 30 runs to a page, the newest first. `?workflow=`, `?branch=`, `?event=`, `?state=`, `?by=` and `?page=` choose among them. Also what one can choose from, and how many runs wait for approval |
 | `/actions/workflows` | `workflows` | Each workflow: whether it is on, still there and free of mistakes, whether it can be started by hand, and its schedules with their last and next time. A schedule without a next time is paused |
-| `/actions/runs/{n}` | `run` | The run, all its `attempts`, why it waits, its jobs with what each one needs, annotations, summaries, artifacts. For a run that waits for approval also what the change does to workflows. `?attempt=` shows an earlier attempt |
+| `/actions/runs/{n}` | `run` | The run, all its `attempts`, why it waits, its jobs with what each one needs, annotations, summaries, artifacts. For a run that waits for approval also what the change does to workflows (`touched`): all `paths`, a `diff` of the first 20 whose `total` counts all, and `hidden` with every path that is not in it and why (`many`, `slow`, `busy`, `large`, `unknown`). `?attempt=` shows an earlier attempt |
 | `/actions/runs/{n}/jobs/{place}` | `job` | The same run and jobs, but not the other attempts, the steps of one of them, and where its log is. `#L12` and `#L12-L20` lead to lines |
 
 - **Lines of a log that are damaged** say so in their place, `[lines 5 to 9 are damaged]`, with the numbers of the page. The text of the log has the same words. Nobody asks for them a second time.
