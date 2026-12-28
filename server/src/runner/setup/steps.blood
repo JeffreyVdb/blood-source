@@ -191,14 +191,20 @@ priv fn write_config(n: Names, mut w: Wanted, a: Account) needs { Host, copenssl
 pub fn start(n: Names) needs { Host } fails { Trouble } {
     let _ = try std.sys.Fs.remove(n.found())
     let _ = does(["systemctl", "reset-failed", n.unit()])
-    let _ = call("The service did not start", ["systemctl", "restart", n.unit()], 330_000)?
+    if (try call("", ["systemctl", "restart", n.unit()], 330_000)) is .Ok(_) { return }
+    if last_found(n) is .Some(f) { if !f.good { fail not_safe(f) } }
+    fail no_answer(n)
+}
+
+priv fn not_safe(f: Found) -> Trouble {
+    Trouble { what: "This machine does not keep jobs away from the rest of it, so it cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "docs/RUNNERS.md explains each test." }
 }
 
 /// With the last lines of its log, which are gone from the eyes of whoever typed the command.
 priv fn no_answer(n: Names) -> Trouble needs { bs.system.Programs } {
     let said = bs.system.run_program(["journalctl", "--unit=${n.unit()}", "--lines=6", "--output=cat", "--no-pager"], 10_000, 65_536)
     let lines = if said is .Some(s) { [bs.system.shortened(l.trim(), 500) for l in s.out.split("\n") if l.trim() != ""] } else { [] }
-    Trouble { what: "The service did not start, and did not get as far as testing itself", details: lines, next: "Look into the log: journalctl --unit=${n.unit()}" }
+    Trouble { what: "The service did not start", details: lines, next: "Look into the log: journalctl --unit=${n.unit()}" }
 }
 
 /// Lets the service test itself, before the server knows of this machine. It then stops again.
@@ -206,7 +212,7 @@ pub fn try_out(n: Names) needs { Host } fails { Trouble } {
     let _ = try start(n)
     let _ = does(["systemctl", "stop", n.unit(), n.jobs()], 120_000)
     let f = last_found(n) ?? fail no_answer(n)
-    if !f.good { fail Trouble { what: "This machine does not keep jobs away from the rest of it, so it cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "docs/RUNNERS.md explains each test." } }
+    if !f.good { fail not_safe(f) }
 }
 
 /// Writes down that everything is there.

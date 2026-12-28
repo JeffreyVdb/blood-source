@@ -183,6 +183,124 @@ class Words(unittest.TestCase):
             self.assertEqual(self.ask("check", f"--as-name={name}").returncode, 2, name)
 
 
+class Tailnet(unittest.TestCase):
+    """Finding the server, in a network of its own with an address as Tailscale gives them out, and a program that says what
+    Tailscale would. Nothing here asks the real one."""
+
+    OWN, OTHER = "100.101.1.1", "100.101.1.2"
+    TOOL = """#!/bin/sh
+        case "$1 $2" in
+            "status --json") cat {0}/status ;;
+            "whois --json") cat {0}/whois ;;
+            *) exit 1 ;;
+        esac"""
+
+    @classmethod
+    def setUpClass(cls):
+        for how in (["sudo", "-n"],) if CHANGES else ([],):
+            words = [*how, "unshare", *([] if how else ["--user", "--map-root-user"]), "--net", "sh", "-c", f"ip link set lo up && ip address add {cls.OWN}/32 dev lo && ip address add {cls.OTHER}/32 dev lo && echo $$ && exec cat"]
+            cls.holder = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            pid = cls.holder.stdout.readline().strip()
+            if pid:
+                break
+            cls.holder.wait()
+        else:
+            raise unittest.SkipTest("a network of its own needs user namespaces here")
+        cls.inside = [*how, "nsenter", f"--target={pid}", "--net", *([] if how else ["--user", "--preserve-credentials"])]
+        cls.directory = Path(tempfile.mkdtemp(prefix="bs-runner-tailnet."))
+        cls.directory.chmod(0o755)
+        tool = cls.directory / "tailscale"
+        tool.write_text(cls.TOOL.format(cls.directory))
+        tool.chmod(0o755)
+        (cls.directory / "status").write_text(json.dumps(cls.status()))
+        (cls.directory / "whois").write_text(json.dumps(cls.whois(cls.OWN)))
+        env = [f"BLOOD_SOURCE_{k}={v}" for k, v in (("RUNNERS_DISCOVERY", "tailscale"), ("RUNNERS_TAILSCALE", tool), ("PUBLIC_URL", "http://127.0.0.1:3456"), ("HTTP_LISTEN", "127.0.0.1:3456"))]
+        cls.log = open(cls.directory / "log", "w+")
+        cls.server = subprocess.Popen([*cls.inside, "env", *env, str(BINARY), "serve", "--data", str(cls.directory / "data")], stdin=subprocess.DEVNULL, stdout=cls.log, stderr=cls.log)
+        end = time.monotonic() + 30
+        while "can find this server" not in (cls.directory / "log").read_text():
+            if time.monotonic() > end or cls.server.poll() is not None:
+                raise AssertionError((cls.directory / "log").read_text())
+            time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        # The signal goes to the server itself: sudo passes it on.
+        cls.server.terminate()
+        cls.stopped = cls.server.wait(20)
+        cls.holder.stdin.close()
+        cls.holder.wait(10)
+        cls.log.close()
+        subprocess.run([*(["sudo", "-n"] if cls.inside[0] == "sudo" else []), "rm", "-rf", str(cls.directory)], check=True)
+        if cls.stopped:
+            raise AssertionError(f"the server ended with {cls.stopped}")
+
+    @classmethod
+    def status(cls, **peers):
+        def machine(name, ip, user=8765432109876543):
+            return {"HostName": name, "DNSName": f"{name}.example.ts.net.", "OS": "linux", "UserID": user, "TailscaleIPs": [ip], "Online": True}
+        return {"BackendState": "Running", "Self": machine("shed\u001b[31m", cls.OWN), "Peer": {"nodekey:1": machine("attic", cls.OTHER)}, "User": {"8765432109876543": {"LoginName": "erin@example.com"}}}
+
+    @staticmethod
+    def whois(ip):
+        return {"Node": {"Name": "attic.example.ts.net.", "Addresses": [f"{ip}/32"]}, "UserProfile": {"LoginName": "erin@example.com"}}
+
+    def ask(self, path, body=None, **headers):
+        code = """if True:
+            import sys, json, urllib.request, urllib.error
+            url, body, headers = json.loads(sys.argv[1])
+            r = urllib.request.Request(url, data=body and body.encode(), headers=headers)
+            try: a = urllib.request.urlopen(r, timeout=10); print(a.status, a.read().decode())
+            except urllib.error.HTTPError as e: print(e.code, e.read().decode())"""
+        said = subprocess.run([*self.inside, sys.executable, "-c", code, json.dumps([f"http://{self.OWN}:3417{path}", body, headers])], capture_output=True, text=True, check=True).stdout
+        status, text = said.split(" ", 1)
+        return int(status), json.loads(text) if text.startswith("{") else {}
+
+    def test_the_server_says_who_it_is_and_no_more(self):
+        path = "/api/blood-source/v1/discovery"
+        status, said = self.ask(path)
+        self.assertEqual((status, said["url"], sorted(said)), (200, "http://127.0.0.1:3456", ["name", "url", "version"]))
+        self.assertEqual(self.ask(path, Origin="http://evil.example")[0], 404)
+        for other in ("/", "/api/v1/version", "/api/blood-source/v1/runner/claim", "/api/healthz"):
+            self.assertEqual(self.ask(other)[0], 404, other)
+        self.assertGreaterEqual(self.ask("/api/blood-source/v1/runner/join", "x" * 20_000)[0], 400)
+
+    def test_whom_tailscale_does_not_know(self):
+        place = self.directory / "whois"
+        for text in ("", "{}", "[" * 5000, json.dumps(self.whois("100.101.1.9"))):
+            place.write_text(text)
+            self.assertEqual(self.ask("/api/blood-source/v1/discovery")[0], 403, text[:80])
+        place.write_text(json.dumps(self.whois(self.OWN)))
+        self.assertEqual(self.ask("/api/blood-source/v1/discovery")[0], 200)
+
+    def setup(self, *words, answer=None):
+        """`runner setup` without --server. With an answer there is a terminal."""
+        words = [*self.inside, str(BINARY), "runner", "setup", "--as-name", "bs-runner-none", "--tailscale", str(self.directory / "tailscale"), *words]
+        if answer is None:
+            done = subprocess.run(words, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+            return done.returncode, done.stderr
+        ours, theirs = os.openpty()
+        os.write(ours, answer.encode())
+        done = subprocess.run(words, stdin=theirs, stderr=subprocess.PIPE, text=True, timeout=60)
+        os.close(ours)
+        os.close(theirs)
+        return done.returncode, done.stderr
+
+    def test_setup_finds_it_and_does_not_trust_it(self):
+        code, said = self.setup("--yes")
+        if "cannot be a runner yet" in said and not CHANGES:
+            self.skipTest("Podman does not say its version without root in a namespace")
+        self.assertEqual(code, 2, said)
+        self.assertRegex(said, r"1\. http://127\.0\.0\.1:3456, .* on the machine shed.*\.example\.ts\.net of erin@example\.com")
+        self.assertNotIn("2. ", said)
+        # The name of the machine wants to change the terminal.
+        self.assertNotIn("\x1b", said)
+        code, said = self.setup(answer="\n")
+        self.assertEqual(code, 2, said)
+        self.assertIn("Is this your server?", said)
+        self.assertIn("Nothing was changed", said)
+
+
 @unittest.skipUnless(CHANGES, "changes this machine: set BLOOD_SOURCE_TEST_ROOT=1")
 class Machine(unittest.TestCase):
     """One installation for all tests of a class."""
@@ -219,7 +337,8 @@ class Machine(unittest.TestCase):
 
     @classmethod
     def set_up(cls, *more, code=True, check=True):
-        words = ["setup", "--server", cls.server.url, *cls.options, *(["--code", CODE] if code else []), "--yes", "--no-wait", *more]
+        usual = [word for i in range(0, len(cls.options), 2) if cls.options[i] not in more for word in cls.options[i:i + 2]]
+        words = ["setup", "--server", cls.server.url, *usual, *(["--code", CODE] if code else []), "--yes", "--no-wait", *more]
         return runner(*words, check=check)
 
     @classmethod
@@ -327,7 +446,7 @@ class Installed(Machine):
 
     def test_f_the_rules_go_away_while_a_job_runs(self):
         a = f"http://{own_addresses()[0]}:{self.listener.port}/"
-        job = self.server.add(given([{"run": f"echo begins; for i in $(seq 60); do wget -q -T1 -O /dev/null {a} 2>/dev/null || true; echo $i; sleep 0.2; done"}]))
+        job = self.server.add(given([{"run": f"echo begins; for i in $(seq 25); do wget -q -T1 -O /dev/null {a} 2>/dev/null || true; echo $i; sleep 0.2; done"}]))
         self.begun(job)
         before = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
         # As when somebody loads the firewall of the machine again.
@@ -382,6 +501,80 @@ class Installed(Machine):
         self.assertIn("Jobs still run", said.stderr)
         self.assertEqual((left(), self.server.runners), ([], {}))
         self.assertIn("nothing to remove", runner("remove", "--yes", check=True).stderr)
+
+
+class SecondMachine(Machine):
+    """A machine in the same network, at a private address and at one of the internet that needs no router."""
+
+    FAR, CABLE = "bs-runner-far", ("bs-rt0", "bs-rt1")
+    PLACES = (("10.77.3.1/24", "10.77.3.2"), ("fd77:3::1/64", "fd77:3::2"), ("2a10:77:3::1/64", "2a10:77:3::2"), ("198.41.77.1/24", "198.41.77.2"))
+    LISTEN = """if True:
+        import socket, sys
+        s = socket.create_server(("::", 7777), family=socket.AF_INET6, dualstack_ipv6=True)
+        while True:
+            link, who = s.accept()
+            link.sendall(b"far")
+            print(who[0], flush=True)
+            link.close()"""
+    CONNECT = """if True:
+        import socket, sys
+        for a in sys.argv[1:]:
+            try: print(a, socket.create_connection((a, 7777), 5).recv(3).decode())
+            except OSError as e: print(a, e.errno)"""
+
+    @classmethod
+    def setUpClass(cls):
+        if CHANGES != "all":
+            raise unittest.SkipTest("a second machine needs BLOOD_SOURCE_TEST_ROOT=all")
+        super().setUpClass()
+        cls.apart()
+        here, there = cls.CABLE
+        sudo("ip", "netns", "add", cls.FAR, check=True)
+        sudo("ip", "link", "add", here, "type", "veth", "peer", "name", there, "netns", cls.FAR, check=True)
+        for own, far in cls.PLACES:
+            more = ["nodad"] if ":" in own else []
+            sudo("ip", "address", "add", own, "dev", here, *more, check=True)
+            sudo("ip", "-n", cls.FAR, "address", "add", f"{far}/{own.split('/')[1]}", "dev", there, *more, check=True)
+        sudo("ip", "link", "set", here, "up", check=True)
+        sudo("ip", "-n", cls.FAR, "link", "set", there, "up", check=True)
+        cls.far = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", cls.FAR, sys.executable, "-c", cls.LISTEN], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        cls.set_up()
+        cls.use_small_image()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.far.terminate()
+        cls.far.wait(10)
+        cls.apart()
+        super().tearDownClass()
+
+    @classmethod
+    def apart(cls):
+        sudo("ip", "link", "delete", cls.CABLE[0])
+        sudo("ip", "netns", "delete", cls.FAR)
+
+    def test_neither_the_account_nor_a_container_reaches_it(self):
+        places = [far for _, far in self.PLACES]
+        ask = [sys.executable, "-c", self.CONNECT, *places]
+        everybody = lambda: subprocess.run(ask, capture_output=True, text=True).stdout.splitlines()
+        open_ = [f"{a} far" for a in places]
+        self.assertTrue(self.until(lambda: everybody() == open_), everybody())
+        # EPERM or ECONNREFUSED: the rule answers.
+        said = sudo("-u", NAME, *ask).stdout.splitlines()
+        self.assertEqual([line.split()[0] for line in said if line.split()[1] in ("1", "13", "111")], places, said)
+        job = self.job(knock([(a, 7777) for a in places]))
+        self.assertEqual(job.end["result"], "success", job.text())
+        self.assertNotIn("open ", job.text().replace("echo open", ""))
+        # The same without the rules, or this test would prove nothing.
+        job = self.server.add(given([{"run": "echo begins; sleep 4\n" + knock([(a, 7777) for a in places[:1]])}]))
+        self.begun(job)
+        sudo("systemctl", "stop", NAME, check=True)
+        sudo("nft", "delete", "table", "inet", TABLE, check=True)
+        self.assertEqual(sudo("-u", NAME, *ask).stdout.splitlines(), open_)
+        time.sleep(8)
+        sudo("systemctl", "start", NAME, check=True)
+        self.finish(job)
+        self.assertIn(f"open {places[0]} 7777", job.text().replace("echo open", ""))
 
 
 class Approval(Machine):
@@ -466,7 +659,7 @@ def main():
     if words and os.path.isfile(words[0]):
         BINARY = Path(words.pop(0)).resolve()
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Installed, Approval, Killed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, Killed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")

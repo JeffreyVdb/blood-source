@@ -51,6 +51,9 @@ priv fn open_way(n: Names, a: Account) needs { Host } fails { Trouble } {
     // The holder of the jobs has just been started.
     for _ in 0..100u64 { if is_there(n.launch()) { break } else { std.sys.Clock.sleep(std.time.millis(100)) } }
     if !is_there(n.launch()) { fail Trouble { what: "The group for jobs is not there: ${n.launch()}", next: "See: systemctl status ${n.jobs()}" } }
+    // The unit of the jobs did this when it started, but systemd takes it back when somebody changes that unit. If it does not
+    // work, the self-test says so.
+    for c in ["cpu", "memory", "pids", "io"] { let _ = try write_control("${n.group()}/${n.jobs()}/cgroup.subtree_control", "+$c") }
     give("${n.group()}/cgroup.procs", a.uid, a.gid, 420)?
 }
 

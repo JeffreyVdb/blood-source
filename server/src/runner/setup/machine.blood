@@ -148,6 +148,11 @@ pub fn missing() -> (Vec<str>, Vec<str>) needs { Host } {
     if has_program("podman") {
         let (major, minor) = read_version(call("Podman", ["podman", "--version"]) ?? "")
         if major < 4 || (major == 4 && minor < 9) { out.push("Podman 4.9 or newer is needed. This is $major.$minor.") }
+        // Newer ones can do networks of containers with nftables.
+        if major < 5 && !has_program("iptables") {
+            out.push("The program iptables is missing, which Podman $major needs for the networks of containers.")
+            packages.push("iptables")
+        }
     }
     if has_program("systemctl") {
         let (major, _) = read_version(call("systemd", ["systemctl", "--version"]) ?? "")

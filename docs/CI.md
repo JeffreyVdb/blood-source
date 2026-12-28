@@ -54,7 +54,7 @@ which fails unless every workflow that has to run on main was green for exactly 
 3. `scripts/check external` runs two suites at a time. If yours keeps the disk or the processors busy, or has tight limits on time, name it in `ALONE` in [`scripts/lib/run_suites.py`](../scripts/lib/run_suites.py) with the reason. A test that counts what it got done in a time fails when something starves it.
 4. A program of its own goes into [`programs.blood`](../server/src/testing/programs.blood). It is one file for all, because most of each would be the server, which takes more than a minute to compile again.
 
-A suite that is skipped where a program is missing must not be skipped here. `tests/runner` needs rootless Podman, and `PODMAN: required` in its jobs makes it fail without.
+A suite that is skipped where a program is missing must not be skipped here. `tests/runner` needs rootless Podman, and `PODMAN: required` in its jobs makes it fail without. `tests/runner_setup` makes the machine a runner with `sudo`, which it only does where `GITHUB_ACTIONS` is `true` or `BLOOD_SOURCE_TEST_ROOT` is set.
 
 ## Caches
 

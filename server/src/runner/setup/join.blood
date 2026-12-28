@@ -7,7 +7,13 @@ priv const LABELS: [str; 3] = ["ubuntu-latest", "ubuntu-24.04", "docker"]
 priv const MOST_ANSWER: u64 = 65_536
 
 /// A server, and how to know it.
-pub struct Server { pub site: bs.cli.Site, pub ca_file: Option<str> = .None }
+pub struct Server {
+    pub site: bs.cli.Site,
+    pub ca_file: Option<str> = .None,
+    /// Where it answered in the private network, if it was found there. The wish to join goes that way: then the server can ask
+    /// Tailscale whose machine this is. The secret itself never does.
+    pub via: str = "",
+}
 
 pub fn Server.new(address: str, ca_file: Option<str>) -> Option<Server> {
     let site = bs.cli.read_site(address)?
@@ -62,7 +68,9 @@ pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs 
     let body = std.json.encode(JoinSent {
         secret_hash: hash, name: title.clone(), labels: [l.clone() for l in LABELS], system: "linux", processor, version: bs.build_info.VERSION, code: code.clone(),
     })
-    let (status, text) = ask(s, .Post, "join", "", body)?
+    let near: Option<bs.cli.Site> = if s.via != "" { bs.cli.read_site("http://${if s.via.contains(":") { "[${s.via}]" } else { s.via }}:${bs.tailnet.PORT}") } else { .None }
+    let door = if near is .Some(site) { Server { site } } else { Server { site: s.site.clone(), ca_file: s.ca_file.clone() } }
+    let (status, text) = ask(door, .Post, "join", "", body)?
     if status < 200 || status > 299 { fail refused(s, status, text) }
     (try std.json.decode<Joined>(text)).ok() ?? fail Trouble { what: "${s.site.text()} answered something that this program does not understand", next: "Check that both have the same version." }
 }

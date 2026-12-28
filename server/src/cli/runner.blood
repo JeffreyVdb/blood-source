@@ -84,6 +84,8 @@ pub struct RunnerSetup {
     pub no_wait: bool,
     @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
     pub as_name: Option<str>,
+    @cli.Command(value_name: "PROGRAM", hidden: true, help: "The program of Tailscale, for tests")
+    pub tailscale: Option<str>,
 }
 
 /// How long setup waits for an administrator. The machine is a runner whenever they approve it.
@@ -129,12 +131,17 @@ priv fn require_root(command: str) needs { Machine } fails { Problem } {
 
 /// Asks a person. Without one there has to be `--yes`.
 priv fn is_agreed(question: str) -> bool needs { Machine } fails { Problem } {
-    if !std.sys.Stdio.is_tty(0) { fail Problem { what: "Nobody is here to answer.", next: "Add --yes to do it without a question.", exit: .Misused } }
-    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("$question [y/N] ").view_of())
+    let word = said_to("$question [y/N] ", "Add --yes to do it without a question.")?
+    word == "y" || word == "yes"
+}
+
+/// What a person answers, in small letters.
+priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { Problem } {
+    if !std.sys.Stdio.is_tty(0) { fail Problem { what: "Nobody is here to answer.", next: otherwise.clone(), exit: .Misused } }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(question).view_of())
     let said = std.bytes.Bytes.new()
     let _ = try std.sys.Stdio.read_in(mut said)
-    let word = std.text.ascii_lower_str((said.to_str() ?? "").trim())
-    word == "y" || word == "yes"
+    std.text.ascii_lower_str((said.to_str() ?? "").trim())
 }
 
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
@@ -151,11 +158,15 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     }
 
     let old = bs.runner.setup.read_mark(n)
-    let (w, is_new) = wanted_of(a, n, old)?
+    let is_known = if old is .Some(o) { o.server != "" } else { false }
+    let found: Option<bs.tailnet.Offer> = if a.server is .None && !is_known { .Some(found_server(a)?) } else { .None }
+    let address: Option<str> = if found is .Some(o) { .Some(o.which.url.clone()) } else { a.server.clone() }
+    let (w, is_new) = wanted_of(a, address, n, old)?
     let code = code_of(a)?
     let ca: Option<str> = if a.ca_file is .Some(path) { .Some(path.clone()) } else if w.has_ca { .Some(n.ca()) } else { .None }
     let server = bs.runner.setup.Server.new(w.server, ca) ?? fail Problem { what: "${bs.system.quoted(w.server)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
     w.server = server.site.text()
+    if found is .Some(o) { server.via = o.address.clone() }
     bs.runner.setup.greet(server) catch { t => fail told(t) }
 
     std.sys.Stdio.eprintln(plan_words(n, w, is_new, server.site.is_plain && !is_this_machine(server.site.host)))
@@ -197,6 +208,36 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
     .Waiting
 }
 
+/// Looks for servers in the private network, and lets a person choose. What they say about themselves is a claim, so nothing is
+/// trusted because it was found, also not with `--yes`.
+priv fn found_server(a: RunnerSetup) -> bs.tailnet.Offer needs { Machine } fails { Problem } {
+    std.sys.Stdio.eprintln("Looking for a Blood Source in the network of Tailscale")
+    let all = provide { bs.tailnet.Tailscale.Named(a.tailscale ?? "tailscale") } { bs.tailnet.find_servers() }
+    if all.is_empty() {
+        fail Problem {
+            what: "It is not said which server this is for, and no machine of a Tailscale network answered as one.", exit: .Misused,
+            next: "Name it with --server https://git.example.com. A server is only found if its setting runners.discovery is on.",
+        }
+    }
+    let lines: Vec<str> = []
+    for i in 0..all.len() {
+        let o = all[i].clone()
+        let owner = if o.owner == "" { "" } else { " of ${o.owner}" }
+        lines.push("${i + 1}. ${safe(o.which.url)}, which calls itself \"${safe(o.which.name)}\", on the machine ${safe(o.machine)}${safe(owner)} (${o.address})")
+    }
+    if a.yes || !std.sys.Stdio.is_tty(0) {
+        fail Problem { what: "It is not said which server this is for. These answered in the network of Tailscale:", details: lines, next: "Name the right one with --server.", exit: .Misused }
+    }
+    std.sys.Stdio.eprintln("Found in the network of Tailscale:\n  ${std.text.join(lines, "\n  ")}\nIts administrators decide what runs on this machine, inside of containers.")
+    if all.len() == 1 {
+        if is_agreed("Is this your server?")? { return all[0].clone() }
+    } else {
+        let chosen = (try std.num.parse_i64(said_to("Which one is yours? Its number, or nothing: ", "Name it with --server.")?)).ok() ?? 0
+        if chosen >= 1 && chosen <= all.len().to_i64() { return all[(chosen - 1).to_u64()].clone() }
+    }
+    fail Problem { what: "Nothing was changed.", next: "Name your server with --server https://git.example.com.", exit: .Misused }
+}
+
 /// Everything after the question. Joining comes after the self-test, so that a machine which is not safe never gets a place.
 priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, server: bs.runner.setup.Server, ca_file: Option<str>, code: Option<str>) -> bs.runner.setup.Joined
     needs { Machine } fails { bs.runner.setup.Trouble } {
@@ -227,7 +268,7 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
 }
 
 /// What the options, the last setup and this machine say together, and whether there was none that came to its end.
-priv fn wanted_of(a: RunnerSetup, n: bs.runner.setup.Names, old: Option<bs.runner.setup.Wanted>) -> (bs.runner.setup.Wanted, bool) needs { Machine } fails { Problem } {
+priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names, old: Option<bs.runner.setup.Wanted>) -> (bs.runner.setup.Wanted, bool) needs { Machine } fails { Problem } {
     let room = bs.runner.setup.room()
     let is_new = if old is .Some(o) { !o.is_done } else { true }
     let has_disk = std.sys.Fs.exists(n.disk()) ?? false
@@ -251,7 +292,7 @@ priv fn wanted_of(a: RunnerSetup, n: bs.runner.setup.Names, old: Option<bs.runne
     for m in bs.runner.setup.mistakes(w, room, !has_disk) { bad.push(m.clone()) }
     if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
 
-    if a.server is .Some(address) {
+    if server is .Some(address) {
         let site = read_site(address) ?? fail Problem { what: "${bs.system.quoted(address)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
         // The new one would see the secret with which the old one knows this machine.
         if w.uuid != "" && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo blood-source runner remove, then set it up again.", exit: .Misused } }

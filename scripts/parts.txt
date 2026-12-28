@@ -82,4 +82,5 @@ required file scripts/fetch-clients
 required file tests/whole/run.py
 required file tests/runner/run.py
 required file tests/runner/fake_server.py
+required file tests/runner_setup/run.py
 required file docs/RUNNERS.md
