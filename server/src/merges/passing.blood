@@ -3,8 +3,8 @@ namespace bs.merges
 
 /// The way of new commits from the fork `from` into the base: for the author, who opened it, as long as they may read them.
 priv fn way_in(m: MergeRequest, from: i64) -> bs.repositories.Passage needs { sql.Db } fails { bs.work.Failure } {
-    let shared_by: Option<bs.access.Subject> = if m.shared_by is .Some(id) { subject_of(id)? } else { .None }
-    bs.repositories.Passage { from, to: m.repository_id, who: subject_of(m.author_id)?, shared_by, is_proposed: true }
+    let shared_by: Option<bs.access.Subject> = if m.shared_by is .Some(id) { bs.work.in_person(id)? } else { .None }
+    bs.repositories.Passage { from, to: m.repository_id, who: bs.work.in_person(m.author_id)?, shared_by, is_proposed: true }
 }
 
 /// The way of commits of the base into the fork `into`.
@@ -112,7 +112,7 @@ priv fn bring_postponed(subject: str) -> bool needs { Parts } fails { bs.work.Fa
     let .Some(fork) = m.head_repository_id else { return true }
     let by = std.num.parse_i64(words[4]) ?? 0
     // Asked anew, as everywhere: who may read what can have changed since.
-    let p = if by == 0 { way_in(m, fork)? } else { way_back(subject_of(by)? ?? return true, m.repository_id, fork) }
+    let p = if by == 0 { way_in(m, fork)? } else { way_back(bs.work.in_person(by)? ?? return true, m.repository_id, fork) }
     if p.to != to { return true }
     bring_files(p, place_of(to)?, commit, without, IN_A_TASK)?
 }

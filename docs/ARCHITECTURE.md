@@ -38,10 +38,10 @@ In `server/src/`, one directory per namespace:
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
-| `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
+| `bs.access` | Who may do what: `decide`, the rights for each part of a repository, and the same rules as SQL for lists | 2 |
 | `bs.names` | Which names are allowed | 2 |
 | `bs.errors` | The code and the sentence of every error in JSON | 3 |
-| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
+| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, teams, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.setup` | The first administrator of a new server: the code from the log, only in memory, and how many wrong ones may be tried | 3b |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
@@ -58,14 +58,17 @@ In `server/src/`, one directory per namespace:
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
 | `bs.attachments` | Files at issues, merge requests, comments and reviews: which text uses which file, who may see it, and deleting what no text uses | 4b |
+| `bs.avatars` | Pictures of accounts and repositories, and the cell for who has none: [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#pictures) | 4b |
+| `bs.releases`, `bs.topics` | What is published on a tag, with files, and the words that say what a repository is about: [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md) | 4b |
 | `bs.previews` | Small copies of pictures, made in a process of their own and kept in the cache | 4b |
 | `bs.sizes` | The limit for files in ordinary commits, and the largest files in the history of a repository | 4b |
 | `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |
+| `bs.wiki` | Pages of a wiki: which file is which page, finding, reading and changing them. `bs.repositories` has the wiki itself and decides who may: [WIKI.md](WIKI.md) | 4b |
 | `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
-| `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
+| `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.signing`, `bs.statuses`, `bs.forks`, `bs.starters`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
 | `bs.deploykeys`, `bs.makers`, `bs.regex` | SSH keys that open one repository ([SSH.md](SSH.md#deploy-keys)); switching off what somebody made who lost the repository; regular expressions that always end | 4b |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
 | `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
@@ -139,7 +142,7 @@ Only the holder of `lock` writes, except in `work/results/`, where the [worker](
 
 **The key must survive a power cut.** The first start writes and syncs the key in `tmp`, moves it to `secret-key` and syncs the data directory before anything is encrypted with it. Every start syncs that directory when it opens the store, in case the last start stopped just after the move. If writing or syncing fails, even on a server that has run for years, the server refuses to start. Check the disk and permissions, leave the key in place and start again.
 
-**A lost key is not replaced by a new one.** If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
+**A lost key is not replaced by a new one.** If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`, except the key that signs commits. The server can make a new signing key and keep verifying earlier signatures with the old public key. See [Signed commits](GIT-AND-ACCOUNTS.md#signed-commits).
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 

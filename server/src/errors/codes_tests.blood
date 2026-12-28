@@ -12,25 +12,31 @@ priv fn samples() -> Vec<Code> {
         .Stopping, .Failed, .NoAnswer, .DatabaseFailed, .NotReady, .SignIn, .Permission, .InPerson, .NoSudo,
         .TwoAuthorizations, .BadAuthorization, .BadCredentials, .SessionEnded, .OtherSite, .OtherAccount, .NoName, .NameCharacters,
         .NameMarks, .NameEnding, .NameReserved, .BadEmail, .EmailTaken, .PrimaryEmail, .WrongAccountKind,
-        .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .AgentBeyondPerson, .HigherRole,
+        .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .BadTeamName { most: 100 }, .TeamNameTaken, .TeamOfRole, .NoTeamsHere, .TeamRight, .AgentBeyondPerson, .HigherRole,
         .NoSuchAccount, .AccountRenamed, .NoPasswordByAdministrator, .NoRestricting, .ProfilePublic, .NoPronouns,
         .EmailHidden, .ActivityShown, .NoOrganisationEmail, .BadRole, .BadVisibility, .BadInvitation, .BadSetupCode, .SetupClosed,
         .InvitationForEmail, .NeedsInvitation, .ExpiryPast, .BadSignIn, .WrongPassword, .Disabled, .BadPassword,
         .BadReturnAddress, .SignInAgain, .IdentityTaken, .LastWayIn, .NoProvider, .ProviderDown, .ProviderRefused,
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .DeployKeyTaken, .DeployKeyExists, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
-        .BadReceiver, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
-        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .YearOrDay, .BadDay,
+        .OfferOver, .OfferedAlready, .NoSuchTeam, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
+        .NoSuchPage, .WikiBranchOff, .PageExists, .BadPageTitle, .LongPageTitle, .ReservedPageTitle, .PageTooLarge { most: 1_048_576 }, .BadWikiAddress { most: 1024 },
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
-        .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
+        .TooManyBlobs, .TooLargeForJson, .NoPreview, .NotAPicture, .TooLargePicture { most: 10_000_000 }, .AgentPicture,
+        .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
         .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
+        .ReleaseExists, .TagHasRelease, .AssetExists, .AssetsFull { most: 50_000_000_000 }, .NoLinkedAssets, .FormIsNoFile, .BadTopics { names: "a" },
         .AttachmentInText, .OwnLeftOut { patterns: "a" }, .NoSuchLock, .BadFileKinds, .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
         // Issues, labels, milestones and the settings of a repository
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
-        .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,
+        .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays,
+        .DependenciesOpen { count: 2 }, .DependencyThere, .DependencyCircle, .BadTime { most: 31_622_400 }, .StopwatchRuns, .StopwatchElsewhere,
+        .BadTrackerUrl, .BadTrackerFormat, .BadTrackerStyle, .BadTrackerPattern { most: 255 },
+        .NoStopwatch, .BadIssueState, .BadCloseReason, .BadIssueSort,
         .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
         .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .AskedTooOften { seconds: 7 }, .EditedTooOften { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
@@ -73,13 +79,17 @@ priv fn samples() -> Vec<Code> {
         .ApprovalsMissing { has: 1, needs: 2 },
         .ChangesAsked,
         .ReviewsOpen,
-        .MergeBehind,
+        .MergeBehind, .CommitsUnsigned { count: 2 }, .TooManyToCheck { most: 1000 }, .CannotSign,
         .ChecksMissing { count: 2 },
         .NoChecks,
         .ProtectedFiles { count: 2 },
     ]
     // Forks
     for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
+    for code in [
+        Code.NotATemplate, .NothingToCopy, .NoGitHooks, .TemplateLine { line: 3 }, .TemplateFileLong { path: "a/b", most: 100 }, .TemplatePath { path: "a/b" },
+        .TemplateTooSlow { seconds: 60 },
+    ] { all.push(code.clone()) }
     // Checks of commits
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
     // Actions
@@ -90,7 +100,7 @@ priv fn samples() -> Vec<Code> {
     ] { all.push(code.clone()) }
     // Webhooks
     for code in [
-        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "irc" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
+        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "irc" }, .HookEvent { event: "release" }, .NothingToTest, .BadHookMethod,
         .BadHookContentType, .BadHookFilter, .BadHookHeader { most: 1000 }, .BadHookSecret { most: 1000 }, .BadHookName { most: 255 }, .NoSecretKey,
     ] { all.push(code.clone()) }
     // Actions: secrets, variables and runners
@@ -102,24 +112,25 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.RuleExists, .BadPattern, .BadTagPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
     all.push(.NotEnforced { field: "require_signed_commits" })
     all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
-    for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
+    for from in [Guarded.Push, .Create, .Force, .Delete, .Files, .Unsigned, .Commits] { all.push(.BranchProtected { from }) }
     for what in [HookPart.Chat, .Room, .Thread, .Token, .BotToken, .Login, .Package, .Manifest, .Visibility, .NoSecret, .Events, .Format, .Address] { all.push(.HookPart { what }) }
     for from in [TagGuarded.Create, .Move, .Delete, .TooMany] { all.push(.TagProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository, .Label, .Variable] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason, .RunnerName] { all.push(.BadText { what, most: 100 }) }
+    for what in [Text.TeamName, .FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason, .RunnerName] { all.push(.BadText { what, most: 100 }) }
     for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
-        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels,
-        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
+        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
+        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Names, .Assets, .Topics, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
+        .TemplatePatterns, .TemplateFiles, .TemplatePointers, .TemplateSteps,
     ] { all.push(.TooMany { what, most: 50 }) }
-    for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
+    for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead, .Release, .Page] { all.push(.Outdated { what }) }
     for what in [
-        Feature.Projects, .Attachments, .Dependencies, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
-        .MergeUpdateOff, .SquashTexts, .OtherTrackers,
+        Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
+        .MergeUpdateOff, .SquashTexts, .TeamsCreating,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {

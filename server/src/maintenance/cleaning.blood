@@ -7,7 +7,7 @@ priv const INVITATION_MS: i64 = 30 * bs.db.DAY
 priv const FAILURE_MS: i64 = bs.db.DAY
 
 /// Deletes sessions and sign-ins that have ended, invitations that ended a while ago, old wrong passwords, what was kept of deleted
-/// accounts, and issues and comments that were deleted long enough ago. Answers how many rows went.
+/// accounts, and issues, comments and releases that were deleted long enough ago. Answers how many rows went.
 priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let idle = bs.db.aged(bs.sessions.IDLE)?
     let gone = bs.db.run(sql"DELETE FROM sessions WHERE expires_at <= $idle OR last_seen_at <= ${idle - bs.sessions.IDLE}")?
@@ -23,6 +23,7 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     // Reviews.
     gone += bs.reviews.purge_deleted()?
     gone += bs.issues.purge_expired()?
+    gone += bs.releases.purge_expired()?
     gone
 }
 

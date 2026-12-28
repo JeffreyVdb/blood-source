@@ -50,8 +50,9 @@ test "every table that refers to accounts is thought of, with all its columns" {
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let there: Vec<str> = []
+        // Whoever refers to a member refers to both accounts.
         for row in bs.db.all<Line>(sql"SELECT t.name || '.' || f.\"from\" AS line FROM sqlite_schema t, pragma_foreign_key_list(t.name) f
-            WHERE t.type = 'table' AND f.\"table\" = 'accounts' ORDER BY 1")? { there.push(row.line.clone()) }
+            WHERE t.type = 'table' AND f.\"table\" IN ('accounts', 'organisation_members') ORDER BY 1")? { there.push(row.line.clone()) }
         let known = staying()
         for o in origins() {
             if !o.account.starts_with("(") { known.push("${o.table}.${o.account}") }

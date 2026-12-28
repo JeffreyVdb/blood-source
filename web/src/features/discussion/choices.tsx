@@ -39,7 +39,7 @@ export const personOption = (person: Someone): Option => ({
   words: `${person.name} ${person.account ?? ''}`,
   look: (
     <span class="person">
-      <Avatar account={person.account ?? ''} name={person.name} agent={person.agent} />
+      <Avatar account={person.account} name={person.name} agent={person.agent} />
       <strong class="cut">{person.account}</strong>
       <span class="cut muted small" dir="auto">
         {person.name === person.account ? '' : nameOf(person)}

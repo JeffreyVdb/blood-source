@@ -1,0 +1,151 @@
+/// The wiki of a repository: a repository of Git of its own, beside it. docs/WIKI.md explains it.
+///
+/// It is a row in the same table, with the number of its repository in `wiki_of`. So pushes, packing, backups and
+/// everything else that works by the number of a repository needs to know nothing of wikis. What it has in common with
+/// its repository, triggers of the database keep the same. Lists leave it out, and [[bs.access.decide]] says who may do
+/// what with it.
+///
+/// There is none until somebody writes the first page or pushes.
+namespace bs.repositories
+
+/// What the name of a wiki ends with, as with Forgejo and Gitea. No repository can have such a name.
+pub const WIKI: str = ".wiki"
+
+/// The name of the repository, if this is the name of a wiki.
+pub fn name_of_wiki(name: str) -> Option<str> {
+    if name.len() <= WIKI.len() || !std.text.ascii_lower_str(name).ends_with(WIKI) { return .None }
+    // slice: what goes are five letters of ASCII, whatever their case.
+    .Some(name[0..name.len() - WIKI.len()].clone())
+}
+
+/// What an address of Git means: a repository, or its wiki. Who writes to a wiki that is not there yet gets a new one.
+priv fn find_for_git(who: bs.access.Subject, owner: str, name: str, writes: bool) -> Found needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let .Some(of) = name_of_wiki(name) else { return find_by_name(who, owner, name, if writes { .WriteRepository } else { .ReadRepository })? }
+    let at = find_by_name(who, owner, of, if writes { .WriteWiki } else { .ReadWiki })?
+    let wiki = if writes { make_wiki(who, at.repository)? } else { wiki_in(who, at.repository)? ?? fail Failure.NotFound }
+    Found { repository: wiki, moved: at.moved }
+}
+
+/// The wiki of `r`, which `who` was allowed to read or to write a moment ago.
+priv fn wiki_in(who: bs.access.Subject, r: Repository) -> Option<Repository> needs { sql.Db } fails { Failure } {
+    let known = select(who) catch { e => fail Failure.Database(e) }
+    let row = sql"$known WHERE r.wiki_of = ${r.id} AND r.deleted_at IS NULL".query_opt<Row>() catch { e => fail Failure.Database(e) }
+    let .Some(found) = move row else { return .None }
+    // The one in the row can be cut.
+    .Some(Repository { name: "${r.name}$WIKI", ..know(who, move found).repository.clone() })
+}
+
+/// The wiki of the repository `id`, or `None` if there is none yet.
+priv fn wiki_of(who: bs.access.Subject, id: i64, writes: bool) -> Option<Repository> needs { sql.Db } fails { Failure } {
+    wiki_in(who, allowed(who, id, if writes { .WriteWiki } else { .ReadWiki })?)?
+}
+
+/// The wiki of `r`, a new one if there is none. As with a repository, the directory comes first and the row last.
+priv fn make_wiki(who: bs.access.Subject, r: Repository) -> Repository needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    if wiki_in(who, r)? is .Some(there) { return there }
+    let key = new_key()
+    Storage.create(key, "main", r.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    let made = try write({ tx => provide { sql.InTx(tx) } { insert_wiki(who, r.id, key)? } })
+    if !(made is .Ok(true)) { give_up(key) }
+    let _ = made?
+    // Also if somebody else was faster.
+    wiki_of(who, r.id, true)? ?? fail Failure.NotFound
+}
+
+/// False if there is one by now.
+priv fn insert_wiki(who: bs.access.Subject, id: i64, key: str) -> bool needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let r = allowed(who, id, .WriteWiki)?
+    let (by, at) = (doer(who), now())
+    // The columns that triggers keep the same later.
+    run(sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, is_private, default_branch, object_format, created_by, created_at,
+            updated_at, archived_at, has_lfs, most_in_commit, wiki_of)
+        SELECT $key, r.owner_id, substr(r.name, 1, 95) || '.wiki', r.name_key || '.wiki', r.is_private, 'main', ${r.object_format.name()}, $by, $at,
+            $at, r.archived_at, r.has_lfs, r.most_in_commit, r.id
+        FROM repositories r WHERE r.id = $id AND NOT EXISTS (SELECT 1 FROM repositories w WHERE w.wiki_of = $id AND w.deleted_at IS NULL)")? == 1
+}
+
+/// Hides the wiki with all of its pages from everybody. For [[GRACE_DAYS]] days it can come back.
+priv fn delete_wiki_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = allowed(who, id, .AdminRepository)?
+    let (at, by) = (now(), doer(who))
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    let until = from + GRACE_DAYS * DAY_MS
+    let gone = run(sql"UPDATE repositories SET deleted_at = $at, deleted_by = $by, purge_after = $until, updated_at = $at WHERE wiki_of = $id AND deleted_at IS NULL")?
+    if gone == 0 { fail Failure.NotFound }
+    note("wiki_deleted", id, who, "{}")?
+}
+
+/// A wiki that was deleted by itself and can come back.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct DeletedWiki { pub id: i64, pub deleted_at: i64, pub purge_after: i64 }
+
+/// The latest first.
+priv fn list_deleted_wikis(who: bs.access.Subject, id: i64) -> Vec<DeletedWiki> needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = allowed(who, id, .AdminRepository) catch {
+        Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
+        e => fail e,
+    }
+    let over = bs.db.aged_or_error(GRACE_DAYS * DAY_MS) catch { e => fail Failure.Database(e) }
+    sql"SELECT id, deleted_at, purge_after FROM repositories WHERE wiki_of = $id AND deleted_at IS NOT NULL AND purge_after > $over ORDER BY deleted_at DESC, id DESC"
+        .query_as<DeletedWiki>() catch { e => fail Failure.Database(e) }
+}
+
+/// Brings a deleted wiki back. If there is a new one by now, that one takes its place among the deleted ones, so nothing is lost.
+priv fn restore_wiki_in(who: bs.access.Subject, id: i64, wiki: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = allowed(who, id, .AdminRepository)?
+    let over = bs.db.aged_or_error(GRACE_DAYS * DAY_MS) catch { e => fail Failure.Database(e) }
+    let there = sql"SELECT count(*) FROM repositories WHERE id = $wiki AND wiki_of = $id AND deleted_at IS NOT NULL AND purge_after > $over"
+        .scalar<i64>() catch { e => fail Failure.Database(e) }
+    if there == 0 { fail Failure.NotFound }
+    let (at, by) = (now(), doer(who))
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    let until = from + GRACE_DAYS * DAY_MS
+    let _ = run(sql"UPDATE repositories SET deleted_at = $at, deleted_by = $by, purge_after = $until WHERE wiki_of = $id AND deleted_at IS NULL")?
+    let _ = run(sql"UPDATE repositories SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, updated_at = $at WHERE id = $wiki")?
+    note("wiki_restored", id, who, "{}")?
+}
+
+/// Prepare a directory only for a new wiki with a non-default branch. Its row is made with the rest of the changes.
+priv fn prepare_wiki(who: bs.access.Subject, id: i64, c: Change) -> Option<str>
+    needs { sql.Db, Storage, bs.secrets.Secrets } fails { Failure } {
+    if c.wiki_branch == "" { return .None }
+    let r = allowed(who, id, .AdminRepository) catch {
+        Failure.Refused(.Archived) if c.is_archived == .Some(false) => allowed(who, id, .ArchiveRepository)?,
+        e => fail e,
+    }
+    let before = bs.settings.of(id) catch { e => fail setting_failure(e) }
+    let (after, _) = bs.settings.merged(before, .None, c.settings) catch { e => fail setting_failure(e) }
+    require_local(after)?
+    if !is_branch_name(c.wiki_branch) { fail Failure.BadBranch }
+    if wiki_in(who, r)? is .Some(w) { require_branch(w.id, c.wiki_branch)?; return .None }
+    if c.wiki_branch == "main" { return .None }
+    let key = new_key()
+    Storage.create(key, c.wiki_branch, r.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    .Some(key)
+}
+
+priv fn require_local(k: bs.settings.Kept) fails { Failure } {
+    if !k.has_wiki || k.wiki_address is .Some(_) { fail Failure.BadSetting(.WikiBranchOff) }
+}
+
+/// Return the wiki whose HEAD needs updating. A change to which wiki is current is checked again inside the transaction.
+priv fn branch_in(who: bs.access.Subject, id: i64, branch: str, key: Option<str>) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let r = allowed(who, id, .AdminRepository)?
+    if key is .Some(fresh) && !insert_wiki(who, id, fresh)? { fail Failure.Busy }
+    let .Some(wiki) = wiki_in(who, r)? else {
+        if branch != "main" { fail Failure.Busy }
+        return .None
+    }
+    require_branch(wiki.id, branch)?
+    if wiki.default_branch == branch { return .None }
+    let _ = run(sql"UPDATE repositories SET default_branch = $branch, updated_at = ${now()} WHERE id = ${wiki.id}")?
+    if key is .Some(_) { .None } else { .Some(wiki.id) }
+}
+
+/// Never hold two locks. Another change can go first, so take the branch from the database under the wiki's own lock.
+priv fn follow_branch(id: i64) needs { sql.Db, Storage, Locks } fails { Failure } {
+    Locks.enter(id)
+    defer Locks.leave(id)
+    let w = seen(.Stranger, id)?
+    Storage.set_head(w.storage_key, w.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+}

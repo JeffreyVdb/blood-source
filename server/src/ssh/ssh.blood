@@ -138,8 +138,7 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
         },
         .Git { service, owner, name } => {
             let what: bs.vcs.Exchange = match service { .UploadPack => .Fetch, .ReceivePack => .Push, .UploadArchive => .Archive }
-            let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
-            let place = find(caller.subject, owner, name, action)?
+            let place = find(caller.subject, owner, name, what is .Push)?
             let r = place.repository
             let key = asked.key
             if caller.subject is .DeployKey { fingerprint } { key = open_with(r, fingerprint)? }
@@ -147,7 +146,7 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
             if what is .Push { push(asked, key, caller.subject, r, stream)? } else { fetch(asked, what, r, stream)? }
         },
         .Files { is_upload, owner, name } => {
-            let r = find(caller.subject, owner, name, if is_upload { .WriteRepository } else { .ReadRepository })?.repository
+            let r = find(caller.subject, owner, name, is_upload)?.repository
             let key = asked.key
             if caller.subject is .DeployKey { fingerprint } { key = open_with(r, fingerprint)? }
             let pass = bs.lfs.Pass { repository: r.id, writes: is_upload, key, ends_at: bs.db.now() + bs.lfs.PASS_SECONDS * 1000 }
@@ -173,8 +172,8 @@ priv struct Files {
 priv struct FilesHeader { Authorization: str }
 
 /// The repository, if `who` may do `action` to it. Those who may push only to the head of a merge request count too.
-priv fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> bs.repositories.Found needs { Services } fails { No } {
-    bs.repositories.Repositories.find(who, owner, name, action) catch {
+priv fn find(who: bs.access.Subject, owner: str, name: str, writes: bool) -> bs.repositories.Found needs { Services } fails { No } {
+    bs.repositories.Repositories.for_git(who, owner, name, writes) catch {
         bs.repositories.Failure.NotFound => fail no(NO_REPOSITORY),
         bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(who, owner, name) is .Some(found) { found } else {
             fail no(bs.repositories.explain(.Permission))

@@ -219,6 +219,8 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Entries**: rows with a name, a sentence and a time, for repositories, accounts and members. On a phone the time goes below.
 - **Large files**: shown as what they are, with "Large file" beside their size. Only a file that the server does not have looks different, and it says so in words. In a list of files they alone have a size beside the name, on a phone below it.
 - **Files of a text**: a paperclip at the end of the buttons above a field. While files are held over the field, it is Plasma and says what dropping does. A file on its way is a line below the field, with a vessel that fills; one that failed stays there with the reason and a way to try again. Files that are not in a text stand below it, pictures with a small square of themselves. One that was deleted stays in its place with the way back.
+- **Release**: its name in the display face, and beside it the violet pill with the tag. Violet stands on the tag only. The latest one says so with an icon and a word, a pre-release and a draft too. What a push did to the tag is a notice above the notes. The files follow the notes, each with its size and how often it was fetched, and the source archives come last, quieter. A repository without releases shows the plate `release.png` once.
+- **Topics**: small labels without a colour of their own below the description. Each is a link to the others.
 - **Suggestions**: a field for an account, with those that fit below it.
 - **Shape**: grey lines in the form of a page that takes longer than a second. It does not move.
 - **Icons**: `ui/icons.svg`, 24 by 24, round ends, colour from the text.

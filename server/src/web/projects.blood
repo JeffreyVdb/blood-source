@@ -73,7 +73,7 @@ priv fn handle_project(mut call: httpd.Call, id: u32) needs { bs.web.Services } 
         return
     }
     let reads = id == LIST || id == GET || id == COLUMNS || id == COLUMN || id == ISSUES || id == WORKFLOWS || id == WORKFLOW
-    let at = bs.web.repository_at(call, if reads { .ReadIssues } else { .ManageIssues })?
+    let at = bs.web.repository_at(call, if reads { .ReadProjects } else { .WriteProjects })?
     // This also says that there is nothing if the repository has no board, before anything else is answered.
     let columns = bs.web.from_work(try bs.board.Board.columns(at.who, at.it.id))?
     if id == CREATE { fail bs.web.refuse(409, .OneBoard) }

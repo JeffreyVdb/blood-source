@@ -24,3 +24,35 @@ test "the limit of a person holds at the end of an upload too" {
         }
     }
 }
+
+priv fn uuid_of(n: i64) -> str { "0000000$n-0000-4000-8000-000000000000" }
+
+test "whoever manages issues does not delete the files of merge requests" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        bs.repositories.add_accounts()?
+        for text in [
+            "INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (900, 'organisation', 'crewed', 'crewed', 1, 1)",
+            "INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES (900, 1, 'owner', 1), (900, 2, 'member', 1)",
+            "INSERT INTO teams (id, organisation_id, name, name_key, all_repositories, code, issues, merges, created_at) VALUES (9, 900, 'crew', 'crew', 1, 1, 2, 1, 1)",
+            "INSERT INTO team_members (organisation_id, account_id, team_id, created_at) VALUES (900, 2, 9, 1)",
+            "INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+                   VALUES (1, '0123456789abcdef0123456789abcdef', 900, 'a', 'a', 1, 'main', 1, 1)",
+            "INSERT INTO issues (id, repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (1, 1, 1, 0, 'i', '', 2, 1, 1), (2, 1, 2, 1, 'm', '', 2, 1, 1)",
+        ] { let _ = sql.exec(text, [])? }
+        let _ = sql"INSERT INTO large_files (sha256, size, created_at) VALUES (${"a".repeat(64)}, 1, 1)".exec()?
+        for n in [1i64, 2] {
+            let _ = sql"INSERT INTO attachments (id, uuid, repository_id, sha256, name, uploader_id, person_id, created_at) VALUES ($n, ${uuid_of(n)}, 1, ${"a".repeat(64)}, 'f', 1, 1, 1)".exec()?
+            let _ = sql"INSERT INTO attachment_uses (attachment_id, issue_id, place, added_at) VALUES ($n, $n, 'listed', 1)".exec()?
+        }
+        // Bob wrote both, and Ann added the files.
+        let who = bs.repositories.person(2)
+        let (_, _, _, at_issue) = own(who, 1, .Issue(1), 1)?
+        let (_, _, _, at_merge) = own(who, 1, .Issue(2), 2)?
+        assert (at_issue, at_merge) == (true, false)
+        // Nor does it bring back what somebody else took away there.
+        let _ = sql"UPDATE attachments SET deleted_at = 1, deleted_by = 1, purge_after = 9223372036854775807".exec()?
+        assert undelete_one(who, 1, uuid_of(1))?.id == 1
+        assert (try undelete_one(who, 1, uuid_of(2))) is .Err(.Work(.NotFound))
+    }
+}

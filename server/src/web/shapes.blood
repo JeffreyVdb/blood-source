@@ -12,7 +12,7 @@ pub struct UserShape {
     pub full_name: str,
     /// For the account itself, its person and administrators. Empty for everybody else.
     pub email: str,
-    /// Empty: there are no pictures.
+    /// Of everybody: who has no picture has a cell in their colour.
     pub avatar_url: str,
     pub html_url: str,
     pub language: str,
@@ -43,7 +43,7 @@ pub fn user_shape(a: bs.accounts.Account, email: str, site: str) -> UserShape {
     let shut = a.disabled_at is .Some(_)
     UserShape {
         id: a.id, login: a.name.clone(), login_name: "", source_id: 0, full_name: a.full_name.clone(), email: email.clone(),
-        avatar_url: "", html_url: "$site/${a.name}", language: "", is_admin: a.is_admin, last_login: NEVER.clone(),
+        avatar_url: "$site/avatars/${a.name}", html_url: "$site/${a.name}", language: "", is_admin: a.is_admin, last_login: NEVER.clone(),
         created: time_text(a.created_at), restricted: false, active: !shut, prohibit_login: shut, location: a.location.clone(),
         pronouns: "", website: a.website.clone(), description: a.description.clone(), visibility: visibility_word(a.is_private),
         followers_count: 0, following_count: 0, starred_repos_count: 0, username: a.name.clone(),
@@ -81,17 +81,17 @@ pub struct OrganisationShape {
     pub username: str,
 }
 
-pub fn organisation_shape(a: bs.accounts.Account) -> OrganisationShape {
+pub fn organisation_shape(a: bs.accounts.Account, site: str) -> OrganisationShape {
     OrganisationShape {
-        id: a.id, name: a.name.clone(), full_name: a.full_name.clone(), email: "", avatar_url: "", description: a.description.clone(),
+        id: a.id, name: a.name.clone(), full_name: a.full_name.clone(), email: "", avatar_url: "$site/avatars/${a.name}", description: a.description.clone(),
         website: a.website.clone(), location: a.location.clone(), visibility: visibility_word(a.is_private),
         repo_admin_change_team_access: false, created: time_text(a.created_at), username: a.name.clone(),
     }
 }
 
-pub fn membership_shape(m: bs.organisations.Membership) -> OrganisationShape {
+pub fn membership_shape(m: bs.organisations.Membership, site: str) -> OrganisationShape {
     OrganisationShape {
-        id: m.id, name: m.name.clone(), full_name: m.full_name.clone(), email: "", avatar_url: "", description: m.description.clone(),
+        id: m.id, name: m.name.clone(), full_name: m.full_name.clone(), email: "", avatar_url: "$site/avatars/${m.name}", description: m.description.clone(),
         website: m.website.clone(), location: m.location.clone(), visibility: visibility_word(m.is_private),
         repo_admin_change_team_access: false, created: time_text(m.created_at), username: m.name.clone(),
     }

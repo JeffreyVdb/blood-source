@@ -11,6 +11,9 @@ import os
 import subprocess
 import sys
 import time
+import threading
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -96,6 +99,49 @@ class Briefs(Case):
         self.assertNotIn("hidden", json.dumps(self.own("carol", "waiting")))
 
 
+class Between:
+    """Passes requests on to the server. `then` gets each one with its answer before the client does, and says whether the client gets it at all."""
+
+    def __init__(self, address, then):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def pass_on(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                link = HTTPConnection(address, timeout=60)
+                try:
+                    link.request(self.command, self.path, body, {k: v for k, v in self.headers.items() if k.lower() != "connection"})
+                    got = link.getresponse()
+                    text = got.read()
+                finally:
+                    link.close()
+                self.close_connection = True
+                if then(self.command, self.path, text) is False:
+                    return
+                self.send_response(got.status)
+                for name, value in got.headers.items():
+                    if name.lower() not in ("connection", "transfer-encoding", "content-length", "date", "server"):
+                        self.send_header(name, value)
+                self.send_header("Content-Length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = pass_on
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever)
+
+    def __enter__(self):
+        self.thread.start()
+        return f"http://127.0.0.1:{self.server.server_port}"
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+
 class Commands(Case):
     def setUp(self):
         super().setUp()
@@ -115,6 +161,19 @@ class Commands(Case):
             # Every error ends with what to do next.
             self.assertGreaterEqual(len(r.stderr.strip().split("\n\n")), 2, r.stderr)
         return r.stdout if code in (0, 3, 8) else r.stderr
+
+    def test_publish_after_another_writer_adds_a_file(self):
+        draft = self.ask("bob", "POST", f"{self.path}/releases", {"tag_name": "v1", "draft": True}, 201)
+
+        def upload(method, path, text):
+            if method == "GET" and path.endswith("/releases/tags/v1"):
+                assets = f"/api/v1/{self.path}/releases/{draft['id']}/assets"
+                self.assertEqual(self.raw("erin", "POST", f"{assets}?name=extra", b"private", **{"Content-Type": "application/octet-stream"})[0], 201)
+
+        with Between(self.server.address, upload) as url:
+            self.run_it("bob", "release", "publish", "v1", code=6, BLOOD_SOURCE_URL=url)
+        now = self.ask("bob", "GET", f"{self.path}/releases/tags/v1")
+        self.assertEqual((now["draft"], [a["name"] for a in now["assets"]]), (True, ["extra"]))
 
     def test_issues(self):
         run = lambda *words, **how: self.run_it("bob", "issue", *words, **how)

@@ -99,7 +99,12 @@ pub service Templates {
 
 pub layer Templates.Live: Templates needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } {
     fn all(who: bs.access.Subject, repository: i64) -> Found fails { bs.work.Failure } {
-        let it = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .SeeRepository)?
+        // They are files. For whoever may not read the code there are none.
+        let it = bs.work.allowed(who, repository, .ReadRepository) catch {
+            bs.work.Failure.NotFound => return Found { issues: [], merge: .None, config: Config { allows_blank: true, links: [] }, broken: [], is_config_broken: false },
+            e => fail e,
+        }
         let found = look(it)?
         if (try bs.work.allowed(who, repository, .WriteRepository)) is .Err(_) { found.broken = [] }
         found

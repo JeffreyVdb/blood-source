@@ -19,25 +19,36 @@ priv fn list_visible(who: bs.access.Subject, f: Filter) -> Listing needs { sql.D
 }
 
 priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
-    let q = bs.access.visible_repositories(who)
+    let q = bs.access.known_repositories(who)
     if f.owner is .Some(owner) {
         let key = bs.names.key(owner)
         q = sql"$q AND o.name_key = $key AND o.deleted_at IS NULL"
     }
     if f.owner_id is .Some(id) { q = sql"$q AND r.owner_id = $id" }
+    if f.team is .Some(id) {
+        q = sql"$q AND EXISTS (SELECT 1 FROM teams t WHERE t.id = $id AND t.organisation_id = r.owner_id
+            AND (t.all_repositories = 1 OR EXISTS (SELECT 1 FROM team_repositories x WHERE x.team_id = t.id AND x.repository_id = r.id)))"
+    }
     if f.is_own { q = sql"$q AND ${bs.access.tied_repositories(who)}" }
     if !f.text.is_empty() {
         let pattern = pattern_for(f.text)
         let also = if f.in_description { sql" OR r.description LIKE $pattern ESCAPE '!'" } else { sql"" }
-        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also)"
+        let named = if f.in_topics { sql" OR ${has_topic(f.text)}" } else { sql"" }
+        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also$named)"
     }
+    if f.topic is .Some(topic) { q = sql"$q AND ${has_topic(topic)}" }
     if f.is_private is .Some(yes) { q = sql"$q AND (r.is_private = 1) = $yes" }
     if f.is_archived is .Some(yes) { q = sql"$q AND (r.archived_at IS NOT NULL) = $yes" }
     // In the inner query, `r` is the original.
-    let original = sql"COALESCE(r.fork_of IN (SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}), FALSE)"
+    let original = sql"COALESCE(r.fork_of IN (SELECT r.id FROM repositories r WHERE ${bs.access.known_repositories(who)}), FALSE)"
     if f.is_fork is .Some(yes) { q = sql"$q AND $original = $yes" }
+    if f.is_template is .Some(yes) { q = sql"$q AND (r.is_template = 1) = $yes" }
     if f.fork_of is .Some(id) { q = sql"$q AND r.fork_of = $id" }
     q
+}
+
+priv fn has_topic(topic: str) -> sql.Query {
+    sql"(EXISTS (SELECT 1 FROM repository_topics p WHERE p.repository_id = r.id AND p.topic = ${bs.topics.key(topic)}))"
 }
 
 /// For `LIKE` with `ESCAPE '!'`: names that have `text` in them.
@@ -49,7 +60,7 @@ priv fn order(who: bs.access.Subject, f: Filter) -> sql.Query {
     if f.sort is .Forks {
         // Only those that the subject may read, as in the number that they see.
         let count = sql"COALESCE((SELECT c.n FROM (SELECT r.fork_of AS original, count(*) AS n FROM repositories r
-            WHERE r.fork_of IS NOT NULL AND ${bs.access.visible_repositories(who)} GROUP BY r.fork_of) c WHERE c.original = r.id), 0)"
+            WHERE r.fork_of IS NOT NULL AND ${bs.access.known_repositories(who)} GROUP BY r.fork_of) c WHERE c.original = r.id), 0)"
         return sql"$count ${sql.unsafe_raw("$way, r.id $way")}"
     }
     let column = match f.sort {

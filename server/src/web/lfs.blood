@@ -174,7 +174,7 @@ priv fn at(call: httpd.Call, writes: bool) -> At needs { bs.web.Services } fails
     let owner = call.param_named("owner") ?? ""
     let repo = call.param_named("repo") ?? ""
     let name = if repo.ends_with(".git") { repo.strip_suffix(".git") ?? "" } else { repo.clone() }
-    let found = bs.repositories.Repositories.find(asker.who, owner, name, if writes { .WriteRepository } else { .ReadRepository }) catch {
+    let found = bs.repositories.Repositories.for_git(asker.who, owner, name, writes) catch {
         bs.repositories.Failure.NotFound => fail hidden(asker),
         bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(asker.who, owner, name) is .Some(found) { found } else {
             fail no(403, bs.repositories.explain(.Permission))

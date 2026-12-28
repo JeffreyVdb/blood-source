@@ -32,7 +32,12 @@ export interface LicenceNames {
   custom: { path: string; link: string }[];
 }
 
-export type HomeAnswer = HomeData & { readme: Readme | null; licences: LicenceNames };
+export type HomeAnswer = HomeData & {
+  readme: Readme | null;
+  licences: LicenceNames;
+  /** The latest one. */
+  release: { tag: string; name: string; at: string } | null;
+};
 export type DirAnswer = DirData & { link?: string; readme: Readme | null };
 
 export interface Picture {

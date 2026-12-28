@@ -46,7 +46,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let page = bs.web.wanted_page(call)
             let found = bs.accounts.Accounts.list(who, bs.accounts.Filter { kind: .Some(.Organisation) }, page)?
             bs.web.set_page_headers(mut call, page, found.total)
-            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a) for a in found.items])?
+            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a, bs.web.site_url(call)) for a in found.items])?
         },
         CREATE => create(mut call)?,
         _ => {
@@ -59,10 +59,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 priv fn on_one(mut call: httpd.Call, id: u32, who: bs.access.Subject, o: bs.accounts.Account) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     match id {
-        GET => bs.web.reply_json(mut call, 200, bs.web.organisation_shape(o))?,
+        GET => bs.web.reply_json(mut call, 200, bs.web.organisation_shape(o, bs.web.site_url(call)))?,
         CHANGE => {
             let changes = read_changes(bs.web.read_json<Change>(mut call)?)?
-            bs.web.reply_json(mut call, 200, bs.web.organisation_shape(bs.accounts.Accounts.update(who, o.id, changes)?))?
+            bs.web.reply_json(mut call, 200, bs.web.organisation_shape(bs.accounts.Accounts.update(who, o.id, changes)?, bs.web.site_url(call)))?
         },
         DELETE => {
             bs.accounts.Accounts.delete(who, o.id)?
@@ -145,7 +145,7 @@ priv fn create(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
         name: new.username.clone(), full_name: new.full_name.clone() ?? "", description: new.description.clone() ?? "",
         website: new.website.clone() ?? "", location: new.location.clone() ?? "", is_private: bs.web.read_visibility(new.visibility)? ?? false,
     })?
-    bs.web.reply_json(mut call, 201, bs.web.organisation_shape(made))?
+    bs.web.reply_json(mut call, 201, bs.web.organisation_shape(made, bs.web.site_url(call)))?
 }
 
 @derive(std.Json)
@@ -181,6 +181,7 @@ priv fn read_role(word: str) -> bs.access.Role fails { bs.web.Refusal } {
         "owner" => .Owner,
         "writer" => .Writer,
         "reader" => .Reader,
+        "member" => .Member,
         _ => fail bs.web.refuse(422, .BadRole),
     }
 }

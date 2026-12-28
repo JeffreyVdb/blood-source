@@ -12,7 +12,9 @@ Read before you start:
 - [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
 - [docs/INSTALL.md](docs/INSTALL.md) and [docs/RELEASING.md](docs/RELEASING.md): before touching `install.sh`, `contrib/`, the container or releases
 - [docs/ISSUES-AND-MERGE-REQUESTS.md](docs/ISSUES-AND-MERGE-REQUESTS.md): before touching issues, the board, merge requests, protected branches, forks or webhooks
+- [docs/WIKI.md](docs/WIKI.md): before touching wikis or anything that goes through all repositories
 - [docs/LARGE-FILES.md](docs/LARGE-FILES.md): before touching Git LFS or the store of large files
+- [docs/RELEASES-AND-TOPICS.md](docs/RELEASES-AND-TOPICS.md): before touching releases, their files or topics
 - [docs/BACKGROUND-WORK.md](docs/BACKGROUND-WORK.md): before touching anything the server does by itself, now or on a schedule
 - [docs/ACTIONS.md](docs/ACTIONS.md): before touching workflows, runners, their secrets or their logs
 - [docs/CI.md](docs/CI.md): before adding a test suite or touching a workflow

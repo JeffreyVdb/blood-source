@@ -330,18 +330,22 @@ priv fn is_counted(owner: i64, sha256: str) -> bool needs { sql.Db } fails { Fai
 }
 
 @derive(Copy, sql.Row)
-priv struct Holder { id: i64 }
+priv struct Holder { id: i64, deleted_wiki: bool }
 
 /// Whether an upload takes none of the room of `owner`, because the repository `id` has the file, or it counts already for
 /// another one of theirs. Only for one that `who` may read, or bring back: at the limit, anybody else would learn from the
 /// answer that a private repository has this file. For them it counts as a new one.
 priv fn is_paid(who: bs.access.Subject, owner: i64, id: i64, sha256: str) -> bool needs { sql.Db } fails { Failure } {
     if look(id, sha256)? is .Some(_) { return true }
-    for h in all<Holder>(sql"SELECT r.id FROM lfs_files x JOIN repositories r ON r.id = x.repository_id
+    for h in all<Holder>(sql"SELECT CASE WHEN r.deleted_at IS NULL THEN r.id ELSE COALESCE(r.wiki_of, r.id) END AS id,
+            r.deleted_at IS NOT NULL AND r.wiki_of IS NOT NULL AS deleted_wiki
+        FROM lfs_files x JOIN repositories r ON r.id = x.repository_id
         WHERE x.sha256 = $sha256 AND r.owner_id = $owner AND x.came_by <> 'merge' ORDER BY r.id")? {
         let found = bs.repositories.look_up(who, h.id) catch { e => fail Failure.Database(.Database(e)) }
         let .Some(k) = found else { continue }
-        for action in [bs.access.Action.ReadRepository, .UndeleteRepository] { if bs.access.decide(who, action, .Repository(k.facts)) is .Allow { return true } }
+        // Only those who can restore a deleted wiki or its repository know what the wiki holds.
+        let access: bs.access.Action = if h.deleted_wiki { bs.access.Action.AdminRepository } else { .ReadRepository }
+        for action in [access, bs.access.Action.UndeleteRepository] { if bs.access.decide(who, action, .Repository(k.facts)) is .Allow { return true } }
     }
     false
 }

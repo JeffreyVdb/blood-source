@@ -2,7 +2,7 @@
 namespace bs.organisations
 
 pub fn bs.access.Role.word(r: bs.access.Role) -> str {
-    match r { .Owner => "owner", .Writer => "writer", .Reader => "reader" }
+    match r { .Owner => "owner", .Writer => "writer", .Reader => "reader", .Member => "member" }
 }
 
 impl sql.FromVal for bs.access.Role {
@@ -11,12 +11,14 @@ impl sql.FromVal for bs.access.Role {
             "owner" => .Owner,
             "writer" => .Writer,
             "reader" => .Reader,
+            "member" => .Member,
             _ => fail sql.Error.Decode,
         }
     }
 }
 
-priv fn rank(r: bs.access.Role) -> u32 { match r { .Reader => 1, .Writer => 2, .Owner => 3 } }
+/// The place of a role in their order.
+pub fn rank(r: bs.access.Role) -> u32 { match r { .Member => 0, .Reader => 1, .Writer => 2, .Owner => 3 } }
 
 @derive(sql.Row, Copy)
 priv struct HasRole { role: bs.access.Role }

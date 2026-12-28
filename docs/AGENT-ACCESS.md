@@ -16,7 +16,7 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 
 | Address | What is in it |
 |---|---|
-| `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text and merge requests |
+| `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text, merge requests, and in `waits_for` what has to be closed first |
 | `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict. `head.paused` has `code` and `message` if it does not follow its branch at the moment, and is null otherwise |
 | `GET repos/{owner}/{repo}/actions/runs/{number}/brief` | A run with its jobs, why each one waits and what to do about it, annotations, and for up to 5 jobs that failed the step and the last 50 lines of its log |
 | `GET waiting` | What waits for whoever asks: `assigned`, `review_asked`, `changes_asked`, `checks_failed`, each with its `total` |
@@ -46,7 +46,7 @@ The log of a job can be searched without loading it: `GET /api/v1/repos/{owner}/
 
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `file upload` and `get`, `waiting`, `run list`, `show`, `log`, `start`, `again`, `cancel`, `approve`, `delete`, `workflow list`, `on`, `off`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `release list`, `show`, `create`, `edit`, `publish`, `upload`, `download`, `delete` and `undelete`, `file upload` and `get`, `waiting`, `run list`, `show`, `log`, `start`, `again`, `cancel`, `approve`, `delete`, `workflow list`, `on`, `off`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -57,12 +57,14 @@ blood-source mr merge 12 --when-ready
 blood-source run show 34
 blood-source issue comment 7 --body "This is how it looks" --attach shot.png
 blood-source file get docs/plan.png --preview 640
+blood-source release create v1.2.0 --body-file notes.md --file build/tool.tar.gz
 ```
 
 - **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
 - **The server** is always named, with `--server` or `BLOOD_SOURCE_URL`, and never guessed from the remote of a clone. Otherwise a foreign clone could make you send your token to its server.
 - **The repository** comes from `--repo`, `BLOOD_SOURCE_REPOSITORY`, or a remote of the current directory that is on that server.
 - **Files.** `--attach FILE` puts a file below any text that a command writes, so a screenshot needs no commit. `file upload` only prints the Markdown for it. `issue show` and `mr show` name the files at each text with size and kind, and `file get` gets one by its address, or a path of the repository, also of a file in Git LFS. `--preview` gets a small copy of a picture. Without `--to`, nothing that is there is overwritten. A file is in memory as a whole, so 256 MiB is the most.
+- **Releases.** `release create TAG --file FILE` makes a draft, uploads the files and then publishes, so nobody sees a release without its files. Before publishing, it checks that only its uploads changed the version and that the draft has exactly those files. If something fails on the way, the command asks the server how far the release came, and says that and how to go on. It compares the name, the size and the SHA-256 of each file, and names those that are missing, are other files, or cannot be confirmed. If the server does not answer, it says that it is not known. `create`, `edit` and `publish` change only the version that they read: if somebody else changed the release meanwhile, nothing is published or replaced, and the command ends with 6. `release download` takes the latest release if no tag is named. `release list --deleted` shows what can come back for 30 days, and `release undelete TAG` takes the last one of that tag, or with `--id` another one. Each file is held in memory, up to 256 MiB.
 - **The value of a secret or variable** comes from standard input or `--file`, and is no argument either. `--org NAME` and `--mine` name another place than a repository.
 - **Exit codes** say what happened: see [CONFIGURATION.md](CONFIGURATION.md#exit-codes). Every error says what to do next.
 - **Text from others** cannot drive the terminal: control characters are replaced.
