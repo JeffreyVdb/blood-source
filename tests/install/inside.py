@@ -219,12 +219,17 @@ def a_job_sees_one_repository(world):
     gate = DATA / "work/results/gate"
     order = subprocess.Popen(["runuser", "-u", "blood-source", "--", trial, "order", DATA, WORKER, named.name[:-4], f"hold {gate}", "say after"],
                              cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    wait_until(gate.exists, 60)
+    # Each attempt writes its child's PID. Clear the first line while the worker is still held:
+    # removing the file after the restart could already release the second attempt.
+    def started():
+        return gate.exists() and gate.read_bytes().endswith(b"\n")
+
+    wait_until(started, 60)
     before = unit("MainPID", WORKER)
+    gate.write_bytes(b"")
     os.kill(int(before), signal.SIGKILL)
     wait_until(lambda: unit("MainPID", WORKER) not in ("0", before), 60)
-    gate.unlink()
-    wait_until(gate.exists, 60)
+    wait_until(started, 60)
     gate.unlink()
     said = [json.loads(line) for line in order.communicate(timeout=120)[0].splitlines()]
     assert [s["made"] for s in said] == ["held", "after"], said
