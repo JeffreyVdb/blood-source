@@ -1107,7 +1107,7 @@ def a_damaged_result():
             s.check_refs()
             assert set(before) <= set(s.packs()), "old packs were deleted"
             if change is not changed_tips:
-                assert s.server_said("could not maintain a repository") or s.server_said("gave up work that this server cannot use"), s.state()
+                s.server.wait_for(("could not maintain a repository", "gave up work that this server cannot use"))
             assert s.maintain("--full")["result"] == "done"
             assert len(s.packs()) == 1, s.packs()
             assert not (s.directory(s.id) / "objects/from-work").exists(), "what was taken out of the job is still there"
