@@ -193,7 +193,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
-- `work/`, where repositories are packed. A backup can run meanwhile, and nothing in it is missing for that. The work begins again after a restore.
+- `work/`, where repositories are packed. A backup can run during packing and is still complete without `work/`. The work begins again after a restore.
 - `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.

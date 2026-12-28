@@ -194,7 +194,7 @@ describe("the page about background work", { concurrency: 4 }, () => {
     const states = [
       [{ whose: "none" }, "Not running", "The server starts one"],
       [{ whose: "service" }, "Ready", "It is a service of its own."],
-      [{ whose: "server", waiting: 1 }, "Waiting", "The server started it"],
+      [{ whose: "server", waiting: 1 }, "Waiting", "Started by the server"],
       [
         {
           whose: "service",
@@ -205,7 +205,7 @@ describe("the page about background work", { concurrency: 4 }, () => {
           },
         },
         "Working",
-        "Packs ada/engine, started 3 minutes ago",
+        "Packing ada/engine, started 3 minutes ago",
       ],
       [
         {

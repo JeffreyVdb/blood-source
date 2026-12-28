@@ -319,7 +319,7 @@ tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE
 
 **In a process of its own.** On 2026-12-28, since [the worker](BACKGROUND-WORK.md#the-worker) packs beside the repository, `rust` was packed as a whole four times by each version in turn, alone, on four processors: 26.3 s in the median before and after, between 24.5 and 28.9 s. The data directory grew from 1.3 to 2.4 GiB meanwhile and back again, with both. So the links, the syncs in `work` and bringing the packs in cost nothing that shows here. For a tiny repository they do: 0.26 to 0.30 s instead of 0.12 to 0.25 s, most of it for syncs.
 
-`measure_repack.py` with two rounds showed no difference for the pages that others' work on the machine could not explain: during the repack 54.7 ms in the median and 313 ms for 99% before, 37.9 and 279 ms after, but without a repack 72.8 and 35.9 ms. What the worker brings is that restarts do not lose the work, and that it has a limit for memory of its own.
+`measure_repack.py` with two rounds showed no difference for the pages that others' work on the machine could not explain: during the repack the median was 54.7 ms before and 37.9 ms after, and 99% took less than 313 and 279 ms. But with nothing else running, the median was 72.8 ms before and 35.9 ms after, so the machine was simply busier during the first run. What the worker brings is that restarts do not lose the work, and that it has a limit for memory of its own.
 
 With nothing to do, the worker as a service took 12 MB of memory, most of it the program itself, and did not wake once in 40 s.
 

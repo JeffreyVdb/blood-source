@@ -11891,7 +11891,7 @@ msgstr ""
 
 #. After background-work.workerWorks. <repository/> is such as “ada/engine”, as a link, <time/> is such as “3 minutes ago”.
 msgctxt "background-work.workerPacks"
-msgid "Packs <repository/>, started <time/>"
+msgid "Packing <repository/>, started <time/>"
 msgstr ""
 
 #. After background-work.workerWorks, when it cannot be said what it does. <time/> is such as “3 minutes ago”.
@@ -11906,7 +11906,7 @@ msgstr ""
 
 #. Whose worker it is. There is no service for it, so the server has started one.
 msgctxt "background-work.workerServer"
-msgid "The server started it, because there is no service for it."
+msgid "Started by the server because the worker service is not running."
 msgstr ""
 
 #. There is no worker now, which is usual without a service for it.
