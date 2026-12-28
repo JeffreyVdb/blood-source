@@ -17,7 +17,8 @@ pub fn do_job(c: Config, config_path: str, name: str, directory: str, input: str
     if place != directory { fail Trouble { what: "$directory is not the directory of a job of this runner" } }
     // Held until this process is gone, however it goes. Whoever gets it knows that nobody else works here.
     let held = take_lock("$place/lock")? ?? return
-    let out = try with_lock(c, config_path, name, home, id, place, input)
+    // The lock can be that of a directory which was thrown away in the meantime. This one is not ours then.
+    let out: Result<(), Trouble> = if held.is_at("$place/lock") { try with_lock(c, config_path, name, home, id, place, input) } else { .Ok(()) }
     Held.release(move held)
     match out { .Ok(_) => (), .Err(e) => fail e }
 }
@@ -184,7 +185,7 @@ priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fail
             false
         },
     }
-    j.end_step(signs, 0, if is_ready && f.status is .Success { .Success } else if j.is_cancelled() { .Cancelled } else { .Failure })?
+    j.end_step(signs, 0, if is_ready && f.status is .Success { .Success } else if j.is_cancelled() || signs.cancel.load(.SeqCst) != 0 { .Cancelled } else { .Failure })?
     if !is_ready { f.status = .Failure }
     for i in 0..steps.len() {
         let at = i + 1
@@ -220,6 +221,8 @@ priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut 
     steps = [s.clone() for s in body.steps]
     for s in steps { j.reports.push(new_report(j.reports.len(), bs.system.shortened(j.masks.hide_text(name_of(s)), 500))) }
     j.tell(signs)?
+    // Somebody cancelled it before it began. Nothing of it may start.
+    if signs.cancel.load(.SeqCst) != 0 { return false }
     j.shell_for_all = if body.defaults.shell != "" { body.defaults.shell.clone() } else { j.given.shell.clone() }
     j.directory_for_all = if body.defaults.directory != "" { body.defaults.directory.clone() } else { j.given.directory.clone() }
     // First that of the workflow, then that of the job, which sees the other one.
@@ -238,6 +241,7 @@ priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut 
     let needs_node = j.prepare_actions(signs, steps, 0)?
     j.make_network()?
     j.start_services(signs, services)?
+    if signs.cancel.load(.SeqCst) != 0 { return false }
     j.start_container(signs, container, needs_node)?
     j.wait_for_services(signs)?
     j.start_cache() catch { e => j.warn("Caches do not work in this job: ${e.what}")? }

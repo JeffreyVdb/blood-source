@@ -97,8 +97,15 @@ priv fn numbers_in(path: str) -> Vec<u64> needs { Host } fails { Trouble } {
 priv fn drop_unbegun(home: Home, podman: Podman, id: u64) needs { Host } fails { Trouble } {
     let place = home.job(id)
     if std.sys.Fs.exists("$place/job.json") ?? true { return }
-    if is_locked("$place/lock") { return }
-    throw_away(home, podman, id)?
+    if !(std.sys.Fs.exists(place) ?? true) { return }
+    // Held until the directory has another name. A process that comes late then finds the lock taken, or no directory.
+    let held = take_lock("$place/lock")? ?? return
+    let out: Result<(), Trouble> = try {
+        // It can have begun, and ended, before the lock was ours.
+        if !(std.sys.Fs.exists("$place/job.json") ?? true) { throw_away(home, podman, id)? }
+    }
+    Held.release(move held)
+    if out is .Err(e) { fail e }
 }
 
 // Asking

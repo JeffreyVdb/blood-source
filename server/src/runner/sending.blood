@@ -38,6 +38,8 @@ pub struct Sender {
     priv refusals: u64 = 0,
     /// The server takes no more lines. The rest stays here and is dropped with the job.
     priv is_full: bool = false,
+    /// How long to wait with steps and signs of life. Lines have a patience of their own: one can fail while the other works.
+    priv others_patience: Patience = Patience.new(),
 }
 
 pub fn Sender.new(server: Server, job: str, id: u64) -> Sender needs { std.sys.Fs } {
@@ -69,6 +71,7 @@ pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.
     match s.server.post("jobs/${s.id}/lines", body, REQUEST_MS) {
         .Good { body: said, .. } => {
             s.good(said, signs)
+            s.patience.reset()
             s.refusals = 0
             let end = batch.first + batch.lines.len()
             let next = number_in(said, "next") ?? end
@@ -113,7 +116,6 @@ priv fn Sender.went(mut s: Sender, next: u64, at: Option<u64>) needs { Host } {
 }
 
 priv fn Sender.good(mut s: Sender, body: str, signs: Signs) {
-    s.patience.reset()
     if yes_in(body, "cancel") { let _ = signs.cancel.compare_exchange(0, CANCELLED, .SeqCst, .SeqCst) }
 }
 
@@ -131,6 +133,7 @@ pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl
             // Lines do not count as a sign of life, for the server neither.
             s.heard_at = now_ms()
             s.good(said, signs)
+            s.others_patience.reset()
             if path == "steps" { s.steps_seen = now }
             .All
         },
@@ -142,7 +145,7 @@ pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl
             }
             .Unwanted
         },
-        .Away { wait_ms, .. } => s.wait(wait_ms),
+        .Away { wait_ms, .. } => .Later { ms: s.others_patience.wait_ms(wait_ms, 30_000) },
     }
 }
 
@@ -153,10 +156,11 @@ pub fn send_along(server: Server, job: str, id: u64, signs: Signs) needs { Host,
     while signs.over.load(.SeqCst) == 0 {
         let went: Option<Sent> = try s.lines(signs)
         let next = went ?? Sent.All
-        // A job that prints without a pause still has to say how its steps are, and that it is there.
-        if !(next is .Unwanted) && !(next is .Later { .. }) {
+        // A job that prints without a pause, or whose lines the server cannot take now, still has to say how its steps are, and
+        // that it is there.
+        if !(next is .Unwanted) {
             let other = s.others(signs)
-            if !(other is .All) { next = other }
+            if other is .Unwanted || (next is .All && !(other is .All)) { next = other }
         }
         match next {
             .Unwanted => {
@@ -190,7 +194,7 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
     let until = now_ms() + DELIVER_MS
     while now_ms() < until {
         let next = s.lines(signs)?
-        if next is .More || next is .Refused {
+        if !(next is .All) && !(next is .Unwanted) {
             // The rest can take long, and until its end the job counts as running.
             let other = s.others(signs)
             if other is .Unwanted { return false }

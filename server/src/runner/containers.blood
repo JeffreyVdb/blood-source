@@ -183,7 +183,10 @@ pub fn Job.start_services(mut j: Job, signs: Signs, all: Vec<(str, workflow.Cont
     let wanted: Vec<(str, workflow.Container)> = []
     for (id, c) in all { if c.image != "" { wanted.push((id.clone(), c.clone())) } }
     if wanted.len() > MOST_SERVICES { fail Trouble { what: "A job can have $MOST_SERVICES services, and this one has ${wanted.len()}." } }
-    for (i, (id, c)) in with_numbers(wanted) { j.start_service(signs, i, id, c, wanted.len())? }
+    for (i, (id, c)) in with_numbers(wanted) {
+        if signs.cancel.load(.SeqCst) != 0 { return }
+        j.start_service(signs, i, id, c, wanted.len())?
+    }
 }
 
 priv fn with_numbers(all: Vec<(str, workflow.Container)>) -> Vec<(u64, (str, workflow.Container))> { [(i, all[i].clone()) for i in 0..all.len()] }

@@ -47,7 +47,7 @@ What is there afterwards, all with the name `blood-source-runner`:
 
 ### Finding the server with Tailscale
 
-Tailscale is never needed. If server and machine are in one tailnet, setup finds the server without `--server`. On the server, set
+Tailscale is never needed. If server and machine are in one tailnet, setup finds the server without `--server`. The server needs its `public_url` for that. On the server, set
 
 ```toml
 [runners]
@@ -89,7 +89,7 @@ Jobs run in containers without rights, of an account without rights. These are t
 sudo blood-source runner remove
 ```
 
-It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner remove NUMBER`. It also cleans up after a setup or a removal that was cut short. What has the same name but was not made by setup stays, and stops it. Files that somebody else put beside those of the runner, in its directory in `/etc` or as changes to its units, stay too, and the command names them.
+It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short. What has the same name but was not made by setup stays, and stops it. Files that somebody else put beside those of the runner, in its directory in `/etc` or as changes to its units, stay too, and the command names them.
 
 ## Without setup
 
@@ -99,7 +99,7 @@ It needs Podman 4.9 or newer without root and with netavark, Git 2.32 or newer, 
 
 ## Settings
 
-A TOML file, `/etc/blood-source-runner/runner.toml` after setup. `systemctl restart blood-source-runner` makes the service read it. Unknown keys are mistakes, and all mistakes are shown at once.
+A TOML file, `/etc/blood-source-runner/runner.toml` after setup. `sudo systemctl restart blood-source-runner` makes the service read it. Unknown keys are mistakes, and all mistakes are shown at once.
 
 ```toml
 server = "https://git.example.com"
@@ -118,7 +118,7 @@ processors = 4
 | Key | If it is missing | What |
 |---|---|---|
 | `server` | needed | The address of the server |
-| `secret_file` | needed | The file with the secret of this runner, `bs_run_…`. Only its account may read it |
+| `secret_file` | needed | The file with the secret of this runner, `bs_run_…`. Only root and the account of the runner may read it |
 | `name` | the name of the machine | What logs call it |
 | `directory` | `/var/lib/blood-source-runner` | Jobs, actions and caches. It belongs to the account alone |
 | `workspaces` | in `directory` | Where jobs work. Setup puts it on the disk that they may fill |
@@ -172,7 +172,7 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 
 | What you see | Why |
 |---|---|
-| `Podman cannot hold containers to their limits here` at the start, or `This machine does not hold containers to their limits` in a job | The control groups are not delegated. After setup, run it again. Otherwise use `Delegate=` as above, or for a session `loginctl enable-linger`. `podman info --format '{{.Host.CgroupControllers}}'` has to name `cpu memory pids`. If it does and jobs still fail, set `podman.cgroup_manager` to what your system uses |
+| `Podman cannot hold containers to their limits here` at the start, or `This machine does not enforce the limits of containers` in a job | The control groups are not delegated. After setup, run it again. Otherwise use `Delegate=` as above, or for a session `loginctl enable-linger`. `podman info --format '{{.Host.CgroupControllers}}'` has to name `cpu memory pids`. If it does and jobs still fail, set `podman.cgroup_manager` to what your system uses |
 | `netavark: No such file or directory` | Netavark is there, but `iptables` or `nft` is not |
 | `The isolation checks failed, so this machine cannot be a runner` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
 | `Another runner works in …` | Two services have the same `directory` |

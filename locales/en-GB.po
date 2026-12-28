@@ -2645,11 +2645,11 @@ msgid "This took too long. Ask for less at once, or try again."
 msgstr ""
 
 msgctxt "errors.log-gone"
-msgid "This log was deleted, because its time was over."
+msgid "This log has expired and was deleted."
 msgstr ""
 
 msgctxt "errors.artifact-gone"
-msgid "This artifact was deleted, because its time was over."
+msgid "This artifact has expired and was deleted."
 msgstr ""
 
 msgctxt "errors.update-method-off"

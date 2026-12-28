@@ -8,7 +8,7 @@ pub enum RunnerArguments {
 
 Needs root. It first shows what it will do, and asks. Jobs get an account, a disk, limits and firewall rules
 of their own, so that they do not reach what else is on this machine. Run it again to repair or upgrade it,
-or to change an option. What fails half way is taken back."#)
+or to change an option other than --disk. What fails half way is taken back."#)
     Setup(RunnerSetup),
     @cli.Command(help: r#"Test whether jobs are kept away from this machine, and report what is open
 
@@ -325,7 +325,7 @@ priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: 
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
-        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which take up room only as they are used",
+        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and a small one beside it for logs that the server does not have yet",
         "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
         "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
@@ -366,15 +366,15 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
     let w = mark ?? bs.runner.setup.Wanted {}
     let jobs = bs.runner.setup.job_count(n)
     let busy = if jobs == 0 { "" } else { " Jobs still run (${jobs} processes), and end now." }
-    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disk with images, workspaces and caches.$busy")
+    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disks with images, workspaces, caches and logs.$busy")
     if !yes && !is_agreed("Remove it?")? {
         std.sys.Stdio.eprintln("Nothing was changed.")
         return .Failed
     }
     let ca: Option<str> = if w.has_ca { .Some(n.ca()) } else { .None }
     let gone: Result<(), bs.runner.setup.Trouble> = if w.uuid != "" && bs.runner.setup.Server.new(w.server, ca) is .Some(s) { try bs.runner.setup.leave(n, s) } else { Result.Ok(()) }
-    bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
-    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. Remove the runner there too: blood-source admin runner remove NUMBER") }
-    std.sys.Stdio.eprintln("Nothing of the runner is left on this machine.")
+    let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
+    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. On the server, \"blood-source admin runner list\" shows the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}. Then run: blood-source admin runner remove NUMBER") }
+    std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because somebody else put files there: ${std.text.join(left, ", ")}" })
     .Fine
 }

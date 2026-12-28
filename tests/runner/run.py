@@ -670,10 +670,23 @@ class Crashes(Ends):
         job.cancel = True
         self.done(job)
 
+    def test_lines_fail_and_signs_of_life_do_not(self):
+        job = self.running([step(self.COUNTING), step("sleep 600")])
+        self.server.trouble("/lines$", "busy", 1_000_000)
+        begun = job.beats
+        self.assertTrue(self.server.wait(lambda: job.beats > begun + 1, 90), self.runner.said())
+        job.cancel = True
+        with self.server.lock:
+            self.server.troubles.clear()
+        self.done(job)
+        self.assertEqual(job.end["result"], "cancelled", job.text())
+
     def test_cancelled_before_it_began(self):
-        job = self.server.add(given([step("echo I ran")]))
+        service = {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo the service ran; exit 1"]}
+        job = self.server.add(given([step("echo I ran")], body={"services": {"db": service}}))
         job.cancel = True
         self.done(job)
+        self.assertNotIn("service", job.text())
         self.assertEqual(job.end["result"], "cancelled", job.text())
         self.assertNotIn("\nI ran", job.text())
 

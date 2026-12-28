@@ -1,9 +1,12 @@
 /// Writing files that belong to root.
 namespace bs.runner.setup
 
+/// Where a file stands until it is whole. Nobody else names files like that, so what a kill left can go.
+priv fn staged_for(path: str) -> str { "$path.blood-source-new" }
+
 /// Writes a file in one step, so that nobody ever reads half of it.
 priv fn write_file(path: str, text: str, mode: u32) needs { std.sys.Fs, Sys } fails { Trouble } {
-    let staged = "$path.new"
+    let staged = staged_for(path)
     let _ = try std.sys.Fs.remove(staged)
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, mode) catch { e => fail trouble_of("A file cannot be written", e) }
     let done = try {
