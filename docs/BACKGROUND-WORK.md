@@ -208,7 +208,7 @@ It only adds. **Nothing is ever deleted because of something that a worker made.
 As a service that `install.sh` set up, the worker is the user `blood-source-worker`. Tests with systemd on three systems try each of these from its place, `tests/install`:
 
 - **It cannot read** the database, its copies, `secret-key`, large files, the settings, or a repository that no job is about. In the directory of the data it sees `work/` and `repositories/` and nothing else, and the rights of the files forbid the rest a second time.
-- **A repository is opened for its group when a job about it is made, and closed after the last one.** It can read that one and not write into it.
+- **A repository is opened for its group when a job about it is made, and closed after the last one.** It can read that one and not write into it. The server closes its files and directories again, including the two directories above it when no job needs them. A file the worker already has open stays readable.
 - **It writes** into `work/results/` and nowhere else.
 - **It cannot use** `control.sock`, with which hooks and `blood-source admin` speak to the server, or the socket for sshd.
 - **It sees no process of the server** in `/proc`, cannot read its memory, and cannot send it a signal.

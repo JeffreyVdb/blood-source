@@ -232,8 +232,12 @@ test "a worker of another user reads a repository only while there is a job abou
         std.sys.Fs.make_dir_all(place_of(l, one))?
         discard(l, one)
         assert mode_of(dir)? & 40 == 40 && std.sys.Fs.exists(place_of(l, one))?
+        let third = make(l, About { storage_key: OTHER_KEY.clone(), ..about("c3") }, { _ => .Ok("") })?
         discard(l, two)
-        assert mode_of(dir)? == 448
+        assert mode_of(dir)? == 448 && mode_of("$dir/refs/heads")? == 448 && mode_of("$dir/HEAD")? == 384
+        assert mode_of("${l.repositories}/01")? == 448 && mode_of(l.repositories)? == 456
+        discard(l, third.name)
+        assert mode_of("${l.repositories}/fe")? == 448 && mode_of(l.repositories)? == 448
         // The next server finds one that was left open.
         set_mode(other, 493)?
         let _ = tidy(l)
