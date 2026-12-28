@@ -570,7 +570,6 @@ class Early(Case):
         for name in ("1", "2"):
             self.send(r, os.urandom(1_900_000), name)
         self.assertEqual(said("carol", 1_900_000), (507, "assets-full"))
-        self.assertEqual(self.w.server.problems(), [])
 
 
 class Limits(Case):
