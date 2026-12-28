@@ -39,9 +39,10 @@ COPY contrib/ci/containers.conf contrib/ci/storage.conf /etc/containers/
 
 # Like the machines of GitHub: an account that is not root, because tests look at what that one may not do. Inside of its
 # container it can become root, which is nobody outside of it.
+# Debian's apt uses group 65534. Give nested containers IDs 1 through 65535, leaving out root and runner in the job.
 RUN useradd --create-home --shell /bin/bash --uid 1001 runner \
     && echo "runner ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/runner && chmod 440 /etc/sudoers.d/runner \
-    && echo runner:2000:60000 | tee /etc/subuid > /etc/subgid \
+    && printf 'runner:1:1000\nrunner:1002:64535\n' | tee /etc/subuid > /etc/subgid \
     && chown -R runner /opt/hostedtoolcache
 # Building images with fewer rights: contrib/ci/containers.conf says which are missing.
 # BLOOD_SOURCE_CI_IMAGE tells tests that they are inside of such a job, where some things cannot be done: docs/CI.md.
