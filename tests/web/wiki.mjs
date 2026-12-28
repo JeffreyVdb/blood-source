@@ -217,9 +217,9 @@ describe("writing", { concurrency: 4 }, () => {
     await page.getByLabel("Title").fill("Home");
     await field(page).fill("Grüße 🩸\nsecond line");
     await button(page, "Save the page").click();
-    await says(page, "There is a page with this title already.");
+    await says(page, "A page with this title already exists. Choose another title or edit that page.");
     await page.getByLabel("Title").fill("Seals: old & new?");
-    await page.getByLabel("What you changed").fill("About seals");
+    await page.getByLabel("Summary of the change").fill("About seals");
     await button(page, "Save the page").click();
     await heading(page, "Seals: old & new?").waitFor();
     await says(page, "second line");
@@ -296,7 +296,7 @@ describe("the settings", () => {
     async (page) => {
       const settings = "/wim/rules/settings/wiki";
       await visit(page, settings);
-      const on = page.getByRole("checkbox", { name: /^Wiki/ });
+      const on = page.getByRole("checkbox", { name: /^Use the wiki/ });
       await on.uncheck();
       await button(page, "Save").click();
       await says(page, "The settings of the wiki are saved.");
@@ -313,7 +313,7 @@ describe("the settings", () => {
         .getByLabel("Address of a wiki elsewhere")
         .fill("ftp://x.example");
       await button(page, "Save").click();
-      await says(page, "The address has to begin with https://");
+      await says(page, "The address must begin with https://");
       await page.getByLabel("Address of a wiki elsewhere").fill("");
       const branch = page.getByLabel("Branch");
       await branch.fill("nowhere");

@@ -75,7 +75,7 @@ pub fn Things.term(t: Things) -> Term {
         .TagRules => term("tag-rules", "rules for tags in one repository"),
         .Attachments => term("attachments", "files at one text"),
         .LooseAttachments => term("loose-attachments", "uploaded files that no text uses"),
-        .Names => term("names", "names in one question"),
+        .Names => term("names", "names"),
         // Actions
         .Secrets => term("secrets", "secrets in one place"),
         .Variables => term("variables", "variables in one place"),

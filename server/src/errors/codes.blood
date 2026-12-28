@@ -465,7 +465,8 @@ pub fn Code.said(c: Code) -> Said {
         .WrongAccountKind => said("wrong-account-kind", "This is not possible for this kind of account."),
         .TooMany { what, most } => {
             let term = what.term()
-            said_with("too-many", [("what", .Word(term.code.clone())), ("most", .Count(most.to_i64()))], "There can be at most $most ${term.english}.")
+            let words = if what == .Names { "One request can have at most $most names." } else { "There can be at most $most ${term.english}." }
+            said_with("too-many", [("what", .Word(term.code.clone())), ("most", .Count(most.to_i64()))], words)
         },
         .OwnsRepositories { count } => said_with("owns-repositories", [("count", .Count(count))], "The account still owns $count repositories, counting deleted ones that can be restored. Transfer them first."),
         .LastAdministrator => said("last-administrator", "This is the last administrator. Make somebody else an administrator first."),
@@ -655,13 +656,13 @@ pub fn Code.said(c: Code) -> Said {
 
         // Wikis
         .NoSuchPage => said("no-such-page", "This wiki has no such page."),
-        .PageExists => said("page-exists", "A wiki page already exists with this title."),
-        .BadPageTitle => said("bad-page-title", "A page needs a title of letters, digits or signs, on one line and without anything that nobody can see."),
-        .LongPageTitle => said("long-page-title", "This title is too long for the name of a file. Shorten it. Letters outside a to z need more room."),
-        .ReservedPageTitle => said("reserved-page-title", "The wiki itself uses this name. Choose another title."),
+        .PageExists => said("page-exists", "A page with this title already exists. Choose another title or edit that page."),
+        .BadPageTitle => said("bad-page-title", "Use a title on one line with letters, digits or punctuation, without invisible characters."),
+        .LongPageTitle => said("long-page-title", "This title is too long for a file name. Shorten it. Punctuation and letters outside a to z take more room."),
+        .ReservedPageTitle => said("reserved-page-title", "The wiki uses the names _pages, _new and raw itself. Choose another title."),
         .PageTooLarge { most } => said_with("page-too-large", [("most", .Count(most.to_i64()))], "A page can have at most ${bs.ops.size_text(most)} here. Larger ones can be pushed with Git."),
         .WikiBranchOff => said("wiki-branch-off", "To choose a wiki branch, turn on the wiki and leave its external address empty."),
-        .BadWikiAddress { most } => said_with("bad-wiki-address", [("most", .Count(most.to_i64()))], "The address of a wiki elsewhere has to begin with https:// or http://, with at most $most bytes, no spaces and no name before an @."),
+        .BadWikiAddress { most } => said_with("bad-wiki-address", [("most", .Count(most.to_i64()))], "The address must begin with https:// or http://, have at most $most bytes, no spaces and no @ in the host."),
 
         // Files
         .NoSuchFile => said("no-such-file", "There is no such file."),
@@ -685,9 +686,9 @@ pub fn Code.said(c: Code) -> Said {
         .BadFileName => said("bad-file-name", "This cannot be the name of a file. It can have at most 255 bytes, and no control characters. Rename the file."),
         .NoPreview => said("no-preview", "No small picture can be made of this file. Leave out \"preview\" to get the file itself."),
         .TooLargeForJson => said("file-too-large", "The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/."),
-        .NotAPicture => said("not-a-picture", "No picture could be read from this file. Take a PNG, JPEG, GIF or WebP with at most 40 million pixels. SVG is not possible."),
-        .TooLargePicture { most } => said_with("too-large-picture", [("most", .Count(most.to_i64()))], "A picture can have at most ${most / 1_000_000} MB."),
-        .AgentPicture => said("agent-picture", "An agent has no picture, because its sign shows that it is an agent."),
+        .NotAPicture => said("not-a-picture", "No picture could be read from this file. Use a PNG, GIF or WebP of up to 40 million pixels, or a JPEG of up to 200 million. SVG is not supported."),
+        .TooLargePicture { most } => said_with("too-large-picture", [("most", .Count(most.to_i64()))], "A picture can have at most ${most / 1_000_000} MB. Send a smaller file."),
+        .AgentPicture => said("agent-picture", "Agents cannot have pictures. They always show the icon for agents."),
         .NotBase64 => said("not-base64", "The content has to be base64."),
         .NulInMessage => said("nul-in-message", "A message cannot hold a NUL."),
         .BadDate => said("bad-date", "A date has to look like 2026-01-31T12:00:00Z."),

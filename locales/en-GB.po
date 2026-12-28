@@ -5372,7 +5372,7 @@ msgstr ""
 
 #. Button: opens the window of the system to choose a file.
 msgctxt "settings.choosePicture"
-msgid "Choose a picture"
+msgid "Upload a picture"
 msgstr ""
 
 #. Button.
@@ -5381,11 +5381,11 @@ msgid "Remove the picture"
 msgstr ""
 
 msgctxt "settings.pictureHint"
-msgid "PNG, JPEG, GIF or WebP, at most 10 MB. The server makes a small square of its middle."
+msgid "PNG, JPEG, GIF or WebP, up to 10 MB. It is saved at once and cropped to a square from the centre."
 msgstr ""
 
 msgctxt "settings.pictureTooLarge"
-msgid "This file is larger than 10 MB."
+msgid "This file is larger than 10 MB. Choose a smaller one."
 msgstr ""
 
 msgctxt "settings.pictureSaved"
@@ -13804,7 +13804,7 @@ msgstr ""
 
 #. {title} is the title of a page.
 msgctxt "wiki.deleteAbout"
-msgid "“{title}” will be gone from the wiki. Its history stays, so its text can still be read."
+msgid "“{title}” will be removed from the wiki. Its text stays in the wiki’s Git history."
 msgstr ""
 
 msgctxt "wiki.deleted"
@@ -13818,7 +13818,7 @@ msgstr ""
 
 #. {size} is a size such as 3 MB.
 msgctxt "wiki.notShown"
-msgid "This page is too large to be shown here, or it is not text. It has {size}."
+msgid "This page is too large to show here, or it is not text ({size}). Clone the wiki to read it."
 msgstr ""
 
 msgctxt "wiki.noText"
@@ -13856,8 +13856,8 @@ msgstr ""
 
 #. Link below the list of pages. It leads to the list of all, which says who changed each last.
 msgctxt "wiki.allOf"
-msgid "The only page, with its last change"
-msgid_plural "All {count} pages, with their last changes"
+msgid "All pages ({count})"
+msgid_plural "All pages ({count})"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -13924,11 +13924,11 @@ msgstr ""
 
 #. In place of the message of a change that has none.
 msgctxt "wiki.noMessage"
-msgid "No message"
+msgid "No summary"
 msgstr ""
 
 msgctxt "wiki.notAll"
-msgid "There was not enough time to find all changes."
+msgid "There was not enough time to find all changes. Clone the wiki to see its whole history."
 msgstr ""
 
 #. Name of the links to older changes.
@@ -13970,12 +13970,12 @@ msgid "Text"
 msgstr ""
 
 msgctxt "wiki.textHint"
-msgid "Markdown. Two square brackets on each side of a title make a link to that page."
+msgid "Markdown. Use [[Title]] to link to another page."
 msgstr ""
 
 #. Label of the field for a message that is shown in the history.
 msgctxt "wiki.message"
-msgid "What you changed"
+msgid "Summary of the change"
 msgstr ""
 
 msgctxt "wiki.messageHint"
@@ -14003,25 +14003,25 @@ msgstr ""
 
 #. Heading above the settings of a wiki.
 msgctxt "wiki-settings.rules"
-msgid "Pages of this repository"
+msgid "Wiki"
 msgstr ""
 
 #. Something that is on or off.
 msgctxt "wiki-settings.on"
-msgid "Wiki"
+msgid "Use the wiki"
 msgstr ""
 
 msgctxt "wiki-settings.onHint"
-msgid "When it is off, nobody can read it, also not with Git. Its pages stay and are there again when you switch it on."
+msgid "When it is off, nobody can read or change it, with Git either. Its pages stay and are there again when you switch it on."
 msgstr ""
 
 #. Something that is on or off.
 msgctxt "wiki-settings.open"
-msgid "Everybody may write"
+msgid "Everybody who is signed in and can read it may edit"
 msgstr ""
 
 msgctxt "wiki-settings.openHint"
-msgid "Everybody who is signed in and can read the wiki may change its pages. Otherwise only those who may write to the repository."
+msgid "When this is off, only those who can write to the repository may edit."
 msgstr ""
 
 #. Label of a field for a web address.
@@ -14030,7 +14030,7 @@ msgid "Address of a wiki elsewhere"
 msgstr ""
 
 msgctxt "wiki-settings.addressHint"
-msgid "The tab leads there. Leave it empty to use the wiki that is here."
+msgid "The Wiki tab leads there, and the wiki here is hidden. Leave it empty to use the wiki here."
 msgstr ""
 
 #. Label of a field: the branch in Git that has the pages of the wiki.
@@ -14087,7 +14087,7 @@ msgstr ""
 
 #. Below hooks.eventWiki.
 msgctxt "hooks.eventWikiHint"
-msgid "When somebody writes, changes, renames or deletes one here. Not for pushes with Git."
+msgid "When a page is created, edited, renamed or deleted on the site or through the API. Not for pushes with Git."
 msgstr ""
 
 msgctxt "errors.no-such-page"
@@ -14095,19 +14095,19 @@ msgid "This wiki has no such page."
 msgstr ""
 
 msgctxt "errors.page-exists"
-msgid "There is a page with this title already."
+msgid "A page with this title already exists. Choose another title or edit that page."
 msgstr ""
 
 msgctxt "errors.bad-page-title"
-msgid "A title needs letters, digits or signs, all on one line."
+msgid "Use a title on one line with letters, digits or punctuation, without invisible characters."
 msgstr ""
 
 msgctxt "errors.long-page-title"
-msgid "This title is too long for the name of a file. Shorten it. Letters outside a to z need more room."
+msgid "This title is too long for a file name. Shorten it. Punctuation and letters outside a to z take more room."
 msgstr ""
 
 msgctxt "errors.reserved-page-title"
-msgid "The wiki itself uses this name. Choose another title."
+msgid "The wiki uses the names _pages, _new and raw itself. Choose another title."
 msgstr ""
 
 #. {size} is a size such as 1 MB.
@@ -14116,7 +14116,7 @@ msgid "A page can have at most {size} here. Larger ones can be pushed with Git."
 msgstr ""
 
 msgctxt "errors.not-a-picture"
-msgid "No picture could be read from this file. Take a PNG, JPEG, GIF or WebP with at most 40 million pixels. SVG is not possible."
+msgid "No picture could be read from this file. Use a PNG, GIF or WebP of up to 40 million pixels, or a JPEG of up to 200 million. SVG is not supported."
 msgstr ""
 
 msgctxt "errors.wiki-branch-off"
@@ -14125,7 +14125,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-wiki-address"
-msgid "The address has to begin with https:// or http://, with at most {most} characters, no spaces and no name before an @."
+msgid "The address must begin with https:// or http://, have at most {most} bytes, no spaces and no @ in the host."
 msgstr ""
 
 msgctxt "errors.outdated.page"
@@ -14181,7 +14181,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.too-many.names"
-msgid "One question can have at most {most} names."
+msgid "One request can have at most {most} names."
 msgstr ""
 
 #. Below a list of people in a rule for branches. Deploy keys are SSH keys that belong to a repository and not to a person.

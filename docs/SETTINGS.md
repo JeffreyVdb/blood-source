@@ -6,7 +6,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 
 | Group | Settings | Phase |
 |---|---|---|
-| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; avatar 4b, done; topics 4b |
+| General | Name, description, website, topics, picture, default branch, visibility | 3, done; picture 4b, done; topics 4b |
 | People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3, done for collaborators; teams come with the settings of organisations; rights for each part 4b |
 | Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3, done; accept and reject 4b |
 | Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5; the others with their part, all together 4b |
