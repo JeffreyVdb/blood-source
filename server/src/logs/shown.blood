@@ -1,7 +1,7 @@
 /// Lines of logs, made safe to show. What a job prints can come from a stranger, and a terminal obeys it.
 namespace bs.logs
 
-/// `text` without anything that a terminal obeys, that changes the order in which it is read, or that ends a line.
+/// `text` without anything that a terminal obeys, that changes the order in which it is read, that shows nothing, or that ends a line.
 /// Sequences for colours go as a whole. This is the only way in which a log leaves the server as plain text.
 pub fn plain(text: str) -> str { filtered(text, false) }
 
@@ -28,7 +28,7 @@ priv fn filtered(text: str, has_colours: bool) -> str {
         if (c >= 32 && c != 127) || c == '\t' { out.push_byte(c) }
         i += 1
     }
-    bs.system.without_hazards(std.text.from_utf8_lossy(out))
+    bs.system.without_unseen(std.text.from_utf8_lossy(out))
 }
 
 /// Where the sequence ends that begins at `at`. One that never ends takes only its own first bytes along.

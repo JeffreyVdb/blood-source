@@ -1,84 +1,122 @@
 /// Waiting for the next line of a log.
 namespace bs.web
 
-/// The places for whoever waits. One set for the whole server.
-pub shareable service Watching {
-    /// Whether there was a place for somebody at this address. Then it has to be given back.
-    fn enter(address: str) -> bool;
-    fn leave(address: str);
-    /// Whether [[Watching.enter]] would answer `true` now.
-    fn has_place(address: str) -> bool;
+/// Somebody who wants to wait.
+@derive(Eq, Show)
+pub struct Watcher {
+    pub address: str,
+    /// Whether they came with a session, a token or a password.
+    pub is_known: bool,
 }
 
-/// Each who waits keeps a thread of `httpd.Lane.Waiting`. One address, or one network with IPv6, has at most half of the places: see
-/// [[bs.signin.network]]. `httpd` counts no addresses there.
+/// The places for whoever waits. One set for the whole server.
+pub shareable service Watching {
+    /// Whether there was a place for this one. Then it has to be given back.
+    fn enter(w: Watcher) -> bool;
+    fn leave(w: Watcher);
+    /// Whether [[Watching.enter]] would answer `true` now.
+    fn has_place(w: Watcher) -> bool;
+}
+
+/// Each who waits keeps a thread of `httpd.Lane.Waiting`. All strangers together have at most half of the places, so that people who are
+/// known find some however many strangers there are. Of those who are known, one address, or one network with IPv6, has at most half: see
+/// [[bs.signin.network]]. Strangers at the same address do not count there, or they could take the places of whoever shares it with them.
+/// `httpd` counts no addresses in that lane.
 pub layer Watching.Live(most: u64): Watching {
-    let all: std.sync.Shared<std.sync.Mutex<Vec<str>>> = new_watching()
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Watcher>>> = new_watching()
     defer drop_watching(move all)
 
-    fn enter(address: str) -> bool {
-        let from = bs.signin.network(address)
+    fn enter(w: Watcher) -> bool {
+        let one = counted(w)
         all.with_mutex({ mut v =>
-            let is_free = may_watch(v, from, most)
-            if is_free { v.push(from.clone()) }
+            let is_free = may_watch(v, one, most)
+            if is_free { v.push(one.clone()) }
             is_free
         })
     }
-    fn leave(address: str) {
-        let from = bs.signin.network(address)
+    fn leave(w: Watcher) {
+        let one = counted(w)
         all.with_mutex({ mut v =>
             for i in 0..v.len() {
-                if v[i] == from {
+                if v[i] == one {
                     let _ = try v.remove(i)
                     break
                 }
             }
         })
     }
-    fn has_place(address: str) -> bool {
-        let from = bs.signin.network(address)
-        all.with_mutex({ mut v => may_watch(v, from, most) })
+    fn has_place(w: Watcher) -> bool {
+        let one = counted(w)
+        all.with_mutex({ mut v => may_watch(v, one, most) })
     }
 }
 
-priv fn new_watching() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
-priv fn drop_watching(move l: std.sync.Shared<std.sync.Mutex<Vec<str>>>) { std.sync.Shared.release_mutex(move l) }
+priv fn new_watching() -> std.sync.Shared<std.sync.Mutex<Vec<Watcher>>> { std.sync.Shared.new_mutex<Vec<Watcher>>([]) }
+priv fn drop_watching(move l: std.sync.Shared<std.sync.Mutex<Vec<Watcher>>>) { std.sync.Shared.release_mutex(move l) }
 
-priv fn may_watch(v: Vec<str>, address: str, most: u64) -> bool {
-    v.len() < most && [a.len() for a in v if a == address].len() < std.num.max<u64>(most / 2, 1)
+priv fn counted(w: Watcher) -> Watcher { Watcher { address: bs.signin.network(w.address), is_known: w.is_known } }
+
+priv fn may_watch(v: Vec<Watcher>, w: Watcher, most: u64) -> bool {
+    if v.len() >= most { return false }
+    if !w.is_known { return [o.is_known for o in v if !o.is_known].len() < most / 2 }
+    [o.is_known for o in v if o == w].len() < std.num.max<u64>(most / 2, 1)
 }
+
+priv fn known_at(address: str) -> Watcher { Watcher { address: address.clone(), is_known: true } }
+priv fn stranger_at(address: str) -> Watcher { Watcher { address: address.clone(), is_known: false } }
 
 test "one address does not take all places of those who follow a log" {
     provide { Watching.Live(4) } {
-        assert Watching.enter("a") && Watching.enter("a") && !Watching.has_place("a") && !Watching.enter("a")
-        assert Watching.enter("b") && Watching.has_place("b") && Watching.enter("c") && !Watching.enter("d")
-        Watching.leave("a")
-        assert Watching.enter("d") && !Watching.enter("a")
+        assert Watching.enter(known_at("a")) && Watching.enter(known_at("a")) && !Watching.has_place(known_at("a")) && !Watching.enter(known_at("a"))
+        assert Watching.enter(known_at("b")) && Watching.has_place(known_at("b")) && Watching.enter(known_at("c")) && !Watching.enter(known_at("d"))
+        Watching.leave(known_at("a"))
+        assert Watching.enter(known_at("d")) && !Watching.enter(known_at("a"))
     }
     // With IPv6 one customer has a whole network.
     provide { Watching.Live(4) } {
-        assert Watching.enter("2001:db8::1") && Watching.enter("2001:db8::2") && !Watching.has_place("2001:db8::3") && !Watching.enter("2001:db8::3")
-        assert Watching.enter("2001:db8:0:1::1") && Watching.enter("192.0.2.1")
-        Watching.leave("2001:db8::2")
-        assert Watching.enter("2001:db8::4")
+        assert Watching.enter(known_at("2001:db8::1")) && Watching.enter(known_at("2001:db8::2")) && !Watching.has_place(known_at("2001:db8::3")) && !Watching.enter(known_at("2001:db8::3"))
+        assert Watching.enter(known_at("2001:db8:0:1::1")) && Watching.enter(known_at("192.0.2.1"))
+        Watching.leave(known_at("2001:db8::2"))
+        assert Watching.enter(known_at("2001:db8::4"))
     }
-    provide { Watching.Live(0) } { assert !Watching.enter("a") }
+    provide { Watching.Live(0) } { assert !Watching.enter(known_at("a")) }
 }
 
-@derive(Copy)
+test "strangers leave half of the places to people who are known, also at the same address" {
+    provide { Watching.Live(8) } {
+        for n in 0..4 { assert Watching.enter(stranger_at("192.0.2.$n")) }
+        assert !Watching.has_place(stranger_at("198.51.100.1")) && !Watching.enter(stranger_at("198.51.100.1"))
+        for _ in 0..4 { assert Watching.has_place(known_at("192.0.2.1")) && Watching.enter(known_at("192.0.2.1")) }
+        assert !Watching.enter(known_at("192.0.2.9"))
+        // Who leaves gives back a place of their own kind.
+        Watching.leave(stranger_at("192.0.2.1"))
+        assert !Watching.enter(known_at("192.0.2.1")) && Watching.enter(known_at("192.0.2.9")) && !Watching.has_place(stranger_at("192.0.2.1"))
+    }
+    // However many places are free, strangers get no more than half of them.
+    provide { Watching.Live(8) } {
+        for _ in 0..4 { assert Watching.enter(stranger_at("192.0.2.1")) }
+        assert !Watching.enter(stranger_at("192.0.2.1")) && Watching.enter(known_at("192.0.2.1"))
+    }
+}
+
+@derive(Copy, Eq, Show)
 pub enum Waited { Something, Nothing, NoPlace }
 
-/// The bell can be missed by a hair, and a job can end without a line. So nobody sleeps longer than this at once.
-priv const LOOK_MS: i64 = 5000
+/// The bell can be missed by a hair, and a job can end without a line. Neither a client that leaves nor a right that ends rings it. So nobody
+/// sleeps longer than this at once.
+priv const LOOK_MS: i64 = 1000
 
-/// Waits until the log of `job` has a line with the number `from`, or is complete, for `ms` at most.
-pub fn wait_for_lines(job: i64, from: i64, ms: i64, mut call: httpd.Call) -> Waited needs {
-    httpd.Io, Front, Watching, bs.store.Bell, bs.logs.Logs, bs.logs.Records, std.sys.Clock,
+/// Waits until the log of `job` has a line with the number `from`, or is complete, for `ms` at most. It ends early once `may` says that this
+/// one may not read it any more, which it asks about once a second. Lines can come in between: ask again before they are sent.
+pub fn wait_for_lines(w: Watcher, job: i64, from: i64, ms: i64, mut call: httpd.Call, may: |httpd.Call| -> bool from { may }) -> Waited needs {
+    httpd.Io, Watching, bs.store.Bell, bs.logs.Logs, bs.logs.Records, std.sys.Clock,
 } {
-    let address = client_of(call).address
-    if !Watching.enter(address) { return .NoPlace }
-    defer Watching.leave(address)
-    let end = std.sys.Clock.now() + std.num.clamp(ms, 0, 60_000).to_u64() * 1_000_000
+    if !Watching.enter(w) { return .NoPlace }
+    defer Watching.leave(w)
+    let began = std.sys.Clock.now()
+    let end = began + std.num.clamp(ms, 0, 60_000).to_u64() * 1_000_000
+    // Whoever calls has just asked. The bell rings for the lines of all jobs, so it is not asked again each time.
+    let asked = began
     loop {
         // Before looking: what comes while this looks rings the bell again.
         let seen = bs.store.Bell.heard(bs.store.NEW_LINES)
@@ -91,6 +129,86 @@ pub fn wait_for_lines(job: i64, from: i64, ms: i64, mut call: httpd.Call) -> Wai
         if (try bs.logs.Records.is_done(job)) is .Ok(false) {} else { return .Something }
         let now = std.sys.Clock.now()
         if now >= end || call.is_stopping() || call.is_client_gone() { return .Nothing }
-        bs.store.Bell.wait(bs.store.NEW_LINES, seen, std.num.min(((end - now) / 1_000_000).to_i64() + 1, LOOK_MS))
+        let next = asked + LOOK_MS.to_u64() * 1_000_000
+        if now >= next {
+            if !may(call) { return .Nothing }
+            asked = now
+            next = now + LOOK_MS.to_u64() * 1_000_000
+        }
+        bs.store.Bell.wait(bs.store.NEW_LINES, seen, ((std.num.min(end, next) - now) / 1_000_000).to_i64() + 1)
+    }
+}
+
+// Waiting without a clock, a log or a client that are real
+
+/// Sleeping moves the clock, and nobody ever rings.
+priv layer Slept(ns: std.sync.Shared<std.sync.Atomic<u64>>, longest: std.sync.Shared<std.sync.Atomic<u64>>): bs.store.Bell {
+    fn heard(_: u32) -> u64 { 0 }
+    fn wait(_: u32, _: u64, ms: i64) {
+        let _ = ns.with { n => n.fetch_add(ms.to_u64() * 1_000_000, .AcqRel) }
+        if ms.to_u64() > longest.with({ l => l.load(.Acquire) }) { longest.with { l => l.store(ms.to_u64(), .Release) } }
+    }
+    fn ring(_: u32) { () }
+}
+
+priv layer Moved(ns: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
+    fn now() -> u64 { ns.with { n => n.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+
+/// A log to which nothing is ever added.
+priv layer Silence: bs.logs.Logs {
+    fn append(_: i64, _: i64, _: Vec<bs.logs.Line>) -> i64 fails { bs.logs.Failure } { 0 }
+    fn read(_: i64, _: i64, _: u64, _: Option<i64>) -> bs.logs.Piece fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn sweep(_: i64, _: i64, _: Option<i64>) -> bs.logs.Piece fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn before(_: i64, _: i64) -> i64 fails { bs.logs.Failure } { 0 }
+    fn state(_: i64) -> Option<bs.logs.State> fails { bs.logs.Failure } { .None }
+    fn complete(_: i64, _: Option<i64>) -> i64 fails { bs.logs.Failure } { 0 }
+    fn remove(_: i64) -> bs.repositories.Removal fails { bs.logs.Failure } { .Gone }
+    fn hold(_: i64) { () }
+    fn release(_: i64) { () }
+}
+
+/// A job that never ends.
+priv layer Endless: bs.logs.Records {
+    fn owner(_: bs.access.Subject, _: i64, _: i64, _: Option<i64>) -> bs.logs.Owner fails { bs.work.Failure } { fail bs.work.Failure.NotFound }
+    fn may_still_read(_: bs.access.Subject, _: i64, _: i64) -> bool fails { bs.work.Failure } { true }
+    fn step(_: i64, _: i64) -> Option<bs.logs.Span> fails { bs.work.Failure } { .None }
+    fn is_cancelled(_: i64) -> bool fails { bs.work.Failure } { false }
+    fn is_done(_: i64) -> bool fails { bs.work.Failure } { false }
+}
+
+/// Waits for 25 seconds. The right to read ends after `ms` on the clock. Answers what became of it.
+priv layer WaitSite(ns: std.sync.Shared<std.sync.Atomic<u64>>, ms: u64): httpd.Site needs {
+    httpd.Io, Watching, bs.store.Bell, std.sys.Clock,
+} {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/", 1)? }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let got = provide { Silence, Endless } {
+            wait_for_lines(known_at("192.0.2.1"), 1, 0, 25_000, mut call, { _ => ns.with({ n => n.load(.Acquire) }) < ms * 1_000_000 })
+        }
+        call.start(200, http.HeaderBuf.new())?
+        call.write(std.bytes.of_str("$got"))?
+    }
+}
+
+test "whoever waits is looked after every second: their right, and whether they are still there" {
+    let ns = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move ns)
+    let longest = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move longest)
+    provide { httpd.Io.Memory, std.Log.Null, Slept(ns, longest), Moved(ns), Watching.Live(4) } {
+        // With the right all the time they wait to the end, never longer than a second at once.
+        provide { WaitSite(ns, 1_000_000) } { assert httpd.Request.get("/").send()?.text() == "Waited.Nothing" }
+        assert ns.with({ n => n.load(.Acquire) }) / 1_000_000 >= 25_000 && longest.with({ l => l.load(.Acquire) }) <= 1001
+        // The right ends after 3.5 seconds.
+        ns.with { n => n.store(0, .Release) }
+        provide { WaitSite(ns, 3_500) } { assert httpd.Request.get("/").send()?.text() == "Waited.Nothing" }
+        let ended = ns.with({ n => n.load(.Acquire) }) / 1_000_000
+        assert ended >= 3_500 && ended <= 5_000
+        // Every place was given back.
+        assert Watching.enter(known_at("192.0.2.1")) && Watching.enter(known_at("192.0.2.1"))
     }
 }

@@ -196,6 +196,8 @@ priv fn is_seen() -> sql.Query { sql"(a.state = 'ready' OR (a.state = 'gone' AND
 
 priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) needs { sql.Db } fails { Failure } {
     let _ = from_work(try bs.work.allowed(who, repository, action))?
+    // Where Actions are off, there is nothing.
+    if !from_work(try bs.actions.is_switched_on(repository))? { fail Failure.NotFound }
 }
 
 priv fn list_for(who: bs.access.Subject, repository: i64, run_id: Option<i64>, name: Option<str>, page: bs.db.Page) -> bs.db.Listed<Artifact> needs { sql.Db } fails { Failure } {

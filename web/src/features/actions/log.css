@@ -1,0 +1,327 @@
+/* The log of a job. A row is as high as LINE in design/lines.ts, because script counts with it. */
+/* `clip` and not `hidden`, or the tools would not stay at the top of the window. */
+.sheet.act-log {
+  overflow: clip;
+}
+.act-log-tools {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--sheet);
+}
+.sheet > .act-log-tools {
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  padding-inline: var(--s3) var(--s2);
+}
+.act-search {
+  position: relative;
+  flex: 1 1 180px;
+  max-width: 340px;
+}
+.act-search > .icon {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 12px;
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.act-search > .input {
+  width: 100%;
+  font-weight: 400;
+  padding-inline-start: 40px;
+}
+.act-counted {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.act-up {
+  display: grid;
+  transform: rotate(180deg);
+}
+.act-log-ends {
+  display: flex;
+  margin-inline-start: auto;
+}
+.act-log-ends [aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--sheet);
+}
+.act-log-note {
+  padding: var(--s2) var(--s4);
+}
+.act-step + .act-step {
+  border-top: 1px solid var(--line);
+}
+.act-step > h3 > button {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--s1) var(--s4) var(--s1) var(--s3);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 600 var(--t-body) / 1.4 var(--sans);
+  text-align: start;
+  cursor: pointer;
+}
+.act-step > h3 > button:hover {
+  background: var(--hover);
+}
+.act-step > h3 > button:disabled {
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+.act-step > h3 > button:focus-visible {
+  outline-offset: -3px;
+}
+.act-step-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.act-step-time {
+  font-size: var(--t-small);
+  font-weight: 400;
+}
+.act-fold {
+  display: grid;
+  flex: none;
+  transform: rotate(-90deg);
+}
+.act-fold:dir(rtl) {
+  transform: rotate(90deg);
+}
+.act-fold.open {
+  transform: none;
+}
+.act-fold.none {
+  visibility: hidden;
+}
+.act-fold > .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* Its lines. Only some are there: the box is as high as all of them, and they are moved to their place. */
+.act-lines {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin-block-end: var(--s3);
+  font: 400 var(--t-code) / var(--code-line) var(--mono);
+  tab-size: 8;
+  direction: ltr;
+  text-align: left;
+}
+.act-lines:focus-visible {
+  outline-offset: -3px;
+}
+.act-all {
+  position: relative;
+}
+.act-some {
+  position: absolute;
+  inset-block-start: 0;
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+}
+.act-line {
+  display: flex;
+  height: var(--code-line);
+  white-space: pre;
+}
+.act-line:hover {
+  background: var(--hover);
+}
+.act-line.act-is-error {
+  background: var(--removed);
+  color: var(--ink);
+}
+.act-line.act-is-debug {
+  color: var(--muted);
+}
+.act-line.marked {
+  background: var(--added);
+}
+.act-line.act-hit {
+  box-shadow: inset 3px 0 var(--ink);
+}
+.act-n {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  width: calc(var(--digits, 3) * 1ch + 32px);
+  padding-inline: 12px 16px;
+  background: var(--sheet);
+  color: var(--muted);
+  text-align: right;
+  text-decoration: none;
+}
+.act-line:is(:hover, .marked, .act-is-error) > .act-n {
+  background: inherit;
+  color: var(--ink);
+}
+.act-n:hover {
+  text-decoration: underline;
+}
+.act-n:focus-visible {
+  outline-offset: -3px;
+}
+.act-time {
+  flex: none;
+  padding-inline-end: 16px;
+}
+.act-group {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  height: var(--code-line);
+  margin-inline-start: -4px;
+  padding: 0 var(--s2) 0 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  white-space: pre;
+  cursor: pointer;
+}
+.act-group:hover > .act-text {
+  text-decoration: underline;
+}
+.act-group:focus-visible {
+  outline-offset: -2px;
+}
+.act-group > .muted {
+  padding-inline-start: var(--s2);
+  font-weight: 400;
+}
+.act-text {
+  padding-inline-end: var(--s4);
+}
+.act-group > .act-text {
+  padding-inline-end: 0;
+}
+/* The mark of an error is its word. */
+.act-kind::after {
+  content: ': ';
+}
+.act-text mark {
+  background: var(--plasma);
+  color: var(--clot);
+}
+.act-line.act-hit mark {
+  outline: 2px solid var(--clot);
+}
+.act-log-end:not(:empty) {
+  padding: var(--s3) var(--s5);
+  border-top: 1px solid var(--line);
+}
+.act-log-end .state {
+  white-space: normal;
+}
+.act-follow {
+  position: sticky;
+  bottom: var(--s4);
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  height: 0;
+  align-items: end;
+  pointer-events: none;
+}
+.act-follow > .button {
+  background: var(--sheet);
+  pointer-events: auto;
+}
+
+/* The colours of a terminal. A program chose them for a black window; here they are ours, so each can be read on paper. */
+.ansi-red {
+  color: var(--syn-keyword);
+}
+.ansi-green {
+  color: var(--pass);
+}
+.ansi-yellow {
+  color: var(--syn-string);
+}
+.ansi-blue,
+.ansi-cyan {
+  color: var(--syn-type);
+}
+.ansi-magenta {
+  color: var(--muted);
+}
+.ansi-black {
+  color: var(--clot);
+}
+.ansi-white,
+.ansi-dim {
+  color: var(--muted);
+}
+.ansi-on-red,
+.ansi-on-green,
+.ansi-on-yellow,
+.ansi-on-blue,
+.ansi-on-magenta,
+.ansi-on-cyan,
+.ansi-on-white,
+.ansi-on-black {
+  color: var(--clot);
+}
+.ansi-on-red {
+  background: var(--removed);
+}
+.ansi-on-yellow {
+  background: var(--plasma);
+}
+.ansi-on-blue,
+.ansi-on-cyan {
+  background: var(--added);
+}
+.ansi-on-green,
+.ansi-on-magenta,
+.ansi-on-white {
+  background: var(--hover);
+}
+.ansi-on-black,
+.ansi-inverse {
+  background: var(--clot);
+  color: var(--bone);
+}
+.ansi-bold {
+  font-weight: 700;
+}
+.ansi-italic {
+  font-style: italic;
+}
+.ansi-underline {
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .act-search {
+    flex-basis: 140px;
+    max-width: none;
+  }
+  .act-n {
+    padding-inline: 8px;
+    width: calc(var(--digits, 3) * 1ch + 16px);
+  }
+  .act-log-end:not(:empty) {
+    padding-inline: var(--s4);
+  }
+}
+@media (forced-colors: active) {
+  .act-line.act-hit {
+    outline: 2px solid;
+  }
+}

@@ -26,6 +26,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import reserve  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
 STATUS = "/api/blood-source/v1/status"
@@ -467,18 +470,21 @@ class Stop(Case):
         return s
 
     def test_running_request_finishes(self):
-        server = self.lived_in()
+        # Keep the port out of other tests' hands even after the listener closes.
+        held = reserve()
+        self.addCleanup(held.close)
+        address = held.getsockname()
+        server = self.lived_in(listen=f"{address[0]}:{address[1]}")
         s = self.slow(server)
-        idle = socket.create_connection(("127.0.0.1", server.port), timeout=20)
+        idle = socket.create_connection(address, timeout=20)
         self.addCleanup(idle.close)
         # One answer first, so that the server has surely accepted it.
         idle.sendall(b"HEAD /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
         self.assertIn(b" 200 ", idle.recv(65536))
-        port = server.port
         server.signal()
         self.assertEqual(idle.recv(1), b"", "an idle connection is closed at once")
-        with self.assertRaises(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(address, timeout=5).close()
         self.assertIsNone(server.process.poll(), "the server did not wait for its request")
         got = bytearray()
         while part := s.recv(1 << 20):

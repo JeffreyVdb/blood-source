@@ -336,7 +336,9 @@ review-without-verdict {} Only a submitted review that approves or asks for chan
 reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+run-again-too-often {"most":50} This run was run again 50 times, and that is the most. Start a new one.
 run-done {} This run is done already.
+run-merge-closed {} The merge request of this run is closed or deleted, so the run can no longer be approved. Cancel the run, or open the merge request again.
 run-not-done {} This run is not done yet. Cancel it first.
 run-not-waiting {} This run does not wait for approval.
 run-other-commit {} This run is for a different commit than the one you looked at. Look at the new one and try again.

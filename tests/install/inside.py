@@ -1379,7 +1379,8 @@ def the_server_outlives_a_child_without_memory():
             stop.set()
             asker.join()
             hook.unlink(missing_ok=True)
-        if events.exists():
+        # With the server its group went as well, and the new one counts from zero. Then deaths() shows what was ended.
+        if deaths() == ended and events.exists():
             assert int(dict(line.split() for line in events.read_text().splitlines())["oom_kill"]) > int(before) or more, "nothing was ended, so this shows nothing"
         return pid, unit("MainPID"), answers, deaths() - ended
 
