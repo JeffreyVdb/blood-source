@@ -81,7 +81,8 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Runs that are not done | 500 for a repository. More are refused and noted |
 | Outputs of a job | 1 MiB |
 | Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
-| Artifacts | 2 GiB each, 100 for a run, and a limit for each repository |
+| Artifacts | 2 GiB each in at most 1,000 blocks, 100 for a run, and 10 GiB for a repository unless the settings say otherwise. 200 MB of the disk stay free |
+| People who follow a log at the same time | 6 with a place to wait. Others are told to ask again after 3 seconds |
 | Time of a job | 6 hours unless `timeout-minutes` says less, or the settings of the runner |
 
 **Taking turns.** Of the jobs that a runner could take, it gets the oldest of the owner with the fewest running jobs. So one busy repository does not keep the others waiting.
@@ -140,6 +141,60 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 - **Artifacts** go from the container to the server, with the protocol that `actions/upload-artifact` 4 and later and `actions/download-artifact` speak (`ACTIONS_RESULTS_URL`). These actions refuse to work when `GITHUB_SERVER_URL` is neither github.com nor a name under `.localhost`. That is in their own source (MIT, `isGhes`), looked at on 2026-12-28 in versions 7.0.2 and 8.0.2. So the runner gives exactly these two actions another value there, and unchanged workflows work.
 - **Caches** are answered by the machine of the runner (`ACTIONS_CACHE_URL`, the first version of that protocol, which `actions/cache` 6.1.0 uses with every server that is not GitHub). The process of the job answers inside the network of the job, so no port of the machine is open to jobs.
 
+## Logs
+
+`bs.logs.Logs` is all that the rest of the server knows of them: `append`, `read`, `state`, `complete`, `remove`, and `hold` for somebody who reads piece by piece. The store of phase 6 can stand behind the same functions.
+
+**For the engine**
+- `complete(job, lines)` comes before the transaction that ends the job and writes `jobs.log_lines`. It fails with `Gap { want }` until all lines are there. Doing it twice does no harm.
+- For a job that was lost, `complete(job, None)` takes what is there and answers how many lines that is. Without any lines it makes an empty log, and the answer is 0.
+- Whoever deletes a row of `jobs` or `runs`, or sets `log_gone_at`, does nothing about files. Triggers do.
+
+**The file.** One for each job, only ever added to. It begins with 32 bytes that name the job and hold a random salt. Each batch has a head with the number of its first line, how many there are, its length, and a checksum over the salt, the head and the lines. A batch that a crash cut short is cut off when the file is next opened, and nobody was told that it is there. Damage before the last whole batch is never cut: the lines after it stay readable, and the text says which are missing.
+
+**Text.** Lines are stored as they came. They leave the server only through `bs.logs.plain`, or `bs.logs.coloured` for the web interface: no control characters, no sequences for terminals except colours, no characters that change the order of the text.
+
+**For people**
+
+| Address | What |
+|---|---|
+| `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs` | The log as text, with the time before each line. `from`, `tail`, `step`, `attempt` and `q` (with `qi=true` for any case) choose lines, `format=ndjson` gives an object for each |
+| `GET /api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/lines` | Up to `limit` lines from the number `from` on, with `next` to go on from, and `is_complete`. With `wait=25` it answers when there is something new, or after so many seconds. `again_ms` says how long to wait before the next request |
+
+A log whose time is over answers 410, for those who may read the repository.
+
+## Artifacts
+
+They arrive with the protocol of `@actions/artifact`. We looked at its source (MIT) and copied nothing.
+
+1. `CreateArtifact` makes a row and answers an address for sending. Only the job that made it can send, for 2 hours, and only while it runs.
+2. Each block reserves its room in the database, in the limits of the repository and on the disk, before its first byte is written. So uploads side by side cannot pass a limit. A block is acknowledged once it is on the disk.
+3. The list of blocks makes one file of them: joined, hashed, synced, renamed to its number, and then the row. This needs room for the artifact twice for a while.
+4. `FinalizeArtifact` compares the size and the hash. From then on the artifact is there.
+
+- A name is there once for each attempt of a run. `overwrite` deletes first. One that was cut short makes room for the same job at once, and for other jobs when that job is over.
+- A run sees the artifacts of its own attempts and no others. If two attempts have the same name, the newer one counts.
+- Addresses for reading are for one artifact and 10 minutes. Every address has a secret of its own, stored as a hash.
+- The hash is computed again whenever an artifact is sent. If it is wrong, the last piece never leaves, so no client takes the file for whole.
+- `GET …/actions/artifacts/{id}/zip` answers with the file itself, not with a redirect.
+- What was not finished after a day goes, unless its job still runs.
+
+**What the runner has to give to a job**
+
+| Variable | Value |
+|---|---|
+| `ACTIONS_RUNTIME_TOKEN` | `<header>.<claims>.<bs_job_…>`, the first two as JSON in base64url without `=`: `{"alg":"none","typ":"JWT"}` and `{"scp":"Actions.Results:<run>:<job>"}`. The client takes it for a JWT and reads `scp`. The part for the signature is the token of the job. The server looks up its hash and nothing else, so claims that somebody changes do nothing |
+| `ACTIONS_RESULTS_URL` | The address of the server, with a `/` at the end |
+| `GITHUB_SERVER_URL` | Only for these two actions: `https://github.com`, or a name under `.localhost` |
+| `GITHUB_RETENTION_DAYS` | The setting `actions.artifact_days`. The client shortens `retention-days` to it |
+| `GITHUB_RUN_ID`, `GITHUB_REPOSITORY`, `GITHUB_WORKSPACE`, `RUNNER_TEMP` | As always. The client fails without some of them |
+
+Mask the whole value of `ACTIONS_RUNTIME_TOKEN` and the token in it.
+
+**For whoever sends lines:** 409 `log-gap` has the number that is wanted in `values.want`. If the runner has deleted those lines already, because an old backup was restored, it sends lines in their place that say so. 409 `log-complete` and 413 `log-full` do not go away by trying again; the job goes on without its log. 401 means that the job is over.
+
+**Checked on 2026-12-28** with `tests/logs/actions.py`, which runs the real `dist` of `actions/upload-artifact` 7.0.2 and `actions/download-artifact` 8.0.2 with node: 30 MB in several blocks, one file without an archive, an empty one, `overwrite`, a name that is taken, download by name, by number, of all, and without unpacking.
+
 ## Known traps
 
 | Trap | What we do |
@@ -163,3 +218,8 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 ## Settings
 
 Actions are **off** in a repository until its owner turns them on. A repository that already has workflows would otherwise start them all on the day of the upgrade, and its merge requests would wait for checks that no machine can run. The page of the repository says that there are workflows and offers the switch.
+
+## Built so far
+
+- **`bs.logs` and `bs.artifacts`**, with their addresses, backup, `doctor` and expiry. `tests/logs/run.py` kills the server while lines and artifacts arrive, makes a backup in between, and fills the disk. Until `bs.identify` knows the token of a job, `bs.web.job_of` looks it up.
+- Not there: one archive with all logs of a run (`/actions/runs/{run_id}/logs` in Forgejo's API), and `Range` for logs and artifacts.

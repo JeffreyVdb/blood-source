@@ -13,6 +13,7 @@ answer-not-number {"question":2} The answer to question 2 of the form has to be 
 answer-not-offered {"question":2} The form does not offer this answer to question 2.
 answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
+artifact-gone {} This artifact was deleted, because its time was over.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
 author-as-reviewer {} The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
@@ -147,6 +148,10 @@ last-administrator {} This is the last administrator. Make somebody else an admi
 last-column {} A board needs at least one column.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+log-complete {} The log of this job is complete, so nothing can be added.
+log-full {} The log of this job has as much as a log may have.
+log-gap {"want":120} Lines are missing before these. Go on with line 120.
+log-gone {} This log was deleted, because its time was over.
 may-not-merge {} The rules of the base branch do not let you merge into it.
 merge-asked {} This merge request is set to merge by itself already.
 merge-behind {} The base branch has new commits. Update the branch of this merge request first.

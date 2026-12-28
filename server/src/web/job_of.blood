@@ -1,0 +1,30 @@
+/// The job that sent a request.
+///
+/// This stands in for the credential of a job until `bs.identify` knows it. Nothing else here reads the token.
+namespace bs.web
+
+/// What the token of every job begins with.
+priv const JOB_TOKEN: str = "bs_job_"
+
+pub service JobTokens {
+    /// The running job with this token.
+    fn find(token: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure };
+}
+
+pub layer JobTokens.Live: JobTokens needs { sql.Db, bs.secrets.Secrets } {
+    fn find(token: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure } {
+        if !token.starts_with(JOB_TOKEN) || !bs.secrets.is_text(token[JOB_TOKEN.len()..token.len()]) { return .None }
+        bs.work.first<bs.artifacts.Job>(sql"SELECT id, run_id AS run, repository_id AS repository, attempt FROM jobs WHERE token_hash = ${bs.secrets.stored(token)} AND state = 'running'")?
+    }
+}
+
+/// The running job whose token the request has, also in the form that docs/ACTIONS.md has for `ACTIONS_RUNTIME_TOKEN`:
+/// three parts with dots between them, of which the last one is the token.
+pub fn job_of(call: httpd.Call) -> Option<bs.artifacts.Job> needs { JobTokens } fails { Refusal } {
+    if call.header_count("Authorization") != 1 { return .None }
+    let .Some(.Token { secret }) = read_authorization(call.header("Authorization") ?? "", "") else { return .None }
+    let parts = secret.split(".")
+    // Whatever stands before the last dot is never looked at: anybody can write it.
+    if parts.len() != 1 && parts.len() != 3 { return .None }
+    from_work(try JobTokens.find(parts[parts.len() - 1]))?
+}

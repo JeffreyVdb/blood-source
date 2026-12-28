@@ -45,6 +45,9 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.push_cpu_seconds", default: "10800", about: "How many seconds of processor time one push may take, up to 604800. 0 sets no limit." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
         Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
+        Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
+        Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
+        Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -64,6 +67,7 @@ pub struct Config {
     pub cache: CacheConfig,
     /// Where webhooks may go although it is internal.
     pub allowed_hosts: Hosts,
+    pub actions: ActionsConfig,
     pub log: LogConfig,
 }
 
@@ -126,6 +130,15 @@ pub struct CacheConfig {
     pub memory_mb: u64,
 }
 
+/// What workflows leave behind.
+@derive(Copy)
+pub struct ActionsConfig {
+    pub artifact_days: u64,
+    pub log_days: u64,
+    /// For one repository.
+    pub artifacts_mb: u64,
+}
+
 @derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
@@ -166,6 +179,11 @@ priv fn read_config(mut r: Reader) -> Config {
         },
         allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },
+        actions: ActionsConfig {
+            artifact_days: take(mut r, "actions.artifact_days", { text => read_number(text, 1, 3650) }) ?? 90,
+            log_days: take(mut r, "actions.log_days", { text => read_number(text, 1, 3650) }) ?? 365,
+            artifacts_mb: take(mut r, "actions.artifacts_mb", { text => read_number(text, 0, 104_857_600) }) ?? 0,
+        },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,

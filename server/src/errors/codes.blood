@@ -115,6 +115,14 @@ pub enum Code {
     KeyTaken,
     NoReadOnlyKeys,
 
+    // Jobs, their logs and artifacts
+    /// The runner has to go on with this line.
+    LogGap { want: i64 },
+    LogComplete,
+    LogFull,
+    LogGone,
+    ArtifactGone,
+
     // Repositories
     Archived,
     /// Said only to those who may read it.
@@ -490,6 +498,11 @@ pub fn Code.said(c: Code) -> Said {
         .DefaultBranchStays => said("default-branch-stays", "The default branch cannot be deleted. Make another one the default first."),
         .ReservedRef => said("ref-reserved", "Only the server itself changes refs of this name."),
         .RefTwice => said("ref-changed-twice", "One ref cannot be changed twice at once."),
+        .LogGap { want } => said_with("log-gap", [("want", .Count(want))], "Lines are missing before these. Go on with line $want."),
+        .LogComplete => said("log-complete", "The log of this job is complete, so nothing can be added."),
+        .LogFull => said("log-full", "The log of this job has as much as a log may have."),
+        .LogGone => said("log-gone", "This log was deleted, because its time was over."),
+        .ArtifactGone => said("artifact-gone", "This artifact was deleted, because its time was over."),
         .RefBusy => said("ref-busy", "Somebody else is changing this branch or tag. Try again in a moment."),
         .Outdated { what } => {
             let term = what.term()
