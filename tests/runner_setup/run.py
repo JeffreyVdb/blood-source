@@ -509,6 +509,15 @@ class Machine(unittest.TestCase):
         finally:
             self.finish(job, 120)
 
+    def check_directories(self):
+        for disk, names in (("home", ("runner", "tmp", ".local", ".config", ".cache")),
+                            ("state", ("runner", "shm", "run", "probe", "probe-bridge", "probe-storage", "probe-bridge-storage"))):
+            root = f"{BASE}/{disk}"
+            self.assertEqual(sudo("stat", "-c%U:%G %a", root, check=True).stdout.strip(), "root:root 755", root)
+            for name in names:
+                path = f"{root}/{name}"
+                self.assertEqual(sudo("stat", "-c%U:%G %a", path, check=True).stdout.strip(), f"{NAME}:{NAME} 700", path)
+
     def check_podman_records(self):
         store = f"{BASE}/home/.local/share/containers/storage"
         for name in ("db.sql", "overlay-containers"):
@@ -565,6 +574,21 @@ class Installed(Machine):
         spans = sorted((int(first), int(first) + int(count), who) for who, first, count in ours)
         for one, two in zip(spans, spans[1:]):
             self.assertTrue(one[1] <= two[0] or NAME not in (one[2], two[2]), "the subordinate ids overlap")
+
+    def test_ab_only_root_can_change_the_mounts(self):
+        self.check_directories()
+        sudo("systemctl", "stop", NAME, check=True)
+        try:
+            for name in ("home/tmp", "state/shm", "state/run", "state/runner"):
+                path = f"{BASE}/{name}"
+                self.assertNotEqual(sudo("-u", NAME, "mv", path, path + ".saved").returncode, 0, path)
+                self.assertNotEqual(sudo("-u", NAME, "ln", "-sT", "probe", path).returncode, 0, path)
+        finally:
+            sudo("systemctl", "start", NAME, check=True)
+        pid = sudo("systemctl", "show", NAME, "-p", "MainPID", "--value", check=True).stdout.strip()
+        for source, target in (("home/tmp", "/tmp"), ("home/tmp", "/var/tmp"), ("state/shm", "/dev/shm"), ("state/run", f"/run/{NAME}")):
+            ids = sudo("stat", "-Lc%d:%i", f"{BASE}/{source}", f"/proc/{pid}/root{target}", check=True).stdout.split()
+            self.assertEqual(ids[0], ids[1], target)
 
     def test_b_the_self_test(self):
         said = runner("check", "--json")
@@ -706,6 +730,7 @@ class Installed(Machine):
     def test_fb_what_the_service_sees_and_leaves(self):
         for unit in (NAME, f"{NAME}-jobs", f"{NAME}-fence"):
             pid = sudo("systemctl", "show", "--property=MainPID", "--value", unit).stdout.strip()
+            self.assertEqual(sudo("systemctl", "show", unit, "-p", "NeedDaemonReload", "--value", check=True).stdout.strip(), "no", unit)
             limits = sudo("cat", f"/proc/{pid}/limits", check=True).stdout
             self.assertRegex(limits, r"(?m)^Max core file size +0 +0 ", unit)
         self.assertRegex(self.job("ulimit -Hc").text(), r"(?m)^0$")
@@ -1236,6 +1261,11 @@ class Before(Machine):
                 self.assertIn("Take these lines out", said.stderr)
                 sudo("sed", "--in-place", f"/^{NAME}:/d", "/etc/subuid", "/etc/subgid", check=True)
                 said = runner("remove", "--yes")
+                self.assertEqual(said.returncode, 1, said.stderr)
+                self.assertIn(f"The group {NAME}", said.stderr)
+                sudo("groupmod", "--new-name", f"{NAME}-saved", NAME, check=True)
+                said = runner("remove", "--yes")
+                sudo("groupdel", f"{NAME}-saved", check=True)
                 if how == "gone":
                     self.assertEqual((said.returncode, left()), (1, [ETC]), said.stderr)
                     self.assertIn(ETC, said.stderr)
@@ -1386,8 +1416,11 @@ class Before(Machine):
         uid, gid = (sudo("id", flag, NAME, check=True).stdout.strip() for flag in ("-u", "-g"))
         sudo("mkfs.ext4", "-q", "-m", "0", "-E", f"root_owner={uid}:{gid}", disk, check=True)
         sudo("systemctl", "start", mount, check=True)
-        sudo("chmod", "700", state, check=True)
+        sudo("chown", f"{NAME}:{NAME}", f"{BASE}/home", check=True)
+        sudo("chmod", "700", state, f"{BASE}/home", check=True)
         sudo("mv", f"{BASE}/runner", state, check=True)
+        for name in ("boot", "check.json"):
+            sudo("mv", f"{state}/runner/{name}", state, check=True)
         sudo("install", "-d", "-m700", "-o", NAME, "-g", NAME, f"{state}/run", f"{state}/shm", check=True)
         self.assertLess(int(sudo("stat", "-c%b", disk, check=True).stdout) * 512, 1536 << 20)
         sudo("nft", f"delete table inet {TABLE}; table inet {TABLE} {{ chain fence {{ }}; }}", check=True)
@@ -1407,9 +1440,27 @@ class Before(Machine):
         job()
         secret = sudo("sha256sum", f"{ETC}/secret", check=True).stdout
         self.version_one()
+        self.assertIn("need setup", runner("check").stderr)
+        # Even a link to the original directory is refused. No unit may bind it on a restart.
+        paths = [f"{BASE}/{name}" for name in ("home/tmp", "state/shm", "state/run", "state/runner")]
+        for path in paths:
+            sudo("-u", NAME, "mv", path, path + ".saved", check=True)
+            sudo("-u", NAME, "ln", "-s", path + ".saved", path, check=True)
+        killed(self, "setup", self.setup_options([], code=False), hold=f"mounted {BASE}/home")
+        refused = self.set_up(code=False, check=False)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn(paths[0], refused.stderr)
+        self.assertNotEqual(sudo("systemctl", "start", NAME).returncode, 0)
+        self.assertNotEqual(sudo("systemctl", "is-active", NAME).returncode, 0)
+        for path in paths:
+            self.assertEqual(sudo("readlink", path, check=True).stdout.strip(), path + ".saved")
+            sudo("unlink", path, check=True)
+            sudo("mv", path + ".saved", path, check=True)
+        killed(self, "setup", self.setup_options([], code=False), hold="moved the boot mark")
         said = self.set_up(code=False)
         self.assertIn("already", said.stderr)
         self.assertIn("one with 1.5 GiB for logs", said.stderr)
+        self.check_directories()
         self.assertEqual((sudo("sha256sum", f"{ETC}/secret").stdout, len(self.server.runners)), (secret, 1))
         self.assertTrue(json.loads(runner("check", "--json").stdout)["good"])
         self.assertIn("made by blood-source", sudo("nft", "list", "table", "inet", TABLE).stdout.lower())

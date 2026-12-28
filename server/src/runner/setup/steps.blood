@@ -109,9 +109,16 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
 
     say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one for logs on their way, in ${n.state_disk()}")
     make_base(n, mut w)?
+    // An older service must not start again while only one of its disks is ready. Jobs have their own
+    // service and keep the same directories, the same mounts and their logs throughout.
+    if is_there(n.unit_file()) && !ready_disks(n) {
+        say("Stopping the runner while the disks are prepared. Jobs already running go on")
+        let _ = call("The runner cannot be stopped", ["systemctl", "--quiet", "--no-reload", "disable", "--now", n.unit()], 120_000)?
+        Progress.reached("stopped for the disks")
+    }
     make_root(n)?
     for m in n.mounts() {
-        make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state(), account)?
+        make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state())?
         // Nobody can write here while nothing is mounted.
         if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
         place(n, mut w, m.file, mount_text(m), 420)?
@@ -133,9 +140,9 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     copy_program(n, exe)?
     Progress.reached("program")
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    for m in n.mounts() { mount_disk(m, account)? }
+    for m in n.mounts() { mount_disk(m)? }
     make_places(n, account)?
-    let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "--no-reload", "enable", n.unit()])?
+    let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
     Progress.reached("enabled")
 }
 
@@ -270,7 +277,7 @@ priv fn clear_staged_base(n: Names) needs { Host } fails { Trouble } {
     if (try std.sys.Fs.remove(staged)) is .Err(_) { fail foreign(staged) }
 }
 
-priv fn make_disk(m: Mount, size: u64, is_reserved: bool, a: Account) needs { Change } fails { Trouble } {
+priv fn make_disk(m: Mount, size: u64, is_reserved: bool) needs { Change } fails { Trouble } {
     if is_there(m.disk) {
         // It may be from a version that did not reserve it. If there is no room for that now, all is as it was.
         if is_reserved && !reserve(m.disk) { say("There is no room to reserve ${m.disk} on this machine. Make some, then run this again") }
@@ -285,7 +292,7 @@ priv fn make_disk(m: Mount, size: u64, is_reserved: bool, a: Account) needs { Ch
     let _ = call("The file for the disk cannot be made", ["truncate", "--size=$size", staged.clone()])?
     if is_reserved && !reserve(staged) { fail Trouble { what: "The disk for logs needs ${size_text(size)}, and /var/lib has no room for it" } }
     // "nodiscard": otherwise it gives back what was just reserved.
-    let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "nodiscard,root_owner=${a.uid}:${a.gid}", staged.clone()], 600_000)?
+    let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "nodiscard,root_owner=0:0", staged.clone()], 600_000)?
     Progress.reached("staged ${m.disk}")
     std.sys.Fs.rename(staged, m.disk) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
     Progress.reached("made ${m.disk}")
@@ -320,19 +327,47 @@ priv fn is_mounted(directory: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn mount_disk(m: Mount, a: Account) needs { Change } fails { Trouble } {
+priv fn mount_disk(m: Mount) needs { Change } fails { Trouble } {
     let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "--no-reload", "enable", "--now", m.unit.clone()])?
     if !is_mounted(m.directory) { fail Trouble { what: "The disk for jobs is not mounted at ${m.directory}", next: "See: systemctl status '${m.unit}'" } }
-    give(m.directory, a.uid, a.gid, 448)?
+    give(m.directory, 0, 0, 493)?
     Progress.reached("mounted ${m.directory}")
 }
 
-/// The service cannot start without these. What is in the disks belongs to the account, which may have put anything in their
-/// place: `install` as the account can do no harm with it.
-priv fn make_places(n: Names, a: Account) needs { Host } fails { Trouble } {
-    let _ = call("Directories for temporary files cannot be made", [
-        "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "install", "--directory", "--mode=700", "${n.home()}/tmp", "${n.state()}/shm", "${n.state()}/run",
-    ])?
+/// The roots are also the parents of the names systemd binds. Only root may change those names.
+priv fn safe_parent(path: str) -> bool needs { std.os.Libc } {
+    let raw = std.os.lstat(path) ?? return false
+    let st = std.sys.stat_meta(raw)
+    st.kind == .Dir && std.sys.stat_uid(raw) == 0 && std.sys.stat_gid(raw) == 0 && st.mode % 4096 == 493
+}
+
+priv fn places(n: Names) -> Vec<str> {
+    let out = ["${n.home()}/$d" for d in ["runner", "tmp", ".local", ".config", ".cache"]]
+    for d in ["runner", "shm", "run", "probe", "probe-bridge", "probe-storage", "probe-bridge-storage"] { out.push("${n.state()}/$d") }
+    out
+}
+
+/// Also before a separate runner check, which can start the service and read what it wrote.
+priv fn ready_disks(n: Names) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !safe_parent(n.base()) { return false }
+    for m in n.mounts() { if !is_mounted(m.directory) || !safe_parent(m.directory) { return false } }
+    !is_there("${n.state()}/boot") && places(n).all({ p => is_directory(p) })
+}
+
+/// Both disks belong to root now. Look only at their immediate children, never through a link.
+priv fn make_places(n: Names, a: Account) needs { Change } fails { Trouble } {
+    for path in places(n) {
+        if !is_there(path) { std.sys.Fs.create_dir_mode(path, 448) catch { e => fail trouble_of("A directory cannot be made", e) } }
+        if !is_directory(path) { fail Trouble { what: "$path must be a directory, not a link or a file", next: "Move it aside, restore the original directory and run setup again." } }
+        give(path, a.uid, a.gid, 448)?
+    }
+    // A restart in the same boot must leave the runtime files of running jobs alone.
+    let old = "${n.state()}/boot"
+    if is_there(old) {
+        if !is_plain(old) { fail Trouble { what: "$old must be an ordinary file" } }
+        publish_new(old, "${n.state()}/runner/boot")?
+        Progress.reached("moved the boot mark")
+    }
 }
 
 priv fn copy_program(n: Names, exe: str) needs { Host } fails { Trouble } {
@@ -497,8 +532,10 @@ pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 }
 
 /// Tests at once, in the running service or by starting it.
-pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
+pub fn check_now(n: Names) -> Found needs { Host, std.os.Libc } fails { Trouble } {
+    be_alone()?
     if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
+    if !ready_disks(n) { fail Trouble { what: "The disks of the runner need setup before they can be checked", next: "Run this version of blood-source with runner setup." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
     if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
         let _ = try start(n)
@@ -509,10 +546,13 @@ pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
     // This process joins the jobs, so that the test has their limits. What it starts inherits that.
     enter(n)?
     // Whatever comes of it, what it found is in its file, or nothing is.
-    let _ = try call("The self-test did not end", [
+    let words: Vec<str> = [
         "nsenter", "--target=$pid", "--mount", "--ipc", "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
-        "--bounding-set=-all,+setuid,+setgid", n.program(), "runner", "check", "--as-name", n.name.clone(), "--inside",
-    ], 300_000)
+        "--bounding-set=-all,+setuid,+setgid",
+    ]
+    words.append_cloned(check_words(n, n.program()))
+    words.append_cloned(["runner", "check", "--as-name", n.name.clone(), "--inside"])
+    let _ = try call("The self-test did not end", words, 300_000)
     last_found(n) ?? fail no_answer(n)
 }
 
@@ -563,6 +603,10 @@ pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble 
     if has_account && !lines.is_empty() {
         let whose = if read_mark(n) is .Some(_) { "setup did not make them" } else { "nothing here says whether setup made them" }
         fail Trouble { what: "Subordinate ids would go with the account ${n.name}, and $whose: ${std.text.join(lines, ", ")}. Nothing was removed", next: "Take these lines out of the files, or give them to another account." }
+    }
+    // userdel can remove the account's group as well.
+    if has_account && !lines_of("/etc/group", n.name).is_empty() && !(w.part("group", n.name) is .Some(g) && g.is_ours()) {
+        fail Trouble { what: "The group ${n.name} could go with the account, and nothing says that setup made it. Nothing was removed", next: "Look at the group and give it another name before removing the runner." }
     }
     for m in n.mounts() {
         if is_mounted(m.directory) && !is_free(w, m.file) { fail Trouble { what: "${m.directory} is mounted, and the unit for that, ${m.file}, is not from setup. Nothing was removed", next: "Stop what uses it and unmount it: sudo umount ${m.directory}" } }

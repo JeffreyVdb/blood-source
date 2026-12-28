@@ -17,6 +17,10 @@ Requires=JOBS
 Wants=FENCE
 After=JOBS FENCE
 RequiresMountsFor=/var/lib/NAME/home /var/lib/NAME/state
+# Check the sources before systemd sets up the mounts, also on the first start after an upgrade.
+AssertPathIsSymbolicLink=!/var/lib/NAME/home/tmp
+AssertPathIsSymbolicLink=!/var/lib/NAME/state/run
+AssertPathIsSymbolicLink=!/var/lib/NAME/state/shm
 StartLimitIntervalSec=0
 
 [Service]

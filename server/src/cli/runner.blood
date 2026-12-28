@@ -362,6 +362,7 @@ impl Answer for bs.runner.setup.Found { fn words(a: Self) -> str { bs.runner.set
 
 priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit needs { Machine } fails { Problem } {
     if inside {
+        if bs.runner.setup.is_root() { fail Problem { what: "The service runs its checks as ${n.name}.", next: "Run runner check without --inside.", exit: .NotAllowed } }
         let f = bs.runner.setup.examine(n)
         bs.runner.setup.keep_found(n, f)
         answer(f, Output { json })?

@@ -81,7 +81,7 @@ pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 /// What the account sees as `/`: empty directories, into which the service puts what is needed.
 pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
 /// What the last self-test found. The account writes it.
-pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/check.json" }
+pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/runner/check.json" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
