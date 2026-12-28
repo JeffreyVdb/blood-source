@@ -193,6 +193,56 @@ class Commands(Case):
         self.assertIn("reopened", run("reopen", 1))
         self.assertIn("does not exist", run("show", 99, code=4))
 
+    def test_releases(self):
+        run = lambda who, *words, **how: self.run_it(who, *words, **how)
+        data = {"tool linux.tar.gz": os.urandom(300_000), "SHA256SUMS": b"abc  tool\n"}
+        for name, content in data.items():
+            (self.dir / name).write_bytes(content)
+        (self.dir / "notes.md").write_text("What is *new*\n")
+        files = [word for name in data for word in ("--file", name)]
+        self.assertIn("There are no releases in bob/tool.", run("bob", "release", "list"))
+        run("bob", "release", "show", code=4)
+
+        self.assertIn("Release rel/1.0 of bob/tool published. http://", run("erin", "release", "create", "rel/1.0", "--title", "One", "--body-file", "notes.md", "--tag-message", "The first", *files))
+        shown = json.loads(run("dave", "release", "show", "--json"))
+        self.assertEqual((shown["tag"], shown["name"], shown["state"], shown["notes"]), ("rel/1.0", "One", "published", "What is *new*\n"))
+        self.assertEqual({f["name"]: f["size"] for f in shown["files"]}, {name: len(content) for name, content in data.items()})
+        there = self.dir / "there"
+        there.mkdir()
+        self.assertIn("SHA256SUMS written, 10 bytes.", run("dave", "release", "download", "--name", "SHA256SUMS", where=there))
+        # What is there is never overwritten.
+        self.assertIn("is there already", run("dave", "release", "download", "rel/1.0", "--name", "SHA256SUMS", code=2, where=there))
+        got = json.loads(run("dave", "release", "download", "rel/1.0", "--to", "there", "--name", "tool linux.tar.gz", "--json"))["files"]
+        self.assertEqual((there / "tool linux.tar.gz").read_bytes(), data["tool linux.tar.gz"])
+        self.assertEqual(len(got), 1)
+        run("dave", "release", "download", "--name", "nothing", code=4)
+
+        # A draft is not there for those who only read, and not told apart from nothing.
+        run("erin", "release", "create", "v2", "--draft", "--file", "SHA256SUMS")
+        self.assertEqual(run("dave", "release", "show", "v2", code=4), run("dave", "release", "show", "v2-never", code=4).replace("v2-never", "v2"))
+        self.assertNotIn("v2", run("dave", "release", "list"))
+        self.assertRegex(run("erin", "release", "list"), r"v2 +v2 +draft .* 1 files")
+        run("erin", "release", "upload", "v2", "notes.md")
+        self.assertIn("of this name already", run("erin", "release", "upload", "v2", "notes.md", code=6))
+        run("dave", "release", "publish", "v2", code=4)
+        run("dave", "release", "delete", "rel/1.0", code=5)
+        run("erin", "release", "edit", "v2", "--title", "Two")
+        self.assertIn("published", run("erin", "release", "publish", "v2"))
+        run("erin", "release", "publish", "v2", code=6)
+        self.assertIn("Two (v2), published", run("dave", "release", "show"))
+
+        # A file that is missing leaves a draft, and says how to go on.
+        said = run("erin", "release", "create", "v3", "--file", "notes.md", "--file", "missing", code=2)
+        self.assertIn("release publish", said)
+        self.assertIn("draft", run("erin", "release", "show", "v3"))
+        run("dave", "release", "show", "v3", code=4)
+
+        self.assertIn("Its tag is still there", run("erin", "release", "delete", "v2"))
+        run("erin", "release", "show", "v2", code=4)
+        run("erin", "release", "undelete", "v2")
+        self.assertIn("SHA256SUMS", run("erin", "release", "show", "v2"))
+        run("erin", "release", "undelete", "v2", code=4)
+
     def test_files(self):
         """A screenshot goes into a comment without a commit, and comes back without a clone."""
         run = lambda who, *words, **how: self.run_it(who, *words, **how)
