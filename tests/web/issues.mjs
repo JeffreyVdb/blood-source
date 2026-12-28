@@ -508,7 +508,9 @@ describe("writing", { concurrency: 4 }, () => {
       assert.equal(await field.inputValue(), "strong words");
       const tools = page.locator(".new-comment").getByRole("toolbar");
       await tools.getByRole("button").first().focus();
+      // The last one attaches files.
       await page.keyboard.press("End");
+      await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("Enter");
       assert.match(await field.inputValue(), /^- \[ \] strong words/);
       await button(page, "Preview").click();

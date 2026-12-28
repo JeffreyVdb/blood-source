@@ -199,6 +199,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
 - **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
 - **A push that a limit refuses names the command that helps.** Nothing but plain file endings and paths gets into that command, because people copy it into a shell.
+- **A new repository gets the setup with one tick:** images, design files, video and audio, left out of clones. The settings have every kind, own patterns and the merge request. If the commit fails, the repository stays and the settings open.
+- **A picture in a text keeps the place where somebody put it**, while they go on typing. The text cannot be sent before its files are there, because a text that names a missing file is worse than a short wait.
+- **Files that a program attached can be deleted without a question**, because the same place offers to bring them back.
 - **The largest files in history are looked for on request.** It reads the directories of all commits, which nobody should wait for, and most repositories never need it.
 - **Unused files can go by hand before their 30 days**, but only if the last look is as new as the last push.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
@@ -411,8 +414,6 @@ From phase 3:
 *Reading source*
 - The file tree and "Go to file" leave out paths that are not UTF-8. Those files open from their folder.
 - There is no `raw/blob/{id}`.
-- Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
-- Pages show a file of Git LFS as the pointer that it is in Git, until the second half of large files in phase 4b. Raw addresses under `media/` have the file.
 - The links beside the lines of blame are 22 pixels high.
 - READMEs have no emoji codes, mentions, formulas or Mermaid diagrams.
 - Of more than 100 licence files, only 100 are listed, and those after the first 60 are not read.
@@ -495,7 +496,10 @@ From phase 4:
 From phase 4b:
 
 *Large files*
-- The pages do not show large files yet, and there is no page for their settings, locks and sizes.
+- Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
+- The lines of a text in Git LFS are not compared in a diff. Its pointer is, on request. Images are shown before and after.
+- Files at milestones are not possible. Their descriptions are texts, but nothing keeps track of files in them.
+- Uploads begin again from the start after a broken connection, and nothing scans them for viruses.
 - The limit for files in ordinary commits looks at pushes and at files changed through the API. A merge request from a fork can bring a larger one.
 - The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.

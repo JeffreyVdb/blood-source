@@ -202,6 +202,7 @@ While a server has never had an account, the HTML of `/` and `/user/login` answe
 | `/{owner}/{repo}/milestones` | `milestones` | `?q=`, `?state=`, `?page=` |
 
 - **The filter** is in the address: `q`, `state`, `sort`, `page`, `labels` (numbers or names with commas between them; an issue has all of them), `milestone` (number or title), `assignee`, `author`, `mentions` (names). `labels=0`, `milestone=0` and `assignee=0` mean none. What nothing here has is in `filter.unknown`, and the list is then empty and says so, instead of ignoring it.
+- **`text.files`** has the attached files: `{ id, uuid, name, size, uploader, at, listed, format, width, height }[]`. A picture has the last three, so that it has its place before it comes. `listed` are those whose address is not in the text. Texts in reviews and at lines have no `files`.
 - **The timeline** comes in parts of 50. The first and the last are always there, `?parts=2,3` brings others, and `?comment=` the one with that entry. At most 20 come at once. `total` counts only what whoever asks may see: a reference from a repository that is hidden from them is missing.
 - **A text** has `html`, and its `body` only for those who may change it, with the `version` that they send back.
 - With the issues of a repository switched off, all of these are 404, also for its owner. The settings are where one switches them on.
@@ -307,7 +308,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
