@@ -12318,7 +12318,11 @@ msgid "Enter the number of the thread or topic, with digits only."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.token"
-msgid "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."
+msgid "Enter the token that the service gave you, without spaces. It is needed again after the address or the service was changed."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.bot-token"
+msgid "Enter the token of the bot, which looks like 123456:ABC. It is needed again after the address or the service was changed."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.login"
@@ -12355,7 +12359,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-webhook-name"
-msgid "The name can have at most {most} bytes, in one line."
+msgid "The name can have at most {most} bytes, in one line and without characters that change the direction of writing."
 msgstr ""
 
 #. {most} is a number.
@@ -13540,6 +13544,23 @@ msgctxt "hooks.answerCut"
 msgid "Only the first 8 KB of an answer are kept."
 msgstr ""
 
+#. In the place of an answer that is not shown. A secret is a password, a token or a signature.
+msgctxt "hooks.answerHidden"
+msgid "This request had something secret in it, such as a token, and an answer can repeat that. So only its status and its size are kept."
+msgstr ""
+
+#. How much came back, for an answer that is not shown.
+msgctxt "hooks.answerSize"
+msgid "{count} byte came back."
+msgid_plural "{count} bytes came back."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the place of the size of an answer that is not shown, if it was longer than the server reads.
+msgctxt "hooks.answerLong"
+msgid "8 KB or more came back."
+msgstr ""
+
 #. Above a group of things that a webhook can send.
 msgctxt "hooks.groupRepository"
 msgid "Repository"
@@ -14226,7 +14247,7 @@ msgid "Deploy keys"
 msgstr ""
 
 msgctxt "errors.bad-tag-pattern"
-msgid "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros."
+msgid "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros. Neither can have characters that change the direction of writing."
 msgstr ""
 
 msgctxt "errors.deploy-key-exists"
@@ -14384,7 +14405,7 @@ msgid "There are no deploy keys."
 msgstr ""
 
 msgctxt "deploy-keys.archived"
-msgid "This repository is archived. Its keys can read, but none can be added, switched on or off, or deleted."
+msgid "This repository is archived. Its keys can read, and can be switched off or deleted. None can be added or switched on."
 msgstr ""
 
 #. About a key, beside its name.
@@ -14477,7 +14498,7 @@ msgstr ""
 
 #. In the dialog. <key/> is what somebody calls the key.
 msgctxt "deploy-keys.deleteAbout"
-msgid "Whatever uses <key/> can no longer reach this repository with it."
+msgid "Whatever uses <key/> can no longer reach this repository with it, and the runs that it started end."
 msgstr ""
 
 msgctxt "deploy-keys.deleted"

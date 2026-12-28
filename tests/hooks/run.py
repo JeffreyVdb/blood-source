@@ -12,6 +12,7 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 
 import base64
 import concurrent.futures
+import contextlib
 import hashlib
 import hmac
 import http.server
@@ -136,6 +137,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if words[0] == "never":
             room.open.wait(60)
             return
+        if words[0] == "echo":
+            # Everything that it got, in some of the forms in which programs write it.
+            got = "\n".join([self.path, str(self.headers), body.decode()])
+            text = "\n".join([got, urllib.parse.unquote(got), json.dumps(got), base64.b64encode(got.encode()).decode(), got[::-1]]).encode()
+            self.send_response(int(words[1]))
+            self.send_header("X-Echo", json.dumps(got)[:3000])
+            self.send_header("Location", room.url(f"/ok?{urllib.parse.quote(got[:500])}"))
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+            return
         for start, (status, text) in room.says.items():
             if self.path.startswith(start):
                 self.send_response(status)
@@ -167,6 +179,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     do_POST = do_PUT = do_GET
+
+
+def rewrite(w, text, *values):
+    """Writes into the database beside the server, for what only older versions wrote."""
+    with contextlib.closing(sqlite3.connect(w.data / "blood-source.db", timeout=20)) as db, db:
+        db.execute(text, values)
 
 
 def strange(test, head, body):
@@ -324,6 +342,7 @@ class Sending(Case):
         w, r = self.world(), self.receiver()
         self.tool(w)
         id = self.hook(w, r.url("/ok/push?a=b"), authorization_header=TOKEN, name="CI")
+        plain = self.hook(w, r.url("/ok/plain"), name="Plain")
         here = w.work / "work"
         old = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
         (here / "new file").write_text("x")
@@ -332,7 +351,7 @@ class Sending(Case):
         w.git(None, "commit", "-q", "-m", "second é", cwd=here)
         new = w.commit(here, "third")
         self.push(w, here)
-        [got] = r.wait(1)
+        [got] = [g for g in r.wait(2) if g.target != "/ok/plain"]
         self.signed(got)
         self.assertEqual((got.method, got.target, got.event, got.type), ("POST", "/ok/push?a=b", "push", "push"))
         self.assertEqual((got.headers["Authorization"], got.headers["X-Gitea-Hook-Installation-Target-Type"]), (TOKEN, "repository"))
@@ -351,7 +370,8 @@ class Sending(Case):
         [d] = self.settled(w, id)
         self.assertEqual((d["uuid"], d["state"], d["attempts"], d["problem"], d["repeats"], d["next_at"]), (got.uuid, "done", 1, "", None, None))
         self.assertEqual((d["request"]["body"], d["request"]["http_method"], d["request"]["url"]), (got.body.decode(), "POST", r.url("/ok/push?a=b")))
-        self.assertEqual((d["response"]["status"], d["response"]["body"]), (200, "thanks \ufffd<script>"))
+        # What was sent had a secret in it, so nothing of the answer is there but its status and its size.
+        self.assertEqual(d["response"], {"status": 200, "headers": {}, "body": "", "size": 16, "is_hidden": True})
         self.assertEqual(d["request"]["headers"]["X-Gitea-Signature"], got.headers["X-Gitea-Signature"])
         gitea = w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries", want=200)
         self.assertEqual(differences(gitea, ["HookDelivery"]), [])
@@ -361,7 +381,10 @@ class Sending(Case):
             self.assertNotIn(TOKEN, text)
             self.assertNotIn(SECRET, text.encode().decode("unicode_escape", "ignore"))
             self.assertNotIn("a secret, na", text)
-        # Nor does the database have it.
+        # Without one, the log shows the answer.
+        [d] = self.settled(w, plain)
+        self.assertEqual((d["response"]["status"], d["response"]["is_hidden"], d["response"]["body"]), (200, False, "thanks \ufffd<script>"))
+        # The database does not have the secrets either.
         for path in w.data.glob("blood-source.db*"):
             self.assertNotIn(TOKEN.encode(), path.read_bytes())
             self.assertNotIn(SECRET.encode(), path.read_bytes())
@@ -429,11 +452,9 @@ class Sending(Case):
         for (one, two), want in zip(zip(times, times[1:]), (0.1, 0.5, 3)):
             self.assertTrue(want <= two - one < want + 2, (two - one, want))
 
-        # A redirect is not followed, and the log says where it would have led.
-        end = time.monotonic() + 10
-        while not (d := self.log(w, moved)[0])["next_at"]:  # it is tried again as well
-            self.assertLess(time.monotonic(), end)
-        self.assertEqual(d["response"]["status"], 302)
+        # A redirect is not followed, and the log says where it would have led. Another try would only hear the same.
+        [d] = self.settled(w, moved)
+        self.assertEqual((d["response"]["status"], d["state"], d["attempts"]), (302, "failed", 1))
         self.assertIn(f"redirect to {r.url('/ok/redirected')}", d["problem"])
         self.assertEqual(r.at("/ok"), [])
 
@@ -535,6 +556,11 @@ class Makers(Case):
         r.wait(2, "/ok/his")
         self.drained(w)
         self.assertEqual(len(r.at("/ok/hers")), 1)
+        # A test by hand goes nowhere either: the address is still the one that Carol chose.
+        self.own(w, "POST", f"/{hers}/tests", None, 201)
+        self.drained(w)
+        self.assertEqual((len(r.at("/ok/hers")), self.log(w, hers)[0]["state"]), (1, "failed"))
+        self.assertIn("may no longer administer", self.log(w, hers)[0]["problem"])
         # Bob answers for it from now on.
         w.ask("bob", "PATCH", f"{HOOKS}/{hers}", {"active": True}, 200)
         self.assertEqual(self.off(w, hers), (True, None, "bob"))
@@ -931,7 +957,7 @@ class Rules(Case):
         self.assertEqual(w.ask("bob", "POST", HOOKS, good, 201)["active"], False)
         for change, code in (
             ({"type": "irc"}, "webhook-kind-unknown"), ({"type": "wechat"}, "webhook-kind-unknown"), ({"events": ["push", "wiki"]}, "webhook-event-unknown"),
-            ({"branch_filter": "a["}, "bad-webhook-filter"), ({"authorization_header": "a\r\nX: y"}, "bad-webhook-header"), ({"name": "x" * 300}, "bad-webhook-name"),
+            ({"branch_filter": "a["}, "bad-webhook-filter"), ({"authorization_header": "a\r\nX: y"}, "bad-webhook-header"), ({"name": "x" * 300}, "bad-webhook-name"), ({"name": "a\u202eb"}, "bad-webhook-name"),
             ({"config": {"url": r.url(), "content_type": "xml"}}, "bad-webhook-content-type"), ({"config": {"url": r.url(), "content_type": "json", "http_method": "PUT"}}, "bad-webhook-method"),
             ({"config": {"url": r.url(), "content_type": "json", "secret": "x" * 1001}}, "bad-webhook-secret"), ({"config": None}, "bad-field"), ({"type": None}, "bad-field"),
         ):
@@ -944,6 +970,11 @@ class Rules(Case):
         id = self.hook(w, r.url(), authorization_header=TOKEN, name="one", events=["push", "issues", "push"])
         shown = self.own(w, "GET", f"/{id}")
         self.assertEqual((shown["has_secret"], shown["has_authorization"], shown["events"], shown["kind"], shown["last_state"]), (True, True, ["push", "issues"], "forgejo", None))
+        # A name from before that turns the direction can be read, and the rest changed, until somebody gives another one.
+        rewrite(w, "UPDATE webhooks SET name = ? WHERE id = ?", "a\u202eb", id)
+        self.assertEqual(self.own(w, "PATCH", f"/{id}", {"is_active": True})["name"], "a\u202eb")
+        self.own(w, "PATCH", f"/{id}", {"name": "b\u202ea"}, 422)
+        self.assertEqual(self.own(w, "PATCH", f"/{id}", {"name": "one"})["name"], "one")
         # What is not mentioned stays. The authorization was meant for this address only.
         w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": []}, 200)
         self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{id}").items() if k != "updated_at"}, {k: v for k, v in shown.items() if k != "updated_at"})
@@ -1325,7 +1356,7 @@ class Services(Case):
         w, r = self.world(), self.receiver()
         _, here = self.tool(w)
         r.says = {
-            "/dingtalk": (200, '{"errcode":310000,"errmsg":"token 12:the-Token_1 is no friend"}'), "/telegram": (400, '{"ok":false,"description":"chat not found /bot12:the-Token_1/"}'),
+            "/dingtalk": (200, '{"errcode":130101,"errmsg":"token 12:the-Token_1 is no friend"}'), "/telegram": (400, '{"ok":false,"description":"chat not found /bot12:the-Token_1/"}'),
             "/matrix": (503, ""), "/slack": (404, "no_service"),
         }
         ids = {kind: self.service(w, r, kind) for kind in ("dingtalk", "telegram", "matrix", "slack")}
@@ -1335,7 +1366,8 @@ class Services(Case):
             [d] = self.settled(w, ids[kind])
             self.assertEqual((d["state"], d["attempts"]), ("failed", 1), d)
         [d] = self.log(w, ids["telegram"])
-        self.assertIn("chat not found /bot(hidden)/", d["problem"])
+        self.assertEqual((d["problem"], d["response"]["status"], d["response"]["is_hidden"], d["response"]["body"]), ("The answer had the status 400.", 400, True, ""))
+        self.assertEqual(d["response"]["size"], len(r.says["/telegram"][1]))
         self.assertNotIn("the-Token", json.dumps(d))
         r.wait(2, "/dingtalk")
         # Killed between two tries: the next one has the same id, so that Matrix shows one message.
@@ -1352,6 +1384,80 @@ class Services(Case):
             self.assertEqual((d["state"], d["problem"]), ("done", ""))
             self.assertGreater(d["attempts"], 1)
 
+    def test_what_a_receiver_repeats(self):
+        """Whatever comes back, and in whatever form: nothing of it is kept if the request had something secret in it."""
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        (here / ".build.yml").write_text("image: alpine/edge\n")
+        w.git("bob", "add", "-A", cwd=here)
+        ids = {}
+        for status in (200, 302, 400):
+            for kind in WELL:
+                ids[kind, status] = self.service(w, r, kind, ("push",), **({"url": r.url(f"/echo/{status}")}))
+            for name, more in (("header", {"authorization_header": "Bearer plain-secret"}), ("nothing", {})):
+                ids[name, status] = self.hook(w, r.url(f"/echo/{status}"), secret="signing-secret", **more)
+            ids["query", status] = self.hook(w, r.url(f"/echo/{status}?key=query-secret"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(len(ids))
+        until = time.monotonic() + 30
+        while w.query("SELECT count(*) FROM webhook_deliveries WHERE status IS NOT NULL") != [(len(ids),)]:
+            self.assertLess(time.monotonic(), until, w.query("SELECT state, problem FROM webhook_deliveries"))
+            time.sleep(0.05)
+        for (name, status), id in ids.items():
+            [d] = self.log(w, id)
+            [theirs] = w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries")
+            [row] = w.query("SELECT answer_headers, answer_body, problem FROM webhook_deliveries WHERE webhook_id = ?", id)
+            answer = d["response"]
+            self.assertEqual((answer["status"], answer["is_hidden"], theirs["response"]["body"]), (status, name != "nothing", answer["body"]), name)
+            self.assertGreater(answer["size"], 100)
+            if name == "nothing":
+                # The signature is good for this payload alone, which is in the log beside it.
+                self.assertIn("X-Hub-Signature-256", answer["body"])
+                continue
+            self.assertEqual((answer["headers"], answer["body"], theirs["response"]["headers"], row[:2]), ({}, "", {}, ("(hidden)", str(answer["size"]))), name)
+            self.assertNotIn("/ok", d["problem"])
+            self.assertEqual(row[2], d["problem"])
+        # Rows as the version before wrote them are not shown either, also after the webhook has changed.
+        id = ids["header", 400]
+        rewrite(w, "UPDATE webhook_deliveries SET answer_headers = 'X: plain-secret', answer_body = 'plain-secret', problem = 'The answer had the status 400. It says: plain-secret' WHERE webhook_id = ?", id)
+        self.own(w, "PATCH", f"/{id}", {"authorization": ""})
+        [d] = self.log(w, id)
+        self.assertEqual((d["response"], d["problem"]), ({"status": 400, "headers": {}, "body": "", "size": 12, "is_hidden": True}, "The answer had the status 400."))
+        self.assertNotIn("plain-secret", json.dumps(w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries")))
+
+    def test_a_manifest_that_grows(self):
+        """Aliases can make a small file large. The limit holds while they are read, and nothing is sent."""
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        id = self.service(w, r, "sourcehut_builds", ("push",))
+        line = "x" * 100
+        (here / ".build.yml").write_text(f"a: &a [{', '.join([line] * 50)}]\nb: &b [{', '.join(['*a'] * 10)}]\nc: [{', '.join(['*b'] * 10)}]\n")
+        w.git("bob", "add", "-A", cwd=here)
+        w.commit(here)
+        self.push(w, here)
+        [d] = self.settled(w, id)
+        self.assertEqual((d["state"], d["response"], r.at("/sourcehut_builds")), ("failed", None, []))
+        self.assertIn("the aliases repeat too much text", d["problem"])
+
+    def test_what_the_log_keeps_and_what_is_sent_again(self):
+        """The log shows the beginning of what is very long. A repeat sends all of it."""
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        id = self.service(w, r, "sourcehut_builds", ("push",))
+        (here / ".build.yml").write_text("a: '" + '"' * 60_000 + "'\n")
+        w.git("bob", "add", "-A", cwd=here)
+        w.commit(here)
+        self.push(w, here)
+        [d] = self.settled(w, id)
+        [first] = r.wait(1, "/sourcehut_builds")
+        self.assertEqual((d["state"], len(first.body) > 200_000), ("done", True))
+        [(kept,)] = w.query("SELECT sent FROM webhook_deliveries")
+        self.assertLess(len(kept), 66_000)
+        self.assertTrue(kept.endswith(f"\n(The log has the first 65536 of {len(first.body)} bytes.)"))
+        self.own(w, "POST", f"/{id}/deliveries/{d['uuid']}/repeat", None, 201)
+        self.assertEqual(r.wait(2, "/sourcehut_builds")[1].body, first.body)
+
     def test_settings(self):
         w, r = self.world(), self.receiver()
         self.tool(w)
@@ -1361,10 +1467,16 @@ class Services(Case):
         shown = self.own(w, "GET", f"/{made['id']}")
         self.assertEqual((shown["url"], shown["target"], shown["has_secret"], shown["kind"]), (r.url(""), "-5", True, "telegram"))
         self.assertNotIn(token, json.dumps([made, shown]))
+        # In whatever case it is written.
+        for url in (f"/BOT{token}/sendMessage?chat_id=-5", f"/Bot{token}/SENDMESSAGE?chat_id=-5"):
+            loud = w.ask("bob", "POST", HOOKS, {"type": "telegram", "config": {"url": r.url(url), "content_type": "json"}, "active": True}, 201)
+            self.assertEqual(self.own(w, "GET", f"/{loud['id']}")["url"], r.url(""))
+            self.assertNotIn(token, json.dumps(loud))
+            w.ask("bob", "DELETE", f"{HOOKS}/{loud['id']}", None, 204)
         # A token does not go along to another server, and nothing is changed if it is missing.
         for change in ({"url": r.url("/elsewhere")}, {"secret": ""}, {"kind": "matrix", "url": r.url(), "target": "!a:b"}):
             answer = self.own(w, "PATCH", f"/{made['id']}", change, 422)
-            self.assertEqual((answer["code"], answer["values"]), ("bad-webhook-part", {"what": "token"}), change)
+            self.assertEqual((answer["code"], answer["values"]), ("bad-webhook-part", {"what": "token" if "kind" in change else "bot-token"}), change)
         self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{made['id']}").items()}, shown)
         changed = self.own(w, "PATCH", f"/{made['id']}", {"thread": "9", "name": "News"})
         self.assertEqual((changed["thread"], changed["target"], changed["has_secret"]), ("9", "-5", True))
@@ -1380,7 +1492,7 @@ class Services(Case):
         for body, what in (
             ({"kind": "slack", "url": r.url(), "method": "GET"}, "format"), ({"kind": "slack", "url": r.url(), "secret": "x"}, "no-secret"),
             ({"kind": "discord", "url": r.url(), "thread": "1&x=2"}, "thread"), ({"kind": "packagist", "secret": "x", "login": "a", "events": ["issues"]}, "events"),
-            ({"kind": "sourcehut_builds", "secret": "x", "manifest": "/etc/passwd"}, "manifest"), ({"kind": "telegram", "secret": "1:a/../b", "target": "5"}, "token"),
+            ({"kind": "sourcehut_builds", "secret": "x", "manifest": "/etc/passwd"}, "manifest"), ({"kind": "telegram", "secret": "1:a/../b", "target": "5"}, "bot-token"),
         ):
             answer = self.own(w, "POST", "", body, 422)
             self.assertEqual((answer["code"], answer["values"]), ("bad-webhook-part", {"what": what}), body)

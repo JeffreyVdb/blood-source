@@ -132,6 +132,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 let sum: u64 = 0
                 let buffer = std.bytes.Bytes.new()
                 while call.read(mut buffer, 65_536)? > 0 {
+                    if total == 0 { std.sys.Stdio.eprintln("counting body") }
                     sum = std.hash.crc32_from(sum.to_u32(), buffer).to_u64()
                     total += buffer.len()
                     buffer.clear()

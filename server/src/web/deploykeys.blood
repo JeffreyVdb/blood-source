@@ -19,9 +19,9 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    // The service asks for more, and lets administrators look also while the repository is archived.
+    // The service asks for more, and lets administrators look, switch off and delete also while the repository is archived.
     let at = bs.web.repository_at(call, .ReadRepository)?
-    if id != LIST && id != GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
+    if id == ADD { let _ = bs.web.repository_at(call, .AdminRepository)? }
     let (who, repository) = (at.who.clone(), at.it.id)
     match id {
         LIST => list(mut call, who, at.it)?,
@@ -41,8 +41,11 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             bs.web.reply_nothing(mut call)?
         },
         _ => {
+            let key = bs.web.number(call, "id") ?? 0
+            // Who may not even look hears that first, whatever was sent.
+            let _ = bs.web.from_work(try bs.deploykeys.DeployKeys.get(who, repository, key))?
             let wanted = bs.web.read_json<Switch>(mut call)?
-            bs.web.reply_json(mut call, 200, own_shape(bs.web.from_work(try bs.deploykeys.DeployKeys.switch(who, repository, bs.web.number(call, "id") ?? 0, wanted.is_active))?))?
+            bs.web.reply_json(mut call, 200, own_shape(bs.web.from_work(try bs.deploykeys.DeployKeys.switch(who, repository, key, wanted.is_active))?))?
         },
     }
 }

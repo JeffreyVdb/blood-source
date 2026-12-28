@@ -208,6 +208,8 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     defer bs.repositories.Locks.leave(repository)
     // It may have ended while this waited, and then nothing may be written for it any more.
     if Underway.find(push) is .None { fail Failure.NotUnderWay }
+    // Somebody changes the rules, and this asks the new ones.
+    if !wanted.is_empty() && Underway.is_held_off(repository) { return .Some(wanted[0].name.clone()) }
     let who = still(running)?
     let r = if aim is .Merge(_) { owned(who, repository)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
@@ -226,28 +228,32 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {
-        if aim is .Merge(m) && ruling is .Some(said) { still_allowed(running, m, said)? }
+        // Rights are taken away without the lock. The rules are the same as above: see `between_changes`.
+        let current = still(running)?
+        if aim is .Merge(m) && ruling is .Some(said) { still_allowed(current, repository, m, said)? } else {
+            let _ = writable(current, repository, .Some(wanted.to_vec()))?
+        }
         insert_proposed(push, wanted)?
         match aim {
             .Refs => (),
             .Merge(m) => insert_merge(repository, push, wanted, m)?,
             .Release(p) => {
                 if wanted.len() != 1 { fail Failure.NotUnderWay }
-                bs.releases.announce(who, repository, push, wanted[0].new ?? "", p) catch {
+                bs.releases.announce(current, repository, push, wanted[0].new ?? "", p) catch {
                     bs.work.Failure.Database(e) => fail database(e),
                     e => fail Failure.Release(e),
                 }
             },
         }
     } })?
+    Underway.allow(push)
     .None
 }
 
 /// Git took a while to say whether the rules allow the merge, and who may do it, what the rules say, or who approved
 /// can be another thing now.
-priv fn still_allowed(running: Running, m: Merge, said: bs.protection.Ruling) needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let who = still(running)?
-    let r = owned(who, running.repository)?
+priv fn still_allowed(who: bs.access.Subject, repository: i64, m: Merge, said: bs.protection.Ruling) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let r = owned(who, repository)?
     match try bs.protection.check_again(who, r, m.issue, said, m.by_force) {
         .Ok(.Same) => (),
         .Ok(.Changed) => fail Failure.MergeChanged,

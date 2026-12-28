@@ -103,7 +103,7 @@ priv fn samples() -> Vec<Code> {
     all.push(.NotEnforced { field: "require_signed_commits" })
     all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
     for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
-    for what in [HookPart.Chat, .Room, .Thread, .Token, .Login, .Package, .Manifest, .Visibility, .NoSecret, .Events, .Format, .Address] { all.push(.HookPart { what }) }
+    for what in [HookPart.Chat, .Room, .Thread, .Token, .BotToken, .Login, .Package, .Manifest, .Visibility, .NoSecret, .Events, .Format, .Address] { all.push(.HookPart { what }) }
     for from in [TagGuarded.Create, .Move, .Delete, .TooMany] { all.push(.TagProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }

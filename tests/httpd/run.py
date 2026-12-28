@@ -31,6 +31,9 @@ import time
 import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from ports import reserve  # noqa: E402
+
 ROOT = HERE.parent.parent
 CASES = []
 OPTIONS = None
@@ -1144,28 +1147,29 @@ def cut_replies_look_cut():
 
 @case
 def drain():
-    with Server(drain_ms=5000) as s:
-        idle = s.client()
-        assert idle.get("/hello")[0] == 200
-        running = s.client()
-        running.send("GET /sleep/1000 HTTP/1.1\r\nHost: a\r\n\r\n")
-        stream = s.client()
-        stream.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
-        stream.until(b"number 1\n")
-        time.sleep(0.2)
-        began = time.monotonic()
-        s.signal()
-        assert idle.closed(1)
-        stream.until(b"event: bye")
-        try:
-            s.client().socket.close()
-            raise AssertionError("it still accepts")
-        except ConnectionRefusedError:
-            pass
-        status, headers, body = running.reply()
-        assert (status, body, headers["connection"]) == (200, b"slept\n", "close")
-        running.socket.close()
-        stream.socket.close()
+    with reserve() as held, Server(f"127.0.0.1:{held.getsockname()[1]}", drain_ms=5000) as s:
+        with s.client() as stream, s.client() as running, s.client() as idle:
+            stream.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+            stream.until(b"number 1\n")
+            # Hold the last byte until the listener is gone.
+            body = b"x" * 65_537
+            running.send(f"POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: {len(body)}\r\n\r\n")
+            running.send(body[:-1])
+            s.log("counting body")
+            # Signal as soon as the reply arrives. The worker may still be returning this connection.
+            assert idle.get("/hello")[0] == 200
+            began = time.monotonic()
+            s.signal()
+            assert idle.closed(1)
+            try:
+                socket.create_connection(held.getsockname(), timeout=1).close()
+                raise AssertionError("it still accepts")
+            except ConnectionRefusedError:
+                pass
+            stream.until(b"event: bye")
+            running.send(body[-1:])
+            status, headers, reply = running.reply()
+            assert (status, reply, headers["connection"]) == (200, f"{len(body)} {zlib.crc32(body)}\n".encode(), "close")
         assert s.wait() == 0 and time.monotonic() - began < 2
         s.log("stopped")
 
