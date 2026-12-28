@@ -154,6 +154,10 @@ priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { 
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
     let n = names_of(a.as_name)?
     require_root("setup")?
+    let lock = bs.system.installation_lock(bs.system.runner_lock(n.name), true) catch {
+        e => fail Problem { what: if e.kind is .WouldBlock { "Another installation or update of ${n.name} is busy." } else { "Cannot lock ${n.name}: ${e.kind.message()}." }, next: "Nothing was changed." }
+    }
+    defer std.sys.Fs.close_quiet(move lock)
     let strangers = bs.runner.setup.strangers(n)
     if !strangers.is_empty() {
         fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it.", details: strangers, next: "Look what it is, and remove it if nobody needs it. Then run this again." }
