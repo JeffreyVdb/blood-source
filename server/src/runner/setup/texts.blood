@@ -171,7 +171,7 @@ pub fn config_text(n: Names, w: Wanted) -> str {
     let share = std.num.max(w.memory / std.num.max(w.jobs, 1), 268_435_456)
     let part = std.num.max(w.processors / std.num.max(w.jobs, 1), 100)
     r#"# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
-# Afterwards: systemctl restart NAME
+# Afterwards: sudo systemctl restart NAME
 server = SERVER
 name = TITLE
 secret_file = "/etc/NAME/secret"

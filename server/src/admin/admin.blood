@@ -153,6 +153,8 @@ pub struct Restored {
 @derive(std.Json, Eq, Show)
 pub struct Runner {
     pub id: i64,
+    /// What the machine shows as its ID when it asks to join.
+    pub uuid: str,
     pub name: str,
     /// `waiting`, `approved`, `refused` or `removed`.
     pub state: str,

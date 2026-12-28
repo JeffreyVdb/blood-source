@@ -115,7 +115,7 @@ priv fn Job.shell(j: Job, asked: str) -> (Vec<str>, str) needs { Host } fails { 
         "pwsh" | "powershell" => (["pwsh", "-command", ". '{0}'"], "ps1"),
         _ => {
             let words = words_of(asked) catch { m => fail Trouble { what: m.what } }
-            if !asked.contains("{0}") || words.is_empty() { fail Trouble { what: "The shell ${bs.system.quoted(asked)} is not known. Use bash, sh, python, pwsh, node, or a command with {0} where the script goes." } }
+            if !asked.contains("{0}") || words.is_empty() { fail Trouble { what: "The shell ${bs.system.quoted(asked)} is not known. Use bash, sh, python, pwsh, powershell, node, or a command with {0} in place of the path of the script." } }
             (words, "sh")
         },
     }

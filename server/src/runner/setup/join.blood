@@ -52,7 +52,7 @@ pub fn greet(s: Server) needs { copenssl.Sys } fails { Trouble } {
     let (status, text) = ask(s, .Get, "self", "", "")?
     let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
     if status != 401 || said.code is .None {
-        fail Trouble { what: "${s.site.text()} answers, but not as a Blood Source that takes runners (status $status)", next: "Check the address. The server may also be too old." }
+        fail Trouble { what: "${s.site.text()} answered with HTTP status $status, but not as a Blood Source server that takes runners", next: "Check the address. The server may also be too old." }
     }
 }
 

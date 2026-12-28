@@ -8,9 +8,9 @@ pub enum RunnerArguments {
 
 Needs root. It first shows what it will do, and asks. Jobs get an account, a disk, limits and firewall rules
 of their own, so that they do not reach what else is on this machine. Run it again to repair or upgrade it,
-or to change an option. What fails half way is taken back."#)
+or to change an option other than --disk. What fails half way is taken back."#)
     Setup(RunnerSetup),
-    @cli.Command(help: r#"Try to break out of a job, and say what is open
+    @cli.Command(help: r#"Test whether jobs are kept away from this machine, and report what is open
 
 Needs root. The service does the same at every start, and takes no jobs if anything is open."#)
     Check {
@@ -21,7 +21,7 @@ Needs root. The service does the same at every start, and takes no jobs if anyth
         @cli.Command(hidden: true, help: "The service itself asks")
         inside: bool,
     },
-    @cli.Command(help: r#"Make this machine no runner any more
+    @cli.Command(help: r#"Remove the runner from this machine
 
 Needs root. It asks first, ends the jobs that run, tells the server, and removes everything that setup made."#)
     Remove {
@@ -74,7 +74,7 @@ pub struct RunnerSetup {
     pub cpus: Option<str>,
     @cli.Command(value_name: "N", help: "How many jobs at once [default: as many as have two processors and 4g each]")
     pub jobs: Option<u64>,
-    @cli.Command(value_name: "NETWORK", help: "Jobs shall not reach this either, such as 203.0.113.0/24. Can be there several times")
+    @cli.Command(value_name: "NETWORK", help: "Keep jobs away from this network too, such as 203.0.113.0/24. May be repeated")
     pub refuse: Vec<str>,
     @cli.Command(value_name: "FILE", help: "Trust the authorities in FILE for HTTPS instead of those of the system")
     pub ca_file: Option<str>,
@@ -194,7 +194,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         std.sys.Stdio.eprintln("This machine is a runner of ${w.server} now. Look at it: systemctl status ${n.unit()}")
         return .Fine
     }
-    std.sys.Stdio.eprintln("The runner is ready, and waits for an administrator of ${w.server}. On the server:\n  blood-source admin runner list\n  blood-source admin runner approve NUMBER\nIt is \"${safe(w.title)}\" with the id ${safe(joined.uuid)}.")
+    std.sys.Stdio.eprintln("This runner is set up, and waits for approval by an administrator of ${w.server}. On the server, run:\n  blood-source admin runner list\n  blood-source admin runner approve NUMBER\nLook for \"${safe(w.title)}\" with the ID ${safe(joined.uuid)}.")
     if a.no_wait { return .Waiting }
     std.sys.Stdio.eprintln("Waiting for that. You may stop this with Ctrl+C: nothing else is left to do here.")
     for _ in 0..APPROVAL_S / 3 {
@@ -215,7 +215,7 @@ priv fn found_server(a: RunnerSetup) -> bs.tailnet.Offer needs { Machine } fails
     let all = provide { bs.tailnet.Tailscale.Named(a.tailscale ?? "tailscale") } { bs.tailnet.find_servers() }
     if all.is_empty() {
         fail Problem {
-            what: "It is not said which server this is for, and no machine of a Tailscale network answered as one.", exit: .Misused,
+            what: "No server was given, and no Blood Source server answered on a Tailscale network.", exit: .Misused,
             next: "Name it with --server https://git.example.com. A server is only found if its setting runners.discovery is on.",
         }
     }
@@ -279,7 +279,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if a.disk is .Some(t) {
         if bs.runner.setup.read_bytes(t) is .Some(v) {
             let whole = v / 1_048_576 * 1_048_576
-            if has_disk && whole != w.disk { bad.push("The disk has ${bs.runner.setup.size_text(w.disk)}, and setup cannot change that. Use \"runner remove\" first.") }
+            if has_disk && whole != w.disk { bad.push("The disk for jobs has ${bs.runner.setup.size_text(w.disk)}, and setup cannot change that. To make it again, first run: sudo blood-source runner remove") }
             w.disk = whole
         } else { bad.push("--disk has to be a size such as 60g.") }
     }
@@ -317,7 +317,7 @@ priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem
         } else { read_small(path, "code")? }
     } else { return .None }
     let code = text.trim().clone()
-    if !code.starts_with("bs_code_") || code.len() > 200 { fail Problem { what: "This is no code for a runner. Those begin with bs_code_.", next: "An administrator makes one on the server: blood-source admin runner code", exit: .Misused } }
+    if !code.starts_with("bs_code_") || code.len() > 200 { fail Problem { what: "This is not a code for a runner. Those begin with bs_code_.", next: "An administrator makes one on the server: blood-source admin runner code", exit: .Misused } }
     .Some(code)
 }
 
@@ -325,9 +325,9 @@ priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: 
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
-        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which fills up as they need it",
+        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and a small one beside it for logs that the server does not have yet",
         "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
-        "add the table \"${n.table()}\" to nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
+        "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
         "start the service ${n.unit()}, now and with the machine",
     ] { out.push("\n  - $line") }
@@ -366,15 +366,15 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
     let w = mark ?? bs.runner.setup.Wanted {}
     let jobs = bs.runner.setup.job_count(n)
     let busy = if jobs == 0 { "" } else { " Jobs still run (${jobs} processes), and end now." }
-    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disk with images, workspaces and caches.$busy")
+    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disks with images, workspaces, caches and logs.$busy")
     if !yes && !is_agreed("Remove it?")? {
         std.sys.Stdio.eprintln("Nothing was changed.")
         return .Failed
     }
     let ca: Option<str> = if w.has_ca { .Some(n.ca()) } else { .None }
     let gone: Result<(), bs.runner.setup.Trouble> = if w.uuid != "" && bs.runner.setup.Server.new(w.server, ca) is .Some(s) { try bs.runner.setup.leave(n, s) } else { Result.Ok(()) }
-    bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
-    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. Remove the runner there: blood-source admin runner remove") }
-    std.sys.Stdio.eprintln("Nothing of the runner is left on this machine.")
+    let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
+    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. On the server, \"blood-source admin runner list\" shows the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}. Then run: blood-source admin runner remove NUMBER") }
+    std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because somebody else put files there: ${std.text.join(left, ", ")}" })
     .Fine
 }

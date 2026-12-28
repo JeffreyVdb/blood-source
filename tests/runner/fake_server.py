@@ -343,6 +343,9 @@ class FakeServer:
     def do_lines(self, job, said):
         first, lines = said["first"], said["lines"]
         have = len(job.lines)
+        # As the real one, which takes no more at once.
+        if len(lines) > 10_000:
+            return self.no(422, "bad-body")
         if job.is_full:
             return self.no(413, "log-full")
         if first > have:

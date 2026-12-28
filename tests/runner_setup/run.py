@@ -610,8 +610,9 @@ class Approval(Machine):
         self.assertIn("bad-code", said.stderr)
         # What is not ours stays, and stops it before anything is changed.
         sudo("mkdir", ETC, check=True)
-        sudo("touch", f"{ETC}/somebody", check=True)
+        sudo("touch", f"{ETC}/runner.toml", check=True)
         said = self.set_up(check=False)
+        self.assertEqual(said.returncode, 1, said.stderr)
         self.assertIn("did not make it", said.stderr)
         self.assertIn("did not make it", runner("remove", "--yes").stderr)
         self.assertEqual(left(), [ETC])
@@ -651,8 +652,20 @@ jobs:
         # A second setup keeps its place, and no new machine joins.
         said = runner(*words)
         self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
+        # What somebody else put beside ours stays, and removal says so.
+        changes = f"/etc/systemd/system/{NAME}.service.d"
+        sudo("mkdir", changes)
+        # Also with names that setup uses: it was not told about an authority, and does not name files like the other one.
+        theirs = (f"{ETC}/notes", f"{ETC}/ca.pem", f"{ETC}/runner.toml.new", f"{changes}/mine.conf")
+        for path in theirs:
+            sudo("cp", "/dev/null", path)
         said = runner("remove", "--yes")
-        self.assertEqual((said.returncode, left(), self.machines()), (0, [], []), said.stderr)
+        self.assertEqual((said.returncode, sorted(left()), self.machines()), (0, sorted([str(ETC), changes]), []), said.stderr)
+        self.assertIn("These stay", said.stderr)
+        for path in theirs:
+            sudo("unlink", path, check=True)
+        sudo("rmdir", str(ETC), changes)
+        self.assertEqual(left(), [])
 
 
 class Killed(Machine):

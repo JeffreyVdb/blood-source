@@ -83,6 +83,13 @@ pub fn Held.release(move h: Held) needs { Host } {
     std.sys.Fs.close_quiet(move fd)
 }
 
+/// Whether the lock is still the file at `path`. A directory that was thrown away took its lock with it.
+pub fn Held.is_at(h: Held, path: str) -> bool needs { Host } {
+    let name = std.bytes.of_str(path)
+    name.push_byte(0)
+    Sys.is_at(h.fd.borrow().raw_fd(), name.view_of()) == 1
+}
+
 /// Whether somebody holds the lock at `path`.
 pub fn is_locked(path: str) -> bool needs { Host } {
     if !(std.sys.Fs.exists(path) ?? false) { return false }

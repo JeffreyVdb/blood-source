@@ -130,7 +130,7 @@ priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
         for n in piece.lines {
             if w.end is .Some(end) && n.number >= end { break }
             // Between lines of one step others can be missing.
-            if w.step is .None && n.number > expected && !is_json { out.push_str("[lines $expected to ${n.number - 1} are damaged]\n") }
+            if w.step is .None && n.number > expected && !is_json { out.push_str(if n.number == expected + 1 { "[line $expected is damaged]\n" } else { "[lines $expected to ${n.number - 1} are damaged]\n" }) }
             expected = n.number + 1
             let text = bs.logs.plain(n.line.text)
             if find != "" && !(if folds { std.text.ascii_lower_str(text) } else { text.clone() }).contains(find) { continue }

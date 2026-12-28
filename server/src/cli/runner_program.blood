@@ -1,7 +1,7 @@
 /// `blood-source runner run` and the processes that it starts. The work is in `bs.runner`.
 namespace bs.cli
 
-priv const RUNNER_FILE: str = "/etc/blood-source/runner.toml"
+priv const RUNNER_FILE: str = "/etc/blood-source-runner/runner.toml"
 
 priv fn run_runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
     let path = globals.config ?? RUNNER_FILE

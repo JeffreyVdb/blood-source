@@ -79,12 +79,12 @@ priv struct AdminRunners { runners: Vec<bs.admin.Runner> }
 impl Answer for AdminRunners {
     fn words(a: Self) -> str {
         if a.runners.is_empty() { return "There are no runners. Make a code for the first one with \"blood-source admin runner code\"." }
-        let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "STATE", "FOR", "MACHINE", "ADDRESS", "LABELS"]]
+        let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "STATE", "FOR", "MACHINE", "ADDRESS", "LABELS", "ID"]]
         for r in a.runners {
             let state = if r.state != "approved" { r.state.clone() } else if r.is_paused { "paused" } else if r.is_online { "online" } else { "offline" }
             let address = if r.tailnet_name == "" { r.address.clone() } else { "${r.address} (${r.tailnet_name})" }
             let machine = "${r.system} ${r.processor}".trim().clone()
-            rows.push(["${r.id}", r.name.clone(), state, r.whose.clone() ?? "the server", or_dash(machine), or_dash(address), or_dash(std.text.join(r.labels, ", "))])
+            rows.push(["${r.id}", r.name.clone(), state, r.whose.clone() ?? "the server", or_dash(machine), or_dash(address), or_dash(std.text.join(r.labels, ", ")), r.uuid.clone()])
         }
         safe(columns(rows))
     }

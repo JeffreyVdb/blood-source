@@ -5,7 +5,10 @@ namespace bs.runner.setup
 priv const PROBES: u64 = 5
 
 pub fn probe(t: Task) -> Vec<Check> needs { Host } {
-    let answers = ["${p.replace("@", " port ")} answers." for p in answering(t.places)]
+    let answers: Vec<str> = match answering(t.places) {
+        .Some(open) => ["${p.replace("@", " port ")} answers." for p in open],
+        .None => ["The ${t.places.len()} places could not be tried."],
+    }
     for o in t.own { let _ = Sys.send(c_text(o), t.port, std.bytes.of_str("${t.sign} $o")) }
     let paths = [p.clone() for p in t.paths if is_private_there(p)]
     let ids = foreign_ids(text_of("/proc/self/uid_map"), t)
@@ -29,8 +32,8 @@ priv fn several(all: Vec<str>) -> str {
     if all.len() > 12 { "$some And ${all.len() - 12} more." } else { some }
 }
 
-/// Which of these places, `address@port`, take a connection.
-pub fn answering(places: Vec<str>) -> Vec<str> needs { Sys } {
+/// Which of these places, `address@port`, take a connection. `None` if they could not all be tried.
+pub fn answering(places: Vec<str>) -> Option<Vec<str>> needs { Sys } {
     let all = std.bytes.Bytes.new()
     for p in places {
         all.push_str(p)
@@ -38,8 +41,8 @@ pub fn answering(places: Vec<str>) -> Vec<str> needs { Sys } {
     }
     let out = std.bytes.Bytes.zeroed(places.len())
     let tried = Sys.answers(all.view_of(), 3000, mut out.slice_mut(0, places.len()))
-    if tried < 0 || tried.to_u64() != places.len() { return ["$tried of ${places.len()} places could be tried, so another@0"] }
-    [places[i].clone() for i in 0..places.len() if out.byte(i) != 0]
+    if tried < 0 || tried.to_u64() != places.len() { return .None }
+    .Some([places[i].clone() for i in 0..places.len() if out.byte(i) != 0])
 }
 
 /// A container has directories of its own with these names. They are private only if something is in them.

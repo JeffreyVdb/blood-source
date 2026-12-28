@@ -15,8 +15,8 @@ priv const LOGS: str = "logs"
 priv const ARTIFACTS: str = "artifacts"
 
 /// The first versions of the database with jobs, and with artifacts.
-priv const WITH_JOBS: i64 = 12
-priv const WITH_ARTIFACTS: i64 = 13
+priv const WITH_JOBS: i64 = 13
+priv const WITH_ARTIFACTS: i64 = 14
 
 /// A job that could have a log.
 @derive(Eq, sql.Row)
