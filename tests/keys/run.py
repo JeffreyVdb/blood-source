@@ -59,6 +59,15 @@ class Case(accounts.unittest.TestCase):
     def deploy(self, w, name, repo=ONE, read_only=True, who="bob"):
         return w.ask(who, "POST", f"{repo}/keys", {"title": name, "key": self.public(w, name), "read_only": read_only}, 201)
 
+    def until(self, w, what, seconds=60):
+        """Waits for a state. The time is only for a server that hangs."""
+        end = time.monotonic() + seconds
+        while not (found := what()):
+            if time.monotonic() > end:
+                self.fail(w.server.state())
+            time.sleep(0.02)
+        return found
+
     def said(self, r):
         return " ".join(line.removeprefix("remote:").strip() for line in r.stderr.splitlines())
 
@@ -164,10 +173,8 @@ class DeployKeys(Case):
         w.commit(here, "large", size=30_000_000)
         # The key goes while the objects arrive, so the hook hears of it.
         slow = w.start_git("ci", "-c", "pack.compression=0", "push", url, "main:late", cwd=here)
-        end = time.monotonic() + 30
-        while not w.query("SELECT 1 FROM pushes WHERE via = 'ssh' AND state = 'open'"):
-            self.assertIsNone(slow.poll(), "the push ended before the key was gone")
-            self.assertLess(time.monotonic(), end)
+        self.until(w, lambda: slow.poll() is not None or w.query("SELECT 1 FROM pushes WHERE via = 'ssh' AND state = 'open'"))
+        self.assertIsNone(slow.poll(), "the push ended before the key was gone")
         w.ask("bob", "DELETE", f"{ONE}/keys/{key['id']}", None, 204)
         out, _ = slow.communicate(timeout=60)
         refs = w.check(made)
@@ -212,10 +219,8 @@ class DeployKeys(Case):
         [got] = room.wait(1)
         self.assertEqual((got.json["pusher"]["login"], got.json["sender"]["login"]), ("Ghost", "Ghost"))
         self.assertIn(f"closes #{number}", got.json["head_commit"]["message"])
-        end = time.monotonic() + 20
-        while w.query("SELECT position >= (SELECT max(id) FROM events WHERE kind = 'push') FROM event_consumers WHERE name = 'references'") != [(1,)]:
-            self.assertLess(time.monotonic(), end)
-            time.sleep(0.02)
+        read = "SELECT position >= (SELECT max(id) FROM events WHERE kind = 'push') FROM event_consumers WHERE name = 'references'"
+        self.until(w, lambda: w.query(read) == [(1,)])
         self.assertEqual(w.ask("bob", "GET", f"{ONE}/issues/{number}")["state"], "open")
         w.check(made)
 
@@ -228,10 +233,7 @@ class DeployKeys(Case):
         (here / ".forgejo/workflows/ci.yml").write_text("on: push\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")
         w.commit(here, "workflow")
         w.git("ci", "push", "-q", w.url("bob/tool", None, "ssh"), "main", cwd=here)
-        end = time.monotonic() + 30
-        while not (runs := w.query("SELECT event, actor_id, deploy_key_id FROM runs")):
-            self.assertLess(time.monotonic(), end)
-            time.sleep(0.05)
+        runs = self.until(w, lambda: w.query("SELECT event, actor_id, deploy_key_id FROM runs"))
         self.assertEqual(runs, [("push", None, key["id"])])
         w.check(made)
 
