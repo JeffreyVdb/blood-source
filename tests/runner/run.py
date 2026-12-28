@@ -920,11 +920,12 @@ class Crashes(Ends):
                 self.runner.start()
         for job in jobs:
             self.assertTrue(self.server.wait(lambda job=job: job.end is not None, 90), self.runner.said())
-            self.assertEqual(job.starts, 1)
+            # None if it was killed after it had written down that it begins, and before the server heard that.
+            self.assertLessEqual(job.starts, 1)
             counted = [line[2] for line in job.lines if line[2].startswith("count ")]
             self.assertEqual(counted, [f"count {i}" for i in range(1, len(counted) + 1)])
             if job.end["result"] == "success":
-                self.assertEqual(len(counted), 5)
+                self.assertEqual((job.starts, len(counted)), (1, 5))
             else:
                 self.assertEqual(job.end["reason"], "lost", job.text())
         self.assertEqual(self.server.wrong, [])
