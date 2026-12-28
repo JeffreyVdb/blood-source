@@ -1,0 +1,102 @@
+/// What people see of runs.
+namespace bs.actions
+
+/// A workflow of the default branch, or one that was there and still has runs.
+@derive(sql.Row, Eq, Show)
+pub struct Flow {
+    pub id: i64, pub path: str, pub name: str,
+    /// Why it cannot be used, or "".
+    pub mistake: str,
+    pub is_on: bool, pub gone_at: Option<i64>, pub created_at: i64, pub updated_at: i64,
+    /// Its schedules were stopped, because nobody changed anything for 60 days.
+    pub is_asleep: bool,
+    pub next_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct RunShown {
+    pub id: i64, pub number: i64, pub path: str, pub name: str, pub title: str, pub event: str, pub action: str, pub commit_id: str, pub ref: str,
+    pub base_ref: str, pub head_ref: str, pub issue_id: Option<i64>, pub actor_id: Option<i64>, pub is_outside: bool,
+    pub approved_at: Option<i64>, pub approved_by: Option<i64>, pub attempt: i64, pub state: str, pub result: Option<str>,
+    /// Why there are no jobs, or "".
+    pub mistake: str,
+    pub created_at: i64, pub started_at: Option<i64>, pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct JobShown {
+    pub id: i64, pub place: i64, pub attempt: i64, pub name: str,
+    /// JSON lists: the keys that it needs, and its labels.
+    pub needs: str, pub labels: str, pub state: str, pub result: Option<str>, pub is_forgiven: bool,
+    /// Why it ended so, if no step says it: a word such as `lost`, or a sentence.
+    pub reason: str,
+    pub runner_id: Option<i64>, pub is_cancelled: bool, pub is_call: bool, pub parent: Option<i64>,
+    /// The job whose steps and log it has. Its own number, unless it was not run again in this attempt.
+    pub log_of: i64,
+    pub log_lines: Option<i64>, pub log_gone_at: Option<i64>, pub ready_at: Option<i64>, pub started_at: Option<i64>, pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Annotation { pub step: i64, pub level: str, pub title: str, pub message: str, pub path: str, pub line: Option<i64> }
+
+priv fn annotations_of(job: i64) -> Vec<Annotation> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = $job ORDER BY id")?
+}
+
+/// Which runs. Everything empty is all of them.
+pub struct Filter {
+    /// The path of the workflow, or only the name of its file.
+    pub workflow: str = "",
+    pub event: str = "",
+    /// `blocked`, `waiting`, `running`, or a result.
+    pub state: str = "",
+    /// Without `refs/heads/`.
+    pub branch: str = "",
+    pub commit: str = "",
+    pub actor: Option<i64> = .None,
+}
+
+priv fn shown_where(which: sql.Query, size: i64, offset: i64) -> Vec<RunShown> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<RunShown>(sql"SELECT id, number, path, name, title, event, action, commit_id, ref, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at,
+        approved_by, attempt, state, result, mistake, created_at, started_at, finished_at FROM runs WHERE $which ORDER BY id DESC LIMIT $size OFFSET $offset")?
+}
+
+priv fn list_runs(repository: i64, f: Filter, page: bs.db.Page) -> bs.db.Listed<RunShown> needs { sql.Db } fails { bs.work.Failure } {
+    let which = sql"repository_id = $repository AND (${f.workflow} = '' OR path = ${f.workflow} OR substr(path, -length(${f.workflow}) - 1) = '/' || ${f.workflow})
+        AND (${f.event} = '' OR event = ${f.event}) AND (${f.state} = '' OR state = ${f.state} OR result = ${f.state})
+        AND (${f.branch} = '' OR ref = ${"refs/heads/${f.branch}"} OR head_ref = ${f.branch}) AND (${f.commit} = '' OR commit_id = ${f.commit} OR status_commit = ${f.commit})
+        AND (${f.actor} IS NULL OR actor_id = ${f.actor})"
+    let total = bs.work.number(sql"SELECT count(*) FROM runs WHERE $which")?
+    bs.db.Listed { items: shown_where(which, page.size().to_i64(), page.offset().to_i64())?, total }
+}
+
+priv fn run_numbered(repository: i64, number: i64) -> Run needs { sql.Db } fails { bs.work.Failure } {
+    let ids = bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND number = $number")?
+    if ids.is_empty() { fail bs.work.Failure.NotFound }
+    load_run(ids[0])? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn jobs_shown(which: sql.Query) -> Vec<JobShown> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<JobShown>(sql"SELECT j.id, j.place, j.attempt, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.reason, j.runner_id, j.cancel_at IS NOT NULL AS is_cancelled,
+        j.calls IS NOT NULL AS is_call, j.parent, COALESCE(j.same_as, j.id) AS log_of, COALESCE(o.log_lines, j.log_lines) AS log_lines, COALESCE(o.log_gone_at, j.log_gone_at) AS log_gone_at,
+        j.ready_at, j.started_at, j.finished_at FROM jobs j LEFT JOIN jobs o ON o.id = j.same_as WHERE $which ORDER BY j.place")?
+}
+
+priv fn job_placed(r: Run, attempt: i64, place: i64) -> JobShown needs { sql.Db } fails { bs.work.Failure } {
+    let found = jobs_shown(sql"j.run_id = ${r.id} AND j.attempt = ${if attempt > 0 { attempt } else { r.attempt }} AND j.place = $place")?
+    if found.is_empty() { fail bs.work.Failure.NotFound }
+    found[0].clone()
+}
+
+priv fn flows_shown(which: sql.Query) -> Vec<Flow> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Flow>(sql"SELECT w.id, w.path, w.name, w.mistake, w.is_on, w.gone_at, w.created_at, w.updated_at,
+        EXISTS (SELECT 1 FROM action_schedules s WHERE s.workflow_id = w.id AND s.next_at IS NULL) AS is_asleep,
+        (SELECT min(s.next_at) FROM action_schedules s WHERE s.workflow_id = w.id) AS next_at FROM workflows w WHERE $which ORDER BY w.path")?
+}
+
+/// By its number, its path, or the name of its file.
+priv fn flow_named(repository: i64, name: str) -> Flow needs { sql.Db } fails { bs.work.Failure } {
+    let own = (try std.num.parse_i64(name)).ok() ?? 0
+    for f in flows_shown(sql"w.repository_id = $repository")? { if f.id == own || f.path == name || f.path.ends_with("/$name") { return f.clone() } }
+    fail bs.work.Failure.Conflict(.NoWorkflow)
+}

@@ -1,0 +1,312 @@
+/// Time zones: how far local time is from UTC, and when that changes. Reads the files of the IANA database as
+/// RFC 9636 describes them.
+namespace workflow
+
+/// For those who need UTC only.
+pub layer Zones.None: Zones {
+    fn data(name: str) -> Option<Vec<u8>> { let _ = name.len(); .None }
+}
+
+/// Whether this can be the name of a zone. It has no point in it, so it leads nowhere else in a file system.
+pub fn is_zone_name(name: str) -> bool {
+    let s: [u8] = name
+    if s.len == 0 || s.len > 64 { return false }
+    let is_start = true
+    for c in s {
+        if c == '/' { if is_start { return false }; is_start = true; continue }
+        let is_letter = is_word_start(c) && c != '_'
+        if is_start && !is_letter { return false }
+        if !is_letter && !is_digit(c) && c != '_' && c != '-' && c != '+' { return false }
+        is_start = false
+    }
+    !is_start
+}
+
+priv const DAY: i64 = 86_400
+/// More than any zone is away from UTC, in seconds. RFC 9636 allows a bit more than a day.
+priv const MOST_OFFSET: i64 = 172_800
+/// Before all times that matter. Some files begin with the beginning of the universe.
+priv const LONG_AGO: i64 = -1_000_000_000_000
+
+/// Times and offsets in seconds. An offset is what is added to UTC.
+priv struct Zone {
+    /// Before the first change.
+    first: i64
+    changes: Vec<Change>
+    /// For the time behind the last change. `None` if the last one stays.
+    rule: Option<Yearly>
+}
+
+/// From `at` on, `offset` holds.
+@derive(Copy)
+priv struct Change { at: i64, offset: i64 }
+
+/// Every year the same: summer time from `begins` to `ends`, both in the local time that holds until then.
+priv struct Yearly {
+    standard: i64
+    summer: Option<Summer>
+}
+
+priv struct Summer { offset: i64, begins: Turn, ends: Turn }
+
+@derive(Copy)
+priv struct Turn { day: TurnDay, time: i64 }
+
+@derive(Copy)
+priv enum TurnDay {
+    /// The day of the week in this week of the month. Week 5 is the last.
+    Week { month: i64, week: i64, day: i64 },
+    /// From 1 to 365, and 29 February is never counted.
+    WithoutLeap(i64),
+    /// From 0 to 365.
+    Counted(i64),
+}
+
+priv fn utc() -> Zone { Zone { first: 0, changes: [], rule: .None } }
+
+/// `None` if there is no such zone, or its file cannot be read.
+priv fn zone_of(name: str) -> Option<Zone> needs { Zones } {
+    match name { "" | "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" => return .Some(utc()), _ => () }
+    if !is_zone_name(name) { return .None }
+    read_zone(Zones.data(name) ?? return .None)
+}
+
+// The file
+
+/// A number with the highest byte first.
+priv fn big(s: [u8], at: u64, count: u64) -> Option<u64> {
+    if count > s.len || at > s.len - count { return .None }
+    let n: u64 = 0
+    for c in s[at..at + count] { n = (n << 8) | c.to_u64() }
+    .Some(n)
+}
+
+priv fn signed(n: u64, count: u64) -> i64 { if count == 4 && n >= 0x8000_0000 { n.to_i64() - 0x1_0000_0000 } else { n.to_i64() } }
+
+@derive(Copy)
+priv struct Counts { marks: u64, leaps: u64, times: u64, types: u64, letters: u64 }
+
+priv fn counts_at(s: [u8], at: u64) -> Option<Counts> {
+    if at + 44 > s.len || !std.bytes.starts_with(s[at..s.len], b"TZif") { return .None }
+    let c = Counts { marks: big(s, at + 20, 4)? + big(s, at + 24, 4)?, leaps: big(s, at + 28, 4)?, times: big(s, at + 32, 4)?, types: big(s, at + 36, 4)?, letters: big(s, at + 40, 4)? }
+    if c.types == 0 || c.types > 256 { return .None }
+    .Some(c)
+}
+
+priv fn read_zone(s: [u8]) -> Option<Zone> {
+    if s.len > 1_048_576 { return .None }
+    let c = counts_at(s, 0)?
+    let at: u64 = 44
+    let wide: u64 = 4
+    if s[4] >= '2' {
+        // The first part has only 32 bits for a time, and the second one all of it again.
+        at += c.times * 5 + c.types * 6 + c.letters + c.leaps * 8 + c.marks
+        c = counts_at(s, at)?
+        at += 44
+        wide = 8
+    }
+    let kinds = at + c.times * wide
+    let types = kinds + c.times
+    let offsets: Vec<i64> = []
+    for i in 0..c.types {
+        let offset = signed(big(s, types + i * 6, 4)?, 4)
+        if offset > MOST_OFFSET || offset < -MOST_OFFSET { return .None }
+        offsets.push(offset)
+    }
+    let zone = Zone { first: offsets[0], changes: [], rule: .None }
+    let last: Option<i64> = .None
+    for i in 0..c.times {
+        let time = signed(big(s, at + i * wide, wide)?, wide)
+        if last is .Some(before) { if time <= before { return .None } }
+        last = .Some(time)
+        let offset = offsets.get_cloned(big(s, kinds + i, 1)?)?
+        if time < LONG_AGO { zone.first = offset; continue }
+        if time > -LONG_AGO { return .None }
+        zone.changes.push(Change { at: time, offset })
+    }
+    if wide == 4 { return .Some(zone) }
+    let from = types + c.types * 6 + c.letters + c.leaps * 12 + c.marks
+    if from >= s.len || s[from] != '\n' { return .None }
+    let to = std.bytes.find_byte(s, from + 1, s.len, '\n')
+    if to >= s.len { return .None }
+    if to > from + 1 { zone.rule = .Some(read_yearly(s[from + 1..to])?) }
+    .Some(zone)
+}
+
+/// Reads a rule such as `CET-1CEST,M3.5.0,M10.5.0/3`.
+priv fn read_yearly(s: [u8]) -> Option<Yearly> {
+    let at: u64 = 0
+    skip_name(s, mut at)?
+    // Here an offset is what is taken away from local time.
+    let standard = -duration(s, mut at)?
+    if at >= s.len { return .Some(Yearly { standard, summer: .None }) }
+    skip_name(s, mut at)?
+    let offset = if at < s.len && s[at] != ',' { -duration(s, mut at)? } else { standard + 3600 }
+    let begins = turn(s, mut at)?
+    let ends = turn(s, mut at)?
+    if at != s.len { return .None }
+    .Some(Yearly { standard, summer: .Some(Summer { offset, begins, ends }) })
+}
+
+/// Letters, or anything between `<` and `>`.
+priv fn skip_name(s: [u8], mut at: u64) -> Option<()> {
+    let from = at
+    if at < s.len && s[at] == '<' {
+        at = std.bytes.find_byte(s, at, s.len, '>')
+        if at >= s.len { return .None }
+        at += 1
+        return .Some(())
+    }
+    while at < s.len && is_word_start(s[at]) { at += 1 }
+    if at == from { .None } else { .Some(()) }
+}
+
+/// Up to three digits.
+priv fn small(s: [u8], mut at: u64) -> Option<i64> {
+    let from = at
+    let n: i64 = 0
+    while at < s.len && is_digit(s[at]) && at < from + 3 { n = n * 10 + (s[at] - '0').to_i64(); at += 1 }
+    if at == from { .None } else { .Some(n) }
+}
+
+/// `hh`, `hh:mm` or `hh:mm:ss`, with a sign or without, in seconds.
+priv fn duration(s: [u8], mut at: u64) -> Option<i64> {
+    let is_less = at < s.len && s[at] == '-'
+    if at < s.len && (s[at] == '-' || s[at] == '+') { at += 1 }
+    let n = small(s, mut at)? * 3600
+    if n > 167 * 3600 { return .None }
+    for unit in [60i64, 1] {
+        if at >= s.len || s[at] != ':' { break }
+        at += 1
+        let part = small(s, mut at)?
+        if part > 59 { return .None }
+        n += part * unit
+    }
+    .Some(if is_less { -n } else { n })
+}
+
+/// `,M3.5.0/2`, with the day in one of its three ways.
+priv fn turn(s: [u8], mut at: u64) -> Option<Turn> {
+    if at + 1 >= s.len || s[at] != ',' { return .None }
+    at += 1
+    let day: TurnDay = .Counted(0)
+    if s[at] == 'M' {
+        at += 1
+        let month = small(s, mut at)?
+        if at >= s.len || s[at] != '.' { return .None }
+        at += 1
+        let week = small(s, mut at)?
+        if at >= s.len || s[at] != '.' { return .None }
+        at += 1
+        let weekday = small(s, mut at)?
+        if month < 1 || month > 12 || week < 1 || week > 5 || weekday > 6 { return .None }
+        day = .Week { month, week, day: weekday }
+    } else if s[at] == 'J' {
+        at += 1
+        let n = small(s, mut at)?
+        if n < 1 || n > 365 { return .None }
+        day = .WithoutLeap(n)
+    } else {
+        let n = small(s, mut at)?
+        if n > 365 { return .None }
+        day = .Counted(n)
+    }
+    let time: i64 = 7200
+    if at < s.len && s[at] == '/' { at += 1; time = duration(s, mut at)? }
+    .Some(Turn { day, time })
+}
+
+// Days, counted from 1 January 1970
+
+/// Division that rounds down, also below zero.
+priv fn whole(n: i64, by: i64) -> i64 { if n >= 0 { n / by } else { -((by - 1 - n) / by) } }
+
+priv fn is_leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+priv fn days_in(year: i64, month: i64) -> i64 {
+    match month { 2 => if is_leap(year) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+}
+
+/// The day on which a year begins.
+priv fn year_start(year: i64) -> i64 {
+    let before = year - 1
+    before * 365 + whole(before, 4) - whole(before, 100) + whole(before, 400) - 719_162
+}
+
+/// Year, month and day of the month.
+priv fn date_of(day: i64) -> (i64, i64, i64) {
+    // 400 years have 146,097 days. The guess is wrong by one year at most.
+    let year = 1970 + whole(day * 400, 146_097)
+    while year_start(year) > day { year -= 1 }
+    while year_start(year + 1) <= day { year += 1 }
+    let left = day - year_start(year)
+    let month: i64 = 1
+    while left >= days_in(year, month) { left -= days_in(year, month); month += 1 }
+    (year, month, left + 1)
+}
+
+/// From 0 for Sunday to 6.
+priv fn weekday(day: i64) -> i64 { let n = (day + 4) % 7; if n < 0 { n + 7 } else { n } }
+
+priv fn day_of(turn: Turn, year: i64) -> i64 {
+    match turn.day {
+        .Counted(n) => year_start(year) + n,
+        .WithoutLeap(n) => year_start(year) + n - 1 + (if is_leap(year) && n > 59 { 1 } else { 0 }),
+        .Week { month, week, day } => {
+            let first = year_start(year)
+            for m in 1..month { first += days_in(year, m) }
+            let found = first + (day - weekday(first) + 7) % 7 + (week - 1) * 7
+            if found >= first + days_in(year, month) { found - 7 } else { found }
+        },
+    }
+}
+
+// Asking a zone
+
+/// The changes of these years by the rule, in order.
+priv fn yearly_changes(y: Yearly, from: i64, to: i64) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let .Some(summer) = y.summer else { return out }
+    for year in from..to + 1 {
+        let begins = Change { at: day_of(summer.begins, year) * DAY + summer.begins.time - y.standard, offset: summer.offset }
+        let ends = Change { at: day_of(summer.ends, year) * DAY + summer.ends.time - summer.offset, offset: y.standard }
+        // South of the equator the year begins in summer.
+        if begins.at <= ends.at { out.push(begins); out.push(ends) } else { out.push(ends); out.push(begins) }
+    }
+    out
+}
+
+/// All changes from `from` to `to` that matter, and the offset before them.
+priv fn changes_between(z: Zone, from: i64, to: i64) -> (i64, Vec<Change>) {
+    let before = z.first
+    let out: Vec<Change> = []
+    for c in z.changes { if c.at <= from { before = c.offset } else if c.at <= to { out.push(c) } }
+    let .Some(rule) = z.rule else { return (before, out) }
+    let last = LONG_AGO
+    if z.changes.is_empty() { before = rule.standard } else { last = z.changes[z.changes.len() - 1].at }
+    if to <= last { return (before, out) }
+    let (first_year, _, _) = date_of(whole(from, DAY))
+    let (last_year, _, _) = date_of(whole(to, DAY))
+    for c in yearly_changes(rule, first_year - 1, last_year + 1) {
+        if c.at <= last || c.at > to { continue }
+        if c.at <= from { before = c.offset } else { out.push(c) }
+    }
+    (before, out)
+}
+
+priv fn offset_at(z: Zone, time: i64) -> i64 {
+    let (offset, _) = changes_between(z, time, time)
+    offset
+}
+
+/// When a local time begins. One that is skipped begins when the clock jumps over it, and of one that comes twice it is the first.
+priv fn begins_at(z: Zone, local: i64) -> i64 {
+    let from = local - 2 * DAY
+    let (offset, changes) = changes_between(z, from, local + 2 * DAY)
+    for c in changes {
+        if local - offset < c.at { return std.num.max(from, local - offset) }
+        from = c.at
+        offset = c.offset
+    }
+    std.num.max(from, local - offset)
+}

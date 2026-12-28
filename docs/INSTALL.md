@@ -7,7 +7,7 @@
 | [A container](#in-a-container) | Trying it out, or if you run other things in containers. Nothing but Docker or Podman is needed |
 | [The script](#with-the-script) | A Linux server with systemd. One program, one service, Git over SSH on port 22 |
 
-Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks.
+Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks and Actions.
 
 ## Memory
 
@@ -145,6 +145,8 @@ Any other proxy has to pass on the `Host` header, set `X-Forwarded-For`, allow b
 ***Not yet:** this section describes what happens once there is a release. Today, use [the container](#in-a-container).*
 
 It needs Linux with systemd on x86-64 or arm64, glibc 2.34, Git 2.43 and OpenSSL 3 or newer: Debian 13, Ubuntu 24.04, Enterprise Linux 9 (AlmaLinux, Oracle Linux, Rocky, RHEL), or later ones. Tested are Debian 13, Ubuntu 24.04 and AlmaLinux 9.
+
+The package `tzdata` is optional. Schedules of workflows that name a time zone need it; without it they can only use UTC. The container has it.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/JeffreyVdb/blood-source/main/install.sh

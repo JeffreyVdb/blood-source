@@ -27,6 +27,8 @@ pub enum Via {
     Token { id: i64 },
     Password,
     SshKey { id: i64 },
+    /// The token of a job, by the number of the job.
+    Job { id: i64 },
 }
 
 /// Somebody who proved who they are.
@@ -51,7 +53,7 @@ pub layer Identify.Live: Identify needs { sql.Db, std.sys.Clock, bs.secrets.Secr
             .Session { secret } => by_session(secret)?,
             .Token { secret } => by_token(secret)?,
             .Password { name, password, address } => {
-                if password.starts_with(bs.tokens.PREFIX) { by_token(password)? } else { by_password(name, password, address)? }
+                if is_token(password) { by_token(password)? } else { by_password(name, password, address)? }
             },
             .SshKey { id } => by_key(id)?,
         }
@@ -67,13 +69,17 @@ priv fn known(account: i64, move credential: bs.access.Credential, via: Via) -> 
 
 /// `who` as they are at this moment, for work that took a while since they came in: `None` if the account is disabled or
 /// gone, or if the token or the SSH key `key` that they came with was revoked or has expired. The rights of the account
-/// and the scopes of the token are the present ones. A session that ended does not matter: what somebody began in
+/// and the scopes of the token are the present ones. For a job, it is over when the job is. A session that ended does not matter: what somebody began in
 /// person ends with the account.
 pub fn renewed(who: bs.access.Subject, key: Option<i64>) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let .Known { account, credential } = who else { return .Some(who.clone()) }
     // The operator has no account, and nobody can take their rights away.
     if who.is_operator() { return .Some(who.clone()) }
     let now: bs.access.Credential = match credential {
+        .Job { id, .. } => {
+            let .Some(found) = running(sql"j.id = $id")? else { return .None }
+            return .Some(acting_for_job(found))
+        },
         .Person => .Person,
         .SshKey => {
             if key is .Some(id) { if !(bs.keys.find(id)? is .Some(k) && k.account_id == account.id) { return .None } }
@@ -97,6 +103,7 @@ priv fn by_session(secret: str) -> Option<Caller> needs { sql.Db, std.sys.Clock,
 }
 
 priv fn by_token(secret: str) -> Option<Caller> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if secret.starts_with(JOB_PREFIX) { return by_job(secret)? }
     let .Some(t) = bs.tokens.find(secret)? else { return .None }
     let out = known(t.account, .Token { id: t.id, scopes: t.scopes.clone(), limited: t.is_limited }, .Token { id: t.id })?
     if out is .Some(_) { bs.tokens.note_use(t) }

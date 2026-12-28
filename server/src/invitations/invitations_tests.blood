@@ -116,7 +116,7 @@ test "when several accept at the same time, one succeeds" {
             for ok in results { if ok { won += 1 } }
             assert won == 1
             // The others left no account behind.
-            provide { csqlite.On(db) } { assert bs.db.number(sql"SELECT count(*) FROM accounts")? == round.to_i64() + 1 }
+            provide { csqlite.On(db) } { assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == round.to_i64() + 1 }
         }
     }
 }

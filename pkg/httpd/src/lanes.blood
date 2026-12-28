@@ -32,11 +32,13 @@ priv struct Holder {
 }
 
 priv struct Lanes {
-    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, those up to `loads` to the uploads, the others to the costly ones.
+    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, those up to `loads` to the uploads, those up to
+    /// `costly` to the costly ones, and the others to those that wait.
     priv holders: Vec<Option<Holder>>,
     priv exchanges: u64,
     priv long: u64,
     priv loads: u64,
+    priv costly: u64,
     /// The slots of those who wait for a place.
     priv waiting: Vec<u64> = [],
     /// Somebody new waits, or a place is free.
@@ -46,18 +48,27 @@ priv struct Lanes {
 priv fn new_lanes(config: Config) -> Lanes {
     let holders: Vec<Option<Holder>> = []
     for _ in 0..places_of(config) { holders.push(.None) }
-    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads, loads: config.exchanges + config.downloads + config.uploads }
+    let long = config.exchanges + config.downloads
+    let loads = long + config.uploads
+    Lanes { holders, exchanges: config.exchanges, long, loads, costly: loads + config.costly }
 }
 
 /// How many threads the lanes need besides the workers.
 priv fn places_of(config: Config) -> u64 {
-    let sum: u64 = 0
-    for n in [config.exchanges, config.downloads, config.uploads, config.costly] { sum = std.u64.saturating_add(sum, n) }
-    sum
+    let all: u64 = 0
+    for n in [config.exchanges, config.downloads, config.uploads, config.costly, config.waiting] { all = std.u64.saturating_add(all, n) }
+    all
 }
 
 priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
-    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Upload => (l.long, l.loads), .Costly => (l.loads, l.holders.len()) }
+    match lane {
+        .Short => (0, 0),
+        .Exchange => (0, l.exchanges),
+        .Download => (l.exchanges, l.long),
+        .Upload => (l.long, l.loads),
+        .Costly => (l.loads, l.costly),
+        .Waiting => (l.costly, l.holders.len()),
+    }
 }
 
 priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {

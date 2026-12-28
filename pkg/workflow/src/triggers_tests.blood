@@ -1,0 +1,114 @@
+namespace workflow
+
+/// A workflow with one job, which these lines belong to.
+priv fn with_on(on: str) -> str { "on:\n$on\njobs:\n  a:\n    runs-on: x\n    steps: [{run: y}]\n" }
+
+priv fn wants(on: str, h: Happened) -> bool fails { Mistake } { is_wanted(parse(with_on(on), "a.yml")?, h) }
+
+priv fn does_fit(pattern: str, name: str) -> bool {
+    let .Some(p) = read_pattern(pattern) else { return false }
+    let e = Effort { left: MOST_EFFORT }
+    fits(p, name, mut e)
+}
+
+test "patterns, from the tables of the documentation" {
+    let cases: Vec<(str, Vec<str>, Vec<str>)> = [
+        ("feature/*", ["feature/my-branch", "feature/your-branch", "feature/"], ["feature/a/b", "feature", "my/feature/a"]),
+        ("feature/**", ["feature/beta-a/my-branch", "feature/your-branch", "feature/mona/the/octocat"], ["feature", "features/a"]),
+        ("main", ["main"], ["Main", "main2", "a/main", ""]), ("releases/mona-the-octocat", ["releases/mona-the-octocat"], ["releases/mona"]),
+        ("*", ["main", "releases", ""], ["all/the"]), ("**", ["all/the/branches", "every/tag", "", "x"], []), ("*feature", ["mona-feature", "feature", "ver-10-feature"], ["a/feature", "feature1"]),
+        ("v2*", ["v2", "v2.0", "v2.9"], ["v1", "v2/a"]), ("v[12].[0-9]+.[0-9]+", ["v1.10.1", "v2.0.0"], ["v3.0.0", "v1..1", "v1.a.0", "v1.1"]),
+        ("*.jsx?", ["page.js", "page.jsx"], ["page.jsxx", "a/page.js", "page.j"]), ("*.js", ["app.js", "index.js"], ["js/app.js"]), ("**.js", ["index.js", "js/index.js", "src/js/app.js"], ["index.jsx"]),
+        ("docs/*", ["docs/README.md", "docs/file.txt"], ["docs/a/b"]), ("docs/**", ["docs/README.md", "docs/mona/octocat.txt"], ["doc", "a/docs/b"]),
+        ("docs/**/*.md", ["docs/README.md", "docs/mona/hello-world.md", "docs/a/markdown/file.md"], ["docs.md", "docs/a.txt", "docsx/a.md"]),
+        ("**/docs/**", ["docs/hello.md", "dir/docs/my-file.txt", "space/docs/plan/space.doc"], ["docs", "mydocs/a", "a/mydocs/b"]), ("**/README.md", ["README.md", "js/README.md", "a/b/README.md"], ["MYREADME.md", "a/MYREADME.md"]),
+        ("**/*src/**", ["a/src/app.js", "my-src/code/js/app.js"], ["src", "srcs/a"]), ("**/*-post.md", ["my-post.md", "path/their-post.md"], ["post.md"]),
+        ("**/migrate-*.sql", ["migrate-10909.sql", "db/migrate-v1.0.sql", "db/sept/migrate-v1.sql"], ["db/migrate-a/b.sql"]), ("Octo*", ["Octocat"], ["octocat"]), ("[CB]at", ["Cat", "Bat"], ["Rat", "at", "CBat"]),
+        ("[1-2]00", ["100", "200"], ["300", "00"]), ("[0-9a-z]", ["5", "q"], ["Q", ""]), ("a\\*b", ["a*b"], ["axb", "ab"]), ("\\[x\\]", ["[x]"], ["x"]), ("a+", ["a", "aaa"], ["", "ab"]), ("[ab]?c", ["c", "ac", "bc"], ["abc"]),
+        ("é+/ü?", ["éé/", "é/ü"], ["e/", "/ü"]), ("a!b", ["a!b"], ["ab"]), ("?a", ["?a"], ["a", "xa"]), ("a**/b", ["a/b", "axx/y/b"], ["b", "ab"]), ("**/**/a", ["a", "x/a", "x/y/a"], ["xa"]), ("[a-]x", ["ax", "-x"], ["bx"]),
+        ("releases/**-alpha", ["releases/beta/3-alpha", "releases/10-alpha"], ["releases/10"]), ("", [""], ["a"]),
+    ]
+    for (pattern, yes, no) in cases {
+        for name in yes { if !does_fit(pattern, name) { std.test.fail_msg("$pattern should fit $name") } }
+        for name in no { if does_fit(pattern, name) { std.test.fail_msg("$pattern should not fit $name") } }
+    }
+    for bad in ["[a", "[]", "a[", "[z-a]", std.text.repeat("a", 1001)] { assert read_pattern(bad) is .None }
+}
+
+priv fn chosen(patterns: Vec<str>, name: str) -> bool {
+    let e = Effort { left: MOST_EFFORT }
+    is_chosen(read_patterns(patterns), name, mut e)
+}
+
+test "the last pattern that fits decides" {
+    assert chosen(["*.md", "!README.md"], "hello.md") && !chosen(["*.md", "!README.md"], "README.md") && !chosen(["*.md", "!README.md"], "docs/hello.md")
+    assert chosen(["*.md", "!README.md", "README*"], "README.md") && chosen(["*.md", "!README.md", "README*"], "README.doc")
+    assert chosen(["releases/**", "!releases/**-alpha"], "releases/beta/mona") && !chosen(["releases/**", "!releases/**-alpha"], "releases/beta/3-alpha")
+    assert !chosen(["!a"], "a") && !chosen(["!a"], "b") && !chosen([], "a")
+}
+
+test "comparing ends, whatever the pattern" {
+    // Each of these takes for ever where every way is tried alone.
+    let name = std.text.repeat("a", 4000)
+    for pattern in [std.text.repeat("a?", 500), std.text.repeat("*a", 500), std.text.repeat("**a", 333), std.text.repeat("[a-z]+", 160), std.text.repeat("**/", 333), std.text.repeat("a+", 500)] {
+        assert !does_fit("${pattern}b", name)
+    }
+    let e = Effort { left: 1000 }
+    assert !fits(read_pattern("**") ?? Pattern { is_not: false, parts: [] }, name, mut e) && e.left == 0
+    // Where it would take too long to look at all paths, it runs.
+    let many: Vec<str> = Vec.filled(3000, name.clone())
+    assert wants("  push:\n    paths: ['${std.text.repeat("*a", 499)}b']", Happened { event: "push", ref: "refs/heads/a", paths: .Some(many) })?
+}
+
+test "branches and tags" {
+    let cases: Vec<(str, str, bool)> = [
+        ("  push:", "refs/heads/a", true), ("  push:", "refs/tags/a", true), ("  push:\n    branches: [main]", "refs/heads/main", true), ("  push:\n    branches: [main]", "refs/heads/other", false),
+        // Whoever names only one of the two does not want the other.
+        ("  push:\n    branches: [main]", "refs/tags/main", false), ("  push:\n    tags: ['v*']", "refs/heads/v1", false), ("  push:\n    tags: ['v*']", "refs/tags/v1", true),
+        ("  push:\n    branches-ignore: [main]", "refs/tags/x", false), ("  push:\n    tags-ignore: [x]", "refs/heads/x", false), ("  push:\n    tags-ignore: [x]", "refs/tags/x", false), ("  push:\n    tags-ignore: [x]", "refs/tags/y", true),
+        ("  push:\n    branches: [main]\n    tags: ['v*']", "refs/tags/v1", true), ("  push:\n    branches: [main]\n    tags: ['v*']", "refs/heads/main", true), ("  push:\n    branches: [main]\n    tags: ['v*']", "refs/heads/v1", false),
+        ("  push:\n    branches-ignore: ['mona/octocat', 'releases/**-alpha']", "refs/heads/releases/beta/3-alpha", false), ("  push:\n    branches-ignore: ['mona/octocat']", "refs/heads/main", true),
+        ("  push:\n    branches: ['releases/**', '!releases/**-alpha']", "refs/heads/releases/10", true), ("  push:\n    branches: ['releases/**', '!releases/**-alpha']", "refs/heads/releases/10-alpha", false),
+        ("  push:\n    branches: main", "refs/heads/main", true), ("  pull_request:", "refs/heads/main", false),
+    ]
+    for (on, ref, want) in cases { if wants(on, Happened { event: "push", ref: ref.clone() })? != want { std.test.fail_msg("$on with $ref should be $want") } }
+    // For merge requests it is the base branch.
+    assert wants("  pull_request:\n    branches: ['releases/**']", Happened { event: "pull_request", action: "opened", ref: "refs/heads/releases/1" })?
+    assert !wants("  pull_request_target:\n    branches: [main]", Happened { event: "pull_request_target", action: "opened", ref: "refs/heads/x" })?
+    // Other events have no such filters.
+    assert wants("  issues:\n    branches: [main]", Happened { event: "issues", action: "opened", ref: "refs/heads/x" })?
+}
+
+test "types" {
+    let cases: Vec<(str, str, str, bool)> = [
+        ("  pull_request:", "pull_request", "opened", true), ("  pull_request:", "pull_request", "synchronize", true), ("  pull_request:", "pull_request", "reopened", true),
+        ("  pull_request:", "pull_request", "closed", false), ("  pull_request:", "pull_request", "labeled", false), ("  pull_request:\n    types: [closed]", "pull_request", "closed", true),
+        ("  pull_request:\n    types: [closed]", "pull_request", "opened", false), ("  pull_request:\n    types: closed", "pull_request", "closed", true), ("  pull_request_target:", "pull_request_target", "edited", false),
+        ("  issues:", "issues", "opened", true), ("  issues:", "issues", "edited", true), ("  issues:", "issues", "closed", false), ("  issue_comment:", "issue_comment", "deleted", true),
+        ("  release:", "release", "published", true), ("  label:\n    types: [created]", "label", "deleted", false), ("  [push, pull_request]", "pull_request", "opened", true), ("  push", "push", "", true),
+        ("  push", "tag", "", false), ("  workflow_dispatch:", "workflow_dispatch", "", true), ("  schedule:\n    - cron: '@daily'", "schedule", "", true),
+    ]
+    for (on, event, action, want) in cases {
+        if wants(on, Happened { event: event.clone(), action: action.clone(), ref: "refs/heads/main" })? != want { std.test.fail_msg("$on with $event $action should be $want") }
+    }
+    let run = "  workflow_run:\n    workflows: [Build, 'Test *']\n    branches: [main]"
+    for (name, ref, want) in [("Build", "refs/heads/main", true), ("Test it", "refs/heads/main", true), ("Other", "refs/heads/main", false), ("Build", "refs/heads/x", false)] {
+        assert wants(run, Happened { event: "workflow_run", action: "completed", ref: ref.clone(), workflow: name.clone() })? == want
+    }
+}
+
+test "paths" {
+    let cases: Vec<(str, Option<Vec<str>>, bool)> = [
+        ("paths: ['**.js']", .Some(["a/b.js", "c.md"]), true), ("paths: ['**.js']", .Some(["c.md"]), false), ("paths: ['**.js']", .None, true), ("paths: ['**.js']", .Some([]), false),
+        ("paths-ignore: ['docs/**']", .Some(["docs/a", "docs/b/c"]), false), ("paths-ignore: ['docs/**']", .Some(["docs/a", "x"]), true), ("paths-ignore: ['docs/**']", .None, true),
+        ("paths: ['sub-project/**', '!sub-project/docs/**']", .Some(["sub-project/src/index.js"]), true), ("paths: ['sub-project/**', '!sub-project/docs/**']", .Some(["sub-project/docs/readme.md"]), false),
+    ]
+    for (filter, paths, want) in cases {
+        if wants("  push:\n    $filter", Happened { event: "push", ref: "refs/heads/a", paths: paths.clone() })? != want { std.test.fail_msg("$filter should be $want") }
+        // Paths say nothing about tags.
+        assert wants("  push:\n    $filter", Happened { event: "push", ref: "refs/tags/a", paths: paths.clone() })?
+    }
+    let both = "  push:\n    branches: [main]\n    paths: [a]"
+    assert wants(both, Happened { event: "push", ref: "refs/heads/main", paths: .Some(["a"]) })? && !wants(both, Happened { event: "push", ref: "refs/heads/x", paths: .Some(["a"]) })?
+    assert !wants(both, Happened { event: "push", ref: "refs/heads/main", paths: .Some(["b"]) })?
+}

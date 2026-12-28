@@ -85,6 +85,7 @@ priv enum WorkerKind {
     Download,
     Upload,
     Costly,
+    Waiting,
 }
 
 priv fn worker_lane(kind: WorkerKind) -> Lane {
@@ -94,6 +95,7 @@ priv fn worker_lane(kind: WorkerKind) -> Lane {
         .Download => .Download,
         .Upload => .Upload,
         .Costly => .Costly,
+        .Waiting => .Waiting,
     }
 }
 
@@ -106,6 +108,7 @@ priv struct Hub {
     priv downloads: std.sync.Channel<Call>,
     priv uploads: std.sync.Channel<Call>,
     priv costly: std.sync.Channel<Call>,
+    priv waiting: std.sync.Channel<Call>,
     priv returned: std.sync.Channel<Parked>,
     priv spawn_req: std.sync.Channel<WorkerKind>,
 }
@@ -118,11 +121,12 @@ priv fn worker_channel(hub: Hub, kind: WorkerKind) -> view std.sync.Channel<Call
         .Download => hub.downloads,
         .Upload => hub.uploads,
         .Costly => hub.costly,
+        .Waiting => hub.waiting,
     }
 }
 
 priv fn lane_channel(hub: Hub, lane: Lane) -> view std.sync.Channel<Call> from { hub } {
-    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Upload => hub.uploads, .Costly => hub.costly }
+    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Upload => hub.uploads, .Costly => hub.costly, .Waiting => hub.waiting }
 }
 
 /// Tells a server to stop, from any thread, as the first SIGTERM does.
@@ -204,6 +208,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         downloads: std.sync.Channel.new<Call>(ring_cap(config.downloads, 1024)),
         uploads: std.sync.Channel.new<Call>(ring_cap(config.uploads, 1024)),
         costly: std.sync.Channel.new<Call>(ring_cap(config.costly, 1024)),
+        waiting: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(config.waiting, 1), 1024)),
         // At most `count` workers can return a connection before the poller drains again.
         returned: std.sync.Channel.new<Parked>(ring_cap(std.num.max<u64>(count, 128), 4096)),
         spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
@@ -225,17 +230,19 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         hub.downloads.close()
         hub.uploads.close()
         hub.costly.close()
+        hub.waiting.close()
         hub.spawn_req.close()
         for t in move workers { std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move spawner)
     }
-    let Hub { short, short_overflow, exchanges, downloads, uploads, costly, returned, spawn_req } = move hub
+    let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
     std.sync.Channel.close_drain(move short) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move short_overflow) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move exchanges) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move downloads) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move uploads) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move costly) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move waiting) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move returned) { move p =>
         let Parked { call, .. } = move p
         close_call(move call)
@@ -387,6 +394,7 @@ priv fn kind_code(kind: WorkerKind) -> u64 {
         .Download => 3,
         .Upload => 4,
         .Costly => 5,
+        .Waiting => 6,
     }
 }
 
@@ -397,6 +405,7 @@ priv fn kind_from_code(code: u64) -> WorkerKind {
         3 => .Download,
         4 => .Upload,
         5 => .Costly,
+        6 => .Waiting,
         _ => .ShortPrimary,
     }
 }

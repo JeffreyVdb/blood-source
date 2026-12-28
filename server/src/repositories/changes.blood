@@ -225,6 +225,7 @@ priv fn set_archived(who: bs.access.Subject, id: i64, archived: bool) -> Reposit
     let at = now()
     let when: Option<i64> = if archived { .Some(at) } else { .None }
     let _ = run(sql"UPDATE repositories SET archived_at = $when, updated_at = $at WHERE id = $id")?
+    if archived { for_owner(try bs.actions.stop_all(id, "The repository was archived."))? }
     note(if archived { "archived" } else { "unarchived" }, id, who, "{}")?
     seen(who, id)?
 }
@@ -249,6 +250,7 @@ priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repositor
     look_after_hooks(who, .At(.Repository(id)))?
     for_owner(try bs.protection.forget_roles(id))?
     for_owner(try bs.merges.on_transferred(id, doer(who)))?
+    for_owner(try bs.actions.on_transferred(id))?
     after
 }
 
@@ -350,7 +352,7 @@ priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db
     }
     let owner = r.owner_id
     let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
-        WHERE a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
+        WHERE a.id > 0 AND a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
             OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
             OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))

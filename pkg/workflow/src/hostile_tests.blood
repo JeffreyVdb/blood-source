@@ -1,0 +1,220 @@
+/// Everything a stranger can write goes through this package inside the server, so no text may stop it or keep it busy.
+/// The numbers come from fixed seeds: a failure comes back.
+namespace workflow
+
+/// Answers with rubbish, which changes with the name.
+pub layer Zones.Rubbish: Zones {
+    fn data(name: str) -> Option<Vec<u8>> {
+        let file = zone_file([3600, 7200], [(1743296400, 1), (1761440400, 0)], "CET-1CEST,M3.5.0,M10.5.0/3")
+        let dice = Dice { state: name.len() * 7919 + 1 }
+        for _ in 0..4 { file[dice.below(file.len())] = dice.byte() }
+        .Some(file)
+    }
+}
+
+/// Knuth's multiplier and a shift: good enough to pick places, and the same everywhere.
+priv struct Dice { state: u64 }
+
+priv fn Dice.below(mut d: Dice, limit: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % limit
+}
+
+priv fn Dice.byte(mut d: Dice) -> u8 { d.below(256).to_u8() }
+
+/// Pieces that mean something somewhere, to get further than the first sign.
+priv fn pieces() -> Vec<str> { [
+    r"${{", "}}", "'", "''", "\"", "(", ")", "[", "]", "{", "}", ".", ".*", "*", "**", "&&", "||", "!", "==", "<=", ">", ",", ":", ": ", "- ", "\n", "\n  ", "\n      ", "#", "|", ">-", "&a ", "*a", "<<: ", "\\", "\\u", "\\ud83d",
+    "0", "-1", "9", "60", "1e999", "1e-999", "0x", "0xffffffffffffffffff", "NaN", "Infinity", "-0", "9007199254740993", "18446744073709551616", "/", "-", "1-5", "*/0", "*/7", "SUN", "FEB", "@daily", "TZ=", "29 2 *", "31 2 *",
+    "é", "€", "😀", "\u{0}", "\u{feff}", "\u{2028}", "null", "true", "~", "github", "github.event", "matrix", "env", "format(", "format('{0}{{{1}}}'", "join(", "contains(", "startsWith(", "toJSON(", "fromJSON(", "hashFiles(", "case(", "success()", "always()",
+    "on", "push", "jobs", "runs-on", "steps", "run", "uses", "needs", "strategy", "matrix", "include", "exclude", "schedule", "cron", "services", "container", "image", "branches", "paths-ignore", "tags", "using", "composite", "docker", "inputs", "?", "+", "!a", "[!a]", "[a-", "[^",
+] }
+
+/// The text with a few places changed: bytes, pieces put in, stretches left out or doubled.
+priv fn changed(text: str, mut d: Dice) -> str {
+    let all = pieces()
+    let out = std.bytes.of_str(text)
+    for _ in 0..1 + d.below(4) {
+        let at = d.below(out.len() + 1)
+        let to = std.num.min(out.len(), at + d.below(12))
+        let next = std.bytes.Bytes.new()
+        next.push_bytes(out.view_of()[0..at])
+        match d.below(5) {
+            0 => { next.push_byte(d.byte()); next.push_bytes(out.view_of()[to..out.len()]) },
+            1 => next.push_bytes(out.view_of()[to..out.len()]),
+            2 => { next.push_bytes(out.view_of()[at..to]); next.push_bytes(out.view_of()[at..out.len()]) },
+            _ => { next.push_str(all[d.below(all.len())]); next.push_bytes(out.view_of()[at..out.len()]) },
+        }
+        out = next.into_vec()
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn random_text(mut d: Dice) -> str {
+    let (all, out) = (pieces(), "")
+    for _ in 0..d.below(24) { out.push(all[d.below(all.len())]) }
+    out
+}
+
+/// A scope with this text wherever a stranger can put one.
+priv fn hostile_scope(text: str) -> Scope {
+    let v = (try from_json(text)).ok() ?? Value.Text(text.clone())
+    let github: Value = .Map([("event", v.clone()), ("head_ref", .Text(text.clone())), ("event_name", .Text("push"))])
+    Scope { contexts: [("github", github), ("matrix", v), ("env", .Map([(text.clone(), .Text(text.clone())), ("A", .Text("1"))])), ("needs", .Null), ("inputs", .Null)] }
+}
+
+/// Gives the text to every public function. What they answer does not matter here, only whether it was a workflow.
+priv fn give_to_all(text: str, other: str) -> bool needs { Files, Zones, std.test.Asserts } {
+    let is_workflow = false
+    let s = hostile_scope(other)
+    if (try parse(text, other)) is .Ok(w) {
+        is_workflow = true
+        let _ = risky_expressions(w)
+        let _ = is_wanted(w, Happened { event: "push", ref: "refs/heads/$other", paths: .Some([other.clone(), text.clone()]) })
+        let _ = is_wanted(w, Happened { event: "pull_request", action: other.clone(), ref: "refs/heads/main" })
+        let _ = is_wanted(w, Happened { event: other.clone(), action: other.clone(), ref: other.clone(), workflow: other.clone() })
+        let _ = try fill(w.run_name, s)
+        for t in w.on { for (rule, zone) in t.schedules { let _ = next_time(rule, zone, 1_800_000_000_000) } }
+        for j in w.jobs {
+            let _ = try combinations(j.strategy.matrix)
+            let _ = try fill_value(j.body, s)
+            let _ = try fill_value(j.runs_on, s)
+            let _ = try is_met(j.condition, s)
+            // What was accepted as a job, the runner can read.
+            if j.uses.is_empty() { if (try read_steps(j.body)) is .Err(e) { std.test.fail_msg("accepted, then refused: ${e.what}\n$text") } }
+        }
+    }
+    let _ = try read_action(text)
+    let _ = try fill(text, s)
+    let _ = try fill("${OPEN}$text$CLOSE", s)
+    let _ = try is_met(text, s)
+    let _ = try is_yes(text, false, s)
+    let _ = is_zone_name(text)
+    let _ = schedule_mistake(text, other)
+    let _ = next_time(text, other, 1_800_000_000_000)
+    let v = Value.Text(text.clone())
+    if (try from_json(text)) is .Ok(read) {
+        v = read
+        let written = to_json(v)
+        if (try from_json(written)).ok() is .Some(again) { same(to_json(again), written) } else { std.test.fail_msg("written, but not read again: $written") }
+    }
+    let _ = v.as_text()
+    let _ = v.is_true()
+    let _ = v.get(other)
+    let _ = try combinations(v)
+    let _ = try read_steps(v)
+    let _ = try read_container(v)
+    let _ = try read_services(v)
+    let _ = try fill_value(v, s)
+    is_workflow
+}
+
+priv const ACTION: str = r#"name: a
+inputs: {who: {default: x, required: true}}
+outputs: {o: {value: "${{ steps.a.outputs.b }}"}}
+runs:
+  using: composite
+  steps:
+    - {id: a, run: 'echo ${{ inputs.who }}', shell: bash}
+"#
+
+priv const ALL_EVENTS: str = r#"on:
+  push: {branches: ['release/**', '!release/old-[0-9]+'], tags: [v*], paths: ['**.js', '!docs/**']}
+  pull_request: {types: [opened, closed], branches-ignore: [a?]}
+  schedule: [{cron: '*/15 0-5,7 1,15 JAN-MAR MON', timezone: Europe/Brussels}]
+  workflow_dispatch: {inputs: {x: {type: choice, options: [a, b], default: a}}}
+  workflow_run: {workflows: [CI], types: [completed]}
+permissions: {contents: read}
+jobs:
+  a: &a
+    runs-on: [self-hosted, "${{ matrix.os }}"]
+    strategy: {matrix: {os: [a, b], v: [1, 2.5], include: [{os: a, x: 1}], exclude: [{v: 1, os: b}]}, max-parallel: 2}
+    container: {image: a, ports: [80], options: --x}
+    services: {db: {image: b, command: 'a "b c"'}}
+    steps: [{run: 'echo ${{ github.event.issue.title }}'}]
+  b: {<<: *a, needs: [a], if: always()}
+"#
+
+priv fn expressions() -> Vec<str> { [
+    r"${{ github.event_name == 'push' && format('{0}-{1}', github.head_ref, env.A) || join(github.event.*.name, ', ') }}", r"a ${{ fromJSON(toJSON(matrix))['x'][0].*.y }} b ${{ !(1 < 2) }}", r"${{ case(contains(github.event, 'x'), hashFiles('**/a', 'b'), success(), 1.5e3, -0x1F) }}",
+] }
+
+test "mutated texts stop nothing" {
+    let dice = Dice { state: 20260101 }
+    let jsons = [r#"{"a": [1, -2.5e3, true, null, "x\u00e9\n"], "steps": [{"run": "a"}], "image": "b", "include": [{"a": 2}]}"#, r#"{"os": ["a", "b"], "v": [1, 2, {"x": [3]}], "exclude": [{"v": {"x": [3]}}]}"#]
+    let rules = ["30 5,17 * * *", "*/15 0-5,7 1,15 JAN-MAR MON-FRI", "0 0 29 2 *", "@weekly", "0 2 31 2,4 *"]
+    let zones = ["Europe/Brussels", "", "UTC", "America/New_York", "../etc", "Bad/Data"]
+    let files: Vec<str> = [CI.clone(), ALL_EVENTS.clone(), ACTION.clone()]
+    for j in jsons { files.push(j.clone()) }
+    provide { Files.Test, Zones.Test } {
+        let read: u64 = 0
+        for round in 0..300u64 {
+            for whole in files { if one_changed(whole, pieces()[round % pieces().len()], mut dice) { read += 1 } }
+            for whole in expressions() { let _ = one_changed(whole, jsons[round % 2], mut dice) }
+            for whole in rules {
+                let text = changed(whole, mut dice)
+                let _ = give_to_all(text, zones[dice.below(zones.len)])
+            }
+        }
+        // Otherwise nothing behind `parse` was tried.
+        assert read > 100
+    }
+}
+
+priv fn one_changed(whole: str, other: str, mut d: Dice) -> bool needs { Files, Zones, std.test.Asserts } {
+    let text = changed(whole, mut d)
+    give_to_all(text, changed(other, mut d))
+}
+
+test "random texts stop nothing" {
+    let dice = Dice { state: 7 }
+    provide { Files.None, Zones.Rubbish } {
+        for _ in 0..1500 {
+            let _ = give_to_all(random_text(mut dice), random_text(mut dice))
+            let bytes: Vec<u8> = []
+            for _ in 0..dice.below(60) { bytes.push(dice.byte()) }
+            let _ = give_to_all(std.text.from_utf8_lossy(bytes), "Some/Zone${dice.below(50)}")
+        }
+    }
+}
+
+test "every beginning of a text stops nothing" {
+    provide { Files.Test, Zones.Test } {
+        let all = expressions()
+        for one in [ALL_EVENTS, ACTION, "\"é\\ud83d\\ude00\"", "[!a-z]+?**/x"] { all.push(one.clone()) }
+        for whole in all {
+            let bytes: [u8] = whole
+            for cut in 0..bytes.len + 1 { let _ = give_to_all(std.text.from_utf8_lossy(bytes[0..cut]), "Europe/Brussels") }
+        }
+    }
+}
+
+test "large and deep texts stop nothing" {
+    provide { Files.Test, Zones.Test } {
+        for (part, count) in [
+            ("(", 100_000u64), ("[", 100_000), ("!", 30_000), ("a.", 15_000), ("a[", 10_000), ("1||", 10_000), ("1==", 10_000), ("'", 32_769),
+            ("*", 100_000), ("**/", 30_000), ("*a", 30_000), ("a+", 30_000), ("9", 100_000), ("1,", 100_000),
+            ("0-59,", 20_000), (OPEN, 30_000), ("${OPEN}1$CLOSE", 40_000), ("\\", 100_000), ("{\"a\":", 50_000), ("- ", 50_000),
+            ("a: &a\n", 20_000), ("é", 200_000), ("\u{0}", 100_000), ("format(", 5_000), ("github.event.*.*.*", 1_000),
+        ] {
+            let text = repeated(part, count)
+            let _ = give_to_all(text, text)
+        }
+    }
+}
+
+test "values as deep as anybody can make them" {
+    // `from_json` refuses this, but the caller can build one from its own data.
+    let v: Value = .Text("x")
+    for _ in 0..MOST_DEPTH { v = .List([v]) }
+    let _ = try from_json(to_json(v))
+    provide { Files.Test } {
+        let s = Scope { contexts: [("github", .Map([("event", v.clone())])), ("matrix", v.clone())] }
+        for text in ["toJSON(github)", "github.event.*.*.*", "github == github", "join(github.event)", "contains(github.event, 'x')", "fromJSON(toJSON(github))", "github.event && github || matrix"] {
+            let _ = try fill("$OPEN $text $CLOSE", s)
+        }
+        let _ = try fill_value(v, s)
+        assert (try combinations(v)) is .Err(_) && (try read_steps(v)) is .Err(_)
+        let _ = v.as_text()
+    }
+}

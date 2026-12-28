@@ -20,7 +20,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks, SshKeys }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks, SshKeys, Secrets, Variables, Runners, WaitingRunners }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
@@ -34,6 +34,11 @@ pub fn Things.term(t: Things) -> Term {
         .Labels => term("labels", "labels"),
         .Webhooks => term("webhooks", "webhooks in one place"),
         .SshKeys => term("ssh-keys", "SSH keys"),
+        // Actions
+        .Secrets => term("secrets", "secrets in one place"),
+        .Variables => term("variables", "variables in one place"),
+        .Runners => term("runners", "runners in one place"),
+        .WaitingRunners => term("waiting-runners", "machines that wait to become runners"),
     }
 }
 
@@ -41,7 +46,7 @@ pub fn Things.term(t: Things) -> Term {
 @derive(Copy, Eq, Show)
 pub enum Text {
     FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
-    Body, LabelName, LockReason,
+    Body, LabelName, LockReason, RunnerName,
 }
 
 pub fn Text.term(t: Text) -> Term {
@@ -60,6 +65,7 @@ pub fn Text.term(t: Text) -> Term {
         .Body => term("body", "text"),
         .LabelName => term("label-name", "name of a label"),
         .LockReason => term("lock-reason", "reason for locking"),
+        .RunnerName => term("runner-name", "name of a runner"),
     }
 }
 
@@ -110,13 +116,14 @@ pub fn Work.term(w: Work) -> Term {
 
 /// What has the name that somebody wants. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Taken { Name, Repository, Label }
+pub enum Taken { Name, Repository, Label, Variable }
 
 pub fn Taken.term(t: Taken) -> Term {
     match t {
         .Name => term("name", "This name is taken."),
         .Repository => term("repository", "There is already a repository of this name."),
         .Label => term("label", "There is already a label of this name."),
+        .Variable => term("variable", "There is already a variable of this name. Choose another one."),
     }
 }
 

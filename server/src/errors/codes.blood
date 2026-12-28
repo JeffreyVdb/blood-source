@@ -190,6 +190,22 @@ pub enum Code {
     // Checks of commits
     BadCheckState,
     BadCheckName { most: u64 },
+    // Actions
+    CheckOfServer,
+    RunNotDone,
+    RunDone,
+    JobDone,
+    RunNotWaiting,
+    RunOtherCommit,
+    TooManyRuns { most: i64 },
+    RunsTooDeep { most: i64 },
+    NoWorkflow,
+    WorkflowBroken { reason: str },
+    WorkflowOff,
+    NotByHand,
+    BadRunInput { name: str },
+    NoRunPlace,
+    BadJobReport,
     BadCheckAddress { most: u64 },
     TooManyChecks { most: u64 },
 
@@ -317,6 +333,18 @@ pub enum Code {
     ChecksMissing { count: i64 },
     NoChecks,
     ProtectedFiles { count: i64 },
+    // Actions: secrets, variables and runners
+    BadValueName { most: u64 },
+    BadValue { most: u64 },
+    EmptySecret,
+    ValuesFull { most: u64 },
+    BadRunnerLabels { most: u64 },
+    BadRunnerCode,
+    RunnerNotApproved,
+    RunnerNotWaiting,
+    NoShortRunners,
+    NoSuchSecret,
+    NoSuchVariable,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -535,6 +563,21 @@ pub fn Code.said(c: Code) -> Said {
         // Checks of commits
         .BadCheckState => said("bad-check-state", "The state can be pending, success, error, failure, warning or skipped."),
         .BadCheckName { most } => said_with("bad-check-name", [("most", .Count(most.to_i64()))], "The context can have at most $most bytes on one line."),
+        .CheckOfServer => said("check-of-server", "This check is reported by the server itself, so nobody else can report under its name."),
+        .RunNotDone => said("run-not-done", "This run is not done yet. Cancel it first."),
+        .RunDone => said("run-done", "This run is done already."),
+        .JobDone => said("job-done", "This job is over already."),
+        .RunNotWaiting => said("run-not-waiting", "This run does not wait for approval."),
+        .RunOtherCommit => said("run-other-commit", "This run is for a different commit than the one you looked at. Look at the new one and try again."),
+        .TooManyRuns { most } => said_with("too-many-runs", [("most", .Count(most))], "This repository already has $most unfinished runs. Cancel one, or wait for one to finish."),
+        .RunsTooDeep { most } => said_with("runs-too-deep", [("most", .Count(most))], "Runs can start each other at most $most times in a row."),
+        .NoWorkflow => said("no-workflow", "There is no such workflow at this place."),
+        .WorkflowBroken { reason } => said_with("workflow-broken", [("reason", .Word(reason.clone()))], "This workflow cannot be used: $reason."),
+        .WorkflowOff => said("workflow-off", "This workflow is switched off."),
+        .NotByHand => said("not-by-hand", "This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below \"on\" to allow it."),
+        .BadRunInput { name } => said_with("bad-run-input", [("name", .Word(name.clone()))], "The input $name is missing, unknown, or has a value that it does not take."),
+        .NoRunPlace => said("no-run-place", "There is no such branch or tag."),
+        .BadJobReport => said("bad-job-report", "This report of a job is not valid. Check the result, the outputs, the states of the steps and the number of lines."),
         .BadCheckAddress { most } => said_with("bad-check-address", [("most", .Count(most.to_i64()))], "The field target_url has to be an address that begins with https:// or http://, with at most $most bytes and no spaces."),
         .TooManyChecks { most } => said_with("too-many-checks", [("most", .Count(most.to_i64()))], "One commit can have at most $most different contexts."),
 
@@ -657,6 +700,19 @@ pub fn Code.said(c: Code) -> Said {
         .ChecksMissing { count } => said_with("checks-missing", [("count", .Count(count))], "$count checks have not passed yet."),
         .NoChecks => said("no-checks", "Checks have to pass first, and there are none yet."),
         .ProtectedFiles { count } => said_with("protected-files", [("count", .Count(count))], "This changes $count protected files. Take those changes out first."),
+        // Actions: secrets, variables and runners
+        .BadValueName { most } => said_with("bad-value-name", [("most", .Count(most.to_i64()))], "The name can have at most $most characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."),
+        .BadValue { most } => said_with("bad-value", [("most", .Count(most.to_i64()))], "A value can have at most $most bytes, and no NUL character."),
+        .EmptySecret => said("secret-empty", "A secret cannot be empty. Delete it instead."),
+        .ValuesFull { most } => said_with("values-full", [("most", .Count(most.to_i64()))], "All secrets and variables here can have at most $most bytes together. Delete or shorten one first."),
+        .BadRunnerLabels { most } => said_with("bad-runner-labels", [("most", .Count(most.to_i64()))], "A runner can have at most $most labels, each with at most 100 characters: letters, digits and . _ : / @ + -."),
+        .BadRunnerCode => said("bad-runner-code", "This code is wrong, was used already, or is older than an hour. Make a new one and try again."),
+        .RunnerNotApproved => said("runner-not-approved", "This runner is not approved, so it gets no jobs. An administrator has to approve it first."),
+        .RunnerNotWaiting => said("runner-not-waiting", "This runner was approved or refused already."),
+        .NoShortRunners => said("no-ephemeral-runners", "Blood Source has no runners for one job only. Leave ephemeral out."),
+        // gt takes a 404 without the words "secret" or "variable" for a missing repository.
+        .NoSuchSecret => said("no-such-secret", "There is no such secret here."),
+        .NoSuchVariable => said("no-such-variable", "There is no such variable here."),
     }
 }
 

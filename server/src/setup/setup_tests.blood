@@ -98,7 +98,7 @@ test "the first administrator, and nobody after" {
             bs.secrets.SecretsControl.set_busy(false)
             assert why(try Setup.create(first(code, "setup"), from("a"))) == .Some(.BadName(.Reserved))
             assert why(try Setup.create(First { code: code.clone(), name: "ada", password: "too short" }, from("a"))) == .Some(.BadPassword)
-            assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 0
+            assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == 0
 
             let done = Setup.create(first(std.text.ascii_lower_str(code), "ada"), from("a"))?
             assert done.is_new && done.session is .Some(_) && done.account.is_admin && done.account.kind == .Person
@@ -126,7 +126,7 @@ test "an account from elsewhere closes the setup" {
             let late = try bs.db.write(|tx: u64| -> bs.signin.SignedIn { provide { sql.InTx(tx) } { create_in(first(code, "eve"), "hash", from("a"))? } })
             assert why(move late) == .Some(.SetupClosed)
             assert why(try Setup.create(first(code, "eve"), from("a"))) == .Some(.SetupClosed)
-            assert !Door.is_open() && bs.db.number(sql"SELECT count(*) FROM accounts")? == 1
+            assert !Door.is_open() && bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == 1
         }
     }
 }

@@ -11,6 +11,9 @@ const KINDS: Partial<Record<string, { name: string; about: string }>> = {
   'merge.files': { name: t.files, about: t.filesAbout },
   'merge.auto': { name: t.auto, about: t.autoAbout },
   'merge.sweep': { name: t.sweep, about: t.sweepAbout },
+  'actions.advance': { name: t.advance, about: t.advanceAbout },
+  'actions.due': { name: t.scheduled, about: t.scheduledAbout },
+  'actions.deadlines': { name: t.deadlines, about: t.deadlinesAbout },
 };
 
 /** One that has no words here, such as that of a newer server, goes by its own name. */

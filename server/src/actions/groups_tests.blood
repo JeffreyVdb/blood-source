@@ -1,0 +1,126 @@
+/// Groups: who waits for whom, and that nobody waits for ever.
+namespace bs.actions
+
+priv const TWO_JOBS: str = "on: push\njobs:\n  a: {runs-on: linux, steps: [{run: x}]}\n  b: {runs-on: linux, needs: a, steps: [{run: x}]}\n"
+
+test "a run that is replaced while it waits for its turn ends at once" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(TWO_JOBS)) } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let first = begun(c)?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            // The runner does not know yet that it has to stop, so the second push waits for it.
+            let second = begun(c)?
+            assert state_of(first)? == "running" && state_of(second)? == "waiting" && shown(second)? == "a blocked, b blocked"
+            let third = begun(c)?
+            assert state_of(second)? == "cancelled" && shown(second)? == "a cancelled: replaced, b cancelled: replaced"
+            assert state_of(third)? == "waiting" && shown(third)? == "a blocked, b blocked"
+            finish(p.job, .Cancelled, "", [], 0)?
+            drive()?
+            assert state_of(first)? == "cancelled" && shown(third)? == "a waiting, b blocked"
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE state <> 'done'")? == 1
+        }
+    }
+}
+
+test "however a run ends that never had its turn, it is over" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("$TWO_JOBS\nconcurrency: one\n")), Actions.Live } {
+            let c = furnish()?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let _ = begun(c)?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            // By hand, whole and job by job.
+            let second = begun(c)?
+            Actions.cancel(bob, c.repository, 2)?
+            assert state_of(second)? == "cancelled"
+            let third = begun(c)?
+            for place in 0..2 { Actions.cancel_job(bob, c.repository, 3, place.to_i64())? }
+            drive()?
+            assert state_of(third)? == "cancelled"
+            // Whoever started it is gone.
+            take_event(pushed(c.repository, .Some(c.bob), ONE)?)?
+            drive()?
+            assert state_of(4)? == "waiting"
+            bs.accounts.Accounts.disable(bs.fixtures.operator(), c.bob)?
+            assert state_of(4)? == "cancelled"
+            // Run again behind another one, and cancelled there.
+            let _ = Actions.again(who(c.ann)?, c.repository, 3, .All)?
+            drive()?
+            assert state_of(third)? == "waiting"
+            Actions.cancel(who(c.ann)?, c.repository, 3)?
+            assert state_of(third)? == "cancelled"
+            // The next one still has its turn when the first is done.
+            let last = begun(c)?
+            finish(p.job, .Failure, "", [], 0)?
+            drive()?
+            assert state_of(1)? == "failure" && shown(last)? == "a waiting, b blocked"
+        }
+    }
+}
+
+test "only a group that nobody named cancels the run before" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        for (words, first, second) in [
+            ("", "cancelled", "a waiting, b blocked"), ("concurrency: x\n", "waiting", "a blocked, b blocked"),
+            ("concurrency: {group: y}\n", "waiting", "a blocked, b blocked"), ("concurrency: {group: z, cancel-in-progress: true}\n", "cancelled", "a waiting, b blocked"),
+        ] {
+            provide { Shelf(stock("$TWO_JOBS$words")) } {
+                let (a, b) = (begun(c)?, begun(c)?)
+                assert (words.clone(), state_of(a)?, shown(b)?) == (words.clone(), first.clone(), second.clone())
+            }
+        }
+    }
+}
+
+priv fn nested(outer: str, middle: str, inner: str) -> Stock {
+    let s = stock("on: push\nconcurrency: deploy\njobs:\n  a:\n    uses: ./.forgejo/workflows/middle.yml\n    concurrency: $outer\n")
+    s.files.push((ONE.clone(), ".forgejo/workflows/middle.yml", "on: workflow_call\njobs:\n  b:\n    uses: ./.forgejo/workflows/inner.yml\n    concurrency: $middle\n"))
+    s.files.push((ONE.clone(), ".forgejo/workflows/inner.yml", "on: workflow_call\njobs:\n  c:\n    runs-on: linux\n    concurrency: $inner\n    steps: [{run: x}]\n"))
+    s
+}
+
+test "a job does not wait for the one that it is inside of" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let r = add_runner("", 0, "[\"linux\"]")?
+        for (outer, middle, inner, failed) in [
+            ("one", "one", "two", "a / b failure: Its"), ("one", "two", "ONE", "a / b / c failure: Its"), ("one", "two", "{group: two, cancel-in-progress: true}", "a / b / c failure: Its"),
+        ] {
+            provide { Shelf(nested(outer, middle, inner)) } {
+                let run = begun(c)?
+                assert state_of(run)? == "failure" && shown(run)?.contains(failed)
+            }
+        }
+        // The group of a workflow is not that of its jobs, whatever they are called.
+        provide { Shelf(nested("deploy", "x", "y")) } {
+            let run = begun(c)?
+            assert shown(run)? == "a running, a / b running, a / b / c waiting" && work_off(r, "1", .Success, "{}")? == "a / b / c" && state_of(run)? == "success"
+        }
+    }
+}
+
+test "a job of a run that waits for its turn keeps nobody else waiting" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let jobs = "on: workflow_dispatch\nconcurrency: all\njobs:\n  z: {runs-on: linux, steps: [{run: x}]}\n  a:\n    needs: z\n    runs-on: linux\n    strategy: {fail-fast: false, matrix: {x: [1, 2]}}\n    concurrency: \"deploy-$${{matrix.x }}\"\n    steps: [{run: x}]\n"
+        provide { Shelf(stock(jobs)), Actions.Live } {
+            let c = furnish()?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["a (2)"])?
+            assert shown(1)? == "z success, a (1) success, a (2) failure"
+            let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+            drive()?
+            // The entry that runs again is there before the one of the second run is made, and the second run has the turn.
+            let _ = Actions.again(bob, c.repository, 1, .Failed)?
+            drive()?
+            assert shown(1)? == "z success, a (1) success, a (2) blocked" && shown(2)? == "z waiting, a blocked"
+            assert work_off(r, "b", .Success, "")? == "z" && shown(2)? == "z success, a (1) waiting, a (2) waiting"
+            all_off(r, "c", [])?
+            assert state_of(2)? == "success" && state_of(1)? == "success"
+        }
+    }
+}

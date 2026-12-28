@@ -1,0 +1,80 @@
+/// What time does to runs and jobs, and the tasks of this part of the program. docs/BACKGROUND-WORK.md explains tasks.
+namespace bs.actions
+
+/// What the work of the tasks may use.
+pub bundle Working = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.hooks.Payloads, Language, Sources, Site }
+
+priv const RETRY_MS: i64 = 1000
+/// How many rows are looked at in one go. The rest is there a minute later.
+priv const MOST_AT_ONCE: i64 = 500
+
+/// The work of all three kinds.
+pub fn do_task(w: bs.tasks.Work) -> bs.tasks.Outcome needs { Working } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    try {
+        if w.kind == ADVANCE {
+            if !advance(id, || bs.vcs.Engine.is_halted())? { return .Later { at: bs.db.now() } }
+        } else if w.kind == DUE { run_schedule(id)? } else { keep_deadlines()? }
+        bs.tasks.Outcome.Done
+    } catch {
+        bs.work.Failure.Busy => .Later { at: bs.db.now() + RETRY_MS },
+        e => if bs.vcs.Engine.is_halted() { .Later { at: bs.db.now() } } else { .Again { at: bs.tasks.next_try(w, RETRY_MS), reason: bs.system.without_hazards("$e") } },
+    }
+}
+
+/// At the start of the server, before anything else: while it was away it could hear nobody, so nobody was silent.
+pub fn begin() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE state = 'running' AND calls IS NULL".exec()?
+}
+
+/// `+id`, here and below: with `id` alone SQLite goes through the whole table in that order, instead of the few that an index has.
+priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let own = sql"state = 'running' AND calls IS NULL"
+    // A runner that was asked to stop and does not, is not waited for.
+    end_all(sql"$own AND cancel_at < ${now - ENDING_MS}", .Cancelled, "")?
+    end_all(without_runner(), .Failure, "lost")?
+    end_all(sql"$own AND max(COALESCE(beat_at, 0), COALESCE(claimed_at, 0)) < ${now - LOST_MS}", .Failure, "lost")?
+    end_all(sql"$own AND COALESCE(started_at, claimed_at) + timeout_ms < ${now - GRACE_MS}", .Failure, "too-long")?
+    end_all(sql"state = 'waiting' AND ready_at < ${now - WAIT_MS}", .Cancelled, "no-runner")?
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE state <> 'done' AND approved_at IS NULL AND created_at < ${now - WAIT_MS} ORDER BY +id LIMIT $MOST_AT_ONCE")? {
+        if bs.vcs.Engine.is_halted() { return }
+        bs.work.write({ tx => provide { sql.InTx(tx) } { if load_run(id)? is .Some(r) && r.approved_at is .None { cancel_run(r, "not-approved")? } } })?
+    }
+    // Every step asks for the next one, so this finds only what a mistake left behind.
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        for id in bs.work.ids(sql"SELECT r.id FROM runs r WHERE r.state <> 'done' AND r.approved_at IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.state IN ('waiting', 'running') AND j.calls IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $ADVANCE AND t.subject = CAST(r.id AS TEXT) AND t.state <> 'failed') ORDER BY +r.id LIMIT $MOST_AT_ONCE")? { ask_to_advance(id)? }
+    } })?
+}
+
+/// Ends each of these jobs, if it is still one of them.
+priv fn end_all(which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE $which ORDER BY +id LIMIT $MOST_AT_ONCE")? {
+        if bs.vcs.Engine.is_halted() { return }
+        end_one(id, which, result, reason)?
+    }
+}
+
+/// In a transaction of its own.
+priv fn end_one(id: i64, which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    // A sign may have come while the others were ended.
+    let now_ = rows_where(sql"id = $id AND $which")?
+    if now_.is_empty() { return }
+    let kept: Option<i64> = if now_[0].state == "running" { close_log(id, .None)? } else { .None }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let rows = rows_where(sql"id = $id AND $which")?
+        if !rows.is_empty() && kept is .Some(n) { let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id")? }
+        if !rows.is_empty() && load_run(rows[0].run_id)? is .Some(r) { let _ = end_job(r, rows[0], result, if reason == "" { rows[0].reason } else { reason }, "")? }
+    } })?
+}
+
+/// Jobs of runners that were removed.
+priv fn without_runner() -> sql.Query { sql"state = 'running' AND calls IS NULL AND runner_id IN (SELECT id FROM runners WHERE deleted_at IS NOT NULL)" }
+
+/// Ends the jobs of a runner that was removed as lost. After the transaction that removed it: the tokens of these jobs are worth nothing from that
+/// one on, and what is not ended here [[keep_deadlines]] finds within a minute.
+pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE runner_id = $runner AND state = 'running' ORDER BY id")? { end_one(id, without_runner(), .Failure, "lost")? }
+}

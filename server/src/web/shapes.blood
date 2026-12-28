@@ -47,14 +47,14 @@ pub fn user_shape(a: bs.accounts.Account, email: str, site: str) -> UserShape {
         created: time_text(a.created_at), restricted: false, active: !shut, prohibit_login: shut, location: a.location.clone(),
         pronouns: "", website: a.website.clone(), description: a.description.clone(), visibility: visibility_word(a.is_private),
         followers_count: 0, following_count: 0, starred_repos_count: 0, username: a.name.clone(),
-        type: match a.kind { .Organisation => "Organization", .Agent => "Bot", .Person => "User" },
+        type: match a.kind { .Organisation => "Organization", .Agent | .Builtin => "Bot", .Person => "User" },
     }
 }
 
 /// As [[user_shape]], with the main email address if `who` may see it.
 pub fn show_user(call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Account) -> UserShape needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
     let email: str = ""
-    if a.kind != .Organisation {
+    if a.kind != .Organisation && a.kind != .Builtin {
         match try bs.accounts.Accounts.emails(who, a.id) {
             .Ok(all) => if all.get_view(0) is .Some(first) { email = first.address.clone() },
             .Err(.Refused(_)) => (),

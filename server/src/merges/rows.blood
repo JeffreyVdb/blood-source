@@ -13,9 +13,9 @@ priv fn allows(s: bs.settings.Kept, m: Method) -> bool {
 /// The repository, if `who` may do `action` to it and it has merge requests.
 priv fn open_to(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
     // Whoever may not read it learns nothing, and a part that is off is missing for everybody.
-    let r = bs.work.allowed(who, repository, .ReadRepository)?
+    let r = bs.work.allowed(who, repository, .ReadMerges)?
     if !bs.settings.of(repository)?.has_merge_requests { fail bs.work.Failure.NotFound }
-    if action != .ReadRepository { let _ = bs.work.allowed(who, repository, action)? }
+    if action != .ReadMerges { let _ = bs.work.allowed(who, repository, action)? }
     r
 }
 
@@ -128,7 +128,7 @@ priv fn giver_of(repository: i64, branch: str, target: Option<str>) -> Giver nee
 }
 
 priv fn show_one(who: bs.access.Subject, repository: i64, number: i64) -> Shown needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .ReadRepository)?
+    let _ = open_to(who, repository, .ReadMerges)?
     shown(who, fresh(numbered(repository, number)?)?)?
 }
 
@@ -190,7 +190,7 @@ pub fn seen_by_all(issue: i64, git: bs.vcs.Repository) -> Option<Shown> needs { 
 }
 
 priv fn find_one(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown needs { Parts } fails { bs.work.Failure } {
-    let r = open_to(who, repository, .ReadRepository)?
+    let r = open_to(who, repository, .ReadMerges)?
     let found = bs.work.ids(sql"SELECT i.id FROM issues i JOIN merge_requests m ON m.issue_id = i.id
         WHERE i.repository_id = $repository AND i.deleted_at IS NULL AND m.base_branch = $base AND ${from_head(who, r, head)?}
         ORDER BY (i.closed_at IS NULL) DESC, i.id DESC LIMIT 1")?
@@ -210,7 +210,7 @@ priv fn from_head(who: bs.access.Subject, r: bs.repositories.Repository, head: H
 }
 
 priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Shown> needs { Parts } fails { bs.work.Failure } {
-    let r = open_to(who, repository, .ReadRepository)?
+    let r = open_to(who, repository, .ReadMerges)?
     let state: str = match f.state { .Open => "open", .Closed => "closed", .All => "all" }
     let author: Option<str> = if f.author is .Some(name) { .Some(bs.names.key(name)) } else { .None }
     let head = match f.head {

@@ -1,0 +1,345 @@
+/// What runners ask for: a job, and to say what becomes of it. Who the runner or the job is, was found out before.
+///
+/// A job is given once, to one runner. Nothing here can be harmed by a request that comes twice.
+namespace bs.actions
+
+@derive(sql.Row)
+priv struct Machine { id: i64, account_id: Option<i64>, repository_id: Option<i64>, is_ready: bool, takes_outside: bool, labels: str }
+
+priv fn machine_of(runner: i64) -> Machine needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Machine>(sql"SELECT id, account_id, repository_id, (state = 'approved' AND is_paused = 0 AND NOT EXISTS
+            (SELECT 1 FROM accounts a WHERE a.id = account_id AND (a.disabled_at IS NOT NULL OR a.deleted_at IS NOT NULL))) AS is_ready, takes_outside, labels
+        FROM runners WHERE id = $runner AND deleted_at IS NULL")?
+    found ?? fail bs.work.Failure.NotFound
+}
+
+/// The job that this runner would get: the oldest that it can do, of the owner with the fewest running jobs. Of several, it is the turn of the one who
+/// got a job the longest ago: with a single runner none is running when it asks. Labels of a runner can say after a colon what they stand for,
+/// such as an image.
+priv fn next_for(m: Machine) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    if !m.is_ready { return .None }
+    let found = bs.work.ids(sql"WITH has (label) AS (SELECT lower(CASE instr(value, ':') WHEN 0 THEN value ELSE substr(value, 1, instr(value, ':') - 1) END) FROM json_each(${m.labels})),
+            busy (owner_id, count) AS (SELECT owner_id, count(*) FROM jobs WHERE state = 'running' AND calls IS NULL GROUP BY owner_id)
+        SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id LEFT JOIN busy b ON b.owner_id = j.owner_id
+            LEFT JOIN action_turns t ON t.owner_id = j.owner_id
+        WHERE j.state = 'waiting' AND r.approved_at IS NOT NULL AND r.state <> 'done' AND p.has_actions = 1 AND p.deleted_at IS NULL AND p.archived_at IS NULL
+            AND (${m.takes_outside} OR r.is_outside = 0)
+            AND (${m.account_id} IS NULL OR j.owner_id = ${m.account_id}) AND (${m.repository_id} IS NULL OR j.repository_id = ${m.repository_id})
+            AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT label FROM has))
+        ORDER BY COALESCE(b.count, 0), COALESCE(t.last_at, 0), j.ready_at, j.id LIMIT 1")?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+@derive(sql.Row)
+priv struct Claimed { id: i64, runner_id: Option<i64>, state: str, started_at: Option<i64> }
+
+/// Gives the runner a job, or none. `claim` is a number that it made and keeps: asking again with it answers the same job, until that has
+/// begun. `token_hash` is that of a token which the caller made for the job. `is_current` is asked while nobody else can write: an old request
+/// that comes last must not take the token of a newer one away, nor a job that nobody hears of.
+pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<Package> needs { Engine } fails { bs.work.Failure } {
+    if claim.len() < 16 || claim.len() > 64 || token_hash.len() != 32 { fail bs.work.Failure.Bad(.BadJobReport) }
+    let .Some(job) = take_job(runner, claim, token_hash, is_current)? else { return .None }
+    match package_of(job)? {
+        .Ok(p) => .Some(p.clone()),
+        .Err(m) => {
+            // It was planned with this workflow, so this is rare. The claim is used up, and the runner asks again with another one.
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                if load_job(job)? is .Some(j) && load_run(j.run_id)? is .Some(r) { let _ = end_job(r, j, .Failure, in_line(m), "")? }
+            } })?
+            .None
+        },
+    }
+}
+
+priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !is_current() { return .None }
+        let now = bs.db.now()
+        if bs.work.first<Claimed>(sql"SELECT id, runner_id, state, started_at FROM jobs WHERE claim = $claim")? is .Some(old) {
+            if old.runner_id != .Some(runner) { fail bs.work.Failure.NotFound }
+            if old.state != "running" || old.started_at is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
+            // The answer with the first token was lost.
+            let _ = bs.work.run(sql"UPDATE jobs SET token_hash = $token_hash, beat_at = $now WHERE id = ${old.id}")?
+            return .Some(old.id)
+        }
+        let .Some(id) = next_for(machine_of(runner)?)? else { return .None }
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', runner_id = $runner, claim = $claim, token_hash = $token_hash, claimed_at = $now, beat_at = $now
+            WHERE id = $id AND state = 'waiting'")?
+        let _ = bs.work.run(sql"INSERT INTO action_turns (owner_id, last_at) SELECT owner_id, $now FROM jobs WHERE id = $id
+            ON CONFLICT (owner_id) DO UPDATE SET last_at = excluded.last_at")?
+        let .Some(j) = load_job(id)? else { return .None }
+        let .Some(r) = load_run(j.run_id)? else { return .None }
+        if r.state == "waiting" {
+            let _ = bs.work.run(sql"UPDATE runs SET state = 'running', started_at = COALESCE(started_at, $now) WHERE id = ${r.id}")?
+            tell_of_run("run.changed", r, "running", "")?
+        }
+        tell_context(r, j.context)?
+        tell_of_job(r, j, "running", "")?
+        .Some(id)
+    } })?
+}
+
+/// Sleeps until there is a job for this runner, for at most `ms`, or until the server stops. Answers whether there is one: then [[claim]] may
+/// still find that another runner was quicker.
+pub fn wait_for_job(runner: i64, ms: i64) -> bool needs { sql.Db, std.sys.Clock, bs.store.Bell, bs.vcs.Engine } fails { bs.work.Failure } {
+    let end = bs.db.now() + std.num.clamp<i64>(ms, 0, bs.store.LONGEST_MS)
+    loop {
+        let seen = bs.store.Bell.heard(bs.store.NEW_JOBS)
+        if next_for(machine_of(runner)?)? is .Some(_) { return true }
+        let left = end - bs.db.now()
+        if left <= 0 || bs.vcs.Engine.is_halted() { return false }
+        bs.store.Bell.wait(bs.store.NEW_JOBS, seen, left)
+    }
+}
+
+// What a runner needs
+
+/// Everything about a job except secrets and its token, which the caller adds. What is JSON is a text here.
+@derive(std.Json, Eq, Show)
+pub struct Package {
+    pub job: i64, pub run: i64, pub number: i64, pub attempt: i64, pub place: i64,
+    pub repository: i64, pub owner_id: i64, pub owner: str, pub name: str, pub is_private: bool,
+    /// The id of the job in the workflow, and what people see.
+    pub key: str, pub title: str,
+    pub is_outside: bool, pub may_write: bool,
+    /// null for all that it may have, "read-all", or a map.
+    pub permissions: str,
+    pub timeout_ms: i64,
+    /// The address of this server.
+    pub site: str,
+    /// `env` and `defaults` of the workflow: names and texts with expressions.
+    pub env: Vec<Pair>, pub shell: str, pub directory: str,
+    /// The job as it was written.
+    pub body: str,
+    /// `github`, `needs`, `matrix`, `strategy`, `inputs` and `vars`.
+    pub contexts: Vec<Pair>,
+    /// How secrets come to a job in a workflow that is called: from the outermost caller inwards. Empty for a job of the run itself, which has all.
+    pub passing: Vec<Passing>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Pair { pub name: str, pub value: str }
+@derive(std.Json, Eq, Show)
+pub struct Declared { pub name: str, pub is_required: bool }
+
+/// What one caller gives to the workflow that it calls.
+@derive(std.Json, Eq, Show)
+pub struct Passing {
+    /// `"inherit"`, null for none, or a map with expressions. They see `contexts`, and `secrets` as they are at the caller.
+    pub secrets: str,
+    pub contexts: Vec<Pair>,
+    /// Those that the workflow names, and whether it cannot do without.
+    pub declared: Vec<Declared>,
+}
+
+priv fn as_texts(all: [(str, workflow.Value)]) -> Vec<Pair> needs { Language } { [Pair { name: c.0.clone(), value: Language.to_json(c.1) } for c in all] }
+
+priv fn package_of(job: i64) -> Result<Package, workflow.Mistake> needs { Engine } fails { bs.work.Failure } {
+    let j = load_job(job)? ?? fail bs.work.Failure.NotFound
+    let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
+    let p = picture_of(r)?
+    let place = place_of(r.repository_id)? ?? fail bs.work.Failure.NotFound
+    let (.Some(w), .Some(at)) = (flow_at(p, j), written(p, j)) else { return .Err(wrong(0, "the workflow does not have this job")) }
+    let inwards: Vec<Passing> = []
+    let below = j.clone()
+    while below.parent is .Some(id) {
+        let .Some(call) = row_in(p, id) else { break }
+        if written(p, call) is .Some(outer) {
+            let declared: Vec<Declared> = []
+            if flow_of(p, call.calls ?? 0) is .Some(inner) && trigger_of(inner, "workflow_call") is .Some(t) {
+                for d in t.secrets { declared.push(Declared { name: d.0.clone(), is_required: d.1 }) }
+            }
+            inwards.push(Passing { secrets: Language.to_json(outer.secrets), contexts: as_texts(contexts_for(p, call)), declared })
+        }
+        below = call
+    }
+    let n = inwards.len()
+    let passing = [inwards[n - 1 - i].clone() for i in 0..n]
+    .Ok(Package {
+        job, run: r.id, number: r.number, attempt: j.attempt, place: j.place, repository: place.id, owner_id: place.owner_id, owner: place.owner.clone(), name: place.name.clone(),
+        is_private: place.is_private, key: at.id.clone(), title: j.name.clone(), is_outside: r.is_outside, may_write: !r.is_outside, permissions: j.permissions.clone(),
+        timeout_ms: j.timeout_ms, site: Site.url(), env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
+        shell: w.defaults.shell.clone(), directory: w.defaults.directory.clone(), body: Language.to_json(at.body),
+        contexts: as_texts(contexts_for(p, j)), passing,
+    })
+}
+
+priv fn row_in(p: Picture, id: i64) -> Option<Row> {
+    for j in p.jobs { if j.id == id { return .Some(j.clone()) } }
+    .None
+}
+
+priv fn family_in(p: Picture, j: Row) -> Family { family_of(if j.parent is .Some(id) { row_in(p, id) } else { .None }) }
+priv fn flow_at(p: Picture, j: Row) -> Option<workflow.Workflow> { flow_of(p, family_in(p, j).file) }
+
+priv fn written(p: Picture, j: Row) -> Option<workflow.Job> {
+    let f = family_in(p, j)
+    let .Some(w) = flow_of(p, f.file) else { return .None }
+    for one in w.jobs { if "${f.prefix}${one.id}" == j.key { return .Some(one.clone()) } }
+    .None
+}
+
+priv fn contexts_for(p: Picture, j: Row) -> Vec<(str, workflow.Value)> needs { Language } {
+    let f = family_in(p, j)
+    let before: Vec<Need> = []
+    let near = [o.clone() for o in p.jobs if o.parent == j.parent]
+    if written(p, j) is .Some(at) { for n in at.needs { if need_of(near, f.prefix, n) is .Some(need) { before.push(need) } } }
+    let total = j.entries ?? 1
+    let strategy: workflow.Value = .Map([
+        ("fail-fast", .Bool(j.fail_fast)), ("job-index", .Number(j.entry.to_f64())), ("job-total", .Number(total.to_f64())),
+        ("max-parallel", .Number((if j.max_parallel > 0 { j.max_parallel } else { total }).to_f64())),
+    ])
+    let github = p.seen.github.clone()
+    if github is .Map(fields) && written(p, j) is .Some(at) {
+        let more = fields.clone()
+        more.push(("job", text(at.id)))
+        github = .Map(more)
+    }
+    [
+        ("github", github), ("needs", as_context(before)), ("matrix", value_of(j.matrix)), ("strategy", strategy),
+        ("inputs", if f.parent is .Some(c) { value_of(c.inputs) } else { p.seen.inputs.clone() }), ("vars", p.seen.vars.clone()),
+    ]
+}
+
+// What becomes of a job
+
+/// A step as the runner knows it. It sends each one whole, so that it can send it twice.
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Step {
+    pub number: i64, pub name: str, pub state: str, pub result: Option<str> = .None, pub started_at: Option<i64> = .None, pub finished_at: Option<i64> = .None,
+    pub first_line: Option<i64> = .None, pub lines: i64 = 0,
+}
+
+priv fn running(job: i64) -> Row needs { sql.Db } fails { bs.work.Failure } {
+    let j = load_job(job)? ?? fail bs.work.Failure.NotFound
+    if j.state != "running" || j.calls is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
+    j
+}
+
+@derive(sql.Row, Copy)
+priv struct Asked { cancel_at: Option<i64> }
+
+/// In a transaction.
+priv fn sign(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = running(job)?
+    let a = bs.work.changed<Asked>(sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE id = $job RETURNING cancel_at")?
+    a is .Some(one) && one.cancel_at is .Some(_)
+}
+
+/// The machine begins now. Answers whether the job is to be cancelled. Fails with `Conflict` if it is over.
+pub fn start(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let is_cancelled = sign(job)?
+        let _ = bs.work.run(sql"UPDATE jobs SET started_at = COALESCE(started_at, ${bs.db.now()}) WHERE id = $job")?
+        is_cancelled
+    } })?
+}
+
+/// It is still there. Answers whether the job is to be cancelled.
+pub fn beat(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { bs.work.write({ tx => provide { sql.InTx(tx) } { sign(job)? } })? }
+
+/// `annotations` are all that there are so far.
+pub fn report_steps(job: i64, steps: [Step], annotations: [Annotation] = []) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let is_cancelled = sign(job)?
+        keep_steps(job, steps)?
+        if !annotations.is_empty() { keep_annotations(job, annotations)? }
+        is_cancelled
+    } })?
+}
+
+priv fn keep_steps(job: i64, steps: [Step]) needs { sql.Db } fails { bs.work.Failure } {
+    if steps.len() > MOST_STEPS { fail bs.work.Failure.Bad(.BadJobReport) }
+    for s in steps {
+        let is_state = ["waiting", "running", "done"].any({ w => w == s.state })
+        let is_result = if s.result is .Some(w) { Outcome.parse(w) is .Some(_) } else { true }
+        if s.number < 0 || s.number >= MOST_STEPS.to_i64() || !is_state || !is_result || s.lines < 0 || (s.first_line ?? 0) < 0 { fail bs.work.Failure.Bad(.BadJobReport) }
+        let _ = bs.work.run(sql"INSERT INTO steps (job_id, number, name, state, result, started_at, finished_at, first_line, lines)
+            VALUES ($job, ${s.number}, ${one_line(s.name)}, ${s.state}, ${s.result}, ${s.started_at}, ${s.finished_at}, ${s.first_line}, ${s.lines})
+            ON CONFLICT (job_id, number) DO UPDATE SET name = excluded.name, state = excluded.state, result = excluded.result, started_at = excluded.started_at,
+                finished_at = excluded.finished_at, first_line = excluded.first_line, lines = excluded.lines")?
+    }
+}
+
+@derive(sql.Row)
+priv struct Ending { state: str, result: Option<str>, cancel_at: Option<i64>, log_lines: Option<i64>, reason: str }
+
+/// What else a job can say at its end.
+@derive(Eq, Show)
+pub struct Remarks {
+    /// `too-long`, `lost`, or a sentence.
+    pub reason: str = "",
+    pub annotations: Vec<Annotation> = [],
+    /// Markdown.
+    pub summary: str = "",
+}
+
+/// The job is over. `outputs` is a JSON object of texts, and `lines` how many lines its log has: the caller has seen that all are there. The
+/// same again is no mistake. Anything else about a job that is over is a `Conflict`.
+pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64, more: Remarks = Remarks {}) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
+    if outputs.len() > MOST_OUTPUTS || lines < 0 { fail bs.work.Failure.Bad(.BadJobReport) }
+    let given = Language.from_json(if outputs == "" { "{}" } else { outputs }) catch { _ => fail bs.work.Failure.Bad(.BadJobReport) }
+    let .Map(fields) = given else { fail bs.work.Failure.Bad(.BadJobReport) }
+    if fields.any({ f => !(f.1 is .Text(_)) }) { fail bs.work.Failure.Bad(.BadJobReport) }
+    let clean = Language.to_json(given)
+    // One that is over is answered below, whatever its log has.
+    let is_running = bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'running' AND calls IS NULL")? > 0
+    let kept: Option<i64> = if is_running { close_log(job, .Some(lines))? } else { .Some(lines) }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let e = bs.work.first<Ending>(sql"SELECT state, result, cancel_at, log_lines, reason FROM jobs WHERE id = $job AND calls IS NULL")? ?? fail bs.work.Failure.NotFound
+        // A job that was stopped says that it failed, because its steps did.
+        let end = if e.cancel_at is .Some(_) && result is .Failure { Outcome.Cancelled } else { result }
+        if e.state == "done" && e.result == .Some(end.word()) && e.log_lines == .Some(lines) { return }
+        let j = running(job)?
+        let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
+        keep_steps(job, steps)?
+        let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $kept WHERE id = $job")?
+        // Only words that the server knows are the reason. A sentence of the machine is shown as one of its annotations.
+        let is_word = more.reason == "lost" || more.reason == "too-long"
+        let annotations: Vec<Annotation> = []
+        if more.reason != "" && !is_word { annotations.push(Annotation { step: 0, level: "failure", title: "", message: more.reason.clone(), path: "", line: .None }) }
+        for a in more.annotations { annotations.push(a.clone()) }
+        if !annotations.is_empty() { keep_annotations(job, annotations)? }
+        if more.summary != "" {
+            let _ = bs.work.run(sql"INSERT INTO summaries (job_id, content) VALUES ($job, ${bs.system.shortened(more.summary, MOST_SUMMARY)})")?
+        }
+        let reason = if end is .Cancelled { e.reason.clone() } else if end is .Failure && is_word { more.reason.clone() } else { "" }
+        let _ = end_job(r, j, end, reason, clean)?
+    } })?
+}
+
+/// Keeps these and no others. What is too long is shortened, and what makes no sense is left out: a remark must not keep a job from ending.
+priv fn keep_annotations(job: i64, all: [Annotation]) needs { sql.Db } fails { bs.work.Failure } {
+    let kept: Vec<Annotation> = []
+    let seen: u64 = 0
+    for a in all {
+        // A long list of what is left out costs time too.
+        seen += 1
+        if seen > 2 * MOST_ANNOTATIONS || kept.len() >= MOST_ANNOTATIONS { break }
+        let level = match a.level { "error" | "failure" => "failure", "warning" => "warning", "notice" => "notice", _ => continue }
+        let count = [k.step for k in kept if k.step == a.step].len()
+        if a.step < 0 || a.step >= MOST_STEPS.to_i64() || count >= MOST_OF_STEP { continue }
+        kept.push(Annotation {
+            step: a.step, level, title: one_line(a.title), message: bs.system.shortened(bs.system.without_hazards(a.message), MOST_REMARK),
+            path: if is_inside(a.path) { a.path.clone() } else { "" }, line: if a.line is .Some(n) && n > 0 { .Some(n) } else { .None },
+        })
+    }
+    // Most reports bring nothing new.
+    if annotations_of(job)? == kept { return }
+    let _ = bs.work.run(sql"DELETE FROM annotations WHERE job_id = $job")?
+    for a in kept {
+        let _ = bs.work.run(sql"INSERT INTO annotations (job_id, step, level, title, message, path, line)
+            VALUES ($job, ${a.step}, ${a.level}, ${a.title}, ${a.message}, ${a.path}, ${a.line})")?
+    }
+}
+
+/// Whether it can be the path of a file in a repository.
+priv fn is_inside(path: str) -> bool {
+    path.len() <= MOST_PATH && bs.system.without_hazards(path) == path && !path.contains("\n") && !path.contains("\\")
+        && !path.split("/").any({ p => p == "" || p == "." || p == ".." })
+}
+
+test "paths of annotations stay inside the repository" {
+    for p in ["a.c", "src/é/a b.c", "..a/b.."] { assert is_inside(p) }
+    for p in ["", "/etc/passwd", "../a", "a/../b", "a//b", "a/", "./a", "a\nb", "a\\b", "x".repeat(1025)] { assert !is_inside(p) }
+}

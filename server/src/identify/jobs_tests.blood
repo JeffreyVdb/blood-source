@@ -1,0 +1,105 @@
+/// The tokens of jobs: when they count, and that the account behind them is nobody's.
+namespace bs.identify.tests
+
+/// Both ways to send the token `secret`.
+priv fn both(secret: str) -> Vec<(str, bs.identify.Proof)> {
+    [("token", .Token { secret: secret.clone() }), ("password", .Password { name: "whoever", password: secret.clone(), address: "192.0.2.1" })]
+}
+
+test "the token of a job counts while the job runs, and not a moment longer" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let home = bs.fixtures.repository(ada, "home", true)?
+        let (id, secret) = bs.fixtures.job(home, true, "null")?
+        let all = both(secret)
+        let .Some(c) = bs.identify.Identify.caller(.Token { secret: secret.clone() })? else { fail bs.accounts.Problem.NotFound }
+        assert c.account == bs.access.ACTIONS && c.name == "actions" && c.via == .Job { id } && c.subject.job() == .Some(id)
+        assert !c.subject.is_operator() && c.subject is .Known { account, credential: .Job { repository, .. } } && !account.is_admin && repository == home
+        assert passing(all)?.len() == 2
+
+        let n = 0i64
+        // Everything that ends it, and that it counts again where somebody undoes it.
+        for (off, on) in [
+            (sql"UPDATE jobs SET state = 'waiting'", sql"UPDATE jobs SET state = 'running'"),
+            (sql"UPDATE jobs SET state = 'blocked'", sql"UPDATE jobs SET state = 'running'"),
+            (sql"UPDATE jobs SET state = 'done', result = 'cancelled'", sql"UPDATE jobs SET state = 'running', result = NULL"),
+            (sql"UPDATE repositories SET has_actions = 0", sql"UPDATE repositories SET has_actions = 1"),
+            (sql"UPDATE repositories SET deleted_at = 1, purge_after = 2", sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL"),
+        ] {
+            n += 1
+            let _ = bs.db.run(off)?
+            assert (n, passing(all)?.len()) == (n, 0)
+            // Runners hear that their job is over, so its number is still found.
+            assert bs.identify.job_with(secret)? == .Some(bs.identify.JobToken { job: id, repository: home })
+            let _ = bs.db.run(on)?
+            assert passing(all)?.len() == 2
+        }
+    }
+}
+
+test "a run from outside never writes, whatever the row of its job says" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let home = bs.fixtures.repository(bs.fixtures.person("ada")?, "home", true)?
+        let (_, secret) = bs.fixtures.job(home, true, "\"write-all\"")?
+        let _ = bs.db.run(sql"UPDATE runs SET is_outside = 1")?
+        let .Some(c) = bs.identify.Identify.caller(.Token { secret })? else { fail bs.accounts.Problem.NotFound }
+        assert c.subject is .Known { credential: .Job { rights, .. }, .. } && rights == bs.access.job_rights(false, "null")
+    }
+}
+
+test "what looks like the token of a job is nobody" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let (_, secret) = bs.fixtures.job(bs.fixtures.repository(bs.fixtures.person("ada")?, "home", true)?, true, "null")?
+        let bare = secret.replace("bs_job_", "")
+        for wrong in ["bs_job_", "bs_job_$bare$bare", "bs_pat_$bare", "bs_run_$bare", bare.clone(), "BS_JOB_$bare", "bs_job_é", "$secret ", "bs_job_' OR 1=1"] {
+            assert (wrong.clone(), passing(both(wrong))?.len()) == (wrong.clone(), 0)
+            assert bs.identify.job_with(wrong)? is .None
+        }
+        assert bs.identify.Identify.caller(.Session { secret })? is .None
+    }
+}
+
+test "nobody is, changes or takes the account of jobs" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let who = bs.fixtures.operator()
+        let ada = bs.fixtures.administrator("ada")?
+        let me = bs.access.ACTIONS
+        let acme = bs.fixtures.organisation(ada, "acme", false)?
+        assert (try bs.fixtures.person("actions")) is .Err(_) && (try bs.fixtures.person("Actions")) is .Err(_)
+        assert (try bs.accounts.Accounts.rename(who, ada, "actions")) is .Err(_)
+        assert (try bs.accounts.Accounts.rename(who, me, "other")) is .Err(_)
+        assert (try bs.accounts.Accounts.disable(who, me)) is .Err(_)
+        assert (try bs.accounts.Accounts.delete(who, me)) is .Err(_)
+        assert (try bs.accounts.Accounts.create_agent(who, me, bs.accounts.NewAgent { name: "helper" })) is .Err(_)
+        assert (try bs.tokens.Tokens.create(who, me, bs.tokens.NewToken { name: "t", scopes: ["all"] })) is .Err(_)
+        assert (try bs.signin.SignIn.set_password(who, me, bs.signin.PasswordChange { password: "correct horse battery" })) is .Err(_)
+        assert (try bs.organisations.Organisations.add(who, acme, me, .Writer)) is .Err(_)
+        assert (try bs.organisations.Organisations.create(who, me, bs.organisations.NewOrganisation { name: "mine" })) is .Err(_)
+        // Even with rows that nobody could have made.
+        let _ = bs.db.run(sql"INSERT INTO organisation_members(organisation_id, account_id, role, is_public, created_at) VALUES($acme, $me, 'owner', 1, 0)")?
+        let _ = bs.db.run(sql"UPDATE accounts SET is_admin = 1 WHERE id = $me")?
+        assert bs.accounts.load_actor(me)? is .None
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id = $me AND name = 'actions' AND disabled_at IS NULL AND deleted_at IS NULL")? == 1
+    }
+}
+
+test "at the upgrade the account of jobs takes a name that is free" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let early = bs.store.migrations()
+        while early.len() >= 12 { let _ = early.pop()? }
+        let _ = sql.migrate(early)?
+        for (id, name) in [(1i64, "Actions"), (2, "actions-3")] {
+            let _ = bs.db.run(sql"INSERT INTO accounts(id, kind, name, name_key, created_at, updated_at) VALUES($id, 'person', $name, lower($name), 0, 0)")?
+        }
+        // An earlier name leads to its account, so it is taken too.
+        let _ = bs.db.run(sql"INSERT INTO account_redirects(name_key, account_id, created_at) VALUES('actions-2', 2, 0)")?
+        let _ = sql.migrate(bs.store.migrations())?
+        assert bs.accounts.load(bs.access.ACTIONS)?.name == "actions-4" && bs.accounts.load(1)?.name == "Actions"
+        // The next person gets a usual number.
+        assert bs.fixtures.person("ada")? == 3
+    }
+}

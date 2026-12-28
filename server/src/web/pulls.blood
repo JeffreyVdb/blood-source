@@ -55,7 +55,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let action: bs.access.Action = match id {
         CREATE | CREATE_OURS | EDIT | CANCEL | UPDATE => .Propose,
         MERGE | DELETE_BRANCH | RESTORE_BRANCH => .WriteRepository,
-        _ => .ReadRepository,
+        _ => .ReadMerges,
     }
     let at = bs.web.repository_at(call, action)?
     match id {

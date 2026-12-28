@@ -55,6 +55,21 @@ pub fn repository(owner: i64, name: str, is_private: bool) -> i64 needs { World 
         VALUES($key, $owner, $name, $name, $is_private, 'main', $now, $now) RETURNING id", .NameTaken)?
 }
 
+/// A job of `repository` that is running, as `bs.actions` would make it. Turns Actions on there. Answers its number and
+/// its token.
+pub fn job(repository: i64, may_write: bool, permissions: str) -> (i64, str) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let secret = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $repository")?
+    let run = bs.db.insert(sql"INSERT INTO runs(repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
+        SELECT $repository, 1 + (SELECT count(*) FROM runs WHERE repository_id = $repository), 'w.yml', 'w', 't', '', '', 'push', '{}', '', 'refs/heads/main', 0, 'running', $now
+        RETURNING id", .NameTaken)?
+    let id = bs.db.insert(sql"INSERT INTO jobs(run_id, repository_id, owner_id, attempt, place, key, name, state, claim, token_hash, may_write, permissions, timeout_ms)
+        SELECT $run, id, owner_id, 1, 0, 'build', 'build', 'running', ${"claim-$run"}, ${bs.secrets.stored(secret)}, $may_write, $permissions, 1000
+        FROM repositories WHERE id = $repository RETURNING id", .NameTaken)?
+    (id, secret)
+}
+
 /// `id` as somebody who came with `credential`.
 pub fn subject(id: i64, credential: bs.access.Credential) -> bs.access.Subject needs { World } fails { bs.accounts.Problem } {
     let .Some(a) = bs.accounts.load_actor(id)? else { fail bs.accounts.Problem.NotFound }

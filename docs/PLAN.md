@@ -191,6 +191,19 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
+### Decided in phase 5
+
+How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
+
+- **Actions are off** in each repository until its owner switches them on. An upgrade starts nothing.
+- **The server decides about jobs, the runner about steps.** Both use `pkg/workflow`, which only computes.
+- **A job that got lost fails.** It is never given to a second machine, because nobody knows what it did before. People can run it again.
+- **What a run may do** follows from where its event came from, before the workflow is read. Runs from forks get no secrets and a token that only reads, whoever opened them, and wait for approval. `permissions:` only takes away.
+- **Where a protected branch does not count the approval of whoever pushed last**, and a job pushed last, one extra approval is needed: whoever let the job push may be among those who approve.
+- **Without a `concurrency` group**, a new push ends the run of the one before.
+- **`uses:`** without an address means github.com, as in most workflows.
+- **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
+
 ### Languages (from phase 3)
 
 The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.
@@ -489,3 +502,11 @@ From phase 4b:
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for heavy work. It is meant to move to `blood-source worker`.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
+
+From phase 5 (still being built):
+
+*Workflows*
+- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
+- `github.retention_days` always says 90.
+- Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.

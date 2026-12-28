@@ -1,0 +1,126 @@
+/// Who may look after which runners, and what may be written about one.
+namespace bs.runners
+
+/// Fails unless `who` may approve, change and remove runners of `home`.
+priv fn require_managing(who: bs.access.Subject, home: Home) needs { sql.Db } fails { bs.work.Failure } {
+    match home {
+        .Repository(id) => { let _ = bs.work.allowed(who, id, .AdminRepository)? },
+        .Account(id) => bs.values.require_owner(who, id)?,
+        .Server => bs.work.require(bs.access.decide(who, .AdminSite, .Site))?,
+    }
+}
+
+/// As [[require_managing]], but those of a repository can be looked at while it is archived.
+priv fn require_seeing(who: bs.access.Subject, home: Home) needs { sql.Db } fails { bs.work.Failure } {
+    match try require_managing(who, home) {
+        .Ok(_) | .Err(.Refused(.Archived)) => (),
+        .Err(e) => fail e,
+    }
+}
+
+/// The columns of [[Runner]] from `runners n`.
+priv fn select() -> sql.Query {
+    sql"SELECT n.id, n.uuid, n.account_id, n.repository_id, n.name, n.description, n.state, n.is_paused, n.takes_outside, n.labels, n.system, n.processor,
+        n.version, n.address, n.tailnet_name, n.created_at, n.approved_at,
+        (SELECT a.name FROM accounts a WHERE a.id = n.approved_by AND a.deleted_at IS NULL) AS approver, n.last_seen_at,
+        (SELECT count(*) FROM jobs j WHERE j.runner_id = n.id AND j.state = 'running') AS jobs FROM runners n"
+}
+
+/// The condition that a runner was not removed, and that what it belongs to is still there.
+priv fn is_there() -> sql.Query {
+    sql"n.deleted_at IS NULL AND (n.account_id IS NULL OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = n.account_id AND a.deleted_at IS NULL))
+        AND (n.repository_id IS NULL OR EXISTS (SELECT 1 FROM repositories r WHERE r.id = n.repository_id AND r.deleted_at IS NULL))"
+}
+
+/// The condition for the runners that `home` manages. The server manages all: whoever administers it may do so with
+/// each account and repository as well.
+priv fn at(home: Home) -> sql.Query {
+    match home {
+        .Repository(id) => sql"n.repository_id = $id",
+        .Account(id) => sql"n.account_id = $id",
+        .Server => sql"1 = 1",
+    }
+}
+
+/// The condition for the runners that take jobs from `home`, whoever they belong to.
+priv fn usable_from(home: Home) -> sql.Query {
+    let of_server = sql"(n.state = 'approved' AND n.account_id IS NULL AND n.repository_id IS NULL)"
+    match home {
+        .Repository(id) => sql"(${at(home)} OR (n.state = 'approved' AND n.account_id = (SELECT r.owner_id FROM repositories r WHERE r.id = $id)) OR $of_server)",
+        .Account(_) => sql"(${at(home)} OR $of_server)",
+        .Server => at(home),
+    }
+}
+
+priv fn load(home: Home, id: i64) -> Runner needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Runner>(sql"${select()} WHERE n.id = $id AND ${at(home)} AND ${is_there()}")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn list_runners(who: bs.access.Subject, home: Home, usable: bool, page: bs.db.Page) -> bs.db.Listed<Runner> needs { sql.Db } fails { bs.work.Failure } {
+    require_seeing(who, home)?
+    let wanted = sql"${if usable { usable_from(home) } else { at(home) }} AND ${is_there()}"
+    let total = bs.work.number(sql"SELECT count(*) FROM runners n WHERE $wanted")?
+    let items = bs.work.all<Runner>(sql"${select()} WHERE $wanted ORDER BY n.state <> 'waiting', n.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    if usable && home != .Server {
+        for i in 0..items.len() {
+            // Whoever may use a machine of others learns which labels it has, and not where it stands.
+            if items[i].home() != home { items[i] = Runner { address: "", tailnet_name: "", approver: .None, description: "", ..items[i].clone() } }
+        }
+    }
+    bs.db.Listed { items, total }
+}
+
+/// Whether a label can be one: it comes from strangers, stands in workflows after `runs-on`, and is shown to people.
+pub fn is_label(label: str) -> bool {
+    if label == "" || label.len() > MOST_LABEL { return false }
+    for i in 0..label.len() { if !std.text.is_ascii_alnum(label.byte(i)) && !is_sign(label.byte(i)) { return false } }
+    true
+}
+
+priv fn is_sign(c: u8) -> bool { c == '.' || c == '_' || c == ':' || c == '/' || c == '@' || c == '+' || c == '-' }
+
+/// `labels` as they are stored, each once.
+priv fn checked_labels(labels: Vec<str>) -> str fails { bs.work.Failure } {
+    let once: Vec<str> = []
+    for label in labels {
+        if !is_label(label) || labels.len() > MOST_LABELS { fail bs.work.Failure.Bad(.BadRunnerLabels { most: MOST_LABELS }) }
+        if !once.contains(label) { once.push(label.clone()) }
+    }
+    std.json.encode(once)
+}
+
+priv fn checked_name(name: str) -> str fails { bs.work.Failure } {
+    let out = name.trim()
+    if out == "" { fail bs.work.Failure.Bad(.BadText { what: .RunnerName, most: MOST_NAME }) }
+    bs.values.from_accounts(try bs.accounts.check_text(.RunnerName, out, MOST_NAME))?
+    out
+}
+
+priv fn checked_description(text: str) -> str fails { bs.work.Failure } {
+    let out = text.trim()
+    bs.values.from_accounts(try bs.accounts.check_text(.Description, out, MOST_DESCRIPTION))?
+    out
+}
+
+priv fn word(text: str) -> str { bs.accounts.tidy_text(text, MOST_WORD) }
+
+/// What a machine said, cut and cleaned where nobody is there to correct it.
+priv fn checked(w: Joining) -> Joining fails { bs.work.Failure } {
+    if w.secret_hash.len() != 32 { fail bs.work.Failure.Bad(.BadField { field: "secret_hash" }) }
+    let _ = checked_labels(w.labels)?
+    Joining {
+        name: checked_name(w.name)?, system: word(w.system), processor: word(w.processor), version: word(w.version), address: word(w.address),
+        tailnet_name: word(w.tailnet_name), ..w.clone()
+    }
+}
+
+/// `runner.changed`, for what somebody did to a runner.
+priv fn tell(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { note(who.account_id(), home, id)? }
+
+@derive(Copy, std.Json)
+priv struct Told { runner: i64 }
+
+priv fn note(by: Option<i64>, home: Home, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let repository: Option<i64> = if home is .Repository(r) { .Some(r) } else { .None }
+    let _ = bs.events.record("runner.changed", repository, by, .None, std.json.encode(Told { runner: id })) catch { e => fail bs.work.Failure.Database(e) }
+}
