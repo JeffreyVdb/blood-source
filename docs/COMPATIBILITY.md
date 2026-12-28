@@ -78,7 +78,7 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
 | `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
-| `repo units` | `PATCH R` | Issues, merge requests and projects. The wiki, releases, actions and packages are refused |
+| `repo units` | `PATCH R` | Issues, merge requests, projects and actions. The wiki, releases and packages are refused |
 | `tag create`, `list`, `view`, `delete` | `POST R/tags`, `GET R/tags`, `GET R/tags/{tag}`, `DELETE R/tags/{tag}` | Yes |
 | `org repo list`, `user repos [NAME]` | `GET orgs/{org}/repos`, `GET user/repos`, `GET users/{name}/repos` | Yes |
 
@@ -100,6 +100,17 @@ Seen in the same way on 2026-12-27. `tests/issues/run.py` runs these commands.
 | `repo labels view`, `create`, `milestone search`, `create` | `R/labels`, `R/milestones` | Yes |
 
 fj shows our sentence for the statuses that the API description names for an address. For others it shows only the number.
+
+### What fj 0.7.0 calls for Actions
+
+`A` is `repos/{owner}/{repo}/actions`.
+
+| Command | Requests | Works |
+|---|---|---|
+| `actions tasks` | `GET A/tasks` | Yes |
+| `actions variables list`, `create`, `delete` | `GET A/variables`, `POST` and `DELETE A/variables/{name}` | Yes. `create --force` sends the same `POST` and gets 409 when the variable is there, from Forgejo 17.0.5 as from us |
+| `actions secrets list`, `create`, `delete` | `GET A/secrets`, `PUT` and `DELETE A/secrets/{name}` | Yes |
+| `actions dispatch` | `POST A/workflows/{name}/dispatches` | A workflow that is not there is 404, as at Forgejo. Starting one comes with the engine |
 
 ### What fj 0.7.0 does with merge requests
 
@@ -133,14 +144,17 @@ fj shows our sentence for the statuses that the API description names for an add
 | `project` | `list`, `view`, and `issue edit --add-project`: the one project "Board" of each repository | |
 | `search` | `repo`, `issue`, `pr` | `code` |
 | `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository | The types `slack`, `discord` and other chat services, and the events `wiki`, `release`, `package`, `workflow_run` and `workflow_job`: refused with a sentence |
-| Others | | `release`, `run`, `workflow`, `secret`, `variable`, `wiki`, `package` |
+| `secret`, `variable` | All, for a repository, `--org` and `--account`. gt itself refuses `secret list --account`, because Gitea cannot do it | `variable --global`, which wants Gitea 29 |
+| `runner` | `list`, `view`, `enable`, `disable`, `delete`, `token` | `group` |
+| `run`, `workflow` | `run list`, `view`, `jobs`, `watch`, `cancel`, `delete`; `workflow list` and `view` | `run logs`, `artifact` and `download`, `workflow source`. `run rerun` and `workflow run` come with the engine |
+| Others | | `release`, `wiki`, `package` |
 
 `gt search code`, `pr review edit`, `pr queue`, `project workflow` and `webhook delivery` want Gitea 29, and gt itself refuses them for the version that we answer.
 
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `org team create`, `edit` and `delete`, `repo star`, `repo watch`, `repo edit --template`, `repo units` for the wiki, releases, actions and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`, `actions`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `org team create`, `edit` and `delete`, `repo star`, `repo watch`, `repo edit --template`, `repo units` for the wiki, releases and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -195,7 +209,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels` and `template: true` are refused with 422. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
 | Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
-| What a repository has | `has_wiki`, `has_releases`, `has_packages` and `has_actions` are false until they exist |
+| What a repository has | `has_wiki`, `has_releases` and `has_packages` are false until they exist. `has_actions` is false until somebody switches Actions on, also for a new repository |
 | `size` | In KiB, as last measured |
 | Transferring | Happens at once, with 202. The receiver is yourself or an organisation in which you may create repositories. `transfer/accept` and `reject` do not exist, and `team_ids` is refused. Orders to merge automatically end, and roles go from the lists of protected branches |
 | Deleting | Hides it for 30 days, see below |
@@ -427,6 +441,24 @@ Workflows are looked up in `.forgejo/workflows`, and in `.github/workflows` if t
 - Actions named with `uses:` run: JavaScript, Docker and composite ones.
 - Logs, status checks on commits and pull requests, re-runs and cancelling work as they do there.
 - The API and `fj actions` answer alike.
+
+### Actions in the API: where Blood Source differs
+
+`tests/repos/shapes.json` has the fields of both descriptions together, and `tests/actions/run.py` compares our answers with them. `tests/clients` runs the commands of fj and gt against the official servers and ours. Where one address has two shapes, an answer has the fields of both. Where one field has two meanings, Gitea decides, because gt shows it and fj does not.
+
+| Area | Difference |
+|---|---|
+| Runs and jobs | `status` and `conclusion` as in Gitea. Forgejo has one word for both, and `tasks` answers with that. `status` in a query takes the words of either. `ScheduleID` is always 0 |
+| `runs/{run}/jobs`, `runners` | Objects with `jobs` or `runners` and `total_count`, as in Gitea. Forgejo has only the list |
+| Labels of a runner | Objects, as in Gitea |
+| Where Actions are off | 404 for runs, jobs and workflows. Secrets, variables and runners can be set up before |
+| Secrets, variables | A name is stored in capitals, and one that is not allowed is 400. A variable that was made answers 201 (Forgejo: 204). `GET user/actions/secrets` exists here. A `PUT` without `description` keeps it |
+| `registration-token` | `GET` and `POST` make a new one each time. It works once and for an hour, for `blood-source runner` only: see [Who becomes a runner](ACTIONS.md#who-becomes-a-runner) |
+| `POST runners` | Forgejo's way to make a runner first. `ephemeral: true` is 422 |
+| Who may | Secrets, variables and runners: administrators of the repository, owners of the organisation. Runs: whoever may read. Cancelling and starting: whoever may write. Approving, repeating, deleting, switching workflows on and off: the same, but never a job |
+| Not there | Artifacts and logs (404 until their part comes), runner groups, workflows for a whole organisation, variables for the whole server |
+
+Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`.
 
 The protocol between server and runner is our own business, as long as the above holds.
 

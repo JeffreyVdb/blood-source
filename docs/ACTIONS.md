@@ -51,10 +51,11 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 `bs_job_` and 43 characters, made when a runner gets the job, stored as a hash.
 
 - It is for **one repository**. Everywhere else its holder is a stranger, who may read what is public.
-- It acts as the account `actions`, which nobody can sign in as.
+- It acts as the account `actions`, which nobody can sign in as, rename, disable, delete, invite or make a member, and which is in no list. If somebody had this name before the upgrade, the built-in account has the first free one of `actions-2`, `actions-3` and so on. Its number is always -2. A push keeps the number of the job in `pushes.job_id`.
 - Inside: read and write the code, issues, merge requests and statuses of the repository. Never its settings, secrets, webhooks, protected branches or people, never the site. It follows the rules of protected branches as somebody with write access who is not listed. Outside: read only. `permissions:` narrows both.
-- It cannot approve a merge request, approve a run, or change the checks that the server itself writes.
-- It dies when the job is done, cancelled or lost. Every use looks at the state of the job.
+- It cannot approve a merge request, approve or repeat or delete a run, switch a workflow on or off, order an automatic merge, change the checks that the server itself writes, or report one whose name looks like theirs. A commit that it pushes closes no issue.
+- It dies when the job is done, cancelled or lost, when Actions are switched off, and when the repository is deleted. Every use looks at the state of the job.
+- It is good for the API and for Git over HTTP, as the password with any name. Not for SSH, signing in, or making other tokens.
 - Addresses for artifacts take it too, and only for its own run.
 
 ## Secrets and variables
@@ -64,6 +65,25 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - A runner gets only those that the run may have, with the job, and keeps them in memory. They are never in a file that outlives the job, never in the arguments of a process.
 - **Masking:** each value, each line of one that has several, and its usual encodings (base64 at three offsets, URL, JSON) are replaced by `***` in the runner before a line leaves it, and what `::add-mask::` names. Whoever writes the workflow can still get a secret out. Masking is against accidents.
 - Values shorter than 3 characters are not masked, and saving one warns about it.
+- A value has at most 64 KiB, and a place at most 100 secrets and 100 variables.
+- If a secret of the repository cannot be read, the one of the owner does not take its place: a job would use the wrong one and not notice.
+- A reusable workflow gets what its caller gives it (`secrets:`), and all of them with `inherit`.
+- They stay with a repository that is transferred, and so do its runners.
+
+## Who becomes a runner
+
+- **Anybody who reaches the server can ask.** That makes a row that waits, and nothing else. The answer says `waiting` and nothing about the server. At most 5 machines wait for one address and 50 in all, and each for a day.
+- **A code** lets one machine in without waiting. It begins with `bs_code_`, works once and for one hour, and is for the place where it was made: a repository, an account, an organisation or the server. The API of Forgejo and Gitea calls it a registration token. Their own runners cannot use it, because the protocol is another one.
+- **A machine without a code** waits for an administrator of the server, who can let it in for any place. The administrators of a repository and the owners of an organisation or account make codes instead. They never see machines that wait, because nobody could tell them whose those are.
+- **The machine makes its secret itself** and sends only the hash. With Forgejo's `POST .../runners` the server makes one and shows it once.
+- **Labels** are what the machine says when it joins. Afterwards only people change them.
+- Pausing keeps a runner from new jobs. Removing it ends its jobs as lost.
+
+```
+blood-source admin runner list
+blood-source admin runner approve 3 --for acme/tool
+blood-source admin runner code --for acme
+```
 
 ## Limits
 
@@ -94,12 +114,30 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 |---|---|---|
 | `POST join` | nothing, or a code | A machine asks to become a runner: name, system, processor, labels, version, and the hash of a secret that it made itself. With a valid code it is approved at once, otherwise it waits for an administrator |
 | `GET self` | runner | `waiting`, `approved`, `refused`, and its settings |
-| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. A job, or 204. Waits up to `wait` seconds |
+| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. [A job](#the-answer-to-claim), or 204 with `Retry-After`. Waits up to `wait` seconds |
 | `POST jobs/{id}/start` | job | The machine begins now. Answers 409 if the job is over |
 | `POST jobs/{id}/lines` | job | `{"first": 120, "lines": [[time, step, "text"]]}`. Answers `{"next": 140, "cancel": false}` once it is on the disk |
 | `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
-| `POST jobs/{id}/finish` | job | Result, outputs, steps, and how many lines there are |
+| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. The same again is no mistake |
+
+A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
+
+### The answer to `claim`
+
+One JSON object. It is the only answer of the server that has secrets in it, and has `Cache-Control: no-store`.
+
+| Field | What |
+|---|---|
+| `id`, `token` | The number of the job, and its token. Asking again with the same claim gives the same job another token, and the first one stops working |
+| `name`, `key`, `labels`, `timeout_ms` | What people see, the id in the workflow, `runs-on`, and how long it may take |
+| `body` | The job as it was written, as JSON |
+| `env`, `defaults` | Those of the workflow around it. `defaults` has `shell` and `directory` |
+| `outputs` | Names and expressions, from `body` |
+| `github`, `needs`, `matrix`, `strategy`, `inputs`, `vars` | The contexts of the same names |
+| `secrets` | Names and values. `GITHUB_TOKEN`, `FORGEJO_TOKEN` and `GITEA_TOKEN` are always there, with the token of the job |
+| `unreadable` | Names of secrets that should be there and are not: the key is lost, only the name was imported, or a workflow that is called requires one that its caller did not give |
+| `cache` | `repository`, the one scope to `write` for, and those to `read`, the most important first. A run from outside writes only to `outside/...` |
 
 **No job runs twice.**
 - `claim` carries a number that the runner made and wrote to its disk before it asked. If the answer is lost, it asks again with the same number and gets the same job.
@@ -163,3 +201,11 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 ## Settings
 
 Actions are **off** in a repository until its owner turns them on. A repository that already has workflows would otherwise start them all on the day of the upgrade, and its merge requests would wait for checks that no machine can run. The page of the repository says that there are workflows and offers the switch.
+
+## Built so far
+
+- **Who jobs and runners are:** the account of jobs and their tokens (`bs.access`, `bs.identify`), `bs.values`, `bs.runners`, and in `bs.runs` the lists of runs and jobs for the API and the answer to `claim`.
+- **The addresses** for people and clients (`bs.web.actions`) and for runners (`bs.web.runner`), without those for logs and artifacts. The commands `admin runner`, `secret` and `variable`.
+- `tests/actions/run.py` plays a machine against the real server: who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
+
+Not there: `claim` answers at once and does not wait, because there is no lane for it yet. The server takes `reason`, `annotations` and `summary` from a runner and does not keep them.
