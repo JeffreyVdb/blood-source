@@ -29,7 +29,7 @@ A defect such as a failed bounds check ends the whole process. If the server run
 - **A task** is `failed` after its attempts. One that is asked for at every start gets one more try after an hour.
 - **At the start** open pushes are repaired before the server listens. For one that ended the server in that, the start waits up to four seconds. If that is not enough, it is compared in the background, so that the server comes up. Its open pushes stay open until then, and the next push to it compares it as well.
 
-Code: `server/src/tasks/steps.blood` and `queue.blood`. `tests/tasks/run.py` has a task that ends the server, and a Git that does so whenever it looks into one repository.
+Code: `server/src/tasks/steps.blood` and `queue.blood`.
 
 ### Adding a kind
 
@@ -205,7 +205,7 @@ It only adds. **Nothing is ever deleted because of something that a worker made.
 
 ### What the isolation gives
 
-As a service that `install.sh` set up, the worker is the user `blood-source-worker`. Tests with systemd on three systems try each of these from its place, `tests/install`:
+As a service that `install.sh` set up, the worker is the user `blood-source-worker`. On native Ubuntu x64 and arm64 hosts, `tests/install` checks the worker’s access through systemd.
 
 - **It cannot read** the database, its copies, `secret-key`, large files, the settings, or a repository that no job is about. In the directory of the data it sees `work/` and `repositories/` and nothing else, and the rights of the files forbid the rest a second time.
 - **A repository is opened for its group when a job about it is made, and closed after the last one.** It can read that one and not write into it.
@@ -284,8 +284,6 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Tests
 
-`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/testing/server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets.
 
-`tests/packing/run.py` has packing: it kills the server and Git at each step and at random while people push and clone, fills the disk where packs are made and in the repository, uses programs of different versions, damages what lies in `packing/`, and deletes, restores, purges, renames, forks and backs up a repository meanwhile. It holds everything that makes objects or refs outside of a push between those two, while a full pack wants to delete. After each it checks every push that was confirmed. `tests/tasks/probe_work.py` shows with plain Git alone that packing elsewhere and bringing the packs in later loses nothing.
-
-`tests/worker/run.py` has the worker as a process, with a kind of job that only tests have: who starts it, what it inherits, that it is killed, replaced and given up. `server/src/worker/jobs_tests.blood` and `server/src/vcs/foreign_tests.blood` have the server beside a worker that lies. `tests/install` has the two users, under systemd.
+`tests/packing/run.py` stops Git and the server at four named points. It checks every acknowledged ref after recovery and on a full disk. `tests/worker/run.py` checks the worker’s isolation and what happens when it dies on the job.

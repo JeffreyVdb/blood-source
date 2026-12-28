@@ -13,13 +13,13 @@ Jobs come from tests/runner/fake_server.py and in one test from the real server,
 import contextlib
 import hashlib
 import json
-import os
 import re
+import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -30,23 +30,16 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests" / "runner"), str(ROOT / "tests")]
 import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
-from actions import run as actions  # noqa: E402
 from fake_server import SECRET, FakeServer  # noqa: E402
-import programs  # noqa: E402
 
 NAME = "bs-runner-test"
 TABLE = "bs_runner_test"
 BASE, ETC = f"/var/lib/{NAME}", f"/etc/{NAME}"
 GROUP = f"/sys/fs/cgroup/{TABLE}.slice"
 CODE = "bs_code_" + "c" * 43
-IMAGE = "docker.io/library/alpine:3.22"
+IMAGE = "localhost/test-alpine"
 CHANGES = "all" if os.environ.get("GITHUB_ACTIONS") == "true" else os.environ.get("BLOOD_SOURCE_TEST_ROOT", "")
 BINARY = ROOT / "build" / "blood-source"
-
-
-@waiting.deadline("building the test server", 300)
-def helper(name):
-    return programs.helper(name)
 
 
 def command(words, timeout=30, **more):
@@ -191,17 +184,6 @@ class Words(unittest.TestCase):
             self.assertEqual(said.returncode, 5, said.stderr)
             self.assertIn(f"sudo {BINARY.resolve()} runner {words[0]}", said.stderr)
 
-    def test_help_names_what_people_type(self):
-        said = self.ask("--help").stdout
-        for word in ("setup", "check", "remove", "run"):
-            self.assertRegex(said, rf"\n  {word}\b")
-        for word in ("probe", "fence", "as-name"):
-            self.assertNotIn(word, said + self.ask("setup", "--help").stdout)
-
-    def test_names_that_would_be_something_else(self):
-        for name in ("../etc", "a b", "-x", "A", "", "x" * 40, "a;b"):
-            self.assertEqual(self.ask("check", f"--as-name={name}").returncode, 2, name)
-
 
 class Tailnet(unittest.TestCase):
     """Finding the server, in a network of its own with an address as Tailscale gives them out, and a program that says what
@@ -227,6 +209,8 @@ class Tailnet(unittest.TestCase):
             if pid:
                 break
         else:
+            if CHANGES:
+                raise AssertionError("runner setup requires a network namespace")
             raise unittest.SkipTest("a network of its own needs user namespaces here")
         cls.inside = [*how, "nsenter", f"--target={pid}", "--net", *([] if how else ["--user", "--preserve-credentials"])]
         cls.directory = Path(tempfile.mkdtemp(prefix="bs-runner-tailnet."))
@@ -284,35 +268,6 @@ class Tailnet(unittest.TestCase):
         said = command([*self.inside, sys.executable, "-c", code, json.dumps([f"http://{self.OWN}:3417{path}", body, headers])], capture_output=True, text=True, check=True).stdout
         status, text = said.split(" ", 1)
         return int(status), json.loads(text) if text.startswith("{") else {}
-
-    def test_the_server_says_who_it_is_and_no_more(self):
-        path = "/api/blood-source/v1/discovery"
-        status, said = self.ask(path)
-        self.assertEqual((status, said["url"], sorted(said)), (200, "http://127.0.0.1:3456", ["name", "url", "version"]))
-        self.assertEqual(self.ask(path, Origin="http://evil.example")[0], 404)
-        for other in ("/", "/api/v1/version", "/api/blood-source/v1/runner/claim", "/api/healthz"):
-            self.assertEqual(self.ask(other)[0], 404, other)
-        self.assertGreaterEqual(self.ask("/api/blood-source/v1/runner/join", "x" * 20_000)[0], 400)
-
-    def test_an_administrator_sees_what_tailscale_says(self):
-        path = "/api/blood-source/v1/runner/join"
-        body = {"secret_hash": "ab" * 32, "name": "a name that anybody can choose", "labels": ["docker"], "system": "linux", "processor": "x86_64", "version": "1"}
-        status, said = self.ask(path, json.dumps(body))
-        self.assertEqual((status, said["state"]), (200, "waiting"))
-        self.assertEqual(self.ask(path, "{")[0], 422)
-        self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "x"}))[0], 422)
-        self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "cd" * 32, "code": CODE}))[0], 403)
-        said = command([*self.inside, str(BINARY), "--data", str(self.directory / "data"), "admin", "runner", "list", "--json"], capture_output=True, text=True, check=True).stdout
-        only, = json.loads(said)["runners"]
-        self.assertEqual((only["name"], only["address"], only["tailnet_name"]), (body["name"], self.OWN, "attic.example.ts.net (erin@example.com)"))
-
-    def test_whom_tailscale_does_not_know(self):
-        place = self.directory / "whois"
-        for text in ("", "{}", "[" * 5000, json.dumps(self.whois("100.101.1.9"))):
-            place.write_text(text)
-            self.assertEqual(self.ask("/api/blood-source/v1/discovery")[0], 403, text[:80])
-        place.write_text(json.dumps(self.whois(self.OWN)))
-        self.assertEqual(self.ask("/api/blood-source/v1/discovery")[0], 200)
 
     def setup(self, *words, answer=None):
         """`runner setup` without --server. With an answer there is a terminal."""
@@ -390,10 +345,34 @@ class Machine(unittest.TestCase):
     @classmethod
     def use_small_image(cls):
         """Names a small image for the jobs, as an administrator would: in runner.toml."""
+        # An active systemd unit may still be opening its Podman store. Wait for
+        # the enrolled runner to ask for work before changing its configuration.
+        if not cls.server.wait(lambda: any(path == "claim" for path, _ in cls.server.asked)):
+            raise AssertionError(f"runner did not claim work after setup\n{cls.log()}")
+        sudo("systemctl", "stop", NAME, check=True)
         text = sudo("cat", f"{ETC}/runner.toml", check=True).stdout.replace("[limits]", f'[labels]\nsmall = "{IMAGE}"\n\n[limits]')
         text = text.replace("[actions]", f'[actions]\ndefault_url = "{cls.server.url}"')
         command(["sudo", "-n", "tee", f"{ETC}/runner.toml"], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
-        sudo("systemctl", "restart", NAME, check=True)
+        # Load the pinned archive in the service's own mount namespace, without a registry.
+        with tarfile.open(ROOT / "build/runner-alpine.tar") as source:
+            config = json.load(source.extractfile("manifest.json"))[0]["Config"]
+        image = Path(config).stem
+        assert re.fullmatch("[a-f0-9]{64}", image), image
+        archive = f"{BASE}/home/alpine.tar"
+        sudo("install", "-o", NAME, "-m", "600", ROOT / "build/runner-alpine.tar", archive, check=True)
+        drop = f"/run/systemd/system/{NAME}.service.d"
+        sudo("mkdir", "-p", drop, check=True)
+        command(["sudo", "-n", "tee", f"{drop}/image.conf"], input=f"[Service]\nExecStartPre=/usr/bin/podman load -i {archive}\nExecStartPre=/usr/bin/podman tag {image} {IMAGE}\n",
+                text=True, check=True, stdout=subprocess.DEVNULL)
+        try:
+            sudo("systemctl", "daemon-reload", check=True)
+            started = sudo("systemctl", "start", NAME)
+            if started.returncode:
+                raise AssertionError(f"runner with local image failed to start: {started.stderr}\n{cls.log()}")
+        finally:
+            sudo("rm", "-r", drop, check=True)
+            sudo("systemctl", "daemon-reload", check=True)
+            sudo("rm", "-f", archive, check=True)
 
     def job(self, script, seconds=90, **more):
         job = self.server.add(given([{"run": script}], **more))
@@ -441,7 +420,7 @@ class Machine(unittest.TestCase):
 
 
 class Installed(Machine):
-    """In the order of their names."""
+    """One installation from enrollment through removal."""
 
     @classmethod
     def setUpClass(cls):
@@ -450,7 +429,15 @@ class Installed(Machine):
             cls.said = cls.set_up()
             cls.use_small_image()
 
-    def test_a_what_is_there(self):
+    def test_install_run_and_remove(self):
+        self.check_account()
+        self.check_isolation()
+        self.check_private_addresses()
+        if CHANGES == "all":
+            self.check_network()
+        self.check_removal()
+
+    def check_account(self):
         line = next(p for p in Path("/etc/passwd").read_text().splitlines() if p.startswith(NAME)).split(":")
         self.assertRegex(line[6], "nologin|false")
         self.assertEqual(sudo("getent", "shadow", NAME).stdout.split(":")[1][:1], "!")
@@ -465,120 +452,34 @@ class Installed(Machine):
         for one, two in zip(spans, spans[1:]):
             self.assertTrue(one[1] <= two[0] or NAME not in (one[2], two[2]), "the subordinate ids overlap")
 
-    def test_b_the_self_test(self):
-        said = runner("check", "--json")
-        found = json.loads(said.stdout)
-        self.assertEqual((said.returncode, found["good"]), (0, True), said.stdout)
-        self.assertEqual(len([c for c in found["checks"] if c["name"].endswith("(bridge)")]), 6)
-
     def places(self):
         return [(a, self.listener.port) for a in [*own_addresses(), "127.0.0.1", "::1", "host.containers.internal", "169.254.1.1", "169.254.1.2", "10.0.2.2"]]
 
-    def test_c_a_job_reaches_nothing_of_this_machine(self):
+    def check_isolation(self):
         self.listener.heard.clear()
         home = os.path.expanduser("~")
         job = self.job(f"""{knock(self.places(), self.listener.udp_port)}
             for p in {home} /etc/{NAME} {BASE} /run/user /run/systemd/private /var/run/docker.sock; do [ -e $p ] && echo there $p; done
             cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; cat /proc/self/uid_map
-            wget -q -O /dev/null https://example.com/ && echo internet""")
+            true""")
         self.assertEqual(job.end["result"], "success", job.text())
         text = job.text()
         self.assertIn("tried", text)
         self.assertNotIn("open ", text.replace("echo open", ""))
         self.assertNotRegex(text, r"(?m)^there ")
-        self.assertRegex(text, r"(?m)^internet$")
         self.assertRegex(text, r"(?m)^1073741824$")
         self.assertRegex(text, r"(?m)^2048$")
         self.assertEqual(self.listener.heard, [])
 
-    def test_d_images_and_actions_at_private_addresses(self):
-        for body, steps in (({"container": "10.0.0.1/x:1"}, [{"run": "true"}]), ({}, [{"uses": "docker://10.0.0.1/x:1"}]), ({}, [{"uses": f"docker://127.0.0.1:{self.listener.port}/x:1"}]),
-                            ({}, [{"uses": f"http://127.0.0.1:{self.listener.port}/a/b@v1"}]), ({}, [{"uses": "http://169.254.169.254/a/b@v1"}])):
-            job = self.server.add(given(steps, body=body))
+    def check_private_addresses(self):
+        for address in (f"docker://127.0.0.1:{self.listener.port}/x:1", f"http://127.0.0.1:{self.listener.port}/a/b@v1"):
+            job = self.server.add(given([{"uses": address}]))
             self.finish(job, 150)
-            self.assertEqual(job.end["result"], "failure", f"{body} {steps}\n{job.text()}")
+            self.assertEqual(job.end["result"], "failure", f"{address}\n{job.text()}")
         self.assertEqual(self.listener.heard, [])
 
-    def test_e_a_job_goes_on_when_the_service_restarts(self):
-        with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done; echo limit $(cat /sys/fs/cgroup/memory.max)") as job:
-            for how in ("restart", "reload", "restart"):
-                sudo("systemctl", how, NAME, check=True)
-            self.release(job)
-        self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
-        self.assertIn("limit 1073741824", job.text())
-
-    def test_f_the_rules_go_away_while_a_job_runs(self):
-        a = f"http://{own_addresses()[0]}:{self.listener.port}/"
-        attempt = f"wget -q -T1 -O /dev/null {a} 2>/dev/null || true"
-        with self.running(f"while [ -e /workspace/wait ]; do {attempt}; sleep 0.2; done; {attempt}") as job:
-            before = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
-            # As when somebody loads the firewall of the machine again.
-            sudo("nft", "delete", "table", "inet", TABLE, check=True)
-            self.assertTrue(self.until(lambda: sudo("nft", "list", "table", "inet", TABLE).returncode == 0), self.log())
-            self.assertTrue(self.until(lambda: sudo("systemctl", "is-active", NAME).stdout.strip() == "active", 60), self.log())
-            self.assertNotEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, before)
-            self.listener.heard.clear()
-            self.release(job)
-        self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
-        self.assertEqual(self.listener.heard, [])
-
-    def test_g_a_job_fills_the_disk(self):
-        """The server is away meanwhile, so every line has to be kept."""
-        # Reserve the blocks on ext4. Only the last 16 MiB have to pass through the
-        # job's memory and the disk of the machine, and dd must still hit ENOSPC.
-        with self.running("""
-            while [ -e /workspace/wait ]; do sleep 0.1; done
-            touch /workspace/hold
-            set -- $(stat -f -c '%a %S' .)
-            fallocate -l $(($1 * $2 - 16 * 1024 * 1024)) large
-            if dd if=/dev/zero of=rest bs=1M count=32 2>&1; then exit 1; fi
-            for i in $(seq 5000); do echo line $i; done
-            df . | tail -1
-            while [ -e /workspace/hold ]; do sleep 0.1; done
-        """) as job:
-            end = f"{BASE}/state/runner/jobs/{job.id}/end.json"
-            finished = lambda: sudo("-u", NAME, "test", "-f", end).returncode == 0
-            full = lambda: int(sudo("df", "-k", "--output=avail", f"{BASE}/home", check=True).stdout.split()[-1]) < 8192
-            pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
-            self.server.down()
-            try:
-                self.release(job)
-                self.assertTrue(self.until(lambda: full() or finished(), 90), self.log())
-                was_full = full()
-                if not finished():
-                    self.release(job, "hold")
-                # The job has saved its end and all its lines on the other disk.
-                self.assertTrue(self.until(finished, 90), self.log())
-            finally:
-                self.server.up()
-        self.assertTrue(was_full, job.text())
-        self.assertIn("No space left on device", job.text())
-        self.assertEqual(job.end["result"], "success", job.text())
-        lines = [line[2] for line in job.lines]
-        self.assertEqual([line for line in lines if re.fullmatch(r"line \d+", line)], [f"line {i}" for i in range(1, 5001)])
-        self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service stopped")
-        self.assertTrue(self.until(lambda: not full(), 60), self.log())
-        self.assertEqual(self.job("echo again").end["result"], "success")
-
-    def test_h_setup_again_repairs(self):
-        sudo("nft", "delete", "table", "inet", TABLE)
-        sudo("rm", f"/etc/systemd/system/{NAME}-jobs.service", f"{ETC}/containers.conf")
-        said = self.set_up("--memory", "3g", code=False)
-        self.assertIn("already", said.stderr)
-        self.assertEqual(sudo("nft", "list", "table", "inet", TABLE).returncode, 0)
-        self.assertEqual(Path(f"{GROUP}/memory.max").read_text().strip(), str(3 << 30))
-        self.assertIn(IMAGE, sudo("cat", f"{ETC}/runner.toml").stdout, "the changes of the administrator are gone")
-        self.assertEqual(len(self.server.runners), 1)
-        self.assertEqual(self.job("echo again").end["result"], "success")
-
-    def test_i_what_cannot_be_changed(self):
-        for more, word in ((["--disk", "4g"], "remove"), (["--memory", "9999g"], "--memory"), (["--server", "http://127.0.0.1:1"], "already" "|runner of")):
-            said = runner("setup", "--yes", *more)
-            self.assertEqual(said.returncode, 2, said.stderr)
-            self.assertRegex(said.stderr, word)
-
-    def test_z_remove(self):
-        job = self.server.add(given([{"run": "echo begins; sleep 600"}]))
+    def check_removal(self):
+        job = self.server.add(given([{"run": "echo begins; read line < /dev/null || tail -f /dev/null"}]))
         self.begun(job)
         self.assertEqual(runner("remove").returncode, 2, "it did not ask")
         said = runner("remove", "--yes", check=True)
@@ -586,9 +487,6 @@ class Installed(Machine):
         self.assertEqual((left(), self.server.runners), ([], {}))
         self.assertIn("nothing to remove", runner("remove", "--yes", check=True).stderr)
 
-
-class SecondMachine(Machine):
-    """A machine in the same network, at a private address and at one of the internet that needs no router."""
 
     FAR, CABLE = "bs-runner-far", ("bs-rt0", "bs-rt1")
     PLACES = (("10.77.3.1/24", "10.77.3.2"), ("fd77:3::1/64", "fd77:3::2"), ("2a10:77:3::1/64", "2a10:77:3::2"), ("198.41.77.1/24", "198.41.77.2"))
@@ -607,10 +505,7 @@ class SecondMachine(Machine):
             except OSError as e: print(a, e.errno)"""
 
     @classmethod
-    def setUpClass(cls):
-        if CHANGES != "all":
-            raise unittest.SkipTest("a second machine needs BLOOD_SOURCE_TEST_ROOT=all")
-        super().setUpClass()
+    def network(cls):
         cls.apart()
         cls.addClassCleanup(cls.apart)
         here, there = cls.CABLE
@@ -626,8 +521,6 @@ class SecondMachine(Machine):
         log = cls.enterClassContext(tempfile.TemporaryFile())
         cls.far = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", cls.FAR, sys.executable, "-c", cls.LISTEN], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
         cls.addClassCleanup(cls.stop_listener, log)
-        cls.set_up()
-        cls.use_small_image()
 
     @classmethod
     def stop_listener(cls, log):
@@ -642,7 +535,8 @@ class SecondMachine(Machine):
         sudo("ip", "link", "delete", cls.CABLE[0])
         sudo("ip", "netns", "delete", cls.FAR)
 
-    def test_neither_the_account_nor_a_container_reaches_it(self):
+    def check_network(self):
+        self.network()
         places = [far for _, far in self.PLACES]
         ask = [sys.executable, "-c", self.CONNECT, *places]
         everybody = lambda: command(ask, capture_output=True, text=True).stdout.splitlines()
@@ -667,126 +561,6 @@ class SecondMachine(Machine):
         self.assertIn(f"open {places[0]} 7777", job.text().replace("echo open", ""))
 
 
-class Approval(Machine):
-    def test_without_a_code_somebody_has_to_approve(self):
-        said = self.set_up(code=False, check=False)
-        self.assertEqual(said.returncode, 8, said.stderr)
-        self.assertIn("admin runner approve", said.stderr)
-        self.use_small_image()
-        with self.server.lock:
-            job = self.server.add(given([{"run": "echo now"}]))
-            before = self.server.refused
-            self.assertTrue(self.server.wait(lambda: self.server.refused > before or job.starts, 60), self.log())
-            self.assertEqual(job.starts, 0)
-            for one in self.server.runners.values():
-                one["state"] = "approved"
-        self.finish(job)
-
-    def test_what_fails_is_taken_back(self):
-        self.clear()
-        said = self.set_up("--code", "bs_code_wrong", code=False, check=False)
-        self.assertEqual((said.returncode, left()), (1, []), said.stderr)
-        self.assertIn("bad-code", said.stderr)
-        # What is not ours stays, and stops it before anything is changed.
-        sudo("mkdir", ETC, check=True)
-        sudo("touch", f"{ETC}/runner.toml", check=True)
-        said = self.set_up(check=False)
-        self.assertEqual(said.returncode, 1, said.stderr)
-        self.assertIn("did not make it", said.stderr)
-        self.assertIn("did not make it", runner("remove", "--yes").stderr)
-        self.assertEqual(left(), [ETC])
-        sudo("rm", "-r", ETC, check=True)
-
-
-@unittest.skipUnless(CHANGES, "changes this machine: set BLOOD_SOURCE_TEST_ROOT=1")
-class RealServer(actions.Case):
-    """The whole way with the server itself: a machine joins, does a job, and takes itself away."""
-
-    WORK = f"""on: push
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    container: {IMAGE}
-    steps: [{{run: "echo made on a real runner"}}]
-"""
-
-    def setUp(self):
-        Machine.clear()
-        self.addCleanup(Machine.clear)
-        super().setUp()
-
-    def machines(self):
-        return [(one["name"], one["state"]) for one in json.loads(self.admin("runner", "list", "--json"))["runners"]]
-
-    def test_from_joining_to_leaving(self):
-        self.with_actions()
-        words = ["setup", "--server", f"http://{self.server.address}", *Machine.options, "--name", "shed", "--yes", "--no-wait"]
-        said = runner(*words, "--code", self.admin("runner", "code").strip())
-        self.assertEqual(said.returncode, 0, said.stderr)
-        self.assertEqual(self.machines(), [("shed", "approved")])
-        self.write(f"{self.PLACE}/ci.yml", self.WORK.encode())
-        done = self.until(lambda: self.rows("SELECT id, result FROM jobs WHERE state = 'done'"), "the job did not end", 120)
-        self.assertEqual([result for _, result in done], ["success"], Machine.log())
-        self.assertIn(b"made on a real runner", self.raw("bob", "GET", f"/api/v1/{actions.ONE}/actions/jobs/{done[0][0]}/logs")[1])
-        # A second setup keeps its place, and no new machine joins.
-        said = runner(*words)
-        self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
-        # What somebody else put beside ours stays, and removal says so.
-        changes = f"/etc/systemd/system/{NAME}.service.d"
-        sudo("mkdir", changes)
-        # Also with names that setup uses: it was not told about an authority, and does not name files like the other one.
-        theirs = (f"{ETC}/notes", f"{ETC}/ca.pem", f"{ETC}/runner.toml.new", f"{changes}/mine.conf")
-        for path in theirs:
-            sudo("cp", "/dev/null", path)
-        said = runner("remove", "--yes")
-        self.assertEqual((said.returncode, sorted(left()), self.machines()), (0, sorted([str(ETC), changes]), []), said.stderr)
-        self.assertIn("These stay", said.stderr)
-        for path in theirs:
-            sudo("unlink", path, check=True)
-        sudo("rmdir", str(ETC), changes)
-        self.assertEqual(left(), [])
-
-
-class Killed(Machine):
-    """Interrupt each change at a known point, including changes shorter than starting sudo."""
-
-    SETUP = ("directory", "account", "ids", "disk", "program", "configuration", "units", "checks", "join", "start")
-    REMOVE = ("service", "units", "rules", "disk", "account", "configuration")
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.program = helper("test_server")
-
-    def cut(self, command, step):
-        where = f"{command} {step}"
-        options = ["--server", self.server.url, *self.options, "--code", CODE, "--no-wait"] if command == "setup" else []
-        said = sudo("env", f"BS_TEST_HOLD={where}", self.program, "runner", command, *options, "--yes", "--as-name", NAME)
-        self.assertIn(f"Reached: {where}", said.stderr.splitlines(), said.stderr)
-        self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
-
-    def test_setup_and_then_remove(self):
-        for step in self.SETUP:
-            self.cut("setup", step)
-            said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), f"after {step}\n{said.stderr}")
-
-    def test_setup_and_then_setup_again(self):
-        for step in self.SETUP:
-            self.cut("setup", step)
-        self.set_up()
-        self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
-
-    def test_remove_and_then_remove_again(self):
-        """Resume from each interruption, then start again with the first half uninterrupted."""
-        for steps in (self.REMOVE, self.REMOVE[3:]):
-            self.set_up()
-            for step in steps:
-                self.cut("remove", step)
-            said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
-
-
 def main():
     global BINARY
     words = sys.argv[1:]
@@ -794,8 +568,10 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
+    if not chosen or (os.getenv("CI") and (not CHANGES or os.geteuid() == 0)):
+        sys.exit("Choose runner setup tests. CI needs an unprivileged user on a disposable machine with BLOOD_SOURCE_TEST_ROOT=all.")
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")
 

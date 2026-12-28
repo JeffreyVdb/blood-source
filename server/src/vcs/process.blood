@@ -3,7 +3,7 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, memory: u64, seconds: u64, file: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, memory: u64, seconds: u64, file: u64, score: i32, scores_itself: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
     fn memory() -> u64 = "bs_vcs_memory"
     fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
@@ -12,7 +12,8 @@ pub shareable extern service Sys {
     fn keep(fd: i32) -> i32 = "bs_vcs_keep"
     fn end_holders(fd: i32) -> i32 = "bs_vcs_end_holders"
     fn can_run(path: [u8]) -> i32 = "bs_vcs_can_run"
-    fn spawn_beside(words: [u8], args: u64, vars: u64) -> i64 = "bs_vcs_spawn_beside"
+    fn raise_score(wanted: i32) = "bs_vcs_raise_score"
+    fn spawn_beside(words: [u8], args: u64, vars: u64, worker: i32) -> i64 = "bs_vcs_spawn_beside"
     fn ask_to_end(pid: i32) = "bs_vcs_ask_to_end"
     fn open_below(words: [u8]) -> i32 = "bs_vcs_open_below"
     fn confine() -> i32 = "bs_vcs_confine"
@@ -138,6 +139,7 @@ pub struct Allowance {
     priv file: u64 = 0,
     /// How soon the kernel ends it when memory runs out, up to 1000. The server itself has 0.
     priv score: i32,
+    priv scores_itself: bool = false,
 }
 
 /// Starts a process that holds a slot already. `words` are the arguments and the environment, each
@@ -159,7 +161,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
     let ends: [i32; 4] = [-1; 4]
     // One that makes a picture small has nothing to do with repositories, so the next server need not wait for it.
     let leash = if slot is .Picture { -1 } else { Engine.found().leash }
-    let pid = Sys.spawn(words, args, vars, leash, claim, may.memory, may.seconds, may.file, may.score, mut ends)
+    let pid = Sys.spawn(words, args, vars, leash, claim, may.memory, may.seconds, may.file, may.score, if may.scores_itself { 1 } else { 0 }, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Full filesystem fault injection. Uses the same two programs as the ops suite.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+cd "$root"
+export PYTHONPATH="$root/tests:$root/tests/store"
+writer=$(python3 -B -c 'from programs import helper; print(helper("store_writer"))')
+python3 -B tests/ops/interruptions.py "$writer" "$build_dir/$(host_target)/blood-source"

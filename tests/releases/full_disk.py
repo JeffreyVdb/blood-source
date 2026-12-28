@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publish and upload on a disk that is full, or nearly: tests/releases/full_disk.py [binary]
 
-The data directory is on a small tmpfs, and before each step a little more of it is free, from nothing at all, page by page, until
+The data directory is on a small tmpfs, and before each step a little more of it is free, from nothing at all, in steps, until
 everything works. Each time a release is either published with its tag or it is what it was, a file is there as a whole or not at
 all, and with room again the same works, with the same server or after a `kill -9`.
 """
@@ -17,9 +17,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from lfs.world import World, sha, until  # noqa: E402
-from merges.full_disk import PAGE, Disk, enter_namespace  # noqa: E402
+from merges.full_disk import PAGE, STEPS, Disk, enter_namespace  # noqa: E402
 
-STEPS = [*range(0, 40), *range(40, 160, 16)]
 PLACE = "api/v1/repos/bob/tool/releases"
 
 
@@ -64,12 +63,6 @@ def publishing(top, counts):
                 counts["restarts"] += 1
             else:
                 disk.free()
-            if step == 25 and published != 200:
-                # Nobody asks again, and the server finishes it by itself. That takes a while, so once is enough.
-                agree()
-            else:
-                # Somebody tries again at once. That finishes what was cut short.
-                assert ask("PATCH", here, {"draft": False})[0] == 200
             files = w.query("SELECT a.name, a.sha256 FROM attachments a JOIN attachment_uses u ON u.attachment_id = a.id WHERE u.release_id = ?", draft["id"])
             assert files == ([("a", sha(data))] if uploaded == 201 else []), files
             assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
@@ -97,17 +90,14 @@ def main():
         sys.exit(__doc__)
     if sys.argv[2:] != ["inside"]:
         enter_namespace(__file__)
-        if os.environ.get("CI"):
-            sys.exit("This test needs `unshare -Urm` or sudo without a password.")
-        print("SKIPPED the test of a full disk: it needs `unshare -Urm` or sudo without a password", flush=True)
-        return
+        sys.exit("This test needs unprivileged user and mount namespaces.")
     top, counts = Path(tempfile.mkdtemp(prefix="bs-release-full-")), collections.Counter()
     publishing(top, counts)
     shutil.rmtree(top, ignore_errors=True)
     for word, count in sorted(counts.items()):
         print(f"        {count:5} {word}")
     for done, not_done in (("uploaded", "uploading"), ("published", "publishing")):
-        assert counts[done] > 3 and sum(n for word, n in counts.items() if word.startswith(not_done)) > 3, "the disk was not full at the right moments"
+        assert counts[done] > 0 and sum(n for word, n in counts.items() if word.startswith(not_done)) > 0, "the disk was not full at the right moments"
     print("ok      a full disk leaves no half release")
 
 

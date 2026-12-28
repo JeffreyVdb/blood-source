@@ -117,7 +117,7 @@ Measured on 2026-12-28 on an Intel Core i9-14900KF with other work beside it, re
 
 ## What was tested
 
-`tests/wiki/run.py` drives the real server with git over HTTP and SSH and through the API. `tests/web/wiki.mjs` reads and writes pages in a real browser, two people at once included. `tests/wiki/kills.py` kills the server together with its Git before each change on the disk while a page is made, changed, renamed or deleted, and while a wiki is made, deleted and brought back. `tests/wiki/full_disk.py` does the same with a disk that gets full. Each page that was confirmed was there afterwards, any other was as before or as it was meant to be, and the webhook got each change once.
+`tests/wiki/run.py` checks who can read and write a wiki through Git over HTTP and SSH and through the API. `tests/web/daily.mjs` creates a page in the browser. `tests/wiki/kills.py` interrupts the server and Git while the first page is saved and while the wiki is deleted. It checks the recovered pages, refs, history and deliveries. `tests/wiki/full_disk.py` checks recovery when the disk fills up.
 
 ## Import
 

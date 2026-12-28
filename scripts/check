@@ -6,12 +6,13 @@
 #   scripts/check --list         what the steps are
 #
 # "external" runs every suite in tests/, two at a time where they allow it: scripts/lib/run_suites.py.
-# EXTERNAL_SUITES="git crash" runs only those, WEB_FILES="board.mjs" only those files of tests/web.
+# EXTERNAL_SUITES="git crash" runs only those.
 #
 # Set BINARY to test another binary than build/<target>/blood-source.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 cd "$root"
+if [ "$#" -eq 0 ]; then exec python3 -I scripts/lib/check_local.py; fi
 
 steps=(
     "parts       everything in scripts/parts.txt is there"
@@ -202,32 +203,18 @@ run_tests() { # name, options of blood test...
             export TMPDIR=$tmp
         fi
         # Always execute every test in CI instead of reusing cached test verdicts.
-        local profile=()
         if [ -n "${CI:-}" ]; then
             export BLOOD_NO_VERDICT_CACHE=1
-            # Keep compilation, linking and test execution visible separately in the log.
-            profile=(--self-profile)
         fi
-        # This limit catches hangs. With two sanitizers sharing four processors, the tests
-        # that visit every repository address can take over a minute under tsan.
-        if [ "$name" != test ]; then set -- "$@" --timeout 180; fi
         # A store of its own, so that these steps can run at the same time.
-        blood --frozen --db "$build_dir/db/$name" "${profile[@]}" test "$@"
+        # Large access tables and sanitizer builds can exceed the compiler's
+        # default 30 seconds under load. A deadline only diagnoses a hang.
+        blood --frozen --db "$build_dir/db/$name" test --timeout 180 "$@"
     )
 }
 step_test() { run_tests test; }
 step_asan() { run_tests asan --asan; }
 step_ubsan() {
-    # It looks at C only. CI names the commit before a pull request here, and leaves the rest to main.
-    if [ -n "${UBSAN_SINCE:-}" ]; then
-        local changed
-        changed=$(git diff --name-only "$UBSAN_SINCE" HEAD -- '*.c' '*.h') || die "cannot compare with $UBSAN_SINCE"
-        if [ -z "$changed" ]; then
-            say "No C changed since $UBSAN_SINCE, so there is nothing new for it to see."
-            return
-        fi
-        say "C changed:" "$changed"
-    fi
     UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan
 }
 step_tsan() { run_tests tsan --tsan; }
@@ -268,7 +255,7 @@ step_external() {
         esac
         case $suite in
             httpd) need_comp=yes ;;
-            activity | hooks | lfs | link | oidc | ops | repositories | setup | ssh | store | tasks) need_helpers=yes ;;
+            link | oidc | ops | repositories | ssh | store) need_helpers=yes ;;
         esac
     done
     if [ "$need_bin" = yes ]; then need_binary; fi
@@ -291,9 +278,6 @@ case ${1:-} in
 esac
 
 wanted=("$@")
-if [ "$#" -eq 0 ]; then
-    for line in "${steps[@]}"; do wanted+=("${line%% *}"); done
-fi
 for step in "${wanted[@]}"; do
     [[ $'\n'$(list) == *$'\n'"$step "* ]] || die "no step \"$step\". See scripts/check --list."
 done

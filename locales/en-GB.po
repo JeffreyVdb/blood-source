@@ -12742,6 +12742,10 @@ msgctxt "large-files.removalNothing"
 msgid "The search ended <time/>, and no file was removed: something in Git still needs them."
 msgstr ""
 
+msgctxt "large-files.removalClockAhead"
+msgid "The server clock was ahead when you asked. The removal did not run. Ask again to remove unused files."
+msgstr ""
+
 msgctxt "large-files.removalFailed"
 msgid "The search did not work, so nothing was removed. Try again later, or look into the log of the server."
 msgstr ""

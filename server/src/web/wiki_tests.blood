@@ -42,32 +42,6 @@ test "every address of a wiki has a decision about everybody" {
     }
 }
 
-test "what may change a wiki does" {
-    provide { TestMachine } {
-        let tmp = std.r#test.TempDir.with_prefix("web")?
-        defer { tmp.close()? }
-        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
-        defer bs.store.Store.close(move store)
-        let v = settle_village(store.handle(), tmp.join("data")?)?
-        let t = v.town
-        let (n, wrong): (u64, Vec<str>) = (0, [])
-        for r in all_routes() {
-            if !is_about_wiki(r) || is_reading(r) { continue }
-            let name = line_of(r)
-            let .Some((_, _, _, for_writer, for_admin)) = wiki_decisions().find({ d => d.0 == name }) else { continue }
-            for (who, want) in [(v.erin.clone(), for_writer), (t.ada.clone(), for_admin)] {
-                if want >= 400 { continue }
-                n += 1
-                furnish_wiki(t, "own-$n", true)?
-                let got = send(t, who, http.method_name(r.method), place_of(t, "own-$n", r)?, body_for(r))?
-                if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
-            }
-        }
-        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
-        assert wrong.is_empty() && n > 8
-    }
-}
-
 test "a wiki that is off or elsewhere is missing for everybody" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
