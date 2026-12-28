@@ -30,6 +30,16 @@ priv fn value(text: str) -> str {
     }
 }
 
+test "texts that share a meter cost together what one may cost" {
+    let s = Scope { contexts: [("env", .Map([("X", .Text("x".repeat(1_000_000)))]))] }
+    let m = Meter.full()
+    let n = 0u64
+    provide { Files.None } {
+        for _ in 0..20 { if (try fill_with(r"${{ env.X }}", s, mut m)).is_ok() { n += 1 } }
+        assert n == 8 && m.is_used_up() && fill(r"${{ env.X }}", s)?.len() == 1_000_000
+    }
+}
+
 test "literals, as documented" {
     for (text, want) in [
         ("null", "null"), ("false", "false"), ("true", "true"), ("711", "711"), ("-9.2", "-9.2"), ("0xff", "255"), ("0o17", "15"), ("-2.99e-2", "-0.0299"), ("1e3", "1000"), (".5", "0.5"),

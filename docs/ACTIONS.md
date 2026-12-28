@@ -25,10 +25,11 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - **States of a job:** `blocked` (its `needs` are not done, or the run waits for approval), `waiting` (a runner may take it), `running`, `done`. A job that is done has a result: `success`, `failure`, `cancelled` or `skipped`. The state of a run follows from its jobs.
 - **The state machine** is `bs.actions.advance(run)`. It looks at a run, decides without side effects what can happen next (`planning.blood`), and writes that in one transaction, only if the run is still as it was. Whoever changes something asks for it with the task `actions.advance` in the same transaction, so the server can stop or crash at any point without losing track of a run.
 - **Checks:** each job reports a status to the commit with the context `<workflow> / <job> (<event>)`, so that protected branches and merge requests work with them. The server writes it itself, in the transaction that changes the job. A job of a matrix and one that calls a workflow report once their entries are known. A job that was skipped because of its `if` passes; one that was skipped because a job before it failed counts as failed. A run that waits for approval reports `<workflow> (<event>)` as pending. Automatic merging also waits for every run of the commit that is not done, and for events that nobody has looked at yet.
+- **The names of these checks belong to the server.** Nobody else can report a check whose name ends with an event in brackets, such as `(push)`, or, while Actions are on, begins with the name of a workflow and ` /`. That does not depend on whether the check is there yet. Upper and lower case count as the same, and names with control characters, invisible characters or unusual spaces are refused. Where a protected branch asks for a check of Actions, only the run itself can give it, and a workflow that was skipped with `[skip ci]` leaves it open. A pattern counts as one for Actions if a check fits it that the server reported lately.
 - **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push cancels the run of the same workflow for the push before it on that branch. A push to a merge request does the same for that merge request. A workflow that names a group decides itself: nothing is cancelled unless it says `cancel-in-progress`. What waits for a group goes in order, and a run that is cancelled before its turn is over at once. A job whose group is held by a job that it is inside of, because that one calls its workflow, would wait for ever, so it fails and says why. Two jobs that each hold a group and call a workflow with a job in the group of the other do wait for each other, until somebody cancels one.
 - **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page for Actions says so. The rules of the zones are those of the machine, in `/usr/share/zoneinfo`; without the package `tzdata` only UTC works, and a workflow that names another zone says so.
 - **`[skip ci]`**, `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]` in the message of the newest commit start nothing for a push or a merge request.
-- **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. What happened before a transfer, or before Actions were switched on, starts nothing afterwards. All of this is asked again in the transaction that writes the runs. A new name changes nothing.
+- **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. Making a repository private cancels what is open too. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. What happened before a transfer, or before Actions were switched on, starts nothing afterwards. All of this is asked again in the transaction that writes the runs. A new name changes nothing.
 
 ## Who may start what
 
@@ -47,7 +48,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 **A changed workflow gets no more rights.** What a run may have is decided from where its event came from, before the workflow is read. `permissions:` can only take away.
 
-**Jobs cannot start endless runs.** What a job does with its token starts no new runs. The one exception is `workflow_dispatch`, and such runs can start each other at most 8 deep. Each run records which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved. It tells the attempt and the result that the run had when it ended, also if it runs again by then. That is why a run cannot be deleted in the moment before its end was read: the answer is `busy`.
+**Jobs cannot start endless runs.** What a job does with its token starts no new runs. The one exception is `workflow_dispatch`, and such runs can start each other at most 8 deep. At most 50 can go back to one run that no job started, counted again when somebody runs that one again. Each run records which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved. It tells the attempt and the result that the run had when it ended, also if it runs again by then. That is why a run cannot be deleted in the moment before its end was read: the answer is `busy`.
 
 ## The token of a job
 
@@ -57,9 +58,11 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - It acts as the account `actions`, which nobody can sign in as, rename, disable, delete, invite or make a member, and which is in no list. If somebody had this name before the upgrade, the built-in account has the first free one of `actions-2`, `actions-3` and so on. Its number is always -2. A push keeps the number of the job in `pushes.job_id`.
 - Inside: read and write the code, issues, merge requests and statuses of the repository. Never its settings, secrets, webhooks, protected branches or people, never the site. It follows the rules of protected branches as somebody with write access who is not listed. Outside: read only. `permissions:` narrows both.
 - Where a protected branch does not count the approval of whoever pushed last, and a job pushed last, one extra approval is needed: whoever let the job do that could be one of those who approve.
-- It cannot approve a merge request, approve, run again or delete a run, switch a workflow on or off, order an automatic merge, change the checks that the server itself writes, or report one whose name looks like theirs. A commit that it pushes closes no issue.
+- It cannot approve a merge request, approve, run again or delete a run, switch a workflow on or off, order an automatic merge, or report a check under a name that belongs to Actions (see below). A commit that it pushes closes no issue.
 - Files at issues and merge requests ([attachments](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments)) it can only read, where `permissions:` lets it read a text that uses them: `issues` for issues, `pull-requests` for merge requests and their reviews. It uploads, renames, deletes and restores none, because all jobs share one account, and nobody could say whose a file is. Small copies of pictures come with reading. It does not set up Git LFS, remove unused files, or look for the largest ones.
-- It dies when the job is done, cancelled or lost, when Actions are switched off, and when the repository is deleted. Every use looks at the state of the job.
+- **It ends with the request to end the job**, not when the runner is done with it. That goes for cancelling, a repository that is transferred, archived, deleted or made private, Actions that are switched off, a runner that is removed, and a job that is over or lost. The runner still has 10 minutes to say how the job ended, at its own addresses, which take the token for nothing else.
+- **Somebody has to stand behind it.** Whoever caused the run, approved it or ran it again last must still have the right to do that. For a push, a start by hand, an approval or a new attempt that is write access, and being trusted is not enough. If they are disabled, deleted, removed or may only read, the token ends, the runner hears `cancel` with its next sign, and what waits is cancelled. After approval, the stranger who caused the run must still be able to read the repository. A run that a job or `workflow_run` started stands and falls with the one it came from. Nobody has to stand behind a schedule.
+- All of this is looked up for each request as it is now, and once more in the transaction that changes something, so a request that began before does not slip through.
 - It works for the API, and for Git over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
 - Addresses for artifacts take it too, and only for its own run.
 
@@ -73,6 +76,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - A value has at most 64 KiB, and a place at most 100 secrets and 100 variables.
 - If a secret of the repository cannot be read, the one of the owner does not take its place: a job would use the wrong one and not notice.
 - A reusable workflow gets what its caller gives it (`secrets:`), and all of them with `inherit`.
+- A call that lists secrets can give a reusable workflow at most 100 of them and 1 MiB together (`inherit` passes on what is there and nothing more), and all calls around one job share one limit for the work of their expressions. Otherwise the job fails and says why.
 - They stay with a repository that is transferred, and so do its runners.
 
 ## Who becomes a runner
@@ -104,7 +108,10 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Steps of a job | 1,000 |
 | Reusable workflows inside each other | 4, and 20 files for a run |
 | Runs that are not done | 500 for a repository, and 100 more that wait for approval, so that strangers fill only their own places. More are refused, and the commit gets a check that failed |
-| Outputs of a job | 1 MiB |
+| Outputs of a job | 1 MiB, and 4 MiB for all jobs of an attempt |
+| Inputs of called workflows and values of matrices | 4 MiB for all jobs of an attempt |
+| What a job gets with `claim` | 16 MiB |
+| Runs that go back to one | 50, if jobs start them |
 | Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
 | Artifacts | 2 GiB each, 100 for a run, and a limit for each repository |
 | Time of a job | 6 hours unless `timeout-minutes` says less, or the settings of the runner |
@@ -128,7 +135,7 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 
 A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
 
-The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. Invalid ones are left out, because an annotation must not keep a job from ending. The summary has at most 1 MiB. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
+The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. Invalid ones are left out, because an annotation must not keep a job from ending. The summary has at most 1 MiB. Control characters are replaced, except line feeds and tabs in messages and the summary. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
 
 ### The answer to `claim`
 
@@ -158,7 +165,7 @@ One JSON object. It is the only answer of the server that has secrets in it, and
 
 **The server is away.** A job goes on, and the runner keeps its lines. When the server starts, it begins to count again how long it heard nothing, so a restart never makes jobs lost. After 10 minutes without a request from its runner, a job is lost. If the runner comes back later, it hears that and ends it.
 
-**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. Each runner can have one request that waits. They have a lane of their own in `pkg/httpd` with up to 32 threads, fewer if the settings of `http` and `ssh` leave no room for them, so they never keep a page waiting. If there is no place, the answer comes at once, with `Retry-After`.
+**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. Each runner can have one request that waits. They have a lane of their own in `pkg/httpd` with up to 32 threads, fewer if the settings of `http` and `ssh` leave no room for them, so they never keep a page waiting. The runners of one owner have at most a quarter of the places, and so do all that one person let in, for whichever organisation. The last quarter is for those who have none. The place is taken before the request goes there, so nobody stands in line for one. If there is no place, the answer comes at once, with `Retry-After`.
 
 ## The runner's machine
 

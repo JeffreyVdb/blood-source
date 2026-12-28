@@ -14,9 +14,9 @@ import argparse
 import json
 import os
 import re
-import socket
 import subprocess
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -24,15 +24,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import free_port  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = f"bs3b-install-{os.getpid()}"
 FORGED = "203.0.113.77"
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Compose:

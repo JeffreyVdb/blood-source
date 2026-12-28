@@ -1,13 +1,22 @@
 /// How many runners may wait for a job at once. Each one that waits keeps a thread of `httpd.Lane.Waiting`, so there are few places, and a runner has
-/// one of them at most.
+/// one of them at most. The runners of one owner have at most a quarter of them together, and so have those that one person let in: one
+/// person can have many organisations. The last quarter is for those who have none.
 namespace bs.runs
 
+/// A runner that wants a place.
+@derive(sql.Row, Copy, Eq, Show)
+pub struct Asks {
+    pub runner: i64,
+    /// The account that its jobs belong to, or 0 if it is for the whole server.
+    pub owner: i64,
+    /// Who approved it or made its code, for an agent its person. 0 if that was nobody's account.
+    pub person: i64,
+}
+
 pub shareable service Waiting {
-    /// Takes a place, if there is one and this runner has none. Whoever got `true` gives it back with [[Waiting.leave]].
-    fn enter(runner: i64) -> bool;
+    /// Takes a place, if there is one for it and it has none. Whoever got `true` gives it back with [[Waiting.leave]].
+    fn enter(a: Asks) -> bool;
     fn leave(runner: i64);
-    /// Whether [[Waiting.enter]] would answer `true` now.
-    fn has_place(runner: i64) -> bool;
     /// Notes that this runner asks for a job, and answers the number of the question.
     fn ask(runner: i64) -> u64;
     /// Whether it has asked nothing since. A runner that began again asks once more while its old question may still wait here, and the same
@@ -17,14 +26,13 @@ pub shareable service Waiting {
 
 /// One for the whole server.
 pub layer Waiting.Live(most: u64): Waiting {
-    let all: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_places()
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Asks>>> = new_places()
     defer drop_places(move all)
     let asked: std.sync.Shared<std.sync.Mutex<Map<i64, u64>>> = new_questions()
     defer drop_questions(move asked)
 
-    fn enter(runner: i64) -> bool { all.with_mutex({ mut v => take_place(mut v, runner, most) }) }
-    fn leave(runner: i64) { all.with_mutex({ mut v => v.retain({ r => r != runner }) }) }
-    fn has_place(runner: i64) -> bool { all.with_mutex({ mut v => may_take(v, runner, most) }) }
+    fn enter(a: Asks) -> bool { all.with_mutex({ mut v => take_place(mut v, a, most) }) }
+    fn leave(runner: i64) { all.with_mutex({ mut v => v.retain({ t => t.runner != runner }) }) }
     fn ask(runner: i64) -> u64 {
         asked.with_mutex({ mut m =>
             let n = (m.get(runner) ?? 0) + 1
@@ -35,16 +43,19 @@ pub layer Waiting.Live(most: u64): Waiting {
     fn is_last(runner: i64, question: u64) -> bool { asked.with_mutex({ mut m => (m.get(runner) ?? 0) == question }) }
 }
 
-priv fn new_places() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
-priv fn drop_places(move l: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move l) }
+priv fn new_places() -> std.sync.Shared<std.sync.Mutex<Vec<Asks>>> { std.sync.Shared.new_mutex<Vec<Asks>>([]) }
+priv fn drop_places(move l: std.sync.Shared<std.sync.Mutex<Vec<Asks>>>) { std.sync.Shared.release_mutex(move l) }
 
 priv fn new_questions() -> std.sync.Shared<std.sync.Mutex<Map<i64, u64>>> { std.sync.Shared.new_mutex<Map<i64, u64>>(Map.new()) }
 priv fn drop_questions(move l: std.sync.Shared<std.sync.Mutex<Map<i64, u64>>>) { std.sync.Shared.release_mutex(move l) }
 
-priv fn may_take(v: Vec<i64>, runner: i64, most: u64) -> bool { v.len() < most && !v.contains(runner) }
-priv fn take_place(mut v: Vec<i64>, runner: i64, most: u64) -> bool {
-    if !may_take(v, runner, most) { return false }
-    v.push(runner)
+priv fn take_place(mut v: Vec<Asks>, a: Asks, most: u64) -> bool {
+    if v.len() >= most || v.any({ o => o.runner == a.runner }) { return false }
+    let of_owner = [o.runner for o in v if o.owner == a.owner].len()
+    let of_person = [o.runner for o in v if a.person != 0 && o.person == a.person].len()
+    let own = std.num.max<u64>(of_owner, of_person)
+    if own >= std.num.max<u64>(1, most / 4) || (own > 0 && v.len() >= most - most / 4) { return false }
+    v.push(a)
     true
 }
 
@@ -57,11 +68,48 @@ test "only the last question of a runner counts" {
     }
 }
 
+priv fn by(runner: i64, owner: i64) -> Asks { Asks { runner, owner, person: 0 } }
+
 test "few wait, and each runner once" {
     provide { Waiting.Live(2) } {
-        assert Waiting.has_place(1) && Waiting.enter(1) && !Waiting.has_place(1) && !Waiting.enter(1) && Waiting.enter(2) && !Waiting.enter(3)
+        assert Waiting.enter(by(1, 10)) && !Waiting.enter(by(1, 10)) && Waiting.enter(by(2, 20)) && !Waiting.enter(by(3, 30))
         Waiting.leave(1)
-        assert Waiting.enter(3) && !Waiting.enter(1)
+        assert Waiting.enter(by(3, 30)) && !Waiting.enter(by(1, 10))
     }
-    provide { Waiting.Live(0) } { assert !Waiting.enter(1) }
+    provide { Waiting.Live(0) } { assert !Waiting.enter(by(1, 10)) }
+}
+
+priv fn entered(owner: i64, count: i64) -> i64 needs { Waiting } {
+    let n = 0i64
+    for i in 0..count { if Waiting.enter(by(owner * 100 + i, owner)) { n += 1 } }
+    n
+}
+
+test "one owner has a quarter of the places, and the last quarter is for owners who have none" {
+    provide { Waiting.Live(16) } {
+        // Runners of owner 1 are 100, 101 and so on.
+        assert entered(1, 10) == 4 && entered(0, 10) == 4 && entered(2, 3) == 3
+        // Eleven are taken, and one more is all that those who wait already can have.
+        assert entered(3, 10) == 1 && entered(2, 10) == 0 && entered(3, 10) == 0
+        assert entered(4, 10) == 1 && entered(5, 10) == 1 && entered(6, 10) == 1 && entered(7, 10) == 1 && entered(8, 10) == 0
+        Waiting.leave(100)
+        assert entered(1, 10) == 0 && entered(8, 10) == 1
+    }
+}
+
+test "one person has a quarter with all organisations together" {
+    provide { Waiting.Live(16) } {
+        let n = 0i64
+        for i in 0i64..10 { if Waiting.enter(Asks { runner: i, owner: 50 + i, person: 7 }) { n += 1 } }
+        assert n == 4 && Waiting.enter(Asks { runner: 20, owner: 70, person: 8 })
+        // And one organisation, whoever lets its machines in.
+        n = 0
+        for i in 0i64..10 { if Waiting.enter(Asks { runner: 30 + i, owner: 80, person: 100 + i }) { n += 1 } }
+        assert n == 4
+    }
+    // Each is counted for itself: two of the owner and two of the person are not four of anybody.
+    provide { Waiting.Live(16) } {
+        for i in 0i64..2 { assert Waiting.enter(Asks { runner: i, owner: 50, person: 1 + i }) && Waiting.enter(Asks { runner: 10 + i, owner: 60 + i, person: 7 }) }
+        assert Waiting.enter(Asks { runner: 20, owner: 50, person: 7 })
+    }
 }

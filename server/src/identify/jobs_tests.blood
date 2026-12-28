@@ -24,12 +24,18 @@ test "the token of a job counts while the job runs, and not a moment longer" {
             (sql"UPDATE jobs SET state = 'waiting'", sql"UPDATE jobs SET state = 'running'"),
             (sql"UPDATE jobs SET state = 'blocked'", sql"UPDATE jobs SET state = 'running'"),
             (sql"UPDATE jobs SET state = 'done', result = 'cancelled'", sql"UPDATE jobs SET state = 'running', result = NULL"),
+            // Its runner takes minutes to end it, and until then it is still running.
+            (sql"UPDATE jobs SET cancel_at = 1", sql"UPDATE jobs SET cancel_at = NULL"),
+            (sql"UPDATE repositories SET archived_at = 1", sql"UPDATE repositories SET archived_at = NULL"),
+            (sql"UPDATE accounts SET disabled_at = 1 WHERE id = $ada", sql"UPDATE accounts SET disabled_at = NULL WHERE id = $ada"),
             (sql"UPDATE repositories SET has_actions = 0", sql"UPDATE repositories SET has_actions = 1"),
             (sql"UPDATE repositories SET deleted_at = 1, purge_after = 2", sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL"),
         ] {
             n += 1
             let _ = bs.db.run(off)?
             assert (n, passing(all)?.len()) == (n, 0)
+            // Also for a request that began before.
+            assert !(bs.access.decide(c.subject, .WriteRepository, .Repository((bs.repositories.look_up(c.subject, home)? ?? fail bs.accounts.Problem.NotFound).facts)) is .Allow)
             // Runners hear that their job is over, so its number is still found.
             assert bs.identify.job_with(secret)? == .Some(bs.identify.JobToken { job: id, repository: home })
             let _ = bs.db.run(on)?

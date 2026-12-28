@@ -173,7 +173,7 @@ def is_new():
 
 # Where programs of the system write at any time. A real machine runs more of them than a container.
 OTHERS = ("/tmp/systemd-private", "/tmp/snap", *(f"/var/lib/{name}" for name in (
-    "private", "dbus", "waagent", "snapd", "docker", "containerd", "cloud", "logrotate", "ubuntu-advantage", "ubuntu-release-upgrader", "update-notifier")))
+    "private", "dbus", "waagent", "snapd", "docker", "containerd", "containers", "cloud", "logrotate", "ubuntu-advantage", "ubuntu-release-upgrader", "update-notifier")))
 
 
 def fingerprint():
