@@ -424,6 +424,8 @@ export interface LargeFilesData extends OfRepo {
     unused_bytes: number;
     /** The last time that somebody asked for the unused ones to go. */
     removal: {
+      clock_ahead: boolean;
+      message: string | null;
       looking: boolean;
       failed: boolean;
       ended_at: string | null;
