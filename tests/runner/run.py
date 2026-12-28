@@ -67,6 +67,11 @@ class World:
     def __init__(self):
         self.temporary = Path(tempfile.mkdtemp(prefix="bs-runner."))
         self.store = Path(STORE) if STORE else self.temporary / "store"
+        # Concurrent jobs sync Podman's database many times before the first step. Put just the disposable
+        # store on the user's runtime filesystem when it has room for both images and their builds.
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not STORE and runtime and os.access(runtime, os.W_OK) and shutil.disk_usage(runtime).free >= 3 * 2**30:
+            self.store = Path(tempfile.mkdtemp(prefix="bs-store.", dir=runtime))
         self.store.mkdir(exist_ok=True)
         # The end removes every container in it, also those of somebody who uses the same one.
         self.lock = open(self.store / "lock", "a")
@@ -109,8 +114,12 @@ class World:
 
     def end(self):
         podman("rm", "--all", "--force", "--time=0", check=False)
-        subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", str(self.temporary)], capture_output=True)
-        shutil.rmtree(self.temporary, ignore_errors=True)
+        paths = [self.temporary]
+        if not STORE and self.store.parent != self.temporary:
+            paths.append(self.store)
+        subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", *paths], capture_output=True)
+        for path in paths:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def read(path):
