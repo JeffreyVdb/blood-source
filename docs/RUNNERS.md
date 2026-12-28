@@ -118,7 +118,7 @@ Both are files of fixed size in `/var/lib/blood-source-runner`, with a file syst
 
 | | `home.disk` | `state.disk` |
 |---|---|---|
-| Size | `--disk` | 512 MiB, and 320 MiB for each job and for two more |
+| Size | `--disk` | 512 MiB plus 320 MiB per job, counting at least two jobs and adding two more |
 | Room on the machine | Only what is used | All of it, from the beginning |
 | Holds | Images, workspaces, caches | State, and lines that the server has not got yet |
 
@@ -130,7 +130,7 @@ To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB
 
 `home` can take 60 GB, and mostly has much less in it, so its room is not reserved. If the disk of the machine gets full, jobs fail. Then make room and start the machine again. Nothing in it needs to be kept: if it does not work after that, `runner remove` and `runner setup` make a new one.
 
-`--jobs` can grow later. With more than two jobs more than at the first setup, setup gives the log of each job less, so that all still fit. It writes that as `limits.log` into the settings, unless you changed them.
+`--jobs` can grow later. The disk has room for two more jobs than at the first setup, or four jobs if you began with one. Above that number, setup gives the log of each job less, so that all still fit. It writes that as `limits.log` into the settings, unless you changed them.
 
 On btrfs, a snapshot of `/var/lib` needs new room for what is written after it, also for `state.disk`.
 
