@@ -1067,10 +1067,38 @@ jobs:
 
     def test_from_joining_to_leaving(self):
         self.with_actions()
-        words = ["setup", "--server", f"http://{self.server.address}", *Machine.options, "--name", "shed", "--yes", "--no-wait"]
-        said = runner(*words, "--code", self.admin("runner", "code").strip())
+        options = ["--server", f"http://{self.server.address}", *Machine.options, "--name", "shed", "--no-wait"]
+        code = lambda: ["--code", self.admin("runner", "code").strip()]
+        places = lambda: [one["id"] for one in json.loads(self.admin("runner", "list", "--json"))["runners"]]
+        words = ["setup", *options, "--yes"]
+        said = runner(*words, *code())
         self.assertEqual(said.returncode, 0, said.stderr)
         self.assertEqual(self.machines(), [("shed", "approved")])
+
+        # Removal ended on the server only. Kill setup at every step of forgetting that registration.
+        first, = places()
+        killed(self, "remove", hold="left the server")
+        self.assertEqual(places(), [])
+        for step in ("left before joining again", "old secret removed", "old name forgotten"):
+            killed(self, "setup", options, hold=step)
+
+        # The server then accepted the new secret, but the machine did not record its answer.
+        killed(self, "setup", [*options, *code()], hold="joined")
+        second, = places()
+        self.assertNotEqual(first, second)
+        self.assertEqual(json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["uuid"], "")
+        said = runner(*words)
+        self.assertEqual((said.returncode, places()), (0, [second]), said.stderr)
+        digest = hashlib.sha256(sudo("cat", f"{ETC}/secret", check=True).stdout.strip().encode()).digest()
+        self.assertEqual(self.rows("SELECT secret_hash FROM runners WHERE id = ?", second), [(digest,)])
+        self.assertEqual(sudo("systemctl", "is-active", NAME).stdout.strip(), "active")
+
+        # An administrator can remove it too. The new secret must reach the service that does the job.
+        self.admin("runner", "remove", str(second))
+        said = runner(*words, *code())
+        self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
+        third, = places()
+        self.assertNotIn(third, (first, second))
         self.write(f"{self.PLACE}/ci.yml", self.WORK.encode())
         done = self.until(lambda: self.rows("SELECT id, result FROM jobs WHERE state = 'done'"), "the job did not end", 120)
         self.assertEqual([result for _, result in done], ["success"], Machine.log())
@@ -1094,26 +1122,9 @@ jobs:
         self.assertEqual(left(), [])
 
     def test_the_server_and_the_machine_disagree(self):
-        """Killed between the two, on either side. The server never takes the secret of a runner that is gone."""
+        """Removal takes back a registration even if setup died before recording it."""
         words = ["--server", f"http://{self.server.address}", *Machine.options, "--name", "shed", "--no-wait"]
-        code = lambda: ["--code", self.admin("runner", "code").strip()]
-        places = lambda: [one["id"] for one in json.loads(self.admin("runner", "list", "--json"))["runners"]]
-        killed(self, "setup", [*words, *code()], hold="joined")
-        first, = places()
-        killed(self, "remove", hold="left the server")
-        self.assertEqual(places(), [])
-        said = runner("setup", *words, *code(), "--yes")
-        self.assertEqual(said.returncode, 0, said.stderr)
-        second, = places()
-        self.assertNotEqual(first, second)
-        # An administrator removes it there.
-        self.admin("runner", "remove", str(second))
-        said = runner("setup", *words, *code(), "--yes")
-        self.assertEqual(said.returncode, 0, said.stderr)
-        self.assertEqual(self.machines(), [("shed", "approved")])
-        said = runner("remove", "--yes")
-        self.assertEqual((said.returncode, left(), self.machines()), (0, [], []), said.stderr)
-        killed(self, "setup", [*words, *code()], hold="joined")
+        killed(self, "setup", [*words, "--code", self.admin("runner", "code").strip()], hold="joined")
         self.assertEqual(self.machines(), [("shed", "approved")])
         said = runner("remove", "--yes")
         self.assertEqual((said.returncode, left(), self.machines()), (0, [], []), said.stderr)
@@ -1355,8 +1366,13 @@ class Before(Machine):
     def test_an_installation_of_an_older_version(self):
         before = world()
         self.set_up("--name", "shed")
-        job = lambda: self.job("echo working", labels=["ubuntu-latest"], body={"container": IMAGE})
-        self.assertEqual(job().end["result"], "success", self.log())
+        def job():
+            done = self.job("echo working", labels=["ubuntu-latest"], body={"container": IMAGE})
+            self.assertEqual(done.end["result"], "success", done.text())
+            # Podman can move its records only at a start with no jobs left.
+            self.until(lambda: sudo("test", "!", "-e", f"{BASE}/state/runner/jobs/{done.id}").returncode == 0)
+
+        job()
         secret = sudo("sha256sum", f"{ETC}/secret", check=True).stdout
         self.version_one()
         said = self.set_up(code=False)
@@ -1369,7 +1385,7 @@ class Before(Machine):
         self.assertEqual(json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["version"], 2)
         self.assertEqual(sudo("stat", "-c%U %G %a", f"{GROUP}/cgroup.procs", check=True).stdout.strip(), f"root {NAME} 620")
         self.assertGreaterEqual(int(sudo("stat", "-c%b", f"{BASE}/state.disk", check=True).stdout) * 512, 1536 << 20)
-        self.assertEqual(job().end["result"], "success", self.log())
+        job()
         self.check_podman_records()
         # Removal also understands version 1 without an upgrade first.
         self.version_one()
@@ -1408,64 +1424,8 @@ class Killed(Machine):
         self.assertGreater(step, 20)
         self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
         self.assertEqual(len(self.server.runners), 1)
-        self.clear()
-        self.assertEqual(world(), before)
 
-    def test_remove_and_then_setup_again(self):
-        before = world()
-        step = 1
-        self.cut("setup", hold="enabled")
-        while self.cut("remove", step):
-            self.cut("setup", hold="enabled")
-            step += 1
-        self.assertGreater(step, 25)
-        self.assertEqual((left(), world()), ([], before))
-
-    def test_remove_and_then_remove_again(self):
-        """Of one that works, with a job. Each one goes on from where the last one was killed."""
-        before = world()
-        self.set_up()
-        step = 1
-        while self.cut("remove", step):
-            step += 1
-        self.assertGreater(step, 8)
-        self.assertEqual((left(), world(), self.server.runners), ([], before, {}))
-
-    def test_the_server_and_record_disagree(self):
-        """The server took the registration before setup could record it. Repeating setup must keep that place."""
-        before = world()
-        self.cut("setup", hold="joined")
-        self.assertEqual((len(self.server.runners), json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["uuid"]), (1, ""))
-        known = list(self.server.runners)
-        self.set_up()
-        self.assertEqual(list(self.server.runners), known, "it joined twice")
-        # A removal ended on the server only. A new secret must reach the running service.
-        first, = self.server.runners
-        gone = self.server.gone | {first}
-        self.cut("remove", hold="left the server")
-        self.assertEqual((self.server.runners, self.server.gone), ({}, gone))
-        for step in ("left before joining again", "old secret removed", "old name forgotten"):
-            self.cut("setup", hold=step)
-        self.set_up()
-        second, = self.server.runners
-        self.assertNotEqual(first, second)
-        self.assertEqual(hashlib.sha256(sudo("cat", f"{ETC}/secret", check=True).stdout.strip().encode()).hexdigest(), second)
-        self.assertEqual(sudo("systemctl", "is-active", NAME).stdout.strip(), "active")
-        # The same when an administrator of the server removed it.
-        with self.server.lock:
-            self.server.remove(second)
-        self.set_up()
-        third, = self.server.runners
-        self.assertNotIn(third, (first, second))
-        # The service has the new secret too.
-        job = self.job("true", labels=["ubuntu-latest"], body={"container": IMAGE})
-        self.assertEqual(job.end["result"], "success", job.text())
-        self.clear()
-        self.assertEqual((world(), self.server.runners), (before, {}))
-
-    def test_settings_and_locks_are_whole_after_a_kill_or_full_disk(self):
-        before = world()
-        self.set_up()
+        # Replacing settings on this installation, and taking its locks during removal.
         path = f"{ETC}/runner.toml"
         read = lambda: (sudo("cat", path).stdout, sudo("stat", "--format=%a %U %G", path).stdout.strip())
         whole = read()
@@ -1487,7 +1447,27 @@ class Killed(Machine):
             self.cut("remove", **how)
             self.assertEqual([p for p in locks if os.path.lexists(p)], [])
         said = runner("remove", "--yes")
-        self.assertEqual((said.returncode, left(), world()), (0, [], before), said.stderr)
+        self.assertEqual((said.returncode, left(), world(), self.server.runners), (0, [], before, {}), said.stderr)
+
+    def test_remove_and_then_setup_again(self):
+        before = world()
+        step = 1
+        self.cut("setup", hold="enabled")
+        while self.cut("remove", step):
+            self.cut("setup", hold="enabled")
+            step += 1
+        self.assertGreater(step, 25)
+        self.assertEqual((left(), world()), ([], before))
+
+    def test_remove_and_then_remove_again(self):
+        """Of one that works, with a job. Each one goes on from where the last one was killed."""
+        before = world()
+        self.set_up()
+        step = 1
+        while self.cut("remove", step):
+            step += 1
+        self.assertGreater(step, 8)
+        self.assertEqual((left(), world(), self.server.runners), ([], before, {}))
 
 
 def main():
