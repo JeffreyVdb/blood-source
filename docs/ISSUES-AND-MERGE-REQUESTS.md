@@ -244,6 +244,19 @@ If a password got in, change it.
 - **Deploy keys** that may write count among "whoever may write". Where some are listed, a switch of its own lists all of them at once, for pushing and for forcing. They never delete a protected branch by a list, merge or approve.
 - **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes. What Actions report, the server writes itself (`bs.statuses.report`), without an account. Nobody else can report under a context that a run of that commit uses.
 
+## A rule that changes
+
+**Once a change of a rule has its answer, no ref changes any more that the new rule forbids.** That holds for branches and tags, and on every way: pushes over HTTPS and SSH, those of runs and deploy keys, files, branches and tags of the API, and merges.
+
+- A push asks the rules while it holds the lock of the repository, and is noted as allowed (`Underway.allow`) before it lets go. Git changes the refs only after that, without the lock.
+- A change of a rule goes through `bs.pushes.between_changes`. It holds off new pushes, waits until no allowed one is left, and writes the rule with the lock of the repository. So each push has asked either before, and then it is over when the rule is written, or afterwards, and then it hears the new rule.
+- **Nobody can hold up whoever tightens a rule.** What is waited for is only Git, changing refs. Everything that a client sends has arrived before a push asks, and nothing that Git says is passed on before it is over. A push that is still being uploaded has not asked, and is not waited for. That takes long only with very many refs: 1,500 new ones took up to 37 seconds on a busy machine. After a minute the change of the rule answers 503 and has changed nothing.
+- Pushes that come meanwhile wait for the same moment, up to ten seconds, as they do for another push to the same ref.
+- **Rights that are taken away** are asked for again in the step that allows the push, by then for the last time. Taking them away waits for nobody: a change of refs that was allowed a moment before still ends.
+- After a kill, the next server ends every Git of the one before (`bs.vcs.take_leash`) before it changes any rule.
+
+`tests/protection/run.py` (`Tightening`) holds a change at a gate between the question and the refs, on each of these ways, and tightens the rule meanwhile.
+
 ## Protected tags
 
 `check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is.
@@ -251,8 +264,9 @@ If a password got in, change it.
 - A rule has a pattern and those whom it lets through. Everybody else is refused, whoever administers the repository included: they can list themselves, and then everybody who may see the rules sees it. A rule that lists nobody lets nobody through.
 - Where several rules fit a tag, it is enough to be listed in one of them. So `v*` for nobody and `/^v[0-9]+$/` for the release team go together.
 - Deploy keys cannot be listed. An agent needs to be listed itself, and its person too.
-- In a name, `*` stands for anything, also for `/`. Between two `/` stands a regular expression: characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`. What only looks like a count, such as `{02}`, `{,3}` or `{`, is refused, because others read it as text. It fits if it is found anywhere in the name. Capitals count.
-- **Every expression ends after a limited number of steps.** `bs.regex` never tries a second way through a text: the time is bounded by the length of the name times the size of the expression. A pattern has at most 255 bytes, an expression 1000 parts, a repository 50 rules, and one push may take 50 million steps in all of them. Beyond that it is refused and says so. A push of 1000 tags against 50 of the most expensive rules was refused after less than a second on the machine of the tests, and other answers did not wait for it (`tests/keys/run.py`).
+- A pattern is compared byte by byte with the name as Git has it. Capitals count, and nothing is normalised: `café` written with one character for the é and with two are two names. Characters that change the direction of writing are refused in new patterns.
+- In a name, `*` stands for anything, also for `/`. Between two `/` stands a regular expression: characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`. What only looks like a count, such as `{02}`, `{,3}` or `{`, is refused, because others read it as text. It fits if it is found anywhere in the name.
+- **Every pattern ends after a limited number of steps.** `bs.regex` never tries a second way through a text: the time is bounded by the length of the name times the size of the expression. A pattern has at most 255 bytes, an expression 1000 parts, a repository 50 rules, and one push may take 50 million steps in all of them, those with `*` included. A step is one comparison: a set such as `[a-cx]` counts as many as it has entries. It is counted while it is done, so a push ends within the limit and not behind it, and is then refused and told why. A push of 1000 tags against 50 of the most expensive rules was refused after less than a second on the machine of the tests, and other answers did not wait for it (`tests/keys/run.py`).
 
 ## Forks
 

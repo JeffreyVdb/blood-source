@@ -202,6 +202,8 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     defer bs.repositories.Locks.leave(repository)
     // It may have ended while this waited, and then nothing may be written for it any more.
     if Underway.find(push) is .None { fail Failure.NotUnderWay }
+    // Somebody changes the rules, and this asks the new ones.
+    if !wanted.is_empty() && Underway.is_held_off(repository) { return .Some(wanted[0].name.clone()) }
     let who = still(running)?
     let r = if merge is .Some(_) { owned(who, repository)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
@@ -220,10 +222,14 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {
-        if merge is .Some(m) && ruling is .Some(said) { still_allowed(running, m, said)? }
+        if merge is .Some(m) && ruling is .Some(said) { still_allowed(running, m, said)? } else {
+            // Rights are taken away without the lock. The rules are the same as above: see `between_changes`.
+            let _ = writable(still(running)?, repository, .Some(wanted.to_vec()))?
+        }
         insert_proposed(push, wanted)?
         if merge is .Some(m) { insert_merge(repository, push, wanted, m)? }
     } })?
+    Underway.allow(push)
     .None
 }
 

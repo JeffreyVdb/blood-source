@@ -7,6 +7,7 @@ Every test has a directory and a server of its own (see tests/git/world.py). Pyt
 git and OpenSSH only.
 """
 
+import concurrent.futures
 import sys
 import tempfile
 from pathlib import Path
@@ -260,6 +261,124 @@ class Rules(Case):
         body = {"content": "eA==", "branch": "main"}
         for who in ("carol", "dave", "bob"):
             self.refused(w, who, "POST", "repos/guild/tool/contents/a", body, 403, "branch-protected")
+
+
+class Tightening(Case):
+    """Once the change of a rule has its answer, nothing changes that it forbids, on whatever way."""
+
+    def held(self, w, gate, made, change, tighten):
+        answer, at_the_answer, after = gate.tightened(change, tighten, lambda: w.refs(made))
+        self.assertEqual(at_the_answer, after)
+        return answer, after
+
+    def test_what_the_server_changes_itself(self):
+        w = self.world(ssh=False)
+        gate = w.gate()
+        self.assertEqual(w.server.stop(), 0)
+        w.start(**gate.before_update_ref())
+        made, here = self.tool(w)
+        w.git(None, "checkout", "-q", "-b", "topic", cwd=here)
+        w.commit(here, "topic")
+        w.git("carol", "push", "-q", w.url("bob/tool", "carol", "http"), "topic", cwd=here)
+        n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "t", "base": "main", "head": "topic"}, 201)["number"]
+        tags = lambda pattern: lambda: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": pattern}, 201)  # noqa: E731
+        branches = lambda name: lambda: w.ask("bob", "POST", RULES, {"rule_name": name}, 201)  # noqa: E731
+
+        tag = lambda name: ("POST", f"{ONE}/tags", {"tag_name": name, "target": "main"})  # noqa: E731
+        _, refs = self.held(w, gate, made, lambda: w.ask("carol", *tag("v1"), 201), tags("v*"))
+        self.assertIn("refs/tags/v1", refs)
+        self.refused(w, "carol", *tag("v2"), 403, "tag-protected")
+
+        branch = lambda name: ("POST", f"{ONE}/branches", {"new_branch_name": name, "old_ref_name": "main"})  # noqa: E731
+        self.held(w, gate, made, lambda: w.ask("carol", *branch("release/1"), 201), branches("release/*"))
+        self.refused(w, "carol", *branch("release/2"), 403, "branch-protected")
+
+        # A rule that is there and gets stricter, with a merge and then with a file.
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True}, 201)
+        stricter = lambda wish: lambda: w.ask("bob", "PATCH", f"{RULES}/main", wish, 200)  # noqa: E731
+        self.held(w, gate, made, lambda: w.ask("carol", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge"}, 200), stricter({"required_approvals": 1}))
+        file = lambda name: ("POST", f"{ONE}/contents/{name}", {"content": "eA==", "branch": "main"})  # noqa: E731
+        self.held(w, gate, made, lambda: w.ask("carol", *file("one"), 201), stricter({"enable_push": False}))
+        self.refused(w, "carol", *file("two"), 403, "branch-protected")
+
+        # A kill with both of them waiting. The rule has no answer and is not there. The Git that waits is ended by the
+        # next server at the latest, before that one changes any rule.
+        before = w.check(made)
+        gate.close()
+        asked = [tag("x1"), ("POST", f"{ONE}/tag_protections", {"name_pattern": "x*"})]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            try:
+                first = pool.submit(w.ask, "carol", *asked[0])
+                gate.until_reached(first.done)
+                second = pool.submit(w.ask, "bob", *asked[1])
+                concurrent.futures.wait([second], timeout=0.5)
+                self.assertFalse(second.done())
+                w.server.kill()
+                for one in (first, second):
+                    self.assertIsNotNone(one.exception(timeout=30))
+                w.start(**gate.before_update_ref())
+                self.assertEqual([r["name_pattern"] for r in w.ask("bob", "GET", f"{ONE}/tag_protections")], ["v*"])
+                w.ask("bob", *asked[1], 201)
+            finally:
+                gate.open()
+        self.assertEqual(w.check(made), before)
+        self.refused(w, "carol", *asked[0], 403, "tag-protected")
+
+    def test_rights_that_end_between_the_question_and_the_answer(self):
+        """Taking a right away waits for nobody. So it is asked for again when the change is written down."""
+        w = self.world(ssh=False)
+        gate = w.gate()
+        self.assertEqual(w.server.stop(), 0)
+        w.start(**gate.before_update_ref())
+        made, _ = self.tool(w)
+        w.ask("bob", "POST", f"{ONE}/tags", {"tag_name": "v1", "target": "main"}, 201)
+        before = w.check(made)
+        # What is deleted is kept under another name first. That is a call of Git between the two.
+        gate.close()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            try:
+                deleting = pool.submit(w.ask, "carol", "DELETE", f"{ONE}/tags/v1", None, 403)
+                gate.until_reached(deleting.done)
+                w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
+            finally:
+                gate.open()
+            self.assertEqual(deleting.result()["code"], "no-permission")
+        self.assertEqual(w.check(made), before)
+
+    def pushes(self, way):
+        w = self.world(ssh=way == "ssh")
+        gate = w.gate()
+        gate.after_the_hook()
+        made, here = self.tool(w)
+        push = lambda ref, ok=True: lambda: w.git("carol", "push", w.url("bob/tool", "carol", way), f"main:{ref}", cwd=here, ok=ok)  # noqa: E731
+        _, refs = self.held(w, gate, made, push("refs/tags/v1"), lambda: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "v*"}, 201))
+        self.assertIn("refs/tags/v1", refs)
+        self.assertIn("may not", push("refs/tags/v2", ok=False)().stderr)
+        w.commit(here, "more")
+        _, refs = self.held(w, gate, made, push("main"), lambda: w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": False}, 201))
+        w.commit(here, "even more")
+        self.assertIn("may not push to it", push("main", ok=False)().stderr)
+        self.assertEqual(w.check(made), refs)
+
+        # Killed while a push waits. Its Git is ended by the next server at the latest, so nothing of it comes after the rule.
+        gate.close()
+        job = w.start_git("carol", "push", w.url("bob/tool", "carol", way), "main:refs/tags/x1", cwd=here)
+        try:
+            gate.until_reached(lambda: job.poll() is not None)
+            w.server.kill()
+            w.start()
+            w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "x*"}, 201)
+        finally:
+            gate.open()
+            job.communicate(timeout=60)
+        self.assertEqual(w.check(made), refs)
+        self.assertIn("may not", push("refs/tags/x1", ok=False)().stderr)
+
+    def test_pushes_over_http(self):
+        self.pushes("http")
+
+    def test_pushes_over_ssh(self):
+        self.pushes("ssh")
 
 
 class Merging(Case):

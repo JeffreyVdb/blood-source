@@ -72,7 +72,18 @@ pub service Protections {
     fn release_tags(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
 }
 
-pub layer Protections.Live: Protections needs { sql.Db, std.sys.Clock } {
+/// What changing rules needs.
+priv bundle Changing = { sql.Db, std.sys.Clock, bs.pushes.Underway, bs.repositories.Locks }
+
+/// Changes rules while no ref changes, so that the new ones hold for every ref that changes after the answer.
+@inline
+priv fn change_rules<T>(who: bs.access.Subject, repository: i64, body: || -> Result<T, bs.work.Failure> from { body }) -> T needs { Changing } fails { bs.work.Failure } {
+    // Before pushes are held up for it.
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    bs.pushes.between_changes(repository, body)?
+}
+
+pub layer Protections.Live: Protections needs { Changing } {
     fn list(who: bs.access.Subject, repository: i64) -> Vec<Rule> fails { bs.work.Failure } {
         require_seeing(who, repository)?
         rules_of(repository)?
@@ -252,8 +263,8 @@ pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writ
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
-priv fn create_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn create_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let r = bs.work.allowed(who, repository, .AdminRepository)?
         if !is_branch_pattern(pattern) { fail bs.work.Failure.Bad(.BadPattern) }
         let at = now_ms()
@@ -265,18 +276,18 @@ priv fn create_rule(who: bs.access.Subject, repository: i64, pattern: str, wish:
         store_rule(rule)?
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
         rule
-    } })?
+    } }))?
 }
 
-priv fn change_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn change_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let rule = wished(rule_named(repository, pattern)?, wish)?
         rule.updated_at = now_ms()
         store_rule(rule)?
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
         rule
-    } })?
+    } }))?
 }
 
 /// Writes everything of a rule that has a row.
@@ -298,20 +309,20 @@ priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
     }
 }
 
-priv fn delete_rule(who: bs.access.Subject, repository: i64, pattern: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn delete_rule(who: bs.access.Subject, repository: i64, pattern: str) needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let gone = bs.work.run(sql"DELETE FROM protected_branches WHERE repository_id = $repository AND pattern = $pattern")?
         if gone == 0 { fail bs.work.Failure.NotFound }
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
-    } })?
+    } }))?
 }
 
 @derive(sql.Row, Copy)
 priv struct Numbered { id: i64 }
 
-priv fn put_first(who: bs.access.Subject, repository: i64, ids: [i64]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
+priv fn put_first(who: bs.access.Subject, repository: i64, ids: [i64]) needs { Changing } fails { bs.work.Failure } {
+    change_rules(who, repository, || try bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.work.allowed(who, repository, .AdminRepository)?
         let known = [n.id for n in bs.work.all<Numbered>(sql"SELECT id FROM protected_branches WHERE repository_id = $repository ORDER BY priority, id")?]
         let order: Vec<i64> = []
@@ -324,5 +335,5 @@ priv fn put_first(who: bs.access.Subject, repository: i64, ids: [i64]) needs { s
             let _ = bs.work.run(sql"UPDATE protected_branches SET priority = ${i.to_i64() + 1} WHERE id = ${order[i]}")?
         }
         bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
-    } })?
+    } }))?
 }
