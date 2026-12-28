@@ -17,14 +17,21 @@ def encode(value):
 
 class Audit:
     def __init__(self, stack, tmp, choices):
-        if not isinstance(choices, dict) or choices.keys() - {"accounts", "omit"}:
-            raise ValueError("choices")
+        if not isinstance(choices, dict) or choices.keys() - {"accounts", "owners", "public", "with_rights", "omit"}:
+            raise Unavailable("unknown choices")
         self.accounts = choices.get("accounts", {})
+        self.owners = choices.get("owners", {})
+        self.public = choices.get("public")
+        self.with_rights = choices.get("with_rights", True)
         omit = choices.get("omit", [])
         if (not isinstance(self.accounts, dict) or not isinstance(omit, list)
-                or not all(isinstance(s, str) and s for s in [*self.accounts.values(), *omit])
+                or not isinstance(self.owners, dict) or not isinstance(self.with_rights, bool)
+                or (self.public is not None and not isinstance(self.public, list))
+                or not all(isinstance(s, str) and s for s in [*self.accounts.values(), *self.owners.values(),
+                                                               *(self.public or []), *omit])
                 or len(set(self.accounts.values())) != len(self.accounts)):
-            raise ValueError("choices")
+            raise Unavailable("invalid choices")
+        self.joined = set(self.accounts.values())
         self.omit = set(omit)
         self.tmp = tmp
         self.db = stack.enter_context(closing(sqlite3.connect(tmp / "comparison")))
@@ -37,11 +44,11 @@ class Audit:
             create table roots(repo, oid, primary key(repo,oid)) without rowid;
         """)
         self.results = {}
-        self.features = defaultdict(set)
+        self.features = defaultdict(dict)
 
     def kind(self, kind, repo=""):
         if repo:
-            self.features[repo].add(kind)
+            self.features[repo].setdefault(kind, "same")
         return self.results.setdefault(kind, dict(old=0, new=0, missing=0, extra=0, problems=0,
                                                   examples=[], reasons=[]))
 
@@ -56,11 +63,15 @@ class Audit:
     def problem(self, kind, where, reason, repo=""):
         item = self.kind(kind, repo)
         item["problems"] += 1
+        if repo and self.features[repo][kind] != "not compared":
+            self.features[repo][kind] = "differs"
         if len(item["examples"]) < 8:
             item["examples"].append([repo, where, reason])
 
     def unknown(self, kind, reason, repo=""):
         item = self.kind(kind, repo)
+        if repo:
+            self.features[repo][kind] = "not compared"
         if reason not in item["reasons"] and len(item["reasons"]) < 8:
             item["reasons"].append(reason)
 
@@ -68,13 +79,31 @@ class Audit:
     def check(self, kind, side, repo=""):
         try:
             yield
-        except (ValueError, KeyError, IndexError, TypeError, OSError, sqlite3.Error, OverflowError) as error:
-            self.unknown(kind, f"{side.name} {repo} could not be read ({type(error).__name__}).", repo)
+        except (ValueError, KeyError, IndexError, TypeError, OSError, sqlite3.Error, OverflowError,
+                AttributeError, RecursionError) as error:
+            reason = {
+                sqlite3.OperationalError: "SQLite query failed, check layout and temporary space",
+                sqlite3.IntegrityError: "duplicate or invalid identity",
+                ValueError: "invalid field value",
+                KeyError: "missing field or unsupported setting",
+                IndexError: "missing column or invalid record",
+                TypeError: "missing reference or unexpected field type",
+                json.JSONDecodeError: "invalid JSON field",
+                OSError: "file or Git command unavailable",
+            }.get(type(error), type(error).__name__)
+            if isinstance(error, Unavailable):
+                reason = error.reason
+            where = f"{side.name} {repo}".rstrip()
+            self.unknown(kind, f"{where} could not be read ({reason}).", repo)
 
     def report(self, as_json):
         for kind, repo, key, fields, n in self.db.execute("select * from records where balance != 0"):
             item = self.results[kind]
             item["missing" if n > 0 else "extra"] += abs(n)
+            if repo:
+                status = self.features[repo][kind]
+                if status == "same" or status == "not brought over" and n < 0:
+                    self.features[repo][kind] = "not brought over" if n > 0 else "differs"
             if len(item["examples"]) < 8:
                 other = self.db.execute("""select fields from records where kind=? and repo=? and identity=?
                                             and balance*? < 0 limit 1""", (kind, repo, key, n)).fetchone()
@@ -99,19 +128,30 @@ class Audit:
             item["status"] = status
             item["accepted"] = status == "same" or (status == "not brought over" and kind in self.omit)
             ok &= item["accepted"]
-        features = {repo: sorted(kinds) for repo, kinds in self.features.items()}
         if as_json:
-            print(json.dumps(dict(ok=ok, kinds=self.results, repositories=features), sort_keys=True))
+            print(json.dumps(dict(ok=ok, kinds=self.results, repositories=self.features), sort_keys=True))
         else:
             for kind, item in sorted(self.results.items()):
                 chosen = " (by choice)" if item["accepted"] and item["missing"] else ""
                 print(f"{kind}: {item['status']}{chosen} ({item['old']} old, {item['new']} new,"
                       f" {item['missing']} missing, {item['extra']} unexpected, {item['problems']} problems)")
+                if "stored_forms_checked" in item:
+                    print(f"  Searched for {item['stored_forms_checked']} stored forms.")
                 for detail in item["reasons"] + item["examples"]:
                     print("  " + encode(detail))
-            for repo, kinds in sorted(features.items()):
-                print(f"{encode(repo)}: {', '.join(kinds)}")
+            for repo, kinds in sorted(self.features.items()):
+                print(encode(repo))
+                for status in sorted(set(kinds.values())):
+                    print(f"  {status}: " + ", ".join(sorted(k for k, v in kinds.items() if v == status)))
         return 0 if ok else 1
+
+
+class Unavailable(ValueError):
+    """Only our own messages, never text from SQLite, Git or a configuration file."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
 
 
 class Installation:
@@ -150,7 +190,12 @@ class Installation:
             return ""
         table = "repository" if self.old else "repositories"
         owner, name = self.rows(f"select owner_id,name from {table} where id=?", (ident,)).fetchone()
-        return self.person(owner) + "/" + name
+        person = self.person(owner)
+        if self.old:
+            old_name, kind = self.rows("select name,type from user where id=?", (owner,)).fetchone()
+            if kind == 0:
+                person = self.audit.owners.get(old_name, person)
+        return person + "/" + name
 
     @lru_cache(1024)
     def issue(self, ident):
@@ -161,7 +206,27 @@ class Installation:
     def author(self, row, column):
         if self.old and row["original_author"]:
             return ["name", row["original_author"]]
-        return self.person(row[column])
+        name = self.person(row[column])
+        if self.old and name and not self.joined_author(row[column]):
+            return ["name", name]
+        if not self.old and name and name not in self.audit.joined:
+            self.problem("authors", "", name, "author joined without an explicit choice")
+        return name
+
+    @lru_cache(1024)
+    def joined_author(self, ident):
+        return self.one("select name from user where id=?", ident) in self.audit.accounts
+
+    def comment(self, ident, table="comment"):
+        if not ident:
+            return None
+        if self.old:
+            row = self.rows("select * from comment where id=?", (ident,)).fetchone()
+            return [self.issue(row["issue_id"]), self.author(row, "poster_id"),
+                    row["created_unix"] * 1000, row["content"]]
+        row = self.rows(f"select * from {table} where id=?", (ident,)).fetchone()
+        return [self.issue(row["issue_id"]), self.author(row, "actor_id" if table == "timeline" else "author_id"),
+                row["created_at"], row["body"]]
 
     def commit(self, repo, oid):
         if oid:
@@ -170,8 +235,8 @@ class Installation:
 
     def path(self, *parts):
         path = self.root.joinpath(*parts)
-        if path.resolve() != path or self.root not in path.parents:
-            raise ValueError("outside copy")
+        if ".." in path.parts or self.root not in path.parents or path.resolve() != path:
+            raise Unavailable("linked path or outside copy")
         return path
 
 
@@ -179,7 +244,7 @@ def check_work(s):
     # A fresh serve schedules its own housekeeping even without an import.
     for kind, tables in {
         "work": ["runs", "jobs", "webhook_deliveries", "action_schedules", "auto_merges", "runners",
-                 "webhooks where is_active", "repositories where has_actions", "workflows where is_on",
+                 "webhooks where is_active", "workflows where is_on",
                  "tasks where subject!='' or kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')",
                  "schedules where is_on and kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')"],
         "credentials": ["passwords", "tokens", "sessions", "identities", "ssh_keys", "deploy_keys",
@@ -194,7 +259,8 @@ def check_work(s):
                 s.problem(kind, "", query.split()[0], f"{count} unexpected rows")
     for table in s.tables:
         if any(word in table for word in ("mail", "notif", "mirror")) and table != "emails":
-            if s.one(f'select count(*) from "{table.replace(chr(34), chr(34)*2)}"'):
+            quoted = table.replace('"', '""')
+            if s.one(f'select count(*) from "{quoted}"'):
                 s.problem("work", "", table, "unexpected rows")
 
 
@@ -251,12 +317,15 @@ def scan_credentials(old, new):
     # Bound memory even on a server with many keys. Overlap chunks for cross-boundary matches.
     from itertools import islice
     values = stored_forms(old)
+    item = old.audit.kind("credentials")
+    item["stored_forms_checked"] = 0
     while batch := set(islice(values, 128)):
         if not all(batch):
             old.audit.unknown("credentials", "Empty stored representation.")
             batch.discard(b"")
         if not batch:
             continue
+        item["stored_forms_checked"] += len(batch)
         overlap = max(map(len, batch)) - 1
         for path in walk(new.root):
             with path.open("rb") as stream:

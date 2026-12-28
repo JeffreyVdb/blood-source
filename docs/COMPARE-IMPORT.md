@@ -1,6 +1,6 @@
 # Checking an import into Blood Source
 
-Run this from a checkout with Python 3.11 or newer and Git. The program needs neither server. Use private, stopped copies on the same machine. Let no process change them during the comparison. The report names private repositories, people, refs and files. Keep it private too.
+Run this from a checkout with Python 3.11 or newer and Git. The program needs neither server. Use private, stopped copies on the same machine. Let no process change them during the comparison. The report names private repositories, people, refs and files. Keep it private too. Use a private local disk with enough room for both databases and a comparison index. Set `TMPDIR` to choose that disk.
 
 ```sh
 umask 077
@@ -9,17 +9,17 @@ tools/compare-import --old old-data --config old-conf/app.ini --new new-data --c
 
 Leave out `--json` for text. Give the directory containing the old database, repositories, attachments and LFS files. For configuration the program looks for `app.ini`, `custom/conf/app.ini`, `conf/app.ini` or `gitea/conf/app.ini` there. Use `--config` for a separate file. Container paths are matched by suffix within the copy. Without the configuration the program cannot establish who had to sign in.
 
-The optional choices file is for the checker. For example, to confirm that the old person maple and the new person ash are the same person, and accept missing watches, use
+The optional choices file is for the checker. For example, to confirm that the old person maple and the new person ash are the same person, keep all repositories private and accept missing watches, use
 
 ```json
-{"accounts": {"maple": "ash"}, "omit": ["watches"]}
+{"accounts": {"maple": "ash"}, "public": [], "omit": ["watches"]}
 ```
 
-Include unchanged names too. Email addresses never join accounts. An author recorded only by name cannot silently turn into an account. This check assumes a fresh destination. Pre-existing accounts, grants, tasks and deliveries may also be reported. Check each exception before accepting it.
+Include unchanged names too. Use `owners` for ownership transfers without joining authors, for example `{"owners":{"maple":"ash"}}`. For an organisation this names its new administrator. A `public` list names the only repositories that can stay public by their destination names. Without that field the checker expects the old visibility. A private repository, a limited owner or required sign-in always takes precedence. Set `with_rights` to false to reject restored memberships and collaborators, except for an organisation’s chosen owner. Email addresses never join accounts. An author recorded only by name cannot silently turn into an account. This check assumes a fresh destination. Pre-existing accounts, grants, tasks and deliveries may also be reported. Check each exception before accepting it.
 
 ## Reading the result
 
-The program compares multisets, so that two identical comments still count twice. A changed record contributes one missing and one unexpected record. Each kind has counts and up to eight examples showing where to look and which fields changed. A repository's list includes features seen on either side. Read their results under the corresponding kinds.
+The program compares multisets, so that two identical comments still count twice. A changed record contributes one missing and one unexpected record. Each kind has counts and up to eight examples showing where to look and which fields changed. Each repository lists the outcome for each feature seen on either side.
 
 - **same** means the checked fields match.
 - **differs** means there was an unexpected record, a changed field or a failed check.
@@ -30,7 +30,7 @@ Exit 0 means every check passed or the choices explicitly accept missing records
 
 ## How it checks
 
-Both SQLite files and any journals are copied into a private temporary directory before SQLite opens them. Allow space for both databases, temporary indexes and the refs of the largest repository. Git reads the object files through a temporary bare repository with a fresh configuration. The program enumerates refs, HEAD, object format and reachable objects, adding the commits named by merge requests, reviews, line comments and push events. It runs Git's full fsck on each destination repository and wiki. It refuses shallow repositories, alternate object stores, grafts and reftable. Files are read in 1 MiB chunks.
+Both SQLite files and any journals are copied into a private temporary directory before SQLite opens them. Git reads the object files through a temporary bare repository with a fresh configuration. The program enumerates refs, HEAD, object format and reachable objects, adding the commits named by merge requests, reviews, line comments and push events. It runs Git's full fsck on each destination repository and wiki. It refuses shallow repositories, alternate object stores, grafts and reftable. Files are read in 1 MiB chunks.
 
 The database checks cover account profiles and email addresses, organisation roles, team membership and permissions per unit, collaborators, repository metadata and visibility, unit settings, authors, issue numbers and dates, discussions and their relationships, board positions, branch and tag rules, releases, topics, hooks and names of secrets. It compares attachment addresses, contents and their links to issues, comments or releases, and LFS hashes and repository membership. It checks for enabled automation, work records, deliveries, keys, credentials and unexpected grants. The installation's own housekeeping schedules and built-in Actions account are expected.
 

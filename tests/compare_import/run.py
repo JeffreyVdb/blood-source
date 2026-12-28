@@ -88,6 +88,7 @@ def make(root, binary):
 
 
 CHANGES = {
+    "authors": "update issues set author_id=-2 where id=1",
     "accounts": "update accounts set full_name='Leaf' where id=1",
     "organisations": "update accounts set location='Hill' where id=3",
     "access": "update accounts set is_admin=1 where id=2",
@@ -132,15 +133,23 @@ def test(root, binary):
     for kind, change in [(None, None), *CHANGES.items(), *files.items(), ("credentials", new / "copy")]:
         if isinstance(change, str):
             connection = sqlite3.connect(db)
+            # A matched row could still have kept the same value.
+            table = change.split()[1 if change.startswith("update") else 2].split("(")[0]
+            query = "select * from " + table
+            before_rows = list(connection.execute(query))
+            connection.execute("pragma synchronous=off")
             assert connection.execute(change).rowcount == 1
+            assert list(connection.execute(query)) != before_rows
             connection.commit()
             connection.close()
-            assert db.read_bytes() != original
         elif change:
             before = change.read_bytes() if change.exists() else None
             if before is not None:
                 change.chmod(0o600)
-            change.write_bytes(marker.encode() if not before else b"ref: refs/heads/shade\n")
+            if kind in ("LFS", "attachments", "release files"):
+                change.write_bytes(b"!" + before[1:])
+            else:
+                change.write_bytes(marker.encode() if not before else b"ref: refs/heads/shade\n")
             assert change.read_bytes() != before
         run = subprocess.run([TOOL, "--old", root / "old", "--new", new, "--choices", root / "choices", "--json"],
                              capture_output=True, text=True)

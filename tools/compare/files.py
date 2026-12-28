@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .audit import walk
+from .audit import Unavailable, walk
 from .records import millis, pair
 
 
@@ -21,7 +21,7 @@ def folder(s, section, key, defaults):
             return candidate
     matches = [s.path(name) for name in defaults if s.path(name).is_dir()]
     if len(matches) != 1:
-        raise ValueError("ambiguous or missing directory")
+        raise Unavailable("ambiguous or missing directory")
     return matches[0]
 
 
@@ -40,7 +40,7 @@ def digest(s, kind, repo, key, path, size, expected=None):
 
 def content(s, kind, repo, oid, size):
     if not re.fullmatch("[0-9a-f]{64}", oid):
-        raise ValueError("invalid digest")
+        raise Unavailable("invalid digest")
     if s.old:
         directory = folder(s, "lfs", "path", ("lfs", "data/lfs", "gitea/lfs", "git/lfs"))
         path = directory / oid[:2] / oid[2:4] / oid[4:]
@@ -54,13 +54,11 @@ def attachment_target(s, row):
         sql = "select tag_name from release" if s.old else "select tag from releases"
         return ["release", s.one(sql + " where id=?", row["release_id"])]
     if s.old and row["comment_id"]:
-        issue, body = s.rows("select issue_id,content from comment where id=?", (row["comment_id"],)).fetchone()
-        return ["comment", s.issue(issue), body]
+        return ["comment", s.comment(row["comment_id"])]
     if not s.old:
         for column, table in (("timeline_id", "timeline"), ("review_id", "reviews"), ("line_id", "line_comments")):
             if row[column]:
-                issue, body = s.rows(f"select issue_id,body from {table} where id=?", (row[column],)).fetchone()
-                return ["comment", s.issue(issue), body]
+                return ["comment", s.comment(row[column], table)]
     return ["issue", s.issue(row["issue_id"])] if row["issue_id"] else None
 
 
@@ -83,7 +81,7 @@ def compare_files(s):
         with s.audit.check(kind, s, repo):
             if s.old:
                 if not re.fullmatch("[0-9a-f-]{36}", uuid):
-                    raise ValueError("invalid uuid")
+                    raise Unavailable("invalid uuid")
                 directory = folder(s, "attachment", "path", ("attachments", "data/attachments", "gitea/attachments"))
                 sha = digest(s, kind, repo, uuid, directory / uuid[0] / uuid[1] / uuid, r["size"])
                 uses = [r]
@@ -107,20 +105,20 @@ def git_environment():
 def shadow(source, tmp):
     # No repository configuration, remotes, hooks, alternates, replacement objects or grafts.
     if source.resolve() != source or not source.is_dir():
-        raise ValueError("missing repository")
+        raise Unavailable("missing repository")
     for name in ("config", "HEAD", "packed-refs", "refs", "objects"):
         if (source / name).is_symlink():
-            raise ValueError("linked repository file")
+            raise Unavailable("linked repository file")
     for name in ("shallow", "info/grafts", "objects/info/alternates", "objects/info/http-alternates", "reftable"):
         if (source / name).exists():
-            raise ValueError("unsupported repository layout")
+            raise Unavailable("unsupported repository layout")
     for _ in walk(source / "objects"):
         pass
     config = subprocess.run(["git", "config", "--no-includes", "--file", str(source / "config"),
                              "--get", "extensions.objectFormat"], cwd=tmp, env=git_environment(), capture_output=True)
     fmt = config.stdout.strip() or b"sha1"
     if config.returncode not in (0, 1) or fmt not in (b"sha1", b"sha256") or not (source / "config").is_file():
-        raise ValueError("unknown Git format")
+        raise Unavailable("unknown Git format")
     (tmp / "config").write_text("[core]\nbare=true\nrepositoryformatversion=" +
                                 ("1\n[extensions]\nobjectFormat=sha256\n" if fmt == b"sha256" else "0\n"))
     (tmp / "objects").symlink_to(source / "objects")
@@ -132,7 +130,7 @@ def shadow(source, tmp):
     for name in ("HEAD", "packed-refs"):
         if (source / name).exists():
             if not (source / name).is_file():
-                raise ValueError("bad ref")
+                raise Unavailable("bad ref")
             shutil.copyfile(source / name, tmp / name)
     return fmt.decode()
 
@@ -143,7 +141,7 @@ def lines(tmp, *args, stdin=subprocess.DEVNULL):
                               stdin=stdin, stdout=subprocess.PIPE, stderr=errors) as process:
             yield from process.stdout
         if process.returncode or (errors.tell() and args[0] == "for-each-ref"):
-            raise ValueError("Git read failed")
+            raise Unavailable("git " + args[0] + " failed")
 
 
 def inspect(s, repo, path, wiki, rid, tmp):
@@ -151,22 +149,30 @@ def inspect(s, repo, path, wiki, rid, tmp):
     fmt = shadow(path, tmp)
     s.add(kind, repo, "object format", format=fmt)
     s.add(kind, repo, "HEAD", target=(tmp / "HEAD").read_bytes().strip().hex())
+    public_count = 0
     for line in lines(tmp, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"):
         ref, oid, symbolic = line.rstrip(b"\n").decode("utf-8", "surrogateescape").split("\0")
         s.add(kind + " refs", repo, ref, target=oid, symbolic=symbolic)
-        if not wiki and ref.startswith("refs/pull/") and ref.endswith("/head"):
+        if s.old and not wiki and ref.startswith("refs/pull/") and ref.endswith("/head"):
             s.add("merge heads", repo, ref, target=oid)
         if not s.old and ref.startswith(("refs/heads/", "refs/tags/")):
+            public_count += 1
             if s.one("select target from refs where repository_id=? and name=?", rid, ref) != oid:
                 s.problem(kind + " refs", repo, ref, "database ref differs from Git")
     if not s.old:
-        for _ in lines(tmp, "fsck", "--full", "--no-dangling", "--no-reflogs"):
-            pass
+        if s.one("""select count(*) from refs where repository_id=?
+                    and (name glob 'refs/heads/*' or name glob 'refs/tags/*')""", rid) != public_count:
+            s.problem(kind + " refs", repo, "database", "branch or tag count differs from Git")
+        try:
+            for _ in lines(tmp, "fsck", "--full", "--no-dangling", "--no-reflogs"):
+                pass
+        except Unavailable:
+            s.problem(kind, repo, "objects", "git fsck failed")
     with tempfile.TemporaryFile(dir=tmp) as roots:
         if not wiki:
             for oid, in s.audit.db.execute("select oid from roots where repo=?", (repo,)):
                 if not re.fullmatch("[0-9a-f]{40}" if fmt == "sha1" else "[0-9a-f]{64}", oid):
-                    raise ValueError("invalid commit")
+                    raise Unavailable("invalid commit")
                 roots.write(oid.encode() + b"\n")
         roots.seek(0)
         for line in lines(tmp, "rev-list", "--all", "--objects", "--no-object-names", "--stdin", stdin=roots):
@@ -201,6 +207,4 @@ def compare_git(old, new):
                                        join issues i on i.id=m.issue_id where i.deleted_at is null"""):
         repo = new.repo(rid)
         ref = f"refs/pull/{number}/head"
-        if not db.execute("""select 1 from records where kind='merge heads' and repo=? and identity=?
-                             and balance=0""", (repo, '"' + ref + '"')).fetchone():
-            new.problem("merge heads", repo, ref, "missing or changed merge ref")
+        new.add("merge heads", repo, ref, target=oid)

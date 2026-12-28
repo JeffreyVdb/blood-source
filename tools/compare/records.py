@@ -14,7 +14,8 @@ def millis(seconds):
 
 
 def people(s):
-    for r in pair(s, "accounts", "select * from user", "select * from accounts where deleted_at is null and not (id=-2 and name='actions' and is_admin=0)"):
+    for r in pair(s, "accounts", "select * from user",
+                  "select * from accounts where deleted_at is null and not (id=-2 and name='actions' and is_admin=0)"):
         name = s.person(r["id"])
         if s.old:
             kind = {0: "person", 1: "organisation"}.get(r["type"])
@@ -28,7 +29,7 @@ def people(s):
                 s.add("private email settings", "", name)
         else:
             kind, private, disabled = r["kind"], r["is_private"], int(r["disabled_at"] is not None)
-            if kind == "person" and name not in s.audit.accounts.values():
+            if kind == "person" and name not in s.audit.joined and name not in s.audit.owners.values():
                 s.problem("authors", "", name, "no explicit account choice")
             if r["name_key"] != name.lower():
                 s.problem("access", "", name, "account lookup name")
@@ -47,6 +48,8 @@ def people(s):
                where t.org_id=o.org_id and tu.uid=o.uid and t.authorize=4) then 'owner' else 'member' end
                from org_user o""", "select organisation_id,account_id,is_public,role from organisation_members"):
         s.add("members", "", [s.person(org), s.person(uid)], public=public, role=role)
+        if not s.old and not s.audit.with_rights and s.audit.owners.get(s.person(org)) != s.person(uid):
+            s.problem("access", "", [s.person(org), s.person(uid)], "membership outside choices")
     for r in pair(s, "teams", "select * from team where authorize!=4", "select * from teams"):
         if s.old:
             org = r["org_id"]
@@ -65,6 +68,8 @@ def people(s):
             "select t.org_id,t.name,m.uid from team_user m join team t on t.id=m.team_id where t.authorize!=4",
             "select t.organisation_id,t.name,m.account_id from team_members m join teams t on t.id=m.team_id"):
         s.add("team members", "", [s.person(org), name, s.person(uid)])
+        if not s.old and not s.audit.with_rights:
+            s.problem("access", "", [s.person(org), name, s.person(uid)], "team membership outside choices")
     for org, name, rid in pair(s, "team repositories",
             "select t.org_id,t.name,m.repo_id from team_repo m join team t on t.id=m.team_id where t.authorize!=4",
             "select t.organisation_id,t.name,m.repository_id from team_repositories m join teams t on t.id=m.team_id"):
@@ -72,6 +77,8 @@ def people(s):
     for rid, uid, mode in pair(s, "collaborators", "select repo_id,user_id,mode from collaboration",
                                "select repository_id,account_id,permission from collaborators"):
         s.add("collaborators", s.repo(rid), s.person(uid), permission={1: "read", 2: "write", 3: "admin"}.get(mode, mode))
+        if not s.old and not s.audit.with_rights:
+            s.problem("access", s.repo(rid), s.person(uid), "collaborator outside choices")
 
 
 def flag(s, section, key, default=False):
@@ -126,17 +133,34 @@ def old_settings(s, rid, repo):
     return values, limited
 
 
+def new_settings(s, rid):
+    row = s.rows("select * from repository_settings where repository_id=?", (rid,)).fetchone()
+    if row:
+        return {key: row[key] for key in row.keys() if key != "repository_id"}
+    # No row means the defaults of bs.settings.Kept. Read only literal defaults from the schema.
+    literals = {None: None, "0": 0, "1": 1, "'merge'": "merge"}
+    return {col["name"]: literals[col["dflt_value"]] for col in s.rows("pragma table_info(repository_settings)")
+            if col["name"] != "repository_id"}
+
+
 def repositories(s):
     login = flag(s, "service", "require_signin_view")
     for r in pair(s, "repositories", "select * from repository",
                   "select * from repositories where wiki_of is null and deleted_at is null"):
         rid = r["id"]
         repo = s.repo(rid)
+        options, limited = None, False
         with s.audit.check("settings", s, repo):
             if s.old:
                 options, limited = old_settings(s, rid, repo)
+            else:
+                options = new_settings(s, rid)
+        with s.audit.check("repositories", s, repo):
+            if s.old:
                 limited |= bool(s.one("select visibility from user where id=?", r["owner_id"]))
                 private = int(login or limited or r["is_private"])
+                if s.audit.public is not None and repo not in s.audit.public:
+                    private = 1
                 created, updated = millis(r["created_unix"]), millis(r["updated_unix"])
                 archived, template = r["is_archived"], r["is_template"]
                 archive_date = millis(r["archived_unix"])
@@ -147,27 +171,30 @@ def repositories(s):
                 if r["template_id"] or r["close_issues_via_commit_in_any_branch"] or r["trust_model"]:
                     s.add("additional repository settings", repo, "origin or policy")
             else:
-                options = dict(s.rows("select * from repository_settings where repository_id=?", (rid,)).fetchone())
-                options.pop("repository_id")
                 private, lfs = r["is_private"], r["has_lfs"]
+                if r["has_actions"]:
+                    s.problem("Actions", repo, "Actions", "enabled")
+                    s.problem("work", repo, "Actions", "enabled")
                 created, updated = r["created_at"], r["updated_at"]
                 archive_date, template = r["archived_at"], r["is_template"]
                 archived = int(archive_date is not None)
                 fork, fmt = r["fork_of"], r["object_format"]
                 if r["name_key"] != r["name"].lower():
                     s.problem("access", repo, "lookup", "repository lookup name")
-            # Switches that have no meaning when the corresponding unit is off.
-            if not options["has_merge_requests"]:
-                for key in list(OPTIONS.values())[3:-2]:
-                    options.pop(key, None)
-            if not options["has_issues"]:
-                for key in ("tracks_time", "only_writers_track", "has_dependencies"):
-                    options.pop(key, None)
-            s.add("settings", repo, "units", lfs=lfs, **options)
             s.add("visibility", repo, "private", private=private)
             s.add("repositories", repo, repo, description=r["description"] or "", website=r["website"] or "",
                   branch=r["default_branch"], created=created, updated=updated, archived=archived,
                   archived_at=archive_date, template=template, fork=s.repo(fork), format=fmt)
+            if options is None:
+                continue
+            # Switches that have no meaning when the corresponding unit is off.
+            for key in tuple(options):
+                if not options["has_merge_requests"] and key.startswith(("allow_", "default_", "find_merged_", "delete_branch",
+                                                                         "maintainers_may_edit", "ignore_blanks")):
+                    options.pop(key)
+                if not options["has_issues"] and key in ("tracks_time", "only_writers_track", "has_dependencies"):
+                    options.pop(key)
+            s.add("settings", repo, "units", lfs=lfs, **options)
     for rid, last in pair(s, "next number",
             "select r.id,coalesce(i.max_index,0) from repository r left join issue_index i on i.group_id=r.id",
             """select r.id,coalesce(i.last,0) from repositories r left join issue_numbers i on i.repository_id=r.id
@@ -236,10 +263,9 @@ def discussions(s):
         s.add("stopwatches", *s.issue(issue), person=s.person(uid), started=date)
     for r in pair(s, "reactions", "select * from reaction", "select * from reactions"):
         if s.old:
-            comment = s.one("select content from comment where id=?", r["comment_id"])
+            comment = s.comment(r["comment_id"])
         else:
-            comment = (s.one("select body from timeline where id=?", r["timeline_id"])
-                       if r["timeline_id"] else s.one("select body from line_comments where id=?", r["line_id"]))
+            comment = s.comment(r["timeline_id"], "timeline") or s.comment(r["line_id"], "line_comments")
         s.add("reactions", *s.issue(r["issue_id"]), text=comment, reaction=r["type" if s.old else "content"],
               author=s.author(r, "user_id" if s.old else "account_id"),
               created=millis(r["created_unix"]) if s.old else r["created_at"])
@@ -444,7 +470,7 @@ def rules(s, tag):
                             "force_push_deploy_keys", "ignore_pusher"):
                     values[key] = r[key]
                 values["checks"] = json.loads(r["checks"])
-            values["priority"] = r.get("priority") or s.one(
+            values["priority"] = r["priority"] if "priority" in r else s.one(
                 "select count(*) from protected_branch where repo_id=? and id<=?", r["repo_id"], r["id"])
         s.add(kind, repo, name, allowed=sorted(allowed), **values)
 
