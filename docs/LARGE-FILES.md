@@ -46,7 +46,7 @@ What only reads is for whoever may read the repository. Changing the settings, r
 - a pointer with more than 1024 bytes, because nothing has counted its file,
 - the largest ones, if all of them together would take more than a quarter of `git.archive_mb` (2 GiB unless it was changed) or are more than 20,000.
 
-The server looks through the whole version for this, whatever its size up to 1,000,000 files and directories, and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, the download breaks off. It never ends as if it were whole.
+The server looks through the whole version for this (one with more than 1,000,000 files and directories has no archive at all), and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, the download breaks off. It never ends as if it were whole.
 
 The archive of a commit changes when one of its large files comes later or is lost, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
 
