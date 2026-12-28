@@ -108,9 +108,9 @@ priv fn describe_storage(mut plan: ImportPlan) {
     let capabilities = [
         ("Releases", "releases", "releases and assets"), ("Release assets", "releases", "release assets"),
         ("Wikis", "wikis", "wikis"), ("Teams", "teams", "custom teams and their rights"),
-        ("Dependencies", "issue_dependencies", "issue dependencies"), ("Time entries", "time_tracking", "tracked time"),
-        ("Rules requiring signatures", "signatures", "signature requirements"),
-        ("Repository templates", "repository_templates", "repository templates"),
+        ("Dependencies", "dependencies", "issue dependencies"), ("Time entries", "times", "tracked time"),
+        ("Rules requiring signatures", "signing", "signature requirements"),
+        ("Repository templates", "template_repositories", "repository templates"),
     ]
     let covered: std.Set<str> = std.Set.new()
     for migration in bs.store.migrations() { covered.insert(migration.name.clone()) }
