@@ -1,5 +1,4 @@
-/// The list of tasks and the schedules, with a clock that the test sets. What a kill leaves is tested in
-/// `tests/tasks`.
+/// The list of tasks, schedules and restart behavior, with a clock that the test sets.
 namespace bs.tasks
 
 priv const T0: i64 = 1_766_836_800_000 // 2025-12-27 12:00 UTC

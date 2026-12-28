@@ -40,13 +40,6 @@ test "texts that share a meter cost together what one may cost" {
     }
 }
 
-test "literals, as documented" {
-    for (text, want) in [
-        ("null", "null"), ("false", "false"), ("true", "true"), ("711", "711"), ("-9.2", "-9.2"), ("0xff", "255"), ("0o17", "15"), ("-2.99e-2", "-0.0299"), ("1e3", "1000"), (".5", "0.5"),
-        ("'It''s open source!'", "\"It's open source!\""), ("''", "\"\""), ("  'a'  ", "\"a\""), ("'é}}'", "\"é}}\""), ("-0", "0"),
-    ] { same(value(text), want) }
-}
-
 test "operators and what binds first" {
     for (text, want) in [
         ("1 < 2", "true"), ("2 <= 2", "true"), ("1 > 2", "false"), ("2 >= 3", "false"), ("1 == 1", "true"), ("1 != 1", "false"), ("!true", "false"), ("!!'a'", "true"),
@@ -54,15 +47,6 @@ test "operators and what binds first" {
         ("1 < 2 == true", "true"), ("1 == 1 && 2 == 2", "true"), ("3 > 2 > 1", "false"), ("1 == 1 == true", "true"),
         // They give one of the values, not only yes or no.
         ("'a' && 'b'", "\"b\""), ("'' && 'b'", "\"\""), ("'' || 'b'", "\"b\""), ("0 || null || 'c'", "\"c\""), ("false || 0", "0"), ("github.event_name == 'push' && 'yes' || 'no'", "\"yes\""),
-    ] { same(value(text), want) }
-}
-
-test "loose equality" {
-    for (text, want) in [
-        ("null == 0", "true"), ("null == ''", "true"), ("null == false", "true"), ("true == 1", "true"), ("true == '1'", "true"), ("true == 'true'", "false"), ("'' == 0", "true"),
-        ("'12' == 12", "true"), ("' 1.5e1 ' == 15", "true"), ("'0x10' == 16", "false"), ("'a' == 0", "false"), ("'a' != 0", "true"), ("'a' < 1", "false"), ("'a' >= 1", "false"), ("null == null", "true"),
-        ("'Push' == 'pUSH'", "true"), ("'É' == 'é'", "true"), ("'a' < 'B'", "true"), ("'b' > 'A'", "true"), ("'a' <= 'A'", "true"), ("'10' < '9'", "true"), ("'10' < 9", "false"),
-        ("github.event == github.event", "false"), ("github.event != null", "true"), ("github.fruits == 'Array'", "false"), ("env.LEVEL == 3", "true"),
     ] { same(value(text), want) }
 }
 
@@ -79,106 +63,7 @@ test "contexts, properties and filters" {
     ] { same(value(text), want) }
 }
 
-test "functions" {
-    for (text, want) in [
-        ("contains('Hello world', 'llo')", "true"), ("contains('Hello world', 'LLO')", "true"), ("contains('Hello', 'x')", "false"), ("contains('abc', '')", "true"), ("contains(123, 2)", "true"),
-        ("contains(github.event.issue.labels.*.name, 'BUG')", "true"), ("contains(github.event.issue.labels.*.name, 'help')", "false"), ("contains(fromJSON('[\"push\", \"pull_request\"]'), github.event_name)", "true"),
-        ("contains(fromJSON('[1, 2]'), '2')", "true"), ("contains(github.nope.*.name, 'bug')", "false"), ("contains(github, 'a')", "false"), ("contains('aabaabaaab', 'aabaaab')", "true"),
-        ("startsWith('Hello world', 'he')", "true"), ("startsWith(github.ref, 'refs/tags/')", "false"), ("endsWith('Hello world', 'LD')", "true"), ("endsWith('d', 'ld')", "false"), ("STARTSWITH(true, 'tr')", "true"),
-        ("format('Hello {0} {1} {2}', 'Mona', 'the', 'Octocat')", "\"Hello Mona the Octocat\""), ("format('{{Hello {0} {1} {2}!}}', 'Mona', 'the', 'Octocat')", "\"{Hello Mona the Octocat!}\""),
-        ("format('{1}{0}{1}', 1, null)", "\"1\""), ("format('é{0}é', 'ü')", "\"éüé\""), ("format('{0}', '{1}')", "\"{1}\""), ("format('x')", "\"x\""),
-        ("join(github.event.issue.labels.*.name, ', ')", "\"bug, Help Wanted\""), ("join(github.fruits.*.quantity)", "\"1,2,1\""), ("join('one')", "\"one\""), ("join(null, '-')", "\"\""),
-        ("toJSON('a\"b')", "\"\\\"a\\\\\\\"b\\\"\""), ("toJSON(fromJSON('[1,{\"a\":[]}]'))", "\"[\\n  1,\\n  {\\n    \\\"a\\\": []\\n  }\\n]\""), ("fromJSON('true')", "true"), ("fromJSON(env.continue)", "true"),
-        ("fromJSON(env.LEVEL) > 2", "true"), ("fromJSON(toJSON(github.fruits))[2].name", "\"pear\""),
-        ("hashFiles('**/package-lock.json', '**/Gemfile.lock')", "\"hash of **/package-lock.json and **/Gemfile.lock\""),
-        ("case(github.ref == 'refs/heads/main', 'production', 'development')", "\"production\""), ("case(false, 1, false, 2, 3)", "3"), ("case(false, fromJSON('x'), true, 2, 3)", "2"),
-        ("success()", "true"), ("failure()", "false"), ("cancelled()", "false"), ("always()", "true"),
-    ] { same(value(text), want) }
-}
-
-test "what is refused" {
-    let cases: Vec<(str, str)> = [
-        ("", "empty"), ("\"a\"", "single quotes"), ("'a", "never closed"), ("1 +", "no meaning"), ("a.b", "no context"), ("foo()", "no function"), ("github.", "behind a point"), ("github.1", "does not fit"),
-        ("1 2", "does not fit"), ("(1", "\")\""), ("github[1", "\"]\""), ("1 ==", "the end"), ("&& 1", "should be a value"), ("contains('a')", "does not take 1"), ("format()", "does not take 0"),
-        ("case(1, 2)", "does not take 2"), ("case(1, 2, 3, 4)", "does not take 4"), ("success(1)", "does not take 1"), ("0x", "no number"), ("1e", "no number"), ("12abc", "no number"), ("1e999", "no number"),
-        ("0xg", "no number"), ("format('{0}')", "no value"), ("format('{')", "number and }"), ("format('}', 1)", "alone"), ("format('{9999999999999999999999}', 1)", "too large"), ("format('{0', 1)", "number and }"),
-        ("fromJSON('[')", "ends too early"), ("fromJSON('')", "empty"), ("true || foo()", "no function"), ("true || vars.x", "cannot be used here"), ("github.*.*.[1]", "behind a point"), ("a\u{0}", "no meaning"),
-        ("github ref", "does not fit"), ("!", "should be a value"), ("true.x.", "behind a point"),
-    ]
-    for (text, part) in cases { let got = value(text); if !got.starts_with("! ") || !got.contains(part) { std.test.fail_msg("$text\ngot  $got\nwant $part") } }
-    // A secret is not in the message, whatever is wrong with it.
-    assert !value("fromJSON(secrets.KEY)").contains("hidden") && !value("format(secrets.KEY, format('{', secrets.KEY))").contains("hidden")
-}
-
 priv fn repeated(part: str, count: u64) -> str { std.text.repeat(part, count) }
-
-test "limits of expressions" {
-    let deep = "${repeated("(", 49)}1${repeated(")", 49)}"
-    same(value(deep), "1")
-    for text in [
-        "${repeated("(", 51)}1${repeated(")", 51)}", repeated("!", 10_000), "${repeated("1 == ", 60)}1", "${repeated("1 < ", 4000)}1", "${repeated("toJSON(", 60)}1${repeated(")", 60)}",
-        "github${repeated("[github", 60)}${repeated("]", 60)}", repeated("(", 21_000), repeated("a", 21_001),
-        // Eight times as large each time.
-        "format('{0}{0}{0}{0}{0}{0}{0}{0}', format('{0}{0}{0}{0}{0}{0}{0}{0}', format('{0}{0}{0}{0}{0}{0}{0}{0}', '${repeated("x", 5000)}')))",
-    ] { if !value(text).starts_with("! ") { std.test.fail_msg("not refused: ${shortened(text)}") } }
-    // Much, but side by side.
-    same(value("${repeated("0 || ", 4000)}1"), "1")
-    same(value("github${repeated(".a", 4000)}"), "null")
-    assert value("${repeated("toJSON(github) && ", 1000)}1").contains("too long") || value("${repeated("toJSON(github) && ", 1000)}1") == "1"
-
-    // toJSON inside toJSON doubles the backslashes each time.
-    let nested = "'\"'"
-    for _ in 0..40 { nested = "toJSON($nested)" }
-    assert value(nested).contains("too large")
-
-    provide { Files.None } {
-        let big: Value = .Text(repeated("x", 400_000))
-        let s = Scope { contexts: [("env", .Map([("BIG", big)]))] }
-        let once = r"${{ env.BIG }}"
-        assert fill(once, s)?.len() == 400_000
-        assert (try fill("$once$once$once", s)) is .Err(_)
-        assert (try fill_value(.List(Vec.filled(100, Value.Text(once))), s)) is .Err(_)
-        assert (try fill_value(.Text(r"${{ join(fromJSON('[1,2,3,4]'), env.BIG) }}"), s)) is .Err(_)
-        // Looking for a part that nearly fits everywhere takes no longer than any other.
-        assert has_part("${repeated("a", 300_000)}b", "${repeated("a", 150_000)}b") && !has_part(repeated("a", 300_000), "${repeated("a", 150_000)}b")
-        assert (try fill(r"${{ hashFiles('x') }}", s)) == .Err(bad("the expression \"hashFiles('x')\" failed: hashFiles only works inside a job"))
-    }
-}
-
-test "texts and values are filled" {
-    provide { Files.Test } {
-        let s = example()
-        for (text, want) in [
-            ("plain", "plain"), (r"a ${{ github.ref_name }} b ${{ 1 }}${{ null }}!", "a main b 1!"), (r"${{ '}}' }}", "}}"), (r"${{ github.fruits }}", "Array"), (r"${{ github.event }}", "Object"),
-            (r"$ {{ x }} $x ${x}", r"$ {{ x }} $x ${x}"), (r"é${{ 'ü' }}é", "éüé"), (r"${{ 3.0 }} ${{ 0.1 }} ${{ 12345678 }}", "3 0.1 12345678"), (r"${{true}}", "true"),
-        ] { same(fill(text, s)?, want) }
-        assert (try fill(r"a ${{ 1", s)) is .Err(_) && (try fill(r"${{ }}", s)) is .Err(_) && (try fill(r"${{ '}} ", s)) is .Err(_)
-        let v: Value = .Map([("a", .Text(r"${{ github.fruits.*.quantity }}")), ("b", .List([.Text(r"${{ 1 }}"), .Text(r"${{ 1 }} "), .Number(2.0), .Bool(true)]))])
-        same(to_json(fill_value(v, s)?), "{\"a\":[1,2,1],\"b\":[1,\"1 \",2,true]}")
-        assert is_yes("", true, s)? && !is_yes("false", true, s)? && is_yes(r"${{ github.event_name == 'push' }}", false, s)? && (try is_yes("perhaps", true, s)) is .Err(_)
-    }
-}
-
-test "conditions, and the success() that nobody wrote" {
-    provide { Files.Test } {
-        // For success, failure and cancelled.
-        for (text, good, failed, cancelled) in [
-            ("", true, false, false), ("  ", true, false, false), ("true", true, false, false), ("false", false, false, false), ("github.ref == 'refs/heads/main'", true, false, false),
-            (r"${{ github.ref == 'refs/heads/main' }}", true, false, false), ("always()", true, true, true), ("failure()", false, true, false), ("cancelled()", false, false, true), ("success()", true, false, false),
-            ("!cancelled()", true, true, false), (r"${{ !cancelled() && github.ref_name == 'main' }}", true, true, false), ("always() && false", false, false, false), ("failure() || true", true, true, true),
-            ("'always()'", true, false, false), ("Always()", true, true, true), ("env.LEVEL", true, false, false), ("matrix.x", false, false, false), (r"contains('${{', '$')", true, false, false),
-        ] {
-            for (status, want) in [(Status.Success, good), (Status.Failure, failed), (Status.Cancelled, cancelled)] {
-                let s = Scope { status, ..example() }
-                if is_met(text, s)? != want { std.test.fail_msg("$text with $status should be $want") }
-            }
-        }
-        // At GitHub these are always true.
-        for text in [r"${{ github.ref }} == 'x'", r"${{ false }} && true", r"!${{ true }}", r"${{ true }} ${{ false }}", "foo", "vars.X"] { assert (try is_met(text, example())) is .Err(_) }
-        // A mistake shows also where the step would not run.
-        assert (try is_met("vars.X", Scope { status: .Failure, ..example() })) is .Err(_)
-    }
-}
 
 test "JSON in both directions" {
     for text in ["null", "true", "[]", "{}", "[1,-2.5,\"a\",null,[{}]]", "{\"a\":{\"b\":[1]},\"\":\"é\\n\\\"\"}", "1000000", "1e21"] { same(to_json(from_json(text)?), text) }

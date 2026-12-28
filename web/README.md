@@ -7,7 +7,7 @@ npm ci
 npm run dev      # on http://localhost:5173, with /api and /user/oauth2 from the server at BLOOD_SOURCE_URL
 npm run check    # types, lint, format
 npm test
-npm run build    # writes dist/, and fails when the first page is over its budget
+npm run build    # writes dist/, set BLOOD_SOURCE_BUDGET=1 for the optional budget
 ```
 
 `BLOOD_SOURCE_URL` is `http://127.0.0.1:3000` unless you set it.
@@ -130,7 +130,7 @@ A diff knows nothing about reviews. It takes `Notes` (`src/features/diff/notes.t
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
 
 ```sh
-tests/web/run.py build/linux-x64-dev/blood-source     # the tests in all .mjs files of tests/web
+tests/web/run.py build/linux-x64-dev/blood-source     # one daily journey through the browser
 tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390, in build/pictures
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```

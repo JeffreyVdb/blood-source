@@ -71,10 +71,9 @@ def add(w):
     assert status < 300, (status, text)
 
     ask(w, "dot", "POST", "/api/v1/orgs", {"username": "dot-works", "full_name": "Dot Works", "visibility": "private"})
-    for name, about in (("valves", "All valves, by size"), ("spare", "Parts for later"), ("old-plans", ""), ("moving", ""), ("leaving", ""), ("given", ""), ("fading", ""), ("shared", ""), ("trunks", "Two trunks, to choose from"), (LONG_REPOSITORY, EVIL[:200])):
+    for name, about in (("valves", "All valves, by size"), ("spare", "Parts for later"), ("old-plans", ""), ("moving", ""), ("fading", ""), ("shared", ""), ("trunks", "Two trunks, to choose from"), (LONG_REPOSITORY, EVIL[:200])):
         ask(w, "dot", "POST", "/api/v1/user/repos", {"name": name, "description": about, "private": True})
     ask(w, "dot", "DELETE", "/api/v1/repos/dot/old-plans")
-    ask(w, "dot", "POST", "/api/v1/repos/dot/given/transfer", {"new_owner": "dora"})
     push(w, "dot", "trunks", ("main", "next/نص-🩸"))
     for name, role in (("dora", "write"), ("noura", "read"), ("evil", "read"), (LONG, "admin")):
         ask(w, "dot", "PUT", f"/api/v1/repos/dot/{LONG_REPOSITORY}/collaborators/{name}", {"permission": role})

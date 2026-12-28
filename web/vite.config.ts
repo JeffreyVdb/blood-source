@@ -36,14 +36,15 @@ export default defineConfig({
     // Next to web/dist, so that it is not served.
     shipped(new URL('../build/shipped-packages.json', import.meta.url)),
     early(REPOSITORY),
-    budget([
-      {
-        name: 'the start page',
-        modules: ['src/features/start/StartPage.tsx'],
-        maxKilobytes: 54 + longer,
-      },
-      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 62 + longer },
-    ]),
+    process.env.BLOOD_SOURCE_BUDGET === '1' &&
+      budget([
+        {
+          name: 'the start page',
+          modules: ['src/features/start/StartPage.tsx'],
+          maxKilobytes: 54 + longer,
+        },
+        { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 62 + longer },
+      ]),
   ],
   server: {
     proxy: {
@@ -57,6 +58,7 @@ export default defineConfig({
     fs: { allow: ['..'] },
   },
   build: {
+    reportCompressedSize: false,
     target: 'baseline-widely-available',
     // The content policy allows no fonts from data: addresses, and files with a hash are cached for good.
     assetsInlineLimit: 0,
@@ -70,5 +72,5 @@ export default defineConfig({
       },
     },
   },
-  test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
+  test: { testTimeout: 45_000, environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
 });

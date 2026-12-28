@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { launch, openTab } from "./browser.mjs";
+
+test("sign in, read private code and an issue, merge, save settings, publish and write a wiki page", async () => {
+  const browser = await launch();
+  try {
+    const page = await openTab(browser, { address: process.env.SITE });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const field = (name) => page.getByLabel(name, { exact: true });
+    const text = (name) => page.getByText(name, { exact: true }).first().waitFor();
+    await page.goto("/user/settings/tokens");
+    await page.getByRole("main").getByRole("link", { name: "Sign in" }).click();
+    await field("Account name").fill("ada");
+    await field("Password").fill(process.env.PASSWORD);
+    await field("Password").press("Enter");
+    await text("Your tokens");
+
+    await page.goto("/ada/engine/src/branch/main/file");
+    await text("commit 0");
+    await page.goto(`/ada/engine/issues/${process.env.ISSUE}`);
+    await text("Replace the valve");
+    await page.goto(`/ada/engine/pulls/${process.env.MR}`);
+    await button("Merge…").click();
+    await field("Title of the commit").fill("Bring both lines");
+    await button("Merge now").click();
+    await text("Merged");
+
+    await page.goto("/ada/engine/settings");
+    await field("Description").fill("Pump and valve");
+    await page.getByRole("region", { name: "About this repository" }).getByRole("button", { name: "Save" }).click();
+    await text("The settings are saved.");
+    await page.goto("/ada/engine/releases/new");
+    await page.locator("#tag").fill("v1");
+    await field("Notes").fill("Valve kit");
+    await button("Publish").click();
+    await text("Valve kit");
+
+    await page.goto("/ada/engine/wiki");
+    await page.getByRole("link", { name: "Write the first page" }).click();
+    await page.getByRole("textbox", { name: "Text" }).fill("Check the pump");
+    await button("Save the page").click();
+    await text("Check the pump");
+    assert.deepEqual(page.problems, []);
+  } finally {
+    await browser.close();
+  }
+});

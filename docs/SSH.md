@@ -7,11 +7,11 @@ The OpenSSH server of the machine does all of SSH: ports, encryption, host keys,
 - **Whose key is this?** For the user `git`, sshd runs `blood-source ssh keys` with the key that a client offers. It answers with a line for sshd if the key belongs to somebody, or with nothing.
 - **What may they do?** That line makes sshd run `blood-source ssh session` and nothing else, whatever the client asked for. It passes bytes between the client and the server. The server decides and runs Git.
 
-So the user `git` needs no rights on the data, and its files hold no keys. `tests/ssh/run.py` tests the users, the settings and the snippet below with the sshd of AlmaLinux 9.
+So the user `git` needs no rights on the data, and its files hold no keys. `tests/ssh/run.py` tests the users, the settings and the snippet below with the sshd of Debian 13.
 
 ## Set it up
 
-**With the script:** `sudo bash install.sh --ssh` does everything on this page, also when Blood Source is installed already. `tests/install/run.py` tests that on Debian 13, Ubuntu 24.04 and AlmaLinux 9. See [INSTALL.md](INSTALL.md#with-the-script). In a container it is [a line in `.env`](INSTALL.md#git-over-ssh-from-the-container).
+**With the script:** `sudo bash install.sh --ssh` does everything on this page, also when Blood Source is installed already. `tests/ssh/run.py` exercises the sshd configuration on Debian 13. See [INSTALL.md](INSTALL.md#with-the-script). In a container it is [a line in `.env`](INSTALL.md#git-over-ssh-from-the-container).
 
 **By hand:** as root. You need the packages `git-core` and `openssh-server`, and the program at `/usr/bin/blood-source`. sshd refuses to run a program that somebody other than root owns or can change, or that lies in such a directory.
 

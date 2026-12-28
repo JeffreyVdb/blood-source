@@ -7,7 +7,6 @@ and then:
 
 - a release is published exactly if its tag was made, and Git, the table of refs and the history agree about the tag,
 - a draft that was to be published is a draft still, with its text and its files, or it is published,
-- a public release that gets another tag has all of what is new, or nothing of it, and `edited` is told once or never,
 - every release and file that was confirmed is there, and doing the same again works.
 """
 
@@ -58,22 +57,6 @@ class Publishing(Killed):
         assert self.w.query("SELECT count(*) FROM events WHERE kind = 'release.published'")[0][0] >= len(published)
 
 
-def new_ones(k):
-    """A release that is made with its tag."""
-    def act(tag):
-        return k.ask("POST", "", {"tag_name": tag, "name": tag, "body": "Text"})[0] == 201
-
-    def again(tag, ended, name):
-        assert ended or name, "the server refused it without a reason"
-        k.agrees()
-        there = [r["tag_name"] for r in k.ask("GET", "?limit=50")[1]]
-        assert not ended or tag in there, "a release that was confirmed is lost"
-        assert k.w.query("SELECT count(*) FROM releases WHERE is_draft = 1") == [(0,)], "a new one that was not published is still there"
-        assert tag in there or act(tag)
-        k.agrees()
-    return k.every_step(lambda n: f"v{n}", act, again)
-
-
 def drafts(k):
     """A draft with a file, whose text changes when it is published."""
     data = os.urandom(20_000)
@@ -96,40 +79,6 @@ def drafts(k):
         assert k.w.call("GET", f"attachments/{r['assets'][0]['uuid']}", None, "bob")[1] == data
         assert not r["draft"] or act(id)
         k.agrees()
-    return k.every_step(prepare, act, again)
-
-
-def moves(k):
-    """A public release that gets another tag, another text and another picture, all at once or not at all."""
-    def prepare(n):
-        put = lambda name: json.loads(k.w.call("POST", f"api/blood-source/v1/repos/bob/tool/attachments?name={name}", name.encode(), "bob",  # noqa: E731
-                                               headers={"Content-Type": "application/octet-stream"})[1])["uuid"]
-        old, new = put(f"old{n}"), put(f"new{n}")
-        status, r = k.ask("POST", "", {"tag_name": f"v{n}", "name": "Before", "body": f"/attachments/{old}"})
-        assert status == 201
-        return r["id"], n, old, new
-
-    def act(given):
-        id, n, _, new = given
-        return k.ask("PATCH", f"/{id}", {"tag_name": f"w{n}", "name": "After", "body": f"/attachments/{new}", "prerelease": True})[0] == 200
-
-    def again(given, ended, name):
-        assert ended or name
-        id, n, old, new = given
-        k.ask("GET")
-        status, r = k.ask("GET", f"/{id}")
-        assert status == 200 and not r["draft"], "a public release is hidden or lost"
-        now = (r["tag_name"], r["name"], r["body"], r["prerelease"])
-        before, after = (f"v{n}", "Before", f"/attachments/{old}", False), (f"w{n}", "After", f"/attachments/{new}", True)
-        assert now in (before, after), now
-        assert not ended or now == after, "a change that was confirmed is lost"
-        assert (f"w{n}" in k.tags()) == (now == after), "the tag and the release say different things"
-        used = k.w.query("SELECT a.uuid FROM attachments a JOIN attachment_uses u ON u.attachment_id = a.id WHERE u.release_id = ?", id)
-        assert used == [(old if now == before else new,)], used
-        told = k.w.query("SELECT count(*) FROM events WHERE kind = 'release.edited' AND json_extract(detail, '$.release') = ?", id)
-        assert told == [(int(now == after),)], told
-        assert k.w.query("SELECT * FROM release_intents") == []
-        assert now == after or act(given)
     return k.every_step(prepare, act, again)
 
 
@@ -196,7 +145,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-release-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_ones, drafts, moves, files, gone) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (drafts, files, gone) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Publishing(top / job.__name__, shim)

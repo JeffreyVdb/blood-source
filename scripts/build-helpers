@@ -35,11 +35,6 @@ esac
 
 use_blood
 write_build_info
-"$root/scripts/pack-helper"
-# server/src/assets/embedded.c includes web.inc, though none of the test helpers serves the web UI.
-if [ ! -f "$root/server/generated/web.inc" ]; then
-    "$root/scripts/pack-web" --empty
-fi
 sysroot=$("$root/scripts/sysroot" "$target")
 
 mkdir -p "$build_dir/cc/$target" "$build_dir/db" "$out_dir"
@@ -56,4 +51,4 @@ cd "$root"
 # The store of scripts/build: most of it is the server, which is not compiled again after a release build.
 out=$out_dir/test_programs
 blood --frozen --db "$build_dir/db/$target" build --target "$target" --release bs.testing.programs.main -o "$out"
-say "$out ($(stat -c %s "$out") bytes)"
+say "$out"

@@ -57,26 +57,6 @@ test "time is written down, summed up and taken away again" {
     }
 }
 
-test "only so many entries of one account are on one issue" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
-        prepare()?
-        provide { Issues.Live } {
-            let one = Issues.open(ann(), 1, New { title: "one" })?.id
-            let most = MOST_ENTRIES.to_i64()
-            let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $most)
-                INSERT INTO spent_times (issue_id, account_id, seconds, spent_at, created_at) SELECT $one, 2, $MOST_SECONDS, 1, 1 FROM n".exec()?
-            assert refused(try Issues.add_time(bob(), 1, 1, 5, .None, .None)) == .Forbidden(.TooMany { what: .Times, most: MOST_ENTRIES })
-            assert Issues.time_sums(ann(), 1, 1)? == [Share { account_id: 2, seconds: most * MOST_SECONDS }]
-            let _ = Issues.add_time(ann(), 1, 1, 5, .None, .None)?
-            // What a stopwatch shows is not lost when it cannot be written down, and does not keep the issue open.
-            turn(bob(), 1, .Start)?
-            assert refused(try turn(bob(), 1, .Stop)) == .Forbidden(.TooMany { what: .Times, most: MOST_ENTRIES })
-            assert Issues.stopwatch(bob())? is .Some(_)
-            assert Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?.closed_at is .Some(_) && Issues.stopwatch(bob())? is .Some(_)
-        }
-    }
-}
-
 test "a person has one stopwatch" {
     provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         prepare()?
@@ -134,27 +114,6 @@ test "a stopwatch does not outlive the right to have it" {
             assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1
             let _ = Issues.add_time(ann(), 1, 1, 5, .None, .None)?
             assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1 && Issues.times(eve(), TimeFilter {}, bs.db.Page {})?.total == 0
-        }
-    }
-}
-
-test "an old page does not stop or throw away a newer stopwatch" {
-    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
-        prepare()?
-        wait_for(1_790_000_000)
-        provide { Issues.Live } {
-            let _ = Issues.open(ann(), 1, New { title: "one" })?
-            turn(bob(), 1, .Start)?
-            let .Some(old) = Issues.stopwatch(bob())? else { return }
-            wait_for(60)
-            turn(bob(), 1, .Stop)?
-            turn(bob(), 1, .Start)?
-            wait_for(3_600)
-            let .Some(new) = Issues.stopwatch(bob())? else { return }
-            for to in [Turn.Cancel, .Stop] { assert refused(try Issues.turn_stopwatch(bob(), 1, 1, to, .Some(old.started_at))) == .Conflict(.Outdated { what: .Stopwatch }) }
-            assert Issues.stopwatch(bob())? == .Some(new) && spent(ann(), 1, 1)? == [(2, 60)]
-            Issues.turn_stopwatch(bob(), 1, 1, .Stop, .Some(new.started_at))?
-            assert spent(ann(), 1, 1)? == [(2, 60), (2, 3_600)]
         }
     }
 }

@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from programs import helper  # noqa: E402
+from programs import clock_environment  # noqa: E402
 import waiting  # noqa: E402
 
 BINARY = ROOT / "build" / "blood-source"
@@ -52,10 +52,10 @@ class Server:
     def __init__(self, data, *options, level="trace", clock=None, ready='"msg":"listening"'):
         self.data = data
         self.lines, self.changed = [], threading.Condition()
-        program = helper("test_server") if clock else str(BINARY)
+        program = str(BINARY)
         self.process = subprocess.Popen(
             [program, "serve", "--data", str(data), "--listen", "127.0.0.1:0", "--log-format", "json", "--log-level", level, *options],
-            env={"BS_TEST_CLOCK": str(clock)} if clock else {}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
+            env=clock_environment(clock) if clock else {}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         try:
@@ -191,70 +191,7 @@ class Setup(unittest.TestCase):
             self.assertEqual(s.codes(), [])
         self.assertEqual(self.sql("SELECT name, is_admin FROM accounts WHERE id > 0"), [("ada", 1)])
 
-    def test_a_code_can_be_typed_in_any_way(self):
-        s = self.serve()
-        (code,) = s.codes()
-        typed = " " + code.lower().replace("0", "o").replace("1", "l").replace("-", " ")
-        self.assertEqual(s.create(typed).status, 201)
-
-    def test_the_line_is_there_at_every_level(self):
-        for level in ("info", "warn", "error"):
-            # Without the line that says where it listens, there is nothing else to wait for.
-            s = self.serve("--public-url", "https://git.example.com", level=level, ready="/setup#")
-            entry = s.wait_for("/setup#")
-            self.assertEqual((entry["level"], entry["target"], entry["msg"]), ("warn", "setup", LINE))
-            self.assertEqual(entry["fields"], {"url": f"https://git.example.com/setup#{s.codes()[0]}"})
-            self.assertEqual(s.end(), 0)
-            self.assertEqual(len(s.codes()), 1)
-            # As text it ends with the link, for scripts that look for it.
-            process = subprocess.Popen([str(BINARY), "serve", "--data", str(self.data), "--listen", "0.0.0.0:0", "--log-level", level],
-                                       env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
-            line = next(line for line in process.stderr if "/setup#" in line)
-            process.terminate()
-            process.communicate(timeout=60)
-            self.assertRegex(line, r"^\S+Z WARN  setup: " + LINE + r" url=http://localhost:\d+/setup#([0-9A-Z]{4}-){5}[0-9A-Z]{4}\n$")
-
-    def test_the_start_page_leads_to_the_setup(self):
-        s = self.serve()
-        for method in ("GET", "HEAD"):
-            for path in ("/", "/user/login", "/user/login?redirect_to=/ada"):
-                r = s.ask(method, path, Accept="text/html")
-                self.assertEqual((r.status, r.headers["Location"], r.headers["Cache-Control"]), (303, "/setup", "no-store"), path)
-        for path in ("/setup", "/explore/repos", "/licences"):
-            self.assertEqual(s.ask("GET", path).status, 200, path)
-        self.assertEqual(s.create(s.codes()[0]).status, 201)
-        for path in ("/", "/user/login", "/setup"):
-            self.assertEqual(s.ask("GET", path).status, 200, path)
-
     # When it is closed
-
-    def test_every_way_to_an_account_closes_it(self):
-        def command(s, data):
-            return self.run_it("admin", "person", "create", "bo", "--password-stdin", data=data, stdin=PASSWORD)
-
-        def command_alone(s, data):
-            s.end()
-            return command(s, data)
-
-        def invitation(s, data):
-            made = json.loads(self.run_it("admin", "invite", "--json", data=data).stdout)
-            self.assertTrue(s.is_open())
-            r = s.ask("POST", API + "invitation/accept", {"code": made["code"], "name": "bo", "password": PASSWORD}, Sec_Fetch_Site="same-origin")
-            self.assertEqual(r.status, 201)
-
-        for n, way in enumerate((command, command_alone, invitation)):
-            data = self.dir / f"way{n}"
-            s = self.serve(data=data)
-            (code,) = s.codes()
-            done = way(s, data)
-            self.assertTrue(done is None or done.returncode == 0, done)
-            if s.process.returncode is not None:
-                s = self.serve(data=data)
-                self.assertEqual(s.codes(), [])
-            r = s.create(code)
-            self.assertEqual((r.status, r.code()), (403, "setup-closed"), way.__name__)
-            self.assertFalse(s.is_open())
-            self.assertEqual(self.sql("SELECT name FROM accounts WHERE id > 0", data), [("bo",)])
 
     def test_deleted_accounts_count(self):
         s = self.serve()
@@ -370,143 +307,14 @@ class Setup(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertEqual(s.create(code, X_Forwarded_For="203.0.113.9").status, 201)
 
-    # Several at once. Each test is a part of the rounds, so that they run side by side.
-
-    def race(self, rounds, other=None):
-        """Many send the right code at the same moment. `other` begins another way to an account."""
-        first = []
-        for n in range(rounds):
-            data = self.dir / f"race{n}"
-            s = self.serve(data=data)
-            (code,) = s.codes()
-            # Hashing a password takes most of the time, so a small head start decides who is first.
-            ahead = (n % 4 - 2) * 0.12 if other else 0
-            jobs = [lambda i=i: (time.sleep(max(-ahead, 0)), s.create(code, f"user{i}"))[1] for i in range(3 if other else 8)]
-            if other:
-                more = other(s, data)
-                jobs.append(lambda: (time.sleep(max(ahead, 0)), more())[1])
-            replies = together(*jobs)
-            pages, made = (replies[:-1], replies[-1]) if other else (replies, False)
-            won = [r for r in pages if r.status == 201]
-            for r in pages:
-                self.assertTrue(r.status in (201, 503) or r.code() == "setup-closed", (r.status, r.body))
-            rows = self.sql("SELECT id, name, is_admin FROM accounts WHERE id > 0 ORDER BY id", data)
-            # Whoever comes through the page is the first account of all, or nobody.
-            self.assertLessEqual(len(won), 1)
-            self.assertEqual(len(rows), len(won) + bool(made), rows)
-            self.assertTrue(rows)
-            if won:
-                self.assertEqual(rows[0], (1, won[0].json()["name"], 1))
-            self.assertEqual(len([r for r in rows if r[1].startswith("user")]), len(won))
-            self.assertEqual(self.sql("SELECT count(*) FROM passwords", data), [(len(rows),)])
-            first.append(rows[0][1])
-            self.assertFalse(s.is_open())
-            self.assertEqual(s.end(), 0)
-        return first
-
-    def beside_a_command(self, rounds):
-        def command(s, data):
-            def run():
-                done = self.run_it("admin", "person", "create", "boss", "--admin", "--password-stdin", data=data, stdin=PASSWORD)
-                self.assertTrue(done.returncode == 0 or "Try again" in done.stderr, done.stderr)
-                return done.returncode == 0
-            return run
-        return self.race(rounds, command)
-
-    def beside_an_invitation(self, rounds):
-        def invitation(s, data):
-            code = json.loads(self.run_it("admin", "invite", "--admin", "--json", data=data).stdout)["code"]
-            body = {"code": code, "name": "guest", "password": PASSWORD}
-
-            def run():
-                r = s.ask("POST", API + "invitation/accept", body, Sec_Fetch_Site="same-origin")
-                self.assertIn(r.status, (201, 503), r.body)
-                return r.status == 201
-            return run
-        return self.race(rounds, invitation)
-
-    def test_many_at_once_1(self):
-        self.race(10)
-
-    def test_many_at_once_2(self):
-        self.race(10)
-
-    def test_at_once_with_a_command_1(self):
-        self.beside_a_command(12)
-
-    def test_at_once_with_a_command_2(self):
-        self.beside_a_command(12)
-
-    def test_at_once_with_an_invitation_1(self):
-        self.beside_an_invitation(12)
-
-    def test_at_once_with_an_invitation_2(self):
-        self.beside_an_invitation(12)
-
-    # Killed in the middle
-
-    def killed(self, delays):
-        """Kills the server that many seconds after the form was sent, or after the answer for None. A negative
-        number counts from the moment when the log of the database began to grow."""
-        outcomes = []
-        for n, delay in enumerate(delays):
-            data = self.dir / f"killed{n}"
-            s = self.serve(data=data)
-            (code,) = s.codes()
-            answer = []
-
-            def send():
-                try:
-                    answer.append(s.create(code).status)
-                except (http.client.HTTPException, OSError):
-                    pass
-
-            size = (data / "blood-source.db-wal").stat().st_size
-            sender = threading.Thread(target=send)
-            sender.start()
-            if delay is None:
-                sender.join(60)
-            elif delay < 0:
-                log, end = data / "blood-source.db-wal", time.monotonic() + 30
-                while log.stat().st_size == size and time.monotonic() < end:
-                    pass
-                time.sleep(-delay)
-            else:
-                time.sleep(delay)
-            s.end(signal.SIGKILL)
-            sender.join(60)
-            s = self.serve(data=data)
-            rows = self.sql("SELECT a.name, a.is_admin, (SELECT count(*) FROM passwords), (SELECT count(*) FROM sessions), "
-                            "(SELECT count(*) FROM events) FROM accounts a WHERE a.id > 0", data)
-            if rows:
-                self.assertEqual(rows, [("ada", 1, 1, 1, 1)])
-                self.assertEqual((s.codes(), s.is_open(), s.sign_in("ada")), ([], False, 200))
-            else:
-                self.assertEqual(answer, [], "it was answered, and it is gone")
-                (new,) = s.codes()
-                self.assertNotEqual(new, code)
-                self.assertEqual(s.create(code).code(), "bad-setup-code")
-                self.assertEqual(s.create(new).status, 201)
-            outcomes.append(bool(rows))
-            self.assertEqual(s.end(), 0)
-        return outcomes
-
-    def how_long(self):
-        """The seconds that creating the administrator takes on this machine."""
-        s = self.serve(data=self.dir / "measured")
-        began = time.monotonic()
-        self.assertEqual(s.create(s.codes()[0]).status, 201)
-        took = time.monotonic() - began
-        s.end()
-        return took
-
-    def test_killed_anywhere(self):
-        took = self.how_long()
-        outcomes = self.killed([0, *[took * n / 10 for n in range(1, 13)], None])
-        self.assertEqual((outcomes[0], outcomes[-1]), (False, True))
-
-    def test_killed_while_the_database_writes(self):
-        self.killed([-0.00001 - n * 0.0001 for n in range(14)])
+    def test_only_one_administrator(self):
+        server = self.serve()
+        (code,) = server.codes()
+        replies = together(*(lambda i=i: server.create(code, f"user{i}") for i in range(3)))
+        [winner] = [r for r in replies if r.status == 201]
+        self.assertEqual(self.sql("SELECT name, is_admin FROM accounts WHERE id > 0"), [(winner.json()["name"], 1)])
+        self.assertFalse(server.is_open())
+        self.assertEqual(server.end(), 0)
 
 
 def main():

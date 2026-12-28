@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fetch test inputs before starting a runner. Only the small image is needed in the guest.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+if [ "${1:-}" = --machine ]; then
+    if [ ! -f build/runner-alpine.tar ]; then
+        image=docker.io/library/alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+        scripts/pull-test-image "$image"
+        podman save --output build/runner-alpine.tmp "$image"
+        mv build/runner-alpine.tmp build/runner-alpine.tar
+    fi
+else
+    RUNNER_TEST_STORE="$PWD/build/runner-store" python3 tests/runner/run.py --prepare
+fi

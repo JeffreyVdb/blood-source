@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Show the first diagnostic of each failed attempt on main, including runs later made green."""
+
+import argparse
+import json
+import re
+import subprocess
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--limit", type=int, default=30, help="number of recent runs to inspect")
+args = parser.parse_args()
+
+
+def gh(*words):
+    return subprocess.check_output(["gh", "run", *words], text=True)
+
+
+runs = json.loads(gh("list", "--branch", "main", "--limit", str(args.limit),
+                     "--json", "databaseId,workflowName,attempt,conclusion,url,headSha"))
+found = 0
+for run in runs:
+    for attempt in range(1, run["attempt"] + 1):
+        command = ["view", str(run["databaseId"]), "--attempt", str(attempt)]
+        result = run["conclusion"] if attempt == run["attempt"] else json.loads(gh(*command, "--json", "conclusion"))["conclusion"]
+        if result not in ("failure", "timed_out", "startup_failure"):
+            continue
+        found += 1
+        print(f'{run["workflowName"]} {run["headSha"][:12]} {run["url"]}/attempts/{attempt}')
+        logs = subprocess.run(["gh", "run", *command, "--log-failed"], capture_output=True, text=True)
+        seen = set()
+        for line in logs.stdout.splitlines():
+            if re.search(r"AssertionError|\bFAILED\b|\bFAIL:|\berror:|timed out|##\[error\]|\w+Error:", line, re.I):
+                job, _, message = line.partition("\t")
+                if job not in seen:
+                    print(f"  {job}  {message.strip()[:400]}")
+                    seen.add(job)
+        if not seen:
+            print("  " + (logs.stderr.strip() or f"{result}, see the job log"))
+print(f"{found} failed attempts in {len(runs)} runs")

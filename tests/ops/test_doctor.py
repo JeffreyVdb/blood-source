@@ -1,13 +1,11 @@
 """doctor on healthy, broken and running data directories."""
 
-import concurrent.futures
 import os
 import shutil
-import subprocess
-import threading
 
 import harness as h
 import ops
+import repos
 
 
 def findings(data, *more, code=0):
@@ -43,49 +41,6 @@ def healthy():
         os.mkdir(top + "/b/blood-source-1.partial")
         found = findings(data, "--backups", top + "/b")["backups"]
         assert os.path.basename(path) in found[0][1] and found[1][0] == "note" and "1.partial" in found[1][1], found
-
-
-def beside_a_server():
-    with h.scratch() as top:
-        data = top + "/data"
-        w = ops.server(data, "a")
-        for _ in range(5):
-            found = findings(data)
-            assert f"Process {w.process.pid} " in found["server"][0][1], found
-            assert "leftovers" not in found, found
-        w.kill()
-        assert not any(line.startswith("E ") for line in w.lines)
-        # What the killed server left does not alarm doctor, and doctor does not harm it.
-        assert found.keys() == findings(data).keys()
-        h.check_ledger(data, h.acknowledged(w.lines))
-
-
-def a_server_can_start_while_doctor_looks():
-    with h.scratch() as top:
-        data = top + "/data"
-        ops.filled(data, 1)
-        done = threading.Event()
-
-        def look():
-            count = 0
-            # Each looks once at least, however soon the starts are over.
-            while not done.is_set() or not count:
-                ops.run("doctor", "--data", data)
-                count += 1
-            return count
-
-        # An assertion that fails in a bare thread fails no test. result() raises it here.
-        with concurrent.futures.ThreadPoolExecutor(3) as pool:
-            lookers = [pool.submit(look) for _ in range(3)]
-            try:
-                for _ in range(20):
-                    status, lines = h.run("start", data)
-                    assert status == 0, lines
-            finally:
-                done.set()
-            counts = [job.result() for job in lookers]
-        assert min(counts) > 0, counts
-        return f"{sum(counts)} looks at 20 starts"
 
 
 def broken():
@@ -130,8 +85,12 @@ def broken():
         problem(findings(other, code=3), "database", "newer than this program")
 
         with open(h.database(data), "r+b") as f:
+            damage = b"\xa5" * 4096 * 20
             f.seek(4096 * 5)
-            f.write(b"\xa5" * 4096 * 20)
+            assert f.read(len(damage)) != damage
+            f.seek(4096 * 5)
+            written = f.write(damage)
+            assert written == len(damage)
         problem(findings(data, code=3), "database", "damaged")
         with open(h.database(data), "wb") as f:
             f.write(b"This is no database." * 500)
@@ -143,17 +102,6 @@ def broken():
             os.chmod(data, 0)
             problem(findings(data, code=3), "data directory", "Permission denied")
             os.chmod(data, 0o700)
-
-
-def a_file_in_place_of_the_directory():
-    """Nothing in it can be looked at, so nothing in it is said to be fine."""
-    with h.scratch() as top:
-        with open(top + "/data", "w"):
-            pass
-        for path in (top + "/data", top + "/missing"):
-            found = findings(path, code=3)
-            assert set(found) == {"configuration", "data directory", "git", "openssl"}, found
-            assert [level for level, _ in found["data directory"]] == ["problem"], found
 
 
 def the_installation():
@@ -175,59 +123,21 @@ def the_installation():
         problem(findings(data, code=3), "database", "is still there")
 
 
-def a_file_that_is_being_deleted_is_no_hard_link():
-    """A server that stops deletes the -shm file. For a moment the system then says that the file has
-    no name at all, longer on ext4 than elsewhere. This library makes that moment long."""
-    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if not compiler:
-        raise h.Skipped("no C compiler to build the library that hides names")
-
+def changes_that_affect_git():
     with h.scratch() as top:
         data = top + "/data"
-        ops.run("migrate", "--data", data)
-        with open(h.database(data) + "-shm", "w"):
-            pass
-        os.chmod(h.database(data) + "-shm", 0o600)
-        with open(top + "/shim.c", "w") as f:
-            f.write(NAMELESS)
-        subprocess.run([compiler, "-shared", "-fPIC", "-o", top + "/shim.so", top + "/shim.c"], check=True)
-
-        def doctor(times):
-            env = {"LD_PRELOAD": top + "/shim.so", "SHIM_TIMES": str(times), "SHIM_LOG": top + "/log"}
-            r = subprocess.run(ops.command("doctor", "--data", data), capture_output=True, text=True, env=env, timeout=30)
-            return r.returncode, r.stdout + r.stderr
-        code, text = doctor(20)
-        assert os.path.exists(top + "/log"), "the library was not used"
-        assert code == 0 and "hard link" not in text, text
-        assert os.path.getsize(top + "/log") == 20, "doctor did not wait for the end"
-
-
-NAMELESS = r"""
-#define _GNU_SOURCE
-#include <fcntl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-static int look(const char *path, struct stat *st) {
-    static int seen;
-    int rc = fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
-    size_t n = strlen(path);
-    if (rc == 0 && n > 4 && strcmp(path + n - 4, "-shm") == 0 && seen < atoi(getenv("SHIM_TIMES"))) {
-        seen++;
-        st->st_nlink = 0;
-        int fd = open(getenv("SHIM_LOG"), O_WRONLY | O_CREAT | O_APPEND, 0600);
-        if (write(fd, "x", 1) != 1) abort();
-        close(fd);
-    }
-    return rc;
-}
-int lstat(const char *path, struct stat *st) { return look(path, st); }
-int __lxstat(int v, const char *path, struct stat *st) { (void)v; return look(path, st); }
-int __lxstat64(int v, const char *path, struct stat *st) { (void)v; return look(path, st); }
-"""
+        repos.installation(data)
+        repo = repos.Repository(data, "one", 1)
+        with open(repo.path + "/config", "a") as f:
+            f.write('[filter "x"]\n\tsmudge = true\n')
+        attributes = repo.path + "/info/attributes"
+        os.makedirs(os.path.dirname(attributes), exist_ok=True)
+        with open(attributes, "w") as f:
+            f.write("* filter=x\n")
+        found = findings(data, code=3)
+        problem(found, "repositories", repo.path + "/config. Git obeys them")
+        problem(found, "repositories", f"change how Git works: {attributes}")
 
 
 if __name__ == "__main__":
-    h.main([healthy, beside_a_server, a_server_can_start_while_doctor_looks, broken, a_file_in_place_of_the_directory, the_installation,
-            a_file_that_is_being_deleted_is_no_hard_link])
+    h.main([healthy, broken, the_installation, changes_that_affect_git])

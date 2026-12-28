@@ -184,7 +184,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 
 **Closing issues.** A merge closes the issues that its title and text name behind a word such as `closes`, with the rights of whoever merged, as they are at that moment. If it came with a token, that token has to be good for it: with `write:issue`, and for that repository. Otherwise the merge happens and the issue stays open. `pushes.token_id` keeps which token it was, so this also holds when the server dies between Git and the record. A text can keep a reference to an issue that its editor may not read, because removing it would lose something. But only somebody who may read that issue can make the text close it.
 
-`tests/merges/torment.py` kills the server and its Git at random moments of merges, and `tests/merges/full_disk.py` fills the disk page by page. Neither of them proves anything about a power cut.
+`tests/merges/full_disk.py` leaves selected amounts of space for a merge and checks recovery of Git and its database record. This cannot simulate a power cut.
 
 **Automatically.** `auto_merges` says who wants it and how. `bs.merges.try_auto_merge` merges if it can now, in the name of that account and with its rights at that moment. Otherwise it answers what is missing, or that it cannot work any more. It is tried after each event in the repository, after a start, and now and then. Not only the checks that a rule asks for count: none of the head may be pending or have failed. It ends (`auto-merge-ended`) with a `reason`:
 

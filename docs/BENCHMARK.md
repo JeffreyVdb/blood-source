@@ -1328,13 +1328,12 @@ Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz, 7.3.6, commit `3e498a0d2`, 2026-12-27
 ## Do it again
 
 ```sh
-scripts/setup && scripts/build --release
-bench/run --quick                 # some minutes: does it work? Judges nothing
-bench/run --parts resources       # 5 rounds
-bench/tables --check              # are the tables on this page what the results say?
+bench/update --quick --parts push
+bench/update
+bench/tables --check
 ```
 
-It needs rootless Podman, Node.js, Chromium, a C compiler, and `tiktoken` for the part `agents`. `bench/run --clean` removes what it leaves behind. On GitHub, the workflow [Benchmark](../.github/workflows/benchmark.yml) runs all of it on both architectures, by hand or by a push to a branch `bench/**`.
+[How to run and compare measurements](../bench/README.md). The published results below and above refer to the machines listed here. A local run writes only to `build/bench/`.
 
 ## What this does not show
 

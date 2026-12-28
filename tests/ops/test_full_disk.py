@@ -1,9 +1,6 @@
 """Backup and restore on a disk that is full, or fills up while they work. Uses a small tmpfs."""
 
-import contextlib
-import glob
 import os
-import random
 import shutil
 import subprocess
 import sys
@@ -166,29 +163,13 @@ def maintenance_fills_no_disk():
         report = ops.answer(*words, code=3)["repositories"][0]
         assert report["result"] == "failed" and "not enough space" in report["reason"], report
         assert "tried again" not in ops.run(*words, code=3)
-        full = 0
-        for n in range(24):
-            if n >= 8 and full:
-                break
-            r.commit(10 + n, 100_000)
-            r.push()
-            disk.leave(130 * MB)
-            p = subprocess.Popen(ops.command(*words), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            # The check of the space is over when Git writes. Then somebody else is faster.
-            while p.poll() is None and not glob.glob(data + "/packing/*/git/objects/pack/*tmp*") and not glob.glob(data + "/packing/*/git/objects/pack/.tmp*"):
-                pass
-            with contextlib.suppress(OSError):
-                disk.leave(random.choice([0, PAGE, MB]))
-            text = p.communicate()[0]
-            full += "failed" in text and "not enough space" not in text
-            disk.free()
-            # The commit graph can lack a file now. It only makes Git faster, and the last run writes it anew.
-            repos.git("-c", "core.commitGraph=false", "-C", r.path, "fsck", "--full", "--strict", "--no-dangling")
-        assert full > 0, "the disk was never full in time"
+        # tests/packing/full_disk.py fills the disk after the worker reaches the packing gate.
+        disk.free()
+        repos.fsck(r.path)
         assert ops.answer(*words)["repositories"][0]["result"] == "done"
         assert len(repos.packs(r.path)) == 1 and not [n for n in os.listdir(r.path + "/objects/pack") if "tmp" in n]
         repos.fsck(r.path)
-        return f"full {full} times"
+        return "refused until there was room"
 
     return with_disk(test, 250)
 
@@ -208,6 +189,5 @@ def enter_namespace():
 if __name__ == "__main__":
     if sys.argv[3:] != ["inside"]:
         enter_namespace()
-        print("SKIPPED every test of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
-        sys.exit(0)
+        sys.exit("Full disk tests need unshare -Urm or sudo without a password.")
     h.main([a_full_disk_leaves_no_backup, a_full_disk_leaves_no_half_restore, with_repositories, maintenance_fills_no_disk])

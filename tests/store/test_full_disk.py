@@ -107,6 +107,5 @@ def enter_namespace():
 if __name__ == "__main__":
     if sys.argv[2:] != ["inside"]:
         enter_namespace()
-        print("SKIPPED every test of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
-        sys.exit(0)
+        sys.exit("Full disk tests need unshare -Urm or sudo without a password.")
     h.main([writes_fail_cleanly_and_work_again, no_snapshot_no_migration, a_first_start_on_a_full_disk_can_be_repeated])

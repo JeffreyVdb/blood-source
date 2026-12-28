@@ -32,7 +32,7 @@ Read from the installed T3 Code, nightly 0.1.18 of 2026-12-26. Its minified code
 - **`fj`** (Forgejo): 0.7.0 is installed here. Groups: `repo`, `issue`, `pr`, `milestone`, `wiki`, `actions` (tasks, variables, secrets, dispatch), `release`, `tag`, `user`, `org`, `auth`, `whoami`.
 - **`gt`** (Gitea) 2.3.0. Its predecessor `tea` has not been tried.
 
-`tests/clients/run.py` runs every command of both that touches something we have, and the requests of T3 Code. `scripts/fetch-clients` gets the two programs, by their SHA-256. The same commands once ran against the official images of Forgejo 17.0.5 and Gitea 28.5.0 (`tests/clients/compare.py`), and `tests/clients/shapes.json` keeps the names and types of the fields, the statuses and the exit codes from there. Our answers have to fit both, but for what this page names. The values are compared by reading, not by a test.
+`tests/clients/run.py` runs selected commands of both, and the requests of T3 Code. `scripts/fetch-clients` gets the two programs, by their SHA-256. The same commands once ran against the official images of Forgejo 17.0.5 and Gitea 28.5.0 (`tests/clients/compare.py`), and `tests/clients/shapes.json` keeps the names and types of the fields, the statuses and the exit codes from there. Our answers have to fit both, but for what this page names. The values are compared by reading, not by a test.
 
  "100%" means that every command does what it does against Forgejo, or that the exception is listed here.
 
@@ -276,7 +276,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 
 ### Releases and topics: where Blood Source differs
 
-`tests/clients` runs the commands of fj and gt for both on the three servers and compares the answers. [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md) says how releases work.
+`tests/clients` compares release commands of fj and gt and topic edits by gt with recorded answers of the official servers. [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md) says how releases work.
 
 | Area | Difference |
 |---|---|
