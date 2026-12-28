@@ -1,0 +1,4 @@
+namespace bs.runner
+pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } { }
+pub fn serve_cache(c: Config, directory: str, input: str) needs { Host } fails { Trouble } { }
+pub fn Job.end_cache(mut j: Job) needs { Host } { }

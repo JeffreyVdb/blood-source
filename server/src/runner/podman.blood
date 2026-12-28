@@ -5,7 +5,8 @@ namespace bs.runner
 /// How to call it. Docker understands nearly the same, which is why everything that calls it is in this file.
 pub struct Podman {
     priv words: Vec<str>,
-    priv env: Vec<str>,
+    /// For every program of the machine that the runner starts.
+    pub env: Vec<str>,
     /// In front of every name, and in a label of everything that this runner makes.
     pub owner: str,
 }

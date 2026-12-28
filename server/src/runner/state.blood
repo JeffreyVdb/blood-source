@@ -14,7 +14,8 @@
 ///     end.json              how it ended. From here on only the server has to hear of it
 ///     box/                  what containers see as /blood-source
 ///     work/                 what they see as /workspace
-///   actions/                copies of actions, by commit
+///   actions/                repositories of actions, see actions.blood
+///   images/                 when an image was fetched, and when it was used
 ///   caches/                 see caches.blood
 ///   trash/                  directories on their way out
 /// ```
@@ -27,12 +28,13 @@ pub fn Home.jobs(h: Home) -> str { "${h.root}/jobs" }
 pub fn Home.job(h: Home, id: u64) -> str { "${h.root}/jobs/$id" }
 pub fn Home.claims(h: Home) -> str { "${h.root}/claims" }
 pub fn Home.actions(h: Home) -> str { "${h.root}/actions" }
+pub fn Home.images(h: Home) -> str { "${h.root}/images" }
 pub fn Home.caches(h: Home) -> str { "${h.root}/caches" }
 pub fn Home.trash(h: Home) -> str { "${h.root}/trash" }
 
 /// Makes what is missing.
 pub fn Home.prepare(h: Home) needs { Host } fails { Trouble } {
-    for dir in [h.root.clone(), h.jobs(), h.claims(), h.actions(), h.caches(), h.trash()] { make_dir(dir, PRIVATE_DIRECTORY)? }
+    for dir in [h.root.clone(), h.jobs(), h.claims(), h.actions(), h.images(), h.caches(), h.trash()] { make_dir(dir, PRIVATE_DIRECTORY)? }
 }
 
 /// The name of this runner in Podman. Made once.
@@ -101,8 +103,6 @@ pub struct Report {
     pub finished_at: Option<i64>,
     pub first_line: Option<u64>,
     pub lines: u64,
-    /// Markdown from GITHUB_STEP_SUMMARY.
-    pub summary: str,
 }
 
 @derive(Eq, Show, std.Json)
@@ -124,6 +124,8 @@ pub struct End {
     pub lines: u64,
     pub steps: Vec<Report>,
     pub annotations: Vec<Note>,
+    /// Markdown from GITHUB_STEP_SUMMARY.
+    pub summary: str,
 }
 
 /// A file of JSON in the directory of a job, or `None` if it is not there or damaged.

@@ -166,3 +166,26 @@ int32_t bs_runner_lock(int32_t fd, int32_t shared) {
     while (done != 0 && errno == EINTR);
     return done == 0 ? 1 : errno == EWOULDBLOCK ? 0 : -errno;
 }
+
+int64_t bs_runner_read(int32_t fd, uint8_t *into, size_t room) {
+    ssize_t n = read(fd, into, room);
+    return n < 0 ? -errno : n;
+}
+
+/* The runner ignores SIGPIPE nowhere, so a pipe whose reader is gone must not end it. */
+int64_t bs_runner_write(int32_t fd, const uint8_t *text, size_t len) {
+    sigset_t pipe, old, waiting;
+    sigemptyset(&pipe);
+    sigaddset(&pipe, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &pipe, &old)) return -EINVAL;
+    ssize_t n = write(fd, text, len);
+    int failed = errno;
+    if (n < 0 && failed == EPIPE && !sigismember(&old, SIGPIPE)) {
+        const struct timespec now = {0, 0};
+        if (!sigpending(&waiting) && sigismember(&waiting, SIGPIPE)) (void)sigtimedwait(&pipe, NULL, &now);
+    }
+    (void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return n < 0 ? -failed : n;
+}
+
+int32_t bs_runner_close(int32_t fd) { return close(fd) ? -errno : 0; }

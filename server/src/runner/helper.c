@@ -8,7 +8,7 @@
  *                               see the first, and the second would change what podman itself does
  *   helper kill SIGNAL PID      signals a step with all that it started
  *   helper relay PORT TARGET    passes connections to PORT on: to a socket of the runner, or to a service, such as
- *                               10.89.0.3:5432
+ *                               10.89.0.3:5432. Goes on by itself, and answers 3 if the port is taken
  *
  * The input of `exec`: four numbers of 32 bits, little endian: how many bytes follow, how many arguments,
  * variables and directories for PATH there are. Then the working directory, and all those, each ending
@@ -359,7 +359,10 @@ static void relay(long port, const char *target) {
     ulong ignore[4] = {1, 0, 0, 0};
     CALL6(SYS_rt_sigaction, SIGCHLD, ignore, 0, 8, 0, 0);
     CALL6(SYS_rt_sigaction, 13, ignore, 0, 8, 0, 0);
-    say(1, "ready\n");
+    /* Whoever asked waits for the first process, and from here on the port answers. */
+    if (CALL6(SYS_clone, SIGCHLD, 0, 0, 0, 0, 0) != 0) leave(0);
+    CALL3(SYS_setsid, 0, 0, 0);
+    for (int fd = 0; fd < 3; fd++) CALL3(SYS_close, fd, 0, 0);
     for (;;) {
         long one = CALL6(SYS_accept4, listener, 0, 0, 02000000, 0, 0);
         if (one < 0) {

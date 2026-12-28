@@ -126,7 +126,8 @@ pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl
 }
 
 /// The thread that sends while the job goes on. Ends when the job is over, or when the server does not want it.
-pub fn send_along(mut s: Sender, signs: Signs) needs { Host, copenssl.Sys, std.tasks.Tasks } {
+pub fn send_along(server: Server, job: str, id: u64, signs: Signs) needs { Host, copenssl.Sys, std.tasks.Tasks } {
+    let s = Sender.new(server, job, id)
     s.heard_at = now_ms()
     while signs.over.load(.SeqCst) == 0 {
         let went: Option<Sent> = try s.lines(signs)
@@ -164,8 +165,8 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
     while now_ms() < until {
         let next = s.lines(signs)?
         if next is .All {
-            let last = End { lines: if s.is_full { s.unsent.next } else { end.lines }, result: end.result.clone(), reason: end.reason.clone(), outputs: end.outputs.clone(), steps: end.steps.clone(), annotations: end.annotations.clone() }
-            next = match s.server.post("jobs/${s.id}/finish", std.json.encode<End>(last), REQUEST_MS) {
+            let last = finish_body(end, if s.is_full { s.unsent.next } else { end.lines })
+            next = match s.server.post("jobs/${s.id}/finish", last, REQUEST_MS) {
                 .Good { .. } => return true,
                 .No { status, body } => {
                     if status == 409 && number_in(body, "next") is .Some(want) && want < s.unsent.next {
@@ -183,4 +184,14 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
         }
     }
     false
+}
+
+/// The body of `finish`. The outputs are a map there.
+priv fn finish_body(end: End, lines: u64) -> str {
+    let outputs = workflow.to_json(.Map([(o.name.clone(), workflow.Value.Text(o.value.clone())) for o in end.outputs]))
+    let words = [("result", end.result.clone()), ("reason", end.reason.clone()), ("summary", end.summary.clone())]
+    let front = std.text.join(["\"${w.0}\":${std.json.encode<str>(w.1)}" for w in words], ",")
+    let steps = std.json.encode<Steps>(Steps { steps: end.steps.clone(), annotations: end.annotations.clone() })
+    // slice: the bracket in front of the object, which is there.
+    "{$front,\"lines\":$lines,\"outputs\":$outputs,${steps[1..steps.len()]}"
 }

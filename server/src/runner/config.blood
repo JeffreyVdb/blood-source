@@ -17,6 +17,8 @@ pub struct Bounds {
 }
 
 pub struct Config {
+    /// What this machine is called in logs. The name of the machine if it does not say.
+    pub name: str = "",
     /// Such as `https://git.example.com`.
     pub server: str,
     pub secret_file: str,
@@ -32,6 +34,8 @@ pub struct Config {
     pub podman_root: str = "",
     pub podman_runroot: str = "",
     pub cgroup_manager: str = "",
+    /// Bytes that images may take before those that nobody used for the longest time go.
+    pub images_size: u64 = 42_949_672_960,
     pub git: str = "/usr/bin/git",
     /// Where `owner/name@ref` is.
     pub actions_url: str = "https://github.com",
@@ -56,6 +60,7 @@ pub fn read_config(text: str) -> Config fails { Mistakes } {
     for e in entries {
         match e.key {
             "server" => take_text(e.key, e.value, mut c.server, mut wrong),
+            "name" => take_text(e.key, e.value, mut c.name, mut wrong),
             "secret_file" => take_text(e.key, e.value, mut c.secret_file, mut wrong),
             "directory" => take_text(e.key, e.value, mut c.directory, mut wrong),
             "ca_file" => {
@@ -98,6 +103,7 @@ pub fn read_config(text: str) -> Config fails { Mistakes } {
                     "root" => take_text(key, l.value, mut c.podman_root, mut wrong),
                     "runroot" => take_text(key, l.value, mut c.podman_runroot, mut wrong),
                     "cgroup_manager" => take_text(key, l.value, mut c.cgroup_manager, mut wrong),
+                    "images_size" => take_size(key, l.value, mut c.images_size, mut wrong),
                     _ => wrong.push("There is no setting $key."),
                 }
             },

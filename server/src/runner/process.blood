@@ -11,10 +11,14 @@ pub shareable extern service Sys {
     fn reap(pid: i32, wait: i32) -> i32 = "bs_runner_reap"
     fn open(root: [u8], path: [u8], how: i32, links: i32, mode: u32) -> i32 = "bs_runner_open"
     fn lock(fd: i32, shared: i32) -> i32 = "bs_runner_lock"
+    fn read(fd: i32, mut into: [u8]) -> i64 = "bs_runner_read"
+    fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
+    fn close(fd: i32) -> i32 = "bs_runner_close"
 }
 
-/// What this needs of the machine.
-pub bundle Host = { Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Random, std.os.Libc }
+/// What this needs of the machine. `std.os.Libc` and `std.sys.Env` are not in it, because
+/// threads cannot share them.
+pub bundle Host = { Sys, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random }
 
 pub const INTERRUPT: i32 = 2
 pub const KILL: i32 = 9
@@ -82,10 +86,13 @@ priv fn with_ends(words: Vec<str>, mut out: std.bytes.Bytes) -> bool {
     true
 }
 
-priv fn close_one(mut fd: i32) needs { std.os.Libc } {
-    if fd >= 0 { std.sys.close_raw(fd) }
+priv fn close_one(mut fd: i32) needs { Sys } {
+    if fd >= 0 { let _ = Sys.close(fd) }
     fd = -1
 }
+
+/// Whether a call only has to be made again.
+priv fn is_later(code: i64) -> bool { code == 0 - std.os.EAGAIN.to_i64() || code == 0 - std.os.EINTR.to_i64() }
 
 pub fn start(p: Program) -> Running needs { Host } fails { Trouble } {
     let words = std.bytes.Bytes.new()
@@ -138,22 +145,15 @@ pub fn start(p: Program) -> Running needs { Host } fails { Trouble } {
 }
 
 /// Appends what is there to `into`. False at the end.
-priv fn drain(fd: i32, mut into: std.bytes.Bytes, most: u64) -> bool needs { std.os.Libc } {
+priv fn drain(fd: i32, mut into: std.bytes.Bytes, most: u64) -> bool needs { Sys } {
     let had = into.len()
     while into.len() - had < most {
         let now = into.len()
         into.resize(now + 65_536, 0)
-        let got = try std.sys.read_raw(fd, mut into.slice_mut(now, now + 65_536))
-        match got {
-            .Ok(n) => {
-                into.truncate(now + n)
-                if n == 0 { return false }
-            },
-            .Err(e) => {
-                into.truncate(now)
-                return e.code == std.os.EAGAIN || e.code == std.os.EINTR
-            },
-        }
+        let got = Sys.read(fd, mut into.slice_mut(now, now + 65_536))
+        into.truncate(now + std.num.max<i64>(got, 0).to_u64())
+        if got == 0 { return false }
+        if got < 0 { return is_later(got) }
     }
     true
 }
@@ -168,12 +168,9 @@ priv fn Running.close_at(mut r: Running, place: u64) needs { Host } {
 priv fn Running.feed(mut r: Running) needs { Host } {
     if r.input < 0 { return }
     if r.at < r.left.len() {
-        let wrote = try std.os.Libc.write(r.input, r.left.view_range(r.at, std.num.min(r.left.len(), r.at + 65_536)))
-        match wrote {
-            .Ok(n) => { r.at += std.num.max<i64>(n, 0).to_u64() },
-            // One that reads no more is no failure. How it ends tells.
-            .Err(e) => if e.code != std.os.EAGAIN && e.code != std.os.EINTR { r.at = r.left.len() },
-        }
+        let wrote = Sys.write(r.input, r.left.view_range(r.at, std.num.min(r.left.len(), r.at + 65_536)))
+        // One that reads no more is no failure. How it ends tells.
+        if wrote >= 0 { r.at += wrote.to_u64() } else if !is_later(wrote) { r.at = r.left.len() }
     }
     if r.at >= r.left.len() {
         r.left.clear()
@@ -261,3 +258,29 @@ pub fn run_program(p: Program, limit_ms: u64, most: u64) -> Outcome needs { Host
 pub fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 /// Milliseconds since 1970.
 pub fn time_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+
+/// Starts a program that goes on when this one ends, gives it all of its input, and answers its number. What it prints
+/// goes where the errors of this one go. Later [[is_over]] has to be asked, or it stays in the list of the system.
+pub fn start_apart(words: Vec<str>, env: Vec<str>, input: str) -> i32 needs { Host } fails { Trouble } {
+    let all = std.bytes.Bytes.new()
+    if words.is_empty() || !with_ends(words, mut all) || !with_ends(env, mut all) { fail Trouble { what: "a word for a program has a NUL in it" } }
+    let in: [i32; 2] = [-1; 2]
+    let made = Sys.pipe(1, mut in)
+    if made < 0 { fail trouble_of_code("${words[0]} could not be started", made.to_i64()) }
+    let pid = Sys.spawn(all, words.len(), env.len(), in[0], 2, 2)
+    close_one(mut in[0])
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(input)
+    let at: u64 = 0
+    while pid > 0 && at < bytes.len() {
+        let wrote = Sys.write(in[1], bytes.view_range(at, std.num.min(bytes.len(), at + 65_536)))
+        // It reads all of it at once, so this is short. If it ended, it will be found out.
+        if wrote >= 0 { at += wrote.to_u64() } else if is_later(wrote) { pause(2) } else { break }
+    }
+    close_one(mut in[1])
+    if pid < 0 { fail trouble_of_code("${words[0]} could not be started", pid) }
+    pid.to_i32()
+}
+
+/// Whether a program that was started apart has ended.
+pub fn is_over(pid: i32) -> bool needs { Sys } { Sys.reap(pid, 0) >= 0 }
