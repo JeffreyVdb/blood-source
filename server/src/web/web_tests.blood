@@ -225,7 +225,7 @@ priv layer SiteDown: httpd.Site needs {
             bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, NoSources, bs.actions.Site.Of(Setup {}), bs.actions.Actions.Live,
             bs.runs.Runs.Live, bs.runs.Desk.Live,
             bs.logs.Logs.On(bs.store.Layout.new("/nonexistent")), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new("/nonexistent"), bs.artifacts.Rules {}),
-            bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
+            bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
         } { answer(mut call)? }
     }
 }

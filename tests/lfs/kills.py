@@ -10,6 +10,8 @@ kill the server starts again, and then:
 - every row in the database has its file, with the right content,
 - nothing half is left, and the same upload or clean-up works.
 
+The same count shows that the server does the same whether similar files are here or not.
+
 Python's standard library, git and a C compiler.
 """
 
@@ -215,6 +217,36 @@ def files_of_others(k):
     return k.every_step(prepare, lambda data: k.upload("carol", data), again)
 
 
+def same_work(k):
+    """How long an upload takes tells nobody whether files with a similar hash are here: but for making a directory that is
+    missing, the server does the same."""
+    def steps(data):
+        much = 1_000_000
+        k.arm(much)
+        assert k.upload("bob", data)
+        left = struct.unpack("i", k.shared[0:4])[0]
+        k.arm(0)
+        return much - left
+
+    shelf = lambda data: k.w.large(data).parent  # noqa: E731
+    fresh, known = [], []
+    for _ in range(5):
+        first = os.urandom(40)
+        missing = sum(not path.exists() for path in (shelf(first), shelf(first).parent))
+        fresh.append(steps(first) - missing)
+        n = 0
+        while shelf(first) != shelf(b"%d" % n):
+            n += 1
+        above = [shelf(first).parent, shelf(first).parent.parent]
+        before = [path.stat().st_mtime_ns for path in above]
+        known.append(steps(b"%d" % n))
+        # Syncing a directory in which nothing has changed takes no time, so something has to change.
+        assert all(path.stat().st_mtime_ns != old for path, old in zip(above, before)), "a sync with nothing to do"
+    # The time at which a token was last used is written once in a while.
+    assert min(fresh) == min(known), (fresh, known)
+    return 0
+
+
 def unused(k):
     """Two files whose time is over: one that is still in a repository, and one that only the store has."""
     first, second = os.urandom(20_000), os.urandom(20_000)
@@ -309,7 +341,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_files, files_of_others, deleting, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (new_files, files_of_others, same_work, deleting, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Killed(top / job.__name__, shim)
@@ -329,7 +361,7 @@ def main():
             for job, kills, confirmed, seen, seconds in pool.map(run, jobs):
                 print(f"ok      {job.__name__}: {kills} kills, and all {confirmed} uploads that were confirmed are there ({seconds:.1f} s)", flush=True)
                 steps += seen
-                assert kills >= 6, "that is too few steps"
+                assert kills >= 6 or job is same_work, "that is too few steps"
     finally:
         shutil.rmtree(top, ignore_errors=True)
     for step, count in sorted(steps.items()):

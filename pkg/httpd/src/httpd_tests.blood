@@ -376,6 +376,45 @@ test "one empty line before a request is ignored" {
     }
 }
 
+/// How many bytes a client gets across that sends `step` bytes every `pause_ms`, and after how many seconds it is cut off.
+priv fn trickled(size: u64, step: u64, pause_ms: u64) -> (u64, Option<u64>) needs { Io } {
+    let config = Config {}
+    let l = Link {
+        fd: .None,
+        poll: .None,
+        control: std.sync.Shared.new<Control>(new_control(0)),
+        script: Script { input: bytes_of("x".repeat(size)), step, pause_ms, closes: false },
+        reading: Patience { ms: config.body_ms, min_bytes: config.min_progress },
+        writing: Patience { ms: config.write_ms, min_bytes: config.min_progress },
+    }
+    let (began, into) = (l.script.now_ns, std.bytes.Bytes.new())
+    let ended: Option<u64> = .None
+    while into.len() < size {
+        if (try link_recv(mut l, mut into, 65_536)) is .Err(e) {
+            assert e == .TooSlow
+            ended = .Some((l.script.now_ns - began) / 1_000_000_000)
+            break
+        }
+    }
+    let Link { control, fd, poll, .. } = move l
+    release_control(move control)
+    if move fd is .Some(f) { impossible_fd(move f) }
+    if move poll is .Some(p) { impossible_poll(move p) }
+    (into.len(), ended)
+}
+
+test "a body that hardly moves ends by itself, also when nobody waits for its place" {
+    provide { Io.Memory } {
+        // Nothing after the first bytes, and one byte each second.
+        assert trickled(100_000, 1000, 86_400_000) == (1000, .Some(30))
+        assert trickled(100_000, 1, 1000) == (31, .Some(30))
+        // Just too little: 16 KiB would take 33 seconds.
+        assert trickled(100_000, 500, 1000) == (15_500, .Some(30))
+        // A thin line, for as long as it takes.
+        assert trickled(1_000_000, 600, 1000) == (1_000_000, .None)
+    }
+}
+
 test "a client that leaves ends the stream" {
     provide { Io.Memory, TestSite } {
         let r = Request.get("/events").leaving_after(2000).send()?
