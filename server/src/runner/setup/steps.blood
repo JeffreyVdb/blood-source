@@ -650,7 +650,15 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     // Only now: until here there could have been a job.
     say("Removing the rules of the firewall")
     if w.part("table", n.table()) is .Some(p) {
-        if p.is_ours() { let _ = call("The rules of the firewall cannot be removed", ["nft", "delete table inet handle ${table_handle(table_text(n.table()))}"])? }
+        let table = table_text(n.table())
+        if table != "" && (p.is_made || is_table_ours(table)) {
+            let why = "The rules of the firewall cannot be removed"
+            let removed = try call(why, ["nft", "delete table inet handle ${table_handle(table)}"])
+            if removed is .Err(e) {
+                // It can have gone since it was listed. Only a successful list can tell.
+                if call(why, ["nft", "list", "tables"])?.split("\n").contains("table inet ${n.table()}") { fail e }
+            }
+        }
     }
     Progress.reached("rules removed")
 
