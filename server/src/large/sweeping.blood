@@ -13,7 +13,8 @@ pub const GRACE: i64 = 30 * bs.db.DAY
 /// Whether anything refers to the file of the column `sha256` of `f`. Whoever keeps files here adds a line.
 /// A test compares this with the tables that refer to `large_files`.
 priv fn references() -> sql.Query {
-    sql"(EXISTS (SELECT 1 FROM lfs_files x WHERE x.sha256 = f.sha256) OR EXISTS (SELECT 1 FROM attachments x WHERE x.sha256 = f.sha256))"
+    sql"(EXISTS (SELECT 1 FROM lfs_files x WHERE x.sha256 = f.sha256) OR EXISTS (SELECT 1 FROM attachments x WHERE x.sha256 = f.sha256)
+        OR EXISTS (SELECT 1 FROM import_files x WHERE x.sha256 = f.sha256))"
 }
 
 /// What a look did.

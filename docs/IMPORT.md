@@ -1,7 +1,10 @@
 # Planning a move to Blood Source
 
-Only `plan` is available. It reads a local installation or a mounted backup.
+`import plan` reads a local installation or a mounted backup.
 It does not contact a server, change either installation or reserve a name.
+[`import apply`](#reviewing-and-applying) copies people, organisations,
+teams, repositories, Git history, wikis and LFS to a running Blood Source.
+Discussions, attachments, releases and most settings are counted only.
 
 ```sh
 blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new --work /srv/plan
@@ -58,7 +61,7 @@ The report itself lists private names. Keep it private.
 * A broken directory or missing upload is reported and the others are checked.
   The command checks for HEAD, refs and objects directories, refuses alternate
   stores, counts bytes without executing Git, and checks upload paths and
-  lengths. It does **not** check the object graph, hash files, resolve every
+  lengths. It hashes the selected Git files. It does **not** check the object graph, resolve every
   right or promise that a complete copy will succeed.
 * Exit 0 means the inventory succeeded, 3 means inspect the reported problems
   and 1 means no plan could be made. Exit 2 is a usage error. With `--json`,
@@ -150,142 +153,199 @@ the same SQLite 3.55.0 build options and a fresh read-only connection each
 time, `quick_check(1)` took 34 ms at the median of five runs. Allow for a
 scan of the database on each attempt.
 
-## Design for the later copy
+## Reviewing and applying
 
-The following describes work still to be built. There is no `apply` command yet.
+Start Blood Source and create the local people who are to own things. Run
+the command as an operator with access to the private control socket. Use
+absolute paths. Keep the report outside the source, destination and work
+directories. Check it before running the last command.
 
-### Who reads, who writes
+```sh
+umask 077
+blood-source import plan --data /srv/new --from /mnt/old --config /mnt/settings/app.ini \
+  --work /srv/plan --join Ada=alice --owner Vessel=alice --owner Bo=bob \
+  --rename Ada/Example=Sample --skip Bo/Experiment --json > /srv/review.json
+blood-source import apply --data /srv/new --work /srv/plan --plan /srv/review.json
+```
 
-Keep the reader in the command. Give it a read-only, preferably immutable
-source and access to the operator socket on the destination. Only the server
-user or root can use that socket. The service unit needs no access to the
-old files. Only `serve` writes to the destination. Use the existing framed
-protocol, with a negotiated version and bounded frames. Accept no requests
-from HTTP, the SSH socket or worker. Send only allowed fields and streamed
-content, never the old database, login material, settings files, hooks or
-Git configuration. Drop webhook and mirror headers and credentials, including
-URL user information and query parameters. If unsure, leave the whole address
-unset. Import secret names without values. Check everything again at the
-receiver, including rights, installation identity and limits.
+All names on the left are case-sensitive names on the old side. The right
+side names a local person or gives a new name, without an owner prefix.
+Options that name people or repositories can be repeated.
 
-Before accepting a copy, add a durable, operator-reviewed plan with a digest
-covering the source and destination generations, mappings, visibility, rights,
-limits and selected groups. Bind the copy request and its approval to that
-digest. Any material change requires a new review. Never derive broader
-access from a fresh reading of settings during the copy. A private upstream
-makes its forks private permanently. Treat a missing upstream or unknown ancestry as
-private. Catch-up must never widen access. Publishing anything previously
-private needs separate, explicit approval.
+* `--join Ada=alice` connects Ada to an existing active person, also the
+  default owner of Ada's repositories. `--owner Bo=bob` names a custodian
+  without joining the author. A personal repository with neither choice
+  stays out. Name the owner of each organisation with `--owner ORG=PERSON`.
+  Unassigned owners can be supplied on a subsequent plan.
+* `--rename` resolves a name collision. `--only OWNER/NAME` selects individual
+  repositories. `--skip OWNER/NAME` excludes one even if selected. Both
+  apply to repositories only. The first transaction records the whole
+  roster, including organisations for which you supplied an owner.
+* Private is the default even when anonymous readers had access. Each
+  `--public OWNER/NAME` requires eligible anonymous access, including the
+  code and any wiki, a public unrestricted owner and a non-fork. Check
+  environment overrides and all the old permissions before using it. Forks
+  are independent private copies. Parent links and inherited permissions
+  need a later stage. A wiki shares access with its repository.
+* Organisations start private. Their teams have no grants. `--with-rights`
+  adds only explicitly joined people to the recorded memberships, with
+  the basic member role. The named owner is the only owner. Names of teams
+  that coincide with built-in roles get the prefix `Imported `. No one
+  becomes an administrator. A later run does not restore revoked memberships.
 
-### Which moment
+The reviewed file has a version, destination installation id, local person
+ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
+detects accidental editing. Anyone who can replace the file can replace its checksum. Protect the file and only apply a plan you
+made and reviewed yourself. The command rebuilds the source inventory and
+compares its evidence and decisions. The server verifies the installation
+and mappings, even when the path on disk is the same. Generate another
+plan to make a change. The first copy fixes the roster, joins and rights
+choice. A change to those records needs reconciliation before catching up.
 
-There is no transaction spanning the old database and files. Prefer an
-operator-supplied atomic filesystem snapshot covering the database with its
-WAL, Git, wikis, LFS and attachments together. Check even that snapshot for
-a push or upload caught midway. For a live trial, bracket the SQLite backup
-with two complete manifests. Include stable row identities and digests, HEAD,
-all loose and packed refs, object inventories, wiki trees, upload identifiers,
-lengths and hashes. Reopen by name and check identities and digests after
-streaming, then compare with a fresh database snapshot. Require every referenced
-object and file, including the commits named only by reviews and merge requests.
-Use a clean receiving repository with server-written settings and no hooks.
-Reject the group if a source ref uses `refs/blood-source/` or HEAD or any
-symbolic ref resolves into it. Only the receiver can create internal refs.
-Verify object ids, packs and connectivity there. Compare manifests per
-repository including its owner, rights and cross-repository dependencies.
-Retry unstable groups a bounded number of times, then leave them untouched
-and report them. A double read cannot prove that nothing changed and changed
-back. For a final cutover require a consistent frozen backup or coordinated
-filesystem snapshot and independent comparison. The importer never stops or
-changes the old service.
+With `--json`, apply returns a random source id, counts named `copied`,
+`unchanged` and `skipped`, and `problems`. Exit 3 means review the problems.
+A broken Git object or wrong LFS hash leaves the whole repository out.
+Other independent repositories can still be published. Exit 1 means the run
+could not finish. An interrupted connection can lose a reply after commit.
+Run the same command again. Never remove a directory by hand.
 
-### Recovery and the next run
+### Authors without an account
 
-Have the operator identify the source once with a persistent unique id.
-Bind it to the destination installation. Use source id, kind and old numeric
-id as the mapping key, never a path. Keep external ids, original numbers,
-number high-water marks, dates and links. Stage each group privately under a
-random storage key. Persist a manifest and resumable progress in the server
-database. Checkpoint only synced files and verified chunks. On a restart,
-recheck the manifest, source generation and bytes before reusing them.
-A different generation needs a new plan. Incomplete groups remain invisible.
+An unmatched person has a historical row keyed by source and old number,
+with a name and no authentication, address or rights. Reservations also
+cover old redirects. Account creation, renaming and restoration all check
+reservations. An operator can explicitly join a person later, or allow the
+reserved names to be used again. The latter leaves the historical author
+separate even when somebody registers the name. Neither choice changes
+memberships or the owner of any repository.
 
-Keep a source generation history, immutable creation evidence for each old
-id and high-water marks for ids and number sequences. Check for an earlier
-manifest, a receding sequence, a missing ancestor generation or a reused id
-before updating mappings. Treat a possible restore as a conflict. Where
-lineage cannot be proved, require the operator to reconcile the backup and
-its identity before proceeding. Never reuse numbers. The next issue or merge
-request number must exceed every recorded source and local maximum, including
-gaps and deleted entries.
+```sh
+blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 3 --join charlie
+blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 7 --free
+```
 
-Sync files, rename on the same filesystem and sync directories before a single
-transaction publishes the group, its mapping, destination version and source
-digest. Acknowledge only after commit. A retry after a lost reply looks up the
-committed key. A crash before publication leaves the old generation intact
-and at worst a staged directory. Include staging and holds in doctor, backup
-and cleanup rules before accepting data. Keep previous generations until the
-normal retention period and all readers and backups have released them.
-Allow room for the previous copy, new staging, indexes, SQLite growth and
-free-space reserves. Never discard an older copy to make room.
+### Data flow and limits
 
-Stage shared LFS objects and attachments with counted holds. Publish their
-links and reference counts atomically with the group, including uploads
-retained by earlier revisions of a comment or issue. A failed stage releases
-only its own holds. Recheck all live references, histories, backups and
-other stages in the deletion transaction before retiring any bytes.
+Only the command reads the old installation. It takes no lock there. Only
+`serve` writes to Blood Source. One operator at a time can send an import
+on the control socket. HTTP, the SSH socket and workers have no such
+operation. The server receives selected fields and file contents. No old
+database, settings, credentials, hooks, remote addresses, pack indexes
+or Git configuration cross the socket. Git history itself can contain
+personal or confidential data. Review it before granting access.
 
-On another run compare the source and local state independently to their last
-committed baselines, including refs, settings, rights and deletions. If both
-match, write nothing. Preserve local-only changes. Apply a source-only change
-only after rechecking the local generation under the repository lock in the
-publishing transaction. If both changed, or something disappeared or took an
-old name, report the conflict and skip that repository. Do not advance its
-baseline. Other independent repositories can proceed. Never infer deletion
-from absence. Before publishing a source force push, retain the displaced
-commits under `refs/blood-source/kept/`. Make the retention durable before
-moving the visible ref.
+Use an atomic read-only snapshot of SQLite with its WAL, Git, wikis, LFS
+and attachments together. The old server can keep running. For a live trial,
+the inventory and transfer each hash the Git file names, lengths and bytes
+in a stable order. Before requesting publication the command reads the Git
+manifest again and checks database and WAL identity, lengths and times and
+the relevant settings. The receiver checks the transferred digest and LFS
+lengths and hashes. These checks can detect a change or an incomplete
+upload. They cannot establish a single instant across stores or detect a
+change that was undone. Use a consistent frozen backup and independent
+verification before cutover.
 
-### Identity and background work
+The plan and each metadata message are limited to 8 MiB. The transfer uses
+64 KiB pieces. Each Git tree allows 100,000 files, 8 MiB of names, 8 MiB of
+packed refs, 8 MiB of expanded refs and 1 TiB of content. Each repository
+allows 10,000 retained commits and 10,000 LFS links totalling up to 1 TiB.
+Plan limits still apply during reinspection. The socket idle limit is two
+minutes. The command waits up to 30 minutes per reply. Git verification
+uses the server's process and memory limits and a 30 minute budget per
+tree. Allow room for the incoming trees, freshly built indexes, the current
+upload even if already present, SQLite growth and the free-space reserve.
+A space check cannot reserve blocks against other writers.
 
-Keep unmatched identities in a separate historical principal table, keyed
-by source and original id, with a display name and no authentication path,
-verified addresses, roles, keys or tokens. Reserve their old names separately
-from ordinary account creation and rename. Reserve old account and repository
-redirects too. Refuse collisions until the operator resolves them. Deleted
-posters can have only a number or a name. Never infer ownership from that name. Only an explicit,
-audited operator mapping can connect a principal to an existing person.
-Even then, never transfer old email addresses, verification claims, public
-keys, deploy keys or login methods. Require fresh enrolment and verification.
-Do not grant administrator or organisation owner rights implicitly. Keep
-unresolved owners and unsupported permissions private and inaccessible until
-the mapping is approved.
+The server creates a fresh bare directory under a random storage key. Only
+HEAD, valid loose and packed refs, loose objects and packs are accepted.
+HEAD must agree with the default branch. The internal namespace
+`refs/blood-source/` is reserved. The server rebuilds pack indexes, checks
+object format, runs strict full Git verification and checks the types of
+commits recorded by reviews and merge requests. It keeps those commits
+under its own permanent refs. Pull refs retain their old names. Both sets
+are recorded separately from ordinary refs so startup comparison sees no
+push. A wiki follows the same checks as its repository.
 
-Publish historical facts through a separate path. Never append ordinary
-push, issue, release or review events, import tasks, deliveries, live runs,
-automatic merge orders, timers, schedules, invitations, approval grants or
-notifications. Historical activity has its own record. No consumer cursor
-is moved past unrelated live events. Install durable holds in the same
-transaction for repositories, accounts, organisations and their work,
-including work initiated by server-wide scans. Check them at enqueue,
-claim and execution, in event
-followers, start-up repairs, merge sweeps, scheduled scans, expiry, packing,
-file cleanup, reference tracking, mirrors, search, mail, hooks and Actions.
-Check a generation again before installing any result from a worker. For
-shared jobs, skip held subjects and pin their data. Future job kinds must
-pass the same gate. Refuse publication while an old job can still act.
+### Publication, interruption and replay
 
-Ending a hold must never merge a request, interpret closing keywords or send
-a mention from an imported record. Keep historical reviews and commit
-statuses out of current branch protection and approval decisions. Require
-fresh decisions from authorised people. No automatic merge flag survives.
+A source id is bound to the product and the numbers and creation seconds
+of the first two available accounts. These layouts supplied no reliable
+non-secret installation UUID. These marks can coincide or change after a
+restore or deletion. They are hints to find an existing mapping. A different
+roster under the same marks stops the run. Check the source id before
+continuing from a different backup. Never infer identity from a name or
+email address.
 
-Keep each external integration disabled until an authorised owner explicitly
-enables it, supplies missing credentials and confirms rights. Recheck
-addresses and resolved destinations against the outbound network policy
-before enabling and again on delivery. Record a fresh
-event boundary then, compute future due times from that moment and never
-replay history or missed schedules. Local maintenance may resume after
-verification with new holds for all imported objects and files. Test restarts,
-delayed claims, a full disk and old events after enabling before shipping this
-path. Independent verification is a separate project.
+Staging keys are recorded before receiving files. Each LFS upload goes
+through the shared store with a temporary database reference that prevents
+collection. The server syncs each Git tree, moves it into place and syncs
+the parent directories. One transaction publishes the repository, wiki,
+refs, LFS links, hold and source mapping and drops the staging references.
+Only then does it acknowledge the copy. A backup sees either the published
+group or no group. A backup with staging rows can be restored. Startup
+releases abandoned holds and queues the unpublished keys for normal
+deletion. Doctor recognises those keys during a transfer. Existing backups
+and live links still protect shared bytes.
+
+Restart with the same plan. At most the interrupted repository, including
+its wiki and LFS objects, needs to be transferred again. The command still
+rechecks the source. The server compares the source digest and local
+metadata, ordinary and retained refs and LFS links against the publication
+record. A match needs no write. A changed or deleted repository is reported
+and left alone. There is no update or deletion from a later source yet.
+Repacking on the old side can change the file digest even with equal refs.
+
+Import does not append ordinary events or create jobs, schedules,
+webhooks, mirrors or deploy keys. Secret names have no values. Actions are
+off. A durable hold is checked by the common Actions gate, including
+followers and schedules. The owner's explicit switch starts at the current
+event boundary. Maintenance, packing and file cleanup continue with their
+usual checks. Later integrations need their own explicit switch and a fresh
+event boundary. They must never replay history.
+
+### A streaming measurement
+
+On 2026-12-28 on x86-64 Linux, I used the release binary, four processors
+and a 15 GiB memory limit. Each trial applied one synthetic repository
+with packed and loose objects, a wiki and a repeated byte pattern in one
+LFS file, to a fresh running server. These are individual local runs with
+warm files. Time includes the fresh inventory in apply. Peak resident
+memory comes from wait4 for the command and VmHWM for the server process.
+Git children and filesystem cache are separate.
+
+| LFS file | Elapsed | Command peak | Server before | Server peak |
+|---|---:|---:|---:|---:|
+| 16 MiB | 0.655 s | 28,384 KiB | 31,992 KiB | 37,088 KiB |
+| 256 MiB | 0.988 s | 29,664 KiB | 31,792 KiB | 36,820 KiB |
+
+## Work still to do
+
+* Discussions and attachments need original ids, dates, number high-water
+  marks including gaps, deleted authors, revisions, historical reviews and
+  commit links. Store historical timeline entries separately from live
+  events, approvals and automatic merges. Retain every revision's files.
+  Resolve cross-repository links only after checking both mappings and both
+  sets of rights. A missing author stays a historical number.
+* Releases, settings, pictures, inherited rights and integration details
+  need separate validation. Existing avatars and credentials stay local.
+* Catch-up needs generation history and detection of rollback and reused
+  ids. Recheck the local state under the repository lock before publishing
+  any source change. Preserve local changes. Keep displaced commits before
+  moving a visible ref. Never infer deletion from absence. Independent
+  comparison is a separate project.
+
+For later stages, a private upstream keeps its descendants private, even
+when a later snapshot appears public. Catch-up must never widen access.
+Compare previous creation evidence, old id sequences and generation history
+to detect a restored source or a reused id. If lineage is unclear, stop
+for reconciliation. Preserve the greatest number ever allocated locally or
+on the source, including deleted records. Keep file holds for each owner
+and each revision until no live row, backup or other attempt needs them.
+
+Extend the hold checks to organisation work and whole-server scans as new
+features arrive. Never derive a merge, closure or mention from old activity,
+even when a hold ends. Treat historical checks and reviews as history only.
+Check permissions and destinations again when a new integration starts.
+Discard credentials, headers, URL user information and query parameters
+from old addresses. Leave uncertain addresses unset. Require fresh keys,
+credentials and verified addresses, including for joined people.

@@ -429,3 +429,58 @@ int64_t bs_system_import_tree(int root, const uint8_t *name, size_t len) {
     int64_t bytes = 0;
     return walk(fd, 0, &left, &bytes) ? -1 : bytes;
 }
+
+/* Only these parts of a bare repository can cross the socket. The receiver
+ * checks each name again, builds its own indexes and writes its own config. */
+static int list_git(int fd, const char *prefix, uint8_t *out, size_t cap, size_t *used, int depth) {
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return -1; }
+    int result = -1;
+    while (depth <= 48) {
+        errno = 0;
+        struct dirent *next = readdir(dir);
+        if (!next) { result = errno ? -1 : 0; break; }
+        const char *name = next->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        char path[PATH_MAX];
+        int n = snprintf(path, sizeof path, "%s%s%s", prefix, depth ? "/" : "", name);
+        if (n <= 0 || n >= PATH_MAX) break;
+        if (!depth && (!strcmp(name, "shallow") || !strcmp(name, "reftable"))) break;
+        if (!depth && strcmp(name, "refs") && strcmp(name, "objects") &&
+            strcmp(name, "HEAD") && strcmp(name, "packed-refs")) continue;
+        if (!strcmp(prefix, "objects") && !strcmp(name, "info")) continue;
+        if (!strcmp(prefix, "objects/pack") && (n < 5 || strcmp(path + n - 5, ".pack"))) continue;
+        struct stat st;
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW)) break;
+        if (S_ISDIR(st.st_mode)) {
+            int sub = beneath(fd, name, READ_ONLY | O_DIRECTORY);
+            if (sub < 0 || list_git(sub, path, out, cap, used, depth + 1)) break;
+        } else {
+            if (!S_ISREG(st.st_mode) || (size_t)n + 1 > cap - *used) break;
+            memcpy(out + *used, path, n + 1);
+            *used += n + 1;
+        }
+    }
+    closedir(dir);
+    return result;
+}
+
+int64_t bs_system_import_names(int root, const uint8_t *in, size_t len, uint8_t *out, size_t cap) {
+    char path[PATH_MAX];
+    if (name_of(path, in, len)) return -1;
+    int fd = beneath(root, path, READ_ONLY | O_DIRECTORY);
+    size_t used = 0;
+    if (fd < 0 || list_git(fd, "", out, cap, &used, 0)) return -1;
+    return used;
+}
+
+int bs_system_import_open(int root, const uint8_t *in, size_t len) {
+    char path[PATH_MAX];
+    if (name_of(path, in, len)) return -1;
+    int probe = beneath(root, path, O_PATH | O_CLOEXEC);
+    if (probe < 0) return -1;
+    struct stat st;
+    int fd = !fstat(probe, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 ? read_held(probe, READ_ONLY) : -1;
+    close(probe);
+    return fd;
+}

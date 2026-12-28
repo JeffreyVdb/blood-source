@@ -7,6 +7,19 @@ pub enum ImportArguments {
 Use --config for the old app.ini and --data for the Blood Source directory.
 The exit code is 3 if a name is taken or something needs attention."#)
     Plan(PlanArguments),
+    @cli.Command(help: "Apply a reviewed JSON plan through the running server")
+    Apply(ApplyArguments),
+    @cli.Command(help: "Join an unclaimed author or release the reserved names, without granting rights")
+    Resolve(ResolveArguments),
+}
+
+@derive(cli.Command)
+pub struct ApplyArguments {
+    @cli.Command(value_name: "FILE", help: "The private file written by import plan --json")
+    pub plan: str,
+    @cli.Command(value_name: "DIR", help: "Private snapshot directory")
+    pub work: Option<str>,
+    pub output: Output,
 }
 
 @derive(cli.Command)
@@ -17,6 +30,20 @@ pub struct PlanArguments {
     pub work: Option<str>,
     @cli.Command(help: "Confirm anonymous viewing when the sign-in setting is absent. Never overrides a restriction")
     pub public_when_signed_out: bool,
+    @cli.Command(value_name: "OLD=NEW", help: "Join an old person to an existing person. May be repeated")
+    pub join: Vec<str>,
+    @cli.Command(value_name: "OLD=NEW", help: "Name the local owner for an old person or organisation. May be repeated")
+    pub owner: Vec<str>,
+    @cli.Command(value_name: "OLD=NEW", help: "Change an account name or OWNER/REPO to a new name. May be repeated")
+    pub rename: Vec<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Include only these repositories. May be repeated")
+    pub only: Vec<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Leave out a repository. May be repeated")
+    pub skip: Vec<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Permit public access if the old rights allow it. May be repeated")
+    pub public: Vec<str>,
+    @cli.Command(help: "Restore memberships for explicitly joined people")
+    pub with_rights: bool,
     pub output: Output,
 }
 
@@ -27,7 +54,7 @@ impl Answer for bs.ops.ImportPlan {
         for p in a.accounts { out.push("\n${p.kind} ${p.name}  ${p.decision}") }
         out.push("\n")
         for r in a.repositories {
-            let visibility = if r.private { "private" } else { "review visibility" }
+            let visibility = if r.private { "private" } else { "public by request" }
             out.push("\n${r.name}  ${r.format}  $visibility  ${r.bytes} bytes  ${r.decision}")
         }
         out.push("\n")
@@ -42,9 +69,49 @@ impl Answer for bs.ops.ImportPlan {
 }
 
 priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { Machine } fails { Problem } {
-    let ImportArguments.Plan(a) = args
     let data = globals.data ?? std.sys.Env.var("BLOOD_SOURCE_DATA") ?? "/var/lib/blood-source"
-    let plan = bs.ops.import_plan(a.from, globals.config, data, a.work, a.public_when_signed_out) catch { e => fail ops_problem(e) }
+    if args is .Resolve(r) {
+        let choice = bs.ops.Resolution { source: r.source.clone(), old_id: r.old_id, join: r.join.clone(), free: r.free }
+        bs.ops.resolve_import(data, choice) catch { e => fail ops_problem(e) }
+        answer(choice, r.output)?
+        return .Fine
+    }
+    let .Plan(a) = args else {
+        let .Apply(apply) = args else { return .Found }
+        let result = bs.ops.import_apply(apply.plan, data, apply.work) catch { e => fail ops_problem(e) }
+        answer(result, apply.output)?
+        return if result.problems.is_empty() { .Fine } else { .Found }
+    }
+    let choices = bs.ops.ImportChoices { anonymous: a.public_when_signed_out, join: a.join.clone(), rename: a.rename.clone(),
+        owner: a.owner.clone(), only: a.only.clone(), skip: a.skip.clone(), public: a.public.clone(), with_rights: a.with_rights }
+    let plan = bs.ops.import_plan(a.from, globals.config, data, a.work, choices) catch { e => fail ops_problem(e) }
     answer(plan, a.output)?
     if plan.problems.is_empty() { .Fine } else { .Found }
+}
+
+impl Answer for bs.ops.Applied {
+    fn words(a: Self) -> str {
+        let out = "Source ${a.source}. Copied ${a.copied}, already imported ${a.unchanged}, left out ${a.skipped}."
+        for problem in a.problems { out.push("\n$problem") }
+        out
+    }
+}
+
+@derive(cli.Command)
+pub struct ResolveArguments {
+    @cli.Command(value_name: "ID", help: "Source identifier returned by apply")
+    pub source: str,
+    @cli.Command(value_name: "N", help: "Number of the author in the old installation")
+    pub old_id: i64,
+    @cli.Command(value_name: "NAME", help: "Join the author to this active local person")
+    pub join: Option<str>,
+    @cli.Command(help: "Allow the reserved names to be registered without joining the author")
+    pub free: bool,
+    pub output: Output,
+}
+
+impl Answer for bs.ops.Resolution {
+    fn words(a: Self) -> str {
+        if a.free { "Released the names of author ${a.old_id}." } else { "Joined author ${a.old_id}. No rights changed." }
+    }
 }

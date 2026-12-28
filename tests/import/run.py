@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A local plan against synthetic data, with SQLite's newest rows still in the WAL."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -10,10 +11,16 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 BINARY = Path(sys.argv[1]).resolve()
 HERE = Path(__file__).resolve().parent
+
+
+sys.path.insert(0, str(HERE.parent))
+import waiting  # noqa: E402
+from accounts import run as accounts  # noqa: E402
 
 
 def example(old):
@@ -138,6 +145,128 @@ def main(top):
     )
 
 
+def history(old, db):
+    """Build real packs and a commit reachable only through a review."""
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_AUTHOR_NAME="Ada", GIT_COMMITTER_NAME="Ada",
+               GIT_AUTHOR_EMAIL="ada@example.invalid", GIT_COMMITTER_EMAIL="ada@example.invalid")
+
+    def git(*args, data=b""):
+        return subprocess.check_output(["git", "-C", root, *args], input=data, env=env, timeout=20).decode().strip()
+
+    for name in ("red.cell", "red.cell.wiki"):
+        root = old / "git/repositories/ada" / f"{name}.git"
+        git("init", "--bare", "--quiet", "--template=")
+        blob = git("hash-object", "-w", "--stdin", data=b"# Test\n")
+        tree = git("mktree", data=f"100644 blob {blob}\tHome.md\n".encode())
+        head = git("commit-tree", tree, "-m", "First")
+        git("update-ref", "refs/heads/main", head)
+        if name == "red.cell":
+            git("update-ref", "refs/pull/9/head", head)
+            git("repack", "-adq")
+            git("pack-refs", "--all")
+            hidden = git("commit-tree", tree, "-m", "Reviewed")
+            db.execute("UPDATE review SET commit_id=?", (hidden,))
+            db.execute("UPDATE pull_request SET merge_base=?, merged_commit_id=?", (head, head))
+            db.commit()
+    return hidden
+
+
+def publication(top):
+    old, new, plan = top / "source", top / "destination", top / "reviewed.json"
+    db = example(old)
+    try:
+        hidden = history(old, db)
+    finally:
+        db.close()
+    (old / "app.ini").write_text("[database]\nDB_TYPE=sqlite3\n[service]\nREQUIRE_SIGNIN_VIEW=false\n")
+    before = contents(old)
+
+    def call(*args, status=0):
+        result = subprocess.run([BINARY, "--data", new, *args], capture_output=True, timeout=45, check=False)
+        assert result.returncode == status, (result.returncode, result.stderr, result.stdout[:300] if args[0] == "import" else "")
+        return result.stdout
+
+    call("admin", "person", "create", "alice", "--admin")
+    call("admin", "person", "create", "bob")
+    make = ["import", "plan", "--work", top / "work", "--from", old, "--config", old / "app.ini",
+            "--join", "Ada=alice", "--join", "Bo=bob", "--with-rights", "--json"]
+    apply = ["import", "apply", "--work", top / "work", "--plan", plan, "--json"]
+    plan.write_bytes(call(*make, "--only", "Ada/Red.Cell"))
+    fixture = json.loads(plan.read_bytes())
+    fixture["repositories"][3]["private"] = False
+    plan.write_text(json.dumps(fixture))
+    call(*apply, status=1)
+    plan.write_bytes(call(*make, "--only", "Ada/Red.Cell"))
+
+    def rows(query, params=()):
+        with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as store:
+            return store.execute(query, params).fetchall()
+
+    accounts.BINARY = BINARY
+    for at in ("git", "large", "full", "1", "2"):
+        server = accounts.Server(new, **{**os.environ, "LD_PRELOAD": str(top / "stop.so"), "BS_TEST_IMPORT_STOP": at})
+        try:
+            call(*apply, status=1)
+            if at != "full":
+                assert server.process.wait(10) == -signal.SIGKILL, at
+            assert not rows("SELECT id FROM repositories"), at
+        finally:
+            server.stop()
+    server = accounts.Server(new, **os.environ)
+    try:
+        result = json.loads(call(*apply))
+        assert result["copied"] == 1, result
+        assert rows("SELECT count(*) FROM repositories") == [(2,)]
+        assert not rows("SELECT * FROM import_staging")
+        assert rows("SELECT target FROM import_refs WHERE name LIKE 'refs/blood-source/import/%' AND target=?", (hidden,)) == [(hidden,)]
+        plan.write_bytes(call(*make, "--owner", "Vessel=alice", "--public", "Ada/Stamp"))
+        result = json.loads(call(*apply))
+        assert result["copied"] == 4 and result["unchanged"] == 1, result
+        assert rows("SELECT count(*) FROM large_files") == [(1,)]
+        assert rows("SELECT count(*) FROM lfs_files") == [(2,)]
+        assert rows("SELECT count(*) FROM team_members") == [(2,)]
+        assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
+        assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
+        assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
+        assert server.ask("GET", "/api/v1/repos/alice/Stamp")[0] == 200
+        assert not rows("SELECT id FROM accounts WHERE name_key='cy'")
+        call("admin", "person", "create", "cy", status=1)
+    finally:
+        server.stop()
+    server = accounts.Server(new, **os.environ)
+    try:
+        assert not rows("SELECT id FROM repositories WHERE import_hold<>1 OR has_actions<>0")
+        for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes"):
+            assert not rows(f"SELECT 1 FROM {table}"), table
+        assert not rows("SELECT id FROM events WHERE repository_id IS NOT NULL")
+        # A restart counts the default branch without producing a push.
+        # Wait for the durable tally before comparing the database.
+        with waiting.deadline("count the imported branch after restart", 45):
+            while not rows("""SELECT 1 FROM repositories r JOIN refs f ON f.repository_id=r.id
+                              JOIN commit_tallies t ON t.repository_id=r.id AND t.counted_to=f.target
+                              WHERE r.name='Red.Cell' AND f.name='refs/heads/' || r.default_branch"""):
+                time.sleep(0.025)
+        with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as store:
+            # Startup maintenance records each step while it is running.
+            def snapshot():
+                return [line for line in store.iterdump() if not line.startswith('INSERT INTO "careful_steps"')]
+
+            original = snapshot()
+            again = json.loads(call(*apply))
+            assert again["unchanged"] == 5 and not again["copied"], again
+            after = snapshot()
+            assert after == original, {s.split(" VALUES")[0][:70] for s in set(after) ^ set(original)}
+        call("import", "resolve", "--source", result["source"], "--old-id", "3", "--free")
+        call("admin", "person", "create", "cy")
+        assert rows("SELECT account_id FROM import_accounts WHERE old_id=3") == [(None,)]
+        assert contents(old) == before
+    finally:
+        server.stop()
+    print("Import publication passed with Git, wiki, LFS, rights, restart, interrupted transfers, full disk and replay.")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bs-import-") as directory:
         main(Path(directory))
+        publication(Path(directory))

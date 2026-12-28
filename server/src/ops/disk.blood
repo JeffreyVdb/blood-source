@@ -3,6 +3,8 @@ namespace bs.ops
 
 /// The call for free space, which Blood's library lacks.
 pub shareable extern service Disk {
+    priv fn import_names(root: i32, path: [u8], mut buf: [u8]) -> i64 = "bs_system_import_names";
+    priv fn import_open(root: i32, path: [u8]) -> i32 = "bs_system_import_open";
     priv fn import_root(path: [u8]) -> i32 = "bs_system_import_root";
     priv fn import_close(fd: i32) = "bs_system_import_close";
     priv fn import_read(root: i32, path: [u8], mut buf: [u8]) -> i64 = "bs_system_import_read";

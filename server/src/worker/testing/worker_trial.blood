@@ -192,4 +192,7 @@ priv layer NoSessions: bs.link.Sessions { fn run(asked: bs.link.Session, stream:
 priv layer NoHooks: bs.link.Hooks {
     fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) -> Option<str> fails { bs.link.NotAllowed } { fail bs.link.NotAllowed { message: "No." } }
 }
-priv layer NoAdmin: bs.link.Admin { fn answer(request: str) -> str fails { bs.link.NotNow } { request.clone() } }
+priv layer NoAdmin: bs.link.Admin {
+    fn receive(stream: bs.link.Stream) fails { bs.link.NotNow } { fail bs.link.NotNow { message: "No imports." } }
+    fn answer(request: str) -> str fails { bs.link.NotNow } { request.clone() }
+}

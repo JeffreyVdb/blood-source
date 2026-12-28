@@ -1,0 +1,93 @@
+/// Durable import identities, reservations and publication checkpoints.
+namespace bs.store
+
+priv const M0060: str = r#"
+CREATE TABLE import_sources (
+    id TEXT PRIMARY KEY CHECK(length(id)=32),
+    marks TEXT NOT NULL UNIQUE,
+    digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- A historical name is never a login. Only an explicit mapping gives it a person here.
+CREATE TABLE import_accounts (
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('person','organisation')),
+    name TEXT NOT NULL,
+    account_id INTEGER REFERENCES accounts(id),
+    owner_id INTEGER REFERENCES accounts(id),
+    approved_owner INTEGER REFERENCES accounts(id),
+    digest TEXT NOT NULL,
+    PRIMARY KEY(source,old_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE import_teams (
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_id INTEGER NOT NULL,
+    team_id INTEGER NOT NULL UNIQUE,
+    PRIMARY KEY(source,old_id)
+) STRICT, WITHOUT ROWID;
+
+-- owner_id zero reserves an account name. Other rows reserve old repository names.
+CREATE TABLE import_names (
+    owner_id INTEGER NOT NULL,
+    name_key TEXT NOT NULL,
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_id INTEGER NOT NULL,
+    PRIMARY KEY(owner_id,name_key)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER reserve_import_account BEFORE INSERT ON accounts
+WHEN EXISTS(SELECT 1 FROM import_names WHERE owner_id=0 AND name_key=new.name_key)
+BEGIN SELECT RAISE(ABORT,'Reserved account name'); END;
+CREATE TRIGGER reserve_import_rename BEFORE UPDATE OF name_key,deleted_at ON accounts
+WHEN new.deleted_at IS NULL AND EXISTS(SELECT 1 FROM import_names WHERE owner_id=0 AND name_key=new.name_key)
+BEGIN SELECT RAISE(ABORT,'Reserved account name'); END;
+CREATE TRIGGER reserve_import_repository BEFORE INSERT ON repositories
+WHEN EXISTS(SELECT 1 FROM import_names WHERE owner_id=new.owner_id AND name_key=new.name_key)
+BEGIN SELECT RAISE(ABORT,'Reserved repository name'); END;
+CREATE TRIGGER reserve_import_move BEFORE UPDATE OF name_key,owner_id,deleted_at ON repositories
+WHEN new.deleted_at IS NULL AND EXISTS(SELECT 1 FROM import_names WHERE owner_id=new.owner_id AND name_key=new.name_key)
+BEGIN SELECT RAISE(ABORT,'Reserved repository name'); END;
+
+-- Keep the mapping after deletion. A retry must never recreate a deleted repository.
+CREATE TABLE import_repositories (
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_id INTEGER NOT NULL,
+    repository_id INTEGER NOT NULL UNIQUE,
+    source_digest TEXT NOT NULL,
+    local_digest TEXT NOT NULL,
+    published_at INTEGER NOT NULL,
+    PRIMARY KEY(source,old_id)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE repositories ADD COLUMN import_hold INTEGER NOT NULL DEFAULT 0 CHECK(import_hold IN (0,1));
+
+-- Git refs outside the push record. A backup checks these too.
+CREATE TABLE import_refs (
+    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY(repository_id,name)
+) STRICT, WITHOUT ROWID;
+
+-- A failed publication releases only this attempt's links. The normal grace period still applies.
+CREATE TABLE import_staging (
+    storage_key TEXT PRIMARY KEY CHECK(length(storage_key)=32),
+    created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE import_files (
+    storage_key TEXT NOT NULL REFERENCES import_staging(storage_key) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL REFERENCES large_files(sha256),
+    PRIMARY KEY(storage_key,sha256)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX import_files_by_hash ON import_files(sha256);
+
+-- A reminder for the owner. Never a source of credentials for a job.
+CREATE TABLE import_secret_names (
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_owner INTEGER NOT NULL,
+    old_repository INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(source,old_owner,old_repository,name)
+) STRICT, WITHOUT ROWID;
+"#

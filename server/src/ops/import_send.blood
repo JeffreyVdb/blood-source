@@ -1,0 +1,207 @@
+/// The command has the only handles to the old installation. Even a name in
+/// the reviewed file must be reproduced from the source before it is opened.
+namespace bs.ops
+
+@derive(std.Json)
+priv struct Introduction {
+    protocol: i64,
+    destination: str,
+    accounts: Vec<OldAccount>,
+    roster: Roster,
+    rights: bool,
+    public: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Piece { name: str, size: u64 }
+
+priv const IMPORT_CHUNK: u64 = 65536
+priv const IMPORT_MAX: u64 = 1_099_511_627_776
+priv const IMPORT_MESSAGE: u64 = 8_388_608
+
+priv fn cannot_send() -> Error { import_error("The source changed or a file could not be read safely.") }
+
+priv fn read_old(root: i32, path: str, name: str, send: |[u8]| -> () from { send } fails E) -> u64 needs { Disk, std.sys.Fs } fails { Error, E } {
+    let raw = Disk.import_open(root, path)
+    if raw < 0 { fail cannot_send() }
+    let file = std.os.from_raw(raw)
+    defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.size(file) catch { _ => fail cannot_send() }
+    if size > IMPORT_MAX || (name == "packed-refs" && size > IMPORT_MESSAGE)
+        || ((name == "HEAD" || name.starts_with("refs/")) && size > 1100) { fail cannot_send() }
+    send(std.bytes.of_str("${std.json.encode(Piece { name: name.clone(), size })}\n"))?
+    let chunk = std.bytes.Bytes.with_capacity(IMPORT_CHUNK)
+    let at: u64 = 0
+    while at < size {
+        chunk.clear()
+        let n = std.sys.Fs.read_at(file, at, std.num.min(IMPORT_CHUNK, size - at), mut chunk) catch { _ => fail cannot_send() }
+        if n == 0 { fail cannot_send() }
+        send(chunk)?
+        at += n
+    }
+    let after = std.sys.Fs.size(file) catch { _ => fail cannot_send() }
+    if size != after { fail cannot_send() }
+    size
+}
+
+/// A stable ordering and length-delimited headers make a digest unambiguous.
+priv fn git_files(root: i32, paths: OldPaths, name: str, format: str, send: |[u8]| -> () from { send } fails E) -> str needs { Disk, std.sys.Fs } fails { Error, E } {
+    let kind = bs.vcs.hash_named(format) ?? fail cannot_send()
+    let path = "${paths.repositories}/${bs.names.key(name)}.git"
+    let bytes = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
+    let n = Disk.import_names(root, path, mut bytes.slice_mut(0, bytes.len()))
+    if n <= 0 { fail cannot_send() }
+    let text = std.bytes.to_str(bytes.view_range(0, n.to_u64())) catch { _ => fail cannot_send() }
+    let names = text.split("\u{0}")
+    if names.len() > 100001 { fail cannot_send() }
+    names.sort()
+    let hash = std.crypto.Sha256.new()
+    let left = IMPORT_MAX
+    for part in names {
+        if part == "" { continue }
+        if part != "HEAD" && part != "packed-refs" && !allowed_ref(part) && !allowed_object(part, kind) { fail cannot_send() }
+        let count = read_old(root, "$path/$part", part, { chunk =>
+            hash.update(chunk)
+            send(chunk)?
+        })?
+        if count > left { fail cannot_send() }
+        left -= count
+    }
+    std.enc.hex_str(hash.finish())
+}
+
+priv fn send_bytes(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { Error } {
+    if bytes.len() > IMPORT_MESSAGE { fail import_error("Import metadata exceeds the size limit.") }
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + IMPORT_CHUNK, bytes.len())
+        std.sys.Net.send(fd, bs.link.encode(.Input, bytes[at..end])) catch { _ => fail import_error("The server ended the import. Check the plan and retry.") }
+        at = end
+    }
+}
+
+priv fn send_note(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { Error } {
+    send_bytes(fd, std.bytes.of_str("$text\n"))?
+}
+
+priv fn reply(fd: std.os.Fd, last: bool) -> str needs { bs.link.Caller } fails { Error } {
+    bs.link.import_reply(fd, last) catch { e => fail import_error(e.message()) }
+}
+
+priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
+    let n = Disk.import_read(-1, file, mut buf.slice_mut(0, buf.len()))
+    if n <= 0 { fail import_error("Cannot read the reviewed plan. Use a regular file of at most 8 MiB.") }
+    if !small_message(buf.view_range(0, n.to_u64())) { fail import_error("The reviewed file exceeds the plan limits.") }
+    let plan = std.json.decode_bytes<ImportPlan>(buf.view_range(0, n.to_u64())) catch { _ => fail import_error("Cannot read this version of the plan.") }
+    let seal = plan.seal.clone()
+    plan.seal = ""
+    if plan.protocol != 1 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
+        fail import_error("Use an unchanged plan made for this Blood Source installation.")
+    }
+    plan
+}
+
+pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { Machine, bs.link.Caller } fails { Error } {
+    let plan = read_review(file)?
+    let state: [u64; 15] = [0; 15]
+    let fresh = make_plan(plan.directory, plan.config, data, work, plan.choices, false, mut state)?
+    if fresh.evidence != plan.evidence || plan.roster.marks == "" || fresh.accounts.len() != plan.accounts.len()
+        || fresh.repositories.len() != plan.repositories.len() || std.json.encode(fresh.roster) != std.json.encode(plan.roster) {
+        fail import_error("The source or destination no longer matches the reviewed plan. Make a new plan.")
+    }
+    for i in 0..plan.accounts.len() {
+        let expected = fresh.accounts[i].clone()
+        expected.joined_id = plan.accounts[i].joined_id
+        expected.owner_id = plan.accounts[i].owner_id
+        if std.json.encode(expected) != std.json.encode(plan.accounts[i]) {
+            fail import_error("Resolve account names in a new plan before applying it.")
+        }
+    }
+    for i in 0..plan.repositories.len() {
+        if plan.repositories[i].selected && std.json.encode(fresh.repositories[i]) != std.json.encode(plan.repositories[i]) { fail cannot_send() }
+    }
+    let old = Disk.import_root(plan.directory)
+    if old < 0 { fail cannot_send() }
+    defer Disk.import_close(old)
+    let paths = old_paths(old, plan.config, plan.choices.anonymous)?
+    if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 { fail cannot_send() }
+    let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
+    defer std.sys.Net.close_quiet(move fd)
+    let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
+        roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
+    send_note(fd, std.json.encode(begin))?
+    let result = Applied { source: reply(fd, false)? }
+    for r in plan.repositories {
+        if !r.selected {
+            result.skipped += 1
+            if !r.decision.starts_with("Skip") { result.problems.push("${r.name}: ${r.decision}.") }
+            continue
+        }
+        send_note(fd, std.json.encode(r))?
+        let status = reply(fd, false)?
+        if status == "unchanged" { result.unchanged += 1; continue }
+        if status != "send" { result.problems.push("${r.name}: $status"); continue }
+        let sent = git_files(old, paths, r.name, r.format, { bytes => send_bytes(fd, bytes)? })?
+        if sent != r.git { fail cannot_send() }
+        send_note(fd, "")?
+        if r.wiki {
+            let wiki = git_files(old, paths, "${r.name}.wiki", r.format, { bytes => send_bytes(fd, bytes)? })?
+            if wiki != r.wiki_git { fail cannot_send() }
+            send_note(fd, "")?
+        }
+        for f in r.files {
+            let below = old_file_path(f.oid, true) ?? fail cannot_send()
+            let size = read_old(old, "${paths.lfs}/$below", f.oid, { bytes => send_bytes(fd, bytes)? })?
+            if f.size < 0 || size != f.size.to_u64() { fail cannot_send() }
+        }
+        if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || old_paths(old, plan.config, plan.choices.anonymous)? != paths
+            || git_files(old, paths, r.name, r.format, { _ => () })? != r.git
+            || (r.wiki && git_files(old, paths, "${r.name}.wiki", r.format, { _ => () })? != r.wiki_git) { fail cannot_send() }
+        send_note(fd, "publish")?
+        let done = reply(fd, false)?
+        if done == "copied" { result.copied += 1 } else { result.problems.push("${r.name}: $done") }
+    }
+    std.sys.Net.send(fd, bs.link.encode(.InputEnd, [])) catch { _ => fail cannot_send() }
+    let _ = reply(fd, true)?
+    result
+}
+
+priv fn old_head(root: i32, paths: OldPaths, name: str) -> Option<str> needs { Disk } {
+    let path = "${paths.repositories}/${bs.names.key(name)}.git/HEAD"
+    let bytes = std.bytes.Bytes.zeroed(1100)
+    let n = Disk.import_read(root, path, mut bytes.slice_mut(0, bytes.len()))
+    if n <= 0 { return .None }
+    let text = (try std.bytes.to_str(bytes.view_range(0, n.to_u64()))).ok()?
+    if !text.starts_with("ref: refs/heads/") { return .None }
+    let branch = text[16..].trim().clone() // slice: the ASCII prefix was checked
+    let _ = bs.vcs.RefName.branch(branch)?
+    .Some(branch)
+}
+
+/// Cap nesting and item count before the typed decoder allocates vectors.
+/// The decoder still checks all JSON syntax and field types.
+priv fn small_message(bytes: [u8]) -> bool {
+    let quoted = false
+    let escaped = false
+    let depth: u64 = 0
+    let entries: u64 = 0
+    for b in bytes {
+        if quoted {
+            if escaped { escaped = false }
+            else if b == 92 { escaped = true }
+            else if b == 34 { quoted = false }
+        } else if b == 34 { quoted = true }
+        else if b == 123 || b == 91 {
+            if depth >= 12 { return false }
+            depth += 1
+        } else if b == 125 || b == 93 {
+            if depth == 0 { return false }
+            depth -= 1
+        } else if b == 44 {
+            entries += 1
+            if entries > 400000 { return false }
+        }
+    }
+    depth == 0 && !quoted
+}

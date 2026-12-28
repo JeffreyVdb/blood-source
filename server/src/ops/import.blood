@@ -4,6 +4,14 @@ namespace bs.ops
 @derive(std.Json)
 pub struct ImportPlan {
     pub source: str = "",
+    pub protocol: i64 = 1,
+    pub directory: str = "",
+    pub config: Option<str> = .None,
+    pub choices: ImportChoices = ImportChoices {},
+    pub destination: str = "",
+    pub roster: Roster = Roster {},
+    pub evidence: str = "",
+    pub seal: str = "",
     pub source_may_be_live: bool = false,
     pub omitted_problems: u64 = 0,
     pub checked_destination: bool = false,
@@ -22,7 +30,21 @@ pub struct ImportPlan {
 pub struct ImportCount { pub kind: str, pub count: i64 }
 
 @derive(std.Json)
-pub struct OldAccount { pub id: i64, pub name: str, pub kind: str, pub decision: str }
+pub struct OldAccount {
+    pub id: i64,
+    pub name: str,
+    pub kind: str,
+    pub decision: str,
+    pub created: i64,
+    pub updated: i64,
+    pub title: str,
+    pub description: str,
+    pub target: str = "",
+    pub join: str = "",
+    pub owner: str = "",
+    pub joined_id: i64 = 0,
+    pub owner_id: i64 = 0,
+}
 
 @derive(std.Json)
 pub struct OldRepository {
@@ -33,6 +55,23 @@ pub struct OldRepository {
     pub bytes: u64 = 0,
     pub wiki: bool = false,
     pub decision: str = "Copy",
+    pub target: str = "",
+    pub owner: i64,
+    pub created: i64,
+    pub updated: i64,
+    pub branch: str,
+    pub description: str,
+    pub archived: bool,
+    pub archived_at: i64,
+    pub template: bool,
+    pub fork: i64,
+    pub selected: bool = false,
+    pub allowed_public: bool = false,
+    pub git: str = "",
+    pub wiki_git: str = "",
+    pub wiki_branch: str = "",
+    pub keep: Vec<OldTip> = [],
+    pub files: Vec<OldLarge> = [],
 }
 
 priv fn import_problem(mut plan: ImportPlan, message: str) {
@@ -49,7 +88,14 @@ priv fn leave_import(work: i32) needs { Disk } {
     Disk.import_close(work)
 }
 
-pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<str>, anonymous: bool) -> ImportPlan needs { Machine } fails { Error } {
+pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<str>, choices: ImportChoices) -> ImportPlan needs { Machine } fails { Error } {
+    let stamps: [u64; 15] = [0; 15]
+    make_plan(from, config, data, scratch, choices, true, mut stamps)?
+}
+
+priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str>, choices: ImportChoices, inspect_target: bool, mut state: [u64; 15]) -> ImportPlan needs {
+    Machine,
+} fails { Error } {
     let old = Disk.import_root(from)
     if old < 0 { fail import_error("Cannot open the old data directory without following links.") }
     defer Disk.import_close(old)
@@ -67,14 +113,20 @@ pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<st
     defer leave_import(work)
     let dir = "/proc/self/fd/$work"
     if !csqlite.bound_heap(134217728) { fail import_error("Cannot limit SQLite memory for this inspection.") }
-    let plan = stable_source(old, work, dir, config, anonymous)?
+    let plan = stable_source(old, work, dir, config, choices.anonymous, mut state)?
+    plan.directory = from.clone()
+    plan.config = config.clone()
+    plan.choices = choices.clone()
+    choose(mut plan)?
+    plan.evidence = evidence(plan)
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
-    if target >= 0 {
+    if inspect_target && target >= 0 {
         let file = "blood-source.db"
         let empty = std.bytes.Bytes.new()
         let n = Disk.import_read(target, file, mut empty.slice_mut(0, 0))
         if n != -2 {
-            let ready = for _ in 0..3 {
+            let ready = for attempt in 0..3 {
+                if attempt > 0 { std.time.sleep(std.time.millis(100)) }
                 if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
                 let stamps: [u64; 15] = [0; 15]
                 if snapshot(target, work, dir, file, mut stamps, mut plan)? {
@@ -87,7 +139,8 @@ pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<st
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
     plan.limits = [
-        "Only a plan. No data has been imported. Git objects and file hashes still need verification.",
+        "Only a plan. Apply verifies Git and large files before publication. Pictures and discussions are left for later.",
+        "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",
         "Check access to code, issues, merge requests, wikis and other repository parts separately (repo_unit).",
         "Confirm the sign-in policy. Environment overrides are invisible to this command.",
         "Join accounts only by explicit choice. Keep unmatched authors as names. Never copy credentials.",
@@ -98,20 +151,27 @@ pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<st
         plan.limits.push("The source looks live. This is an estimate. Git, LFS and attachments can change separately from the database.")
     }
     describe_storage(mut plan)
+    let encoded = std.json.encode(plan)
+    if encoded.len() > IMPORT_MESSAGE - 128 || !small_message(std.bytes.of_str(encoded)) { fail import_error("The reviewed plan exceeds 8 MiB.") }
+    plan.seal = fingerprint(encoded)
     plan
 }
 
 /// Keep the names of the migrations that introduce storage here, alongside the
 /// count they affect. Consult this binary even when there is no destination yet.
 /// When adding a feature, check its migration name here too.
-priv fn describe_storage(mut plan: ImportPlan) {
-    let capabilities = [
+priv fn import_storage() -> Vec<(str, str, str)> {
+    [
         ("Releases", "releases", "releases and assets"), ("Release assets", "releases", "release assets"),
         ("Wikis", "wikis", "wikis"), ("Teams", "teams", "custom teams and their rights"),
         ("Dependencies", "dependencies", "issue dependencies"), ("Time entries", "times", "tracked time"),
         ("Rules requiring signatures", "signing", "signature requirements"),
         ("Repository templates", "template_repositories", "repository templates"),
     ]
+}
+
+priv fn describe_storage(mut plan: ImportPlan) {
+    let capabilities = import_storage()
     let covered: std.Set<str> = std.Set.new()
     for migration in bs.store.migrations() { covered.insert(migration.name.clone()) }
     for (count, feature, what) in capabilities {
@@ -128,15 +188,38 @@ priv fn describe_storage(mut plan: ImportPlan) {
 
 /// A server finishing work after a push can change its WAL during a short inventory.
 /// Discard the whole attempt, including the report. Never combine generations.
-priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>, anonymous: bool) -> ImportPlan needs { Disk, csqlite.Sys } fails { Error } {
+priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>, anonymous: bool, mut stamps: [u64; 15]) -> ImportPlan needs {
+    Machine,
+} fails { Error } {
     for _ in 0..3 {
         if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
         let paths = old_paths(old, config, anonymous)?
         let plan = ImportPlan { visibility: paths.visibility.clone() }
-        let stamps: [u64; 15] = [0; 15]
         if !snapshot(old, work, dir, paths.database, mut stamps, mut plan)? { continue }
         plan.source_may_be_live = stamps[14] != 0 || stamps[7] != 0
         read_source("$dir/copy", old, paths, mut plan)?
+        for i in 0..plan.repositories.len() {
+            if plan.repositories[i].decision != "Copy" { continue }
+            let name = plan.repositories[i].name.clone()
+            if plan.repositories[i].wiki {
+                let branch = old_head(old, paths, "$name.wiki") ?? ""
+                let wiki = git_files(old, paths, "$name.wiki", plan.repositories[i].format, { _ => () }) ?? ""
+                if branch == "" || wiki == "" {
+                    plan.repositories[i].decision = "Cannot inventory the wiki"
+                    import_problem(mut plan, "$name: cannot inventory the wiki.")
+                    continue
+                }
+                plan.repositories[i].wiki_branch = branch
+                plan.repositories[i].wiki_git = wiki
+            }
+            match try git_files(old, paths, name, plan.repositories[i].format, { _ => () }) {
+                .Ok(hash) => plan.repositories[i].git = hash.clone(),
+                .Err(_) => {
+                    plan.repositories[i].decision = "Cannot inventory the Git files"
+                    import_problem(mut plan, "$name: cannot inventory the Git files.")
+                },
+            }
+        }
         if Disk.import_stage(old, work, paths.database, mut stamps, 1) == 0 && old_paths(old, config, anonymous)? == paths { return plan }
     }
     fail import_error("The source changed or its snapshot failed verification three times. Try a consistent, checked backup.")
@@ -235,24 +318,8 @@ priv fn compare_names(path: str, mut plan: ImportPlan) needs { csqlite.Sys } fai
             if missing != "" { fail import_error("Cannot compare names in Blood Source. $missing") }
         }
         try {
-            for i in 0..plan.accounts.len() {
-                let key = bs.names.key(plan.accounts[i].name)
-                if sql"SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL".scalar<i64>()? > 0 {
-                    let person = plan.accounts[i].kind == "person"
-                    let here = sql"SELECT count(*) FROM accounts WHERE name_key=$key AND kind='person' AND disabled_at IS NULL AND deleted_at IS NULL".scalar<i64>()?
-                    plan.accounts[i].decision = if person && here == 1 { "Taken. May join this person explicitly" } else { "Taken. Choose another name" }
-                    import_problem(mut plan, "Account name taken: ${plan.accounts[i].name}")
-                }
-            }
-            for i in 0..plan.repositories.len() {
-                let parts = bs.names.key(plan.repositories[i].name).split("/")
-                if parts.len() != 2 { continue }
-                if sql"SELECT count(*) FROM repositories r JOIN accounts a ON r.owner_id=a.id
-                    WHERE a.name_key=${parts[0]} AND r.name_key=${parts[1]} AND r.deleted_at IS NULL AND a.deleted_at IS NULL".scalar<i64>()? > 0 {
-                    plan.repositories[i].decision = "Taken. Leave unchanged"
-                    import_problem(mut plan, "Repository name taken: ${plan.repositories[i].name}")
-                }
-            }
+            plan.destination = sql"SELECT id FROM instance WHERE only_row=1".scalar<str>()?
+            destination_names(mut plan)?
             plan.checked_destination = true
         } catch { _ => fail problem }
     }

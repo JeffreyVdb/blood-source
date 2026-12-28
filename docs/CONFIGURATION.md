@@ -189,7 +189,7 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `import plan`, `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
+| 3 | `import plan`, `import apply`, `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
 | 4 | The server does not have it, or your token may not see it |
 | 5 | The server wants a token, or one with more rights |
 | 6 | Not possible at the moment, such as merging something that lacks an approval |
@@ -198,4 +198,4 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 
 Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `import plan`, `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `import plan`, `import apply`, `import resolve`, `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

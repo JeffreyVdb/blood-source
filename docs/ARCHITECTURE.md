@@ -33,7 +33,7 @@ In `server/src/`, one directory per namespace:
 | `bs.cli` | Commands, arguments, exit codes, messages | 1 |
 | `bs.config` | Settings from flags, environment and file | 1 |
 | `bs.store` | Data directory, lock, opening the database, migrations, snapshots | 1 |
-| `bs.ops` | [`import plan`](IMPORT.md), `backup`, `backup verify`, `restore`, `doctor` | 1 |
+| `bs.ops` | [`import plan`, `apply` and `resolve`](IMPORT.md), `backup`, `backup verify`, `restore`, `doctor` | 1 |
 | `bs.vcs` | Repositories on the disk: everything that runs `git`, as the service `VersionControl`. Knows nothing of accounts, the database or HTTP | 2 |
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |

@@ -1,0 +1,141 @@
+/// The receiver is provided only on the operator socket of serve. A session
+/// has one roster, then one acknowledgement per repository and its wiki.
+namespace bs.ops
+
+pub bundle Receiver = { bs.link.Wire, bs.vcs.Machine, bs.vcs.VersionControl, bs.large.Disk, bs.secrets.Secrets }
+
+priv fn bad_input() -> bs.link.NotNow { decline("The import stream is incomplete or invalid. Check the source and retry.") }
+
+priv fn note_from(s: bs.link.Stream, limit: u64) -> Option<str> needs { bs.link.Wire } fails { bs.link.NotNow } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() <= limit {
+        let n = s.read(mut buf, IMPORT_CHUNK) catch { _ => fail bad_input() }
+        if n == 0 && buf.len() == 0 { return .None }
+        if n == 0 || buf.len() > limit { fail bad_input() }
+        if buf.view_of()[buf.len() - 1] == '\n' {
+            let line = std.bytes.to_str(buf.view_range(0, buf.len() - 1)) catch { _ => fail bad_input() }
+            if !small_message(std.bytes.of_str(line)) { fail bad_input() }
+            return .Some(line)
+        }
+    }
+    fail bad_input()
+}
+
+priv fn acknowledge(s: bs.link.Stream, text: str) needs { bs.link.Wire } fails { bs.link.NotNow } {
+    s.output(std.bytes.of_str(text)) catch { _ => fail bad_input() }
+}
+
+priv fn take_chunk(s: bs.link.Stream, mut buf: std.bytes.Bytes, left: u64) -> u64 needs { bs.link.Wire } fails { bs.link.NotNow } {
+    buf.clear()
+    let n = s.read(mut buf, std.num.min(left, IMPORT_CHUNK)) catch { _ => fail bad_input() }
+    if n == 0 { fail bad_input() }
+    n
+}
+
+pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, sql.Db } fails { bs.link.NotNow } {
+    let start = note_from(s, IMPORT_MESSAGE)? ?? fail bad_input()
+    if start == "resolve" {
+        let text = note_from(s, 4096)? ?? fail bad_input()
+        let choice = std.json.decode<Resolution>(text) catch { _ => fail bad_input() }
+        bs.db.write({ tx => provide { sql.InTx(tx) } { resolve_author(choice)? } }) catch {
+            _ => fail decline("Check the source id, unjoined author number and local person."),
+        }
+        return
+    }
+    let begin = std.json.decode<Introduction>(start) catch { _ => fail bad_input() }
+    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin)? } }) catch {
+        bs.link.NotNow { message } => fail decline(message),
+        _ => fail decline("Cannot register names. Check the owner, joins, reserved names and available space."),
+    }
+    acknowledge(s, source)?
+    let public: std.Set<str> = std.Set.new()
+    for name in begin.public { public.insert(name.clone()) }
+    let seen: std.Set<i64> = std.Set.new()
+    while note_from(s, IMPORT_MESSAGE)? is .Some(text) {
+        let r = std.json.decode<OldRepository>(text) catch { _ => fail bad_input() }
+        if (!r.private && !public.contains(r.name)) || !seen.insert(r.id) || seen.len() > 10000 { fail bad_input() }
+        let status = prepare_repository(source, r) catch { _ => fail decline("Cannot check the publication history.") }
+        if status != "" { acknowledge(s, status)?; continue }
+        let key = random_key()
+        let wiki = if r.wiki { random_key() } else { "" }
+        start_stage(key, wiki) catch { _ => fail decline("Cannot reserve room for the incoming repository.") }
+        let applied = false
+        defer {
+            if !applied {
+                let _ = try give_back(l, key)
+                if wiki != "" { let _ = try give_back(l, wiki) }
+            }
+        }
+        let hash = bs.vcs.hash_named(r.format) ?? fail bad_input()
+        let repo = fresh(l, key, r.branch, hash)?
+        let pages: Option<bs.vcs.Repository> = if r.wiki { .Some(fresh(l, wiki, r.wiki_branch, hash)?) } else { Option<bs.vcs.Repository>.None }
+        acknowledge(s, "send")?
+        let git = receive_git(s, l, repo, hash, r.git)?
+        let other: Option<IncomingGit> = if pages is .Some(w) { .Some(receive_git(s, l, w, hash, r.wiki_git)?) } else { Option<IncomingGit>.None }
+        let valid = true
+        for f in r.files {
+            if !receive_large(s, l, key, f)? { valid = false }
+        }
+        if (note_from(s, 32)? ?? "") != "publish" { fail bad_input() }
+        if !valid {
+            acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
+            continue
+        }
+        let finished: Option<str> = try finish_git(repo.within(1800000), git, r.branch, hash, r.keep)
+        let wiki_refs = ""
+        if pages is .Some(w) && other is .Some(incoming) {
+            wiki_refs = finish_git(w.within(1800000), incoming, r.wiki_branch, hash, []) catch {
+                _ => { acknowledge(s, "Could not verify the wiki. Left unchanged.")?; continue },
+            }
+        }
+        let .Some(refs) = finished else {
+            acknowledge(s, "Could not verify Git objects, refs or commits. Left unchanged.")?
+            continue
+        }
+        bs.repositories.install_import(l, key) catch { _ => fail decline("Cannot sync the new repository. Check disk space.") }
+        if r.wiki { bs.repositories.install_import(l, wiki) catch { _ => fail decline("Cannot sync the new wiki. Check disk space.") } }
+        let saved: Option<()> = try bs.db.write({ tx => provide { sql.InTx(tx) } {
+            publish_import(source, r, Ready { key: key.clone(), refs: refs.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() })?
+        } })
+        if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
+        applied = true
+        acknowledge(s, "copied")?
+    }
+}
+
+priv fn fresh(l: bs.store.Layout, key: str, branch: str, hash: bs.vcs.HashKind) -> bs.vcs.Repository needs {
+    bs.vcs.VersionControl,
+} fails { bs.link.NotNow } {
+    let name = bs.vcs.RefName.branch(branch) ?? fail bad_input()
+    bs.vcs.VersionControl.create(std.path.join(l.tmp, "$key.git"), name, hash) catch { _ => fail decline("Cannot create a private staging repository.") }
+}
+
+priv fn receive_large(s: bs.link.Stream, l: bs.store.Layout, key: str, f: OldLarge) -> bool needs {
+    bs.large.Disk, bs.link.Wire, sql.Db,
+} fails { bs.link.NotNow } {
+    let header = note_from(s, 1024)? ?? fail bad_input()
+    let part = std.json.decode<Piece>(header) catch { _ => fail bad_input() }
+    if part.name != f.oid || !bs.store.is_sha256(part.name) || f.size < 0 || part.size != f.size.to_u64() || part.size > IMPORT_MAX { fail bad_input() }
+    let want = bs.large.File { sha256: f.oid.clone(), size: part.size }
+    let upload = bs.large.begin(l, 0, .None, want) catch { _ => fail decline("No room for a large file.") }
+    let moved: Option<()> = try feed_large(s, l, mut upload, part.size)
+    if moved is .None {
+        bs.large.Incoming.give_up(move upload)
+        fail decline("A large file was interrupted. Check the connection and free space.")
+    }
+    let done: Option<()> = try bs.large.keep(l, move upload, { tx, file => provide { sql.InTx(tx) } {
+        let _ = bs.db.run(sql"INSERT INTO import_files(storage_key,sha256) VALUES($key,${file.sha256}) ON CONFLICT DO NOTHING")?
+    } })
+    done is .Some
+}
+
+priv fn feed_large(s: bs.link.Stream, l: bs.store.Layout, mut upload: bs.large.Incoming, size: u64) needs {
+    bs.large.Disk, bs.link.Wire,
+} fails { bs.link.NotNow, bs.large.Failure } {
+    let buf = std.bytes.Bytes.with_capacity(IMPORT_CHUNK)
+    let left = size
+    while left > 0 {
+        left -= take_chunk(s, mut buf, left)?
+        upload.add(l, buf)?
+    }
+}

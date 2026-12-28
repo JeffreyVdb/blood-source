@@ -1,0 +1,146 @@
+/// Only the last transaction makes these directories and file links visible.
+namespace bs.ops
+
+priv fn start_stage(key: str, wiki: str) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        for k in [key.clone(), wiki.clone()] {
+            if k != "" { let _ = bs.db.run(sql"INSERT INTO import_staging(storage_key,created_at) VALUES($k,${bs.db.now()})")? }
+        }
+    } })?
+}
+
+/// The commit could have succeeded even if the caller got an error. Give
+/// up only keys which still belong to staging, never a published directory.
+priv fn give_back(l: bs.store.Layout, key: str) needs { std.sys.Fs, sql.Db } fails { bs.accounts.Problem } {
+    if !bs.store.is_storage_key(key) { return }
+    let _ = (try std.sys.Fs.remove_tree(std.path.join(l.tmp, "$key.git"))).is_ok()
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.db.run(sql"INSERT INTO purges(storage_key,created_at) SELECT storage_key,created_at FROM import_staging
+            WHERE storage_key=$key AND NOT EXISTS(SELECT 1 FROM repositories WHERE storage_key=$key)")?
+        let _ = bs.db.run(sql"DELETE FROM import_staging WHERE storage_key=$key")?
+    } })?
+}
+
+pub fn abandon_imports(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { bs.accounts.Problem } {
+    for row in bs.db.all<Key>(sql"SELECT storage_key FROM import_staging")? { give_back(l, row.storage_key)? }
+}
+
+priv fn prepare_repository(source: str, r: OldRepository) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    if r.id <= 0 || r.owner <= 0 || !r.selected || !bs.store.is_sha256(r.git) || bs.vcs.hash_named(r.format) is .None
+        || bs.vcs.RefName.branch(r.branch) is .None || (try bs.names.check_repository(r.target)).is_err()
+        || r.wiki != (r.wiki_git != "") || (r.wiki && (bs.vcs.RefName.branch(r.wiki_branch) is .None || !bs.store.is_sha256(r.wiki_git)))
+        || (!r.private && (!r.allowed_public || r.fork != 0)) || r.files.len() > 10000 || r.keep.len() > 10000
+        || r.created < 1 || r.created > 253402300799 || (try bs.accounts.check_text(.Description, r.description, 2000)).is_err() {
+        return "Invalid repository details. Left unchanged."
+    }
+    let total: u64 = 0
+    for f in r.files {
+        if f.size < 0 || !bs.store.is_sha256(f.oid) || f.size.to_u64() > IMPORT_MAX - total { return "Invalid large file. Left unchanged." }
+        total += f.size.to_u64()
+    }
+    let digest = fingerprint(std.json.encode(r))
+    if bs.db.first<Published>(sql"SELECT repository_id,source_digest,local_digest FROM import_repositories
+        WHERE source=$source AND old_id=${r.id}")? is .Some(saved) {
+        if saved.source_digest != digest { return "The source or the choices changed. Left unchanged." }
+        if local_digest(saved.repository_id)? != saved.local_digest { return "Changed or deleted here. Left unchanged." }
+        return "unchanged"
+    }
+    let id = local_owner(source, r.owner)?
+    if id == 0 { return "No active owner. Left unchanged." }
+    let name = bs.names.key(r.target)
+    if bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id=$id AND name_key=$name AND deleted_at IS NULL")? > 0 {
+        return "The name is taken. Left unchanged."
+    }
+    ""
+}
+
+priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT coalesce(max(a.id),0) FROM import_accounts m JOIN accounts a ON a.id=m.owner_id
+        WHERE m.source=$source AND m.old_id=$old AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (
+        (a.kind='person' AND m.kind='person' AND m.approved_owner=a.id) OR (a.kind='organisation' AND m.kind='organisation' AND a.is_private=1
+            AND EXISTS(SELECT 1 FROM organisation_members o JOIN accounts p ON p.id=o.account_id
+                WHERE o.organisation_id=a.id AND o.role='owner' AND p.id=m.approved_owner AND p.deleted_at IS NULL AND p.disabled_at IS NULL)))")?
+}
+
+priv struct Ready { key: str, refs: str, wiki: str, pages: str }
+
+priv fn publish_import(source: str, r: OldRepository, ready: Ready) needs {
+    sql.Db, std.sys.Clock,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    let Ready { key, refs, wiki, pages } = ready.clone()
+    let owner = local_owner(source, r.owner)?
+    if owner == 0 || bs.db.number(sql"SELECT count(*) FROM repository_redirects WHERE owner_id=$owner AND name_key=${bs.names.key(r.target)}")? > 0 {
+        fail mismatch()
+    }
+    let created = creation(r.created)?
+    let updated = creation(r.updated)?
+    let archived: Option<i64> = if r.archived { .Some(creation(r.archived_at)?) } else { .None }
+    let id = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,description,is_private,default_branch,
+        object_format,created_at,updated_at,archived_at,is_template,import_hold)
+        VALUES($key,$owner,${r.target},${bs.names.key(r.target)},${r.description},${r.private},${r.branch},
+            ${r.format},$created,$updated,$archived,${r.template},1) RETURNING id", .NameTaken)?
+    publish_refs(id, refs)?
+    if r.wiki {
+        let page = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,is_private,default_branch,
+                object_format,created_at,updated_at,archived_at,has_lfs,most_in_commit,wiki_of,import_hold)
+            SELECT $wiki,owner_id,substr(name,1,95)||'.wiki',name_key||'.wiki',is_private,${r.wiki_branch},
+                object_format,created_at,updated_at,archived_at,has_lfs,most_in_commit,id,1 FROM repositories WHERE id=$id RETURNING id", .NameTaken)?
+        publish_refs(page, pages)?
+    }
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"INSERT INTO lfs_files(repository_id,sha256,came_by,added_at)
+        SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key")?
+    let old = fingerprint(std.json.encode(r))
+    let local = local_digest(id)?
+    if local == "" { fail mismatch() }
+    let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at)
+        VALUES($source,${r.id},$id,$old,$local,$now)")?
+    let dropped = bs.db.run(sql"DELETE FROM import_staging WHERE storage_key IN ($key,$wiki)")?
+    if dropped != (if r.wiki { 2 } else { 1 }) { fail mismatch() }
+}
+
+priv fn publish_refs(id: i64, refs: str) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    for line in refs.lines() {
+        if line == "" { continue }
+        let parts = line.split(" ")
+        if parts.len() != 2 { fail bad_input() }
+        if parts[1].starts_with("refs/blood-source/") || parts[1].starts_with("refs/pull/") {
+            let _ = bs.db.run(sql"INSERT INTO import_refs(repository_id,name,target) VALUES($id,${parts[1]},${parts[0]})")?
+            continue
+        }
+        let _ = bs.db.run(sql"INSERT INTO refs(repository_id,name,target) VALUES($id,${parts[1]},${parts[0]})")?
+    }
+    if refs != "" { let _ = bs.db.run(sql"INSERT INTO maintenance(repository_id,pushes_since) VALUES($id,1)")? }
+}
+
+@derive(sql.Row)
+priv struct Published { repository_id: i64, source_digest: str, local_digest: str }
+
+@derive(sql.Row)
+priv struct StateLine { entry: str }
+
+/// Compare what we actually published. Omit maintenance counters, packing
+/// and access times. Restarting an import never grants access a second time.
+priv fn local_digest(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    let digest = std.crypto.Sha256.new()
+    let rows = bs.db.all<StateLine>(sql"SELECT json_array(id,storage_key,owner_id,name,description,is_private,default_branch,
+        object_format,archived_at,is_template,import_hold,has_lfs,wiki_of,updated_at) AS entry FROM repositories
+        WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
+    if rows.is_empty() || rows.len() > 2 { return "" }
+    for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }
+    let links = sql"SELECT json_array('ref',repository_id,name,target) AS entry FROM refs
+        WHERE repository_id=$id OR repository_id IN (SELECT id FROM repositories WHERE wiki_of=$id AND deleted_at IS NULL)
+        UNION ALL SELECT json_array('held',repository_id,name,target) FROM import_refs
+        WHERE repository_id=$id OR repository_id IN (SELECT id FROM repositories WHERE wiki_of=$id AND deleted_at IS NULL)
+        UNION ALL SELECT json_array('lfs',repository_id,sha256) FROM lfs_files WHERE repository_id=$id ORDER BY 1 LIMIT 210001"
+    let count: u64 = 0
+    let size: u64 = 0
+    let all = bs.db.all<StateLine>(links)?
+    for row in all {
+        size += row.entry.len()
+        count += 1
+        if count > 210000 || size > 33554432 { return "" }
+        digest.update(std.bytes.of_str("${row.entry}\n"))
+    }
+    std.enc.hex_str(digest.finish())
+}

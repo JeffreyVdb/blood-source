@@ -52,6 +52,9 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
                 .query_as<KnownRepository>()?
             for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
             for k in sql"SELECT storage_key FROM purges".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
+            if version >= 60 {
+                for k in sql"SELECT storage_key FROM import_staging".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
+            }
             for n in sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open'".query_as<Number>()? { out.open.push(n.id) }
             out.failing = sql"SELECT a.name AS owner, r.name, m.failures, m.last_error FROM maintenance m JOIN repositories r ON r.id = m.repository_id
                 JOIN accounts a ON a.id = r.owner_id WHERE m.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?

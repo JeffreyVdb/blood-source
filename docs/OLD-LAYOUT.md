@@ -165,12 +165,23 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   entries in `team`. Look at `team_user`, `team_repo`, `team_unit` and whether
   the team includes all repositories. A direct grant is in `collaboration`.
   Inspect `repo_unit` for the parts that exist and their options. A role alone
-  does not describe the rights to each part.
+  does not describe the rights to each part. In the four examples, membership
+  linked `org_user.org_id` and `uid`. The team link had `org_id`, `team_id`
+  and `uid`. On Ada/Red.Cell the code unit was type 1, the wiki type 5.
+  On both Forgejo versions the observed `default_permissions` on these
+  units was 0. Both Gitea versions had `anonymous_access_mode` and
+  `everyone_access_mode` set to 0 there. These are observations on the
+  examples with ordinary public access. Check site policy separately.
 * `repository.id` is separate from the name. Follow `owner_id` to the user.
   Check `is_private`, `is_empty`, `is_archived`, `is_fork`, `fork_id`,
   `is_template`, `template_id`, `is_mirror`, `default_branch` and
   `object_format_name`. The last was sha256 on Stamp and sha1 elsewhere.
-  Old names can also occur in `repo_redirect` and `user_redirect`.
+  In `repo_redirect`, follow `owner_id` and `lower_name` to
+  `redirect_repo_id`. In `user_redirect` follow `lower_name` to
+  `redirect_user_id`. Both repositories and users had `created_unix`
+  and `updated_unix` in seconds. Several creations shared a second.
+  In all four runs Archive had a positive `archived_unix` on its repository
+  row. The open repositories had zero there.
 * The bare repository for Ada/Red.Cell was `D/git/repositories/ada/red.cell.git`.
   Its wiki was another bare repository, `ada/red.cell.wiki.git`. The branch
   field was `wiki_branch` on Forgejo 17 and `default_wiki_branch` on Gitea 28.
@@ -197,7 +208,9 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
 * `pull_request.issue_id` points back to the issue. Compare head and base
   repository ids and branches, merge_base, has_merged, merged_commit_id,
   merger_id and merged_unix. We left 4 open, closed 5 and merged 6.
-  Reviews link by issue_id and keep reviewer_id and commit_id. Check
+  Reviews link by issue_id and keep reviewer_id and commit_id. Include
+  `pull_request.merge_base` and nonempty `merged_commit_id` when checking
+  that the history contains the objects a discussion refers to. Check
   `commit_status` separately from the review.
 * `comment` contains both messages and timeline events. In the 17.0.5
   experiment, type 0 was a message, 2 closing, 1 reopening, 19 the two

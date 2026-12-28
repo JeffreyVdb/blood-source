@@ -16,15 +16,20 @@ priv fn missing_in(table: str, fields: str) -> str needs { sql.Db } fails { sql.
 }
 
 priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
+    let forgejo = sql"SELECT count(*) FROM sqlite_schema WHERE name='forgejo_version'".scalar<i64>()? > 0
+    let access = missing_in("repo_unit", if forgejo { "default_permissions" } else { "anonymous_access_mode everyone_access_mode" })?
+    if access != "" { return access }
     for (_, table) in count_tables() {
         let missing = missing_in(table, "")?
         if missing != "" { return missing }
     }
     for (table, fields) in [
-        ("user", "id name type visibility is_restricted is_admin is_active prohibit_login"),
-        ("user_redirect", "lower_name"), ("repo_redirect", "owner_id lower_name"),
-        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template"),
-        ("issue", "is_pull poster_id"), ("pull_request", "has_merged"), ("comment", "type poster_id"),
+        ("user", "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description"),
+        ("user_redirect", "lower_name redirect_user_id"), ("repo_redirect", "owner_id lower_name redirect_repo_id"),
+        ("team", "id org_id name description"), ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
+        ("secret", "repo_id owner_id name"), ("review", "issue_id commit_id"), ("repo_unit", "repo_id type"),
+        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id"),
+        ("issue", "id repo_id is_pull poster_id"), ("pull_request", "issue_id has_merged merge_base merged_commit_id"), ("comment", "type poster_id"),
         ("release", "is_tag is_draft"), ("protected_branch", "require_signed_commits"),
         ("attachment", "repo_id release_id uuid size"), ("lfs_meta_object", "repository_id oid size"),
     ] {
@@ -85,16 +90,23 @@ priv fn old_version() -> Result<str, str> needs { sql.Db } fails { sql.Error } {
 }
 
 @derive(sql.Row)
-priv struct OldPerson { id: i64, name: str, kind: i64 }
+priv struct OldPerson { id: i64, name: str, kind: i64, created: i64, updated: i64, title: str, description: str }
 
 @derive(sql.Row)
-priv struct OldProject { id: i64, owner: str, name: str, format: str, hidden: bool }
+priv struct OldProject {
+    id: i64, owner: str, name: str, format: str, hidden: bool, owner_id: i64, created: i64, updated: i64, archived_at: i64,
+    branch: str, description: str, archived: bool, template: bool, fork: i64,
+}
 
 priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
     let people = sql"SELECT CASE WHEN typeof(id)='integer' THEN id ELSE -1 END AS id,
         CASE WHEN typeof(name)='text' AND length(CAST(name AS blob)) <= 256
             AND instr(name,char(0))=0 AND name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN name ELSE '' END AS name,
-        CASE WHEN typeof(type)='integer' THEN type ELSE -1 END AS kind
+        CASE WHEN typeof(type)='integer' THEN type ELSE -1 END AS kind,
+        CASE WHEN typeof(created_unix)='integer' THEN created_unix ELSE 0 END AS created,
+        CASE WHEN type=1 AND typeof(updated_unix)='integer' THEN updated_unix ELSE 0 END AS updated,
+        CASE WHEN type=1 AND typeof(full_name)='text' AND length(cast(full_name AS blob))<=256 THEN full_name ELSE '' END AS title,
+        CASE WHEN type=1 AND typeof(description)='text' AND length(cast(description AS blob))<=2000 THEN description ELSE '' END AS description
         FROM user ORDER BY id LIMIT 10001".query_as<OldPerson>()?
     if people.len() > 10000 { fail sql.Error.Internal }
     let names: std.Set<str> = std.Set.new()
@@ -107,7 +119,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             import_problem(mut plan, "Account ${p.id} needs a supported name and kind.")
             "Review manually"
         } else if p.kind == 0 { "Keep as a name unless explicitly joined" } else { "Review organisation visibility and rights" }
-        plan.accounts.push(OldAccount { id: p.id, name: bs.system.visible_line(p.name), kind, decision })
+        plan.accounts.push(OldAccount { id: p.id, name: bs.system.visible_line(p.name), kind, decision,
+            created: p.created, updated: p.updated, title: p.title.clone(), description: p.description.clone() })
     }
     let projects = sql"SELECT CASE WHEN typeof(r.id)='integer' THEN r.id ELSE 0 END AS id,
         CASE WHEN typeof(u.name)='text' AND length(CAST(u.name AS blob)) <= 256
@@ -119,7 +132,16 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             AND typeof(r.is_private)='integer' AND r.is_private=0 AND typeof(u.visibility)='integer' AND u.visibility=0
             AND typeof(u.is_restricted)='integer' AND u.is_restricted=0 AND typeof(u.type)='integer' AND u.type IN (0,1)
             AND typeof(u.is_active)='integer' AND u.is_active=1 AND typeof(u.prohibit_login)='integer' AND u.prohibit_login=0
-            THEN 0 ELSE 1 END AS hidden
+            THEN 0 ELSE 1 END AS hidden,
+        CASE WHEN typeof(r.owner_id)='integer' THEN r.owner_id ELSE 0 END AS owner_id,
+        CASE WHEN typeof(r.created_unix)='integer' THEN r.created_unix ELSE 0 END AS created,
+        CASE WHEN typeof(r.updated_unix)='integer' THEN r.updated_unix ELSE 0 END AS updated,
+        CASE WHEN typeof(r.archived_unix)='integer' THEN r.archived_unix ELSE 0 END AS archived_at,
+        CASE WHEN typeof(r.default_branch)='text' AND length(cast(r.default_branch AS blob))<=1024 THEN r.default_branch ELSE '' END AS branch,
+        CASE WHEN typeof(r.description)='text' AND length(cast(r.description AS blob))<=2000 THEN r.description ELSE '' END AS description,
+        CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived=0 THEN 0 ELSE 1 END AS archived,
+        CASE WHEN typeof(r.is_template)='integer' AND r.is_template=1 THEN 1 ELSE 0 END AS template,
+        CASE WHEN typeof(r.fork_id)='integer' AND r.is_fork=0 AND r.fork_id=0 THEN 0 ELSE 1 END AS fork
         FROM repository r LEFT JOIN user u ON r.owner_id=u.id ORDER BY r.id LIMIT 10001".query_as<OldProject>()?
     if projects.len() > 10000 { fail sql.Error.Internal }
     let wikis: i64 = 0
@@ -128,7 +150,10 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         let key = bs.names.key(name)
         if names.contains(key) { import_problem(mut plan, "Duplicate repository name: $name") }
         names.insert(key)
-        let repo = OldRepository { id: p.id, name: name.clone(), format: p.format.clone(), private: !paths.public_allowed || p.hidden }
+        let repo = OldRepository { id: p.id, name: name.clone(), format: p.format.clone(), private: true, owner: p.owner_id,
+            branch: p.branch.clone(), description: p.description.clone(), archived: p.archived, archived_at: p.archived_at,
+            created: p.created, updated: p.updated, template: p.template, fork: p.fork,
+            allowed_public: paths.public_allowed && !p.hidden && p.fork == 0 }
         if p.id <= 0 || (try bs.names.check_account(p.owner)).is_err() || (try bs.names.check_repository(p.name)).is_err() || p.format == "?" {
             repo.private = true
             repo.decision = "Review the owner, name or object format"
@@ -161,6 +186,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
     plan.counts.push(ImportCount { kind: "Wikis", count: wikis })
     count_records(mut plan)?
     check_files(root, paths, mut plan)?
+    source_details(mut plan)?
 }
 
 priv fn count_tables() -> Vec<(str, str)> {
@@ -218,6 +244,7 @@ priv fn old_file_path(key: str, lfs: bool) -> Option<str> {
 
 priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
     let buf = std.bytes.Bytes.new()
+    let broken: std.Set<i64> = std.Set.new()
     for (lfs, base) in [(true, paths.lfs.clone()), (false, paths.attachments.clone())] {
         let kind = if lfs { "LFS object" } else { "attachment" }
         let counted: std.Set<str> = std.Set.new()
@@ -245,6 +272,7 @@ priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sq
                     .None => -1,
                 }
                 if f.repository < 0 || n < 0 || n != f.size {
+                    if lfs { broken.insert(f.repository) }
                     import_problem(mut plan, "Repository ${f.repository}: invalid, missing, unsafe or wrong-sized $kind. For other owners mount a copy read-only.")
                 } else if !counted.contains(f.key) {
                     plan.file_bytes = plan.file_bytes.checked_add(n.to_u64()) ?? fail sql.Error.Internal
@@ -253,5 +281,8 @@ priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sq
             }
             if files.len() < 1024 { break }
         }
+    }
+    for i in 0..plan.repositories.len() {
+        if broken.contains(plan.repositories[i].id) { plan.repositories[i].decision = "Check the large files" }
     }
 }

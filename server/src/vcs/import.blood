@@ -1,0 +1,30 @@
+/// A fresh bare directory, made and populated by the server. No source
+/// configuration, hooks, indexes, bitmaps or commit graph ever get here.
+namespace bs.vcs
+
+pub fn import_index(repo: Repository, name: str) needs { Machine } fails { Error } {
+    if !is_hash_in(name, "pack-", ".pack") { fail invalid("Invalid pack name.") }
+    let file = "${repo.dir}/objects/pack/$name"
+    let cmd = Command { args: ["index-pack", "--threads=1", file], most_file: 1_099_511_627_776, ..foreign_command() }
+    let done = attempt(repo, cmd, [], 4096)?
+    if done.code != 0 || name != "pack-${std.text.from_utf8_lossy(done.output).trim()}.pack" {
+        fail invalid("The pack does not match its name.")
+    }
+}
+
+pub fn import_check(repo: Repository, commits: str) -> str needs { Machine } fails { Error } {
+    let cmd = Command { args: ["fsck", "--full", "--strict", "--no-dangling", "--no-progress"], is_fsck: true, ..foreign_command() }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code != 0 || done.cut { fail invalid("The imported objects are incomplete or damaged.") }
+    if commits != "" {
+        let types = Command { args: ["cat-file", "--batch-check=%(objecttype)"], ..foreign_command() }
+        let result = attempt(repo, types, std.bytes.of_str(commits), 1048576)?
+        if result.code != 0 || result.cut { fail invalid("Cannot check the recorded commits.") }
+        let lines = std.text.from_utf8_lossy(result.output).lines()
+        if lines.len() != commits.lines().len() { fail invalid("A recorded commit is absent.") }
+        for kind in lines { if kind != "commit" && kind != "" { fail invalid("A recorded commit is missing or of another type.") } }
+    }
+    let refs = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], ..foreign_command() }
+    let names = read_steady(repo, refs, 8_388_608)?
+    std.bytes.to_str(names.output) catch { _ => fail invalid("A ref is not UTF-8.") }
+}

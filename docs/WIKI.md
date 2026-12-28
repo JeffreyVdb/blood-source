@@ -118,3 +118,10 @@ Measured on 2026-12-28 on an Intel Core i9-14900KF with other work beside it, re
 ## What was tested
 
 `tests/wiki/run.py` drives the real server with git over HTTP and SSH and through the API. `tests/web/wiki.mjs` reads and writes pages in a real browser, two people at once included. `tests/wiki/kills.py` kills the server together with its Git before each change on the disk while a page is made, changed, renamed or deleted, and while a wiki is made, deleted and brought back. `tests/wiki/full_disk.py` does the same with a disk that gets full. Each page that was confirmed was there afterwards, any other was as before or as it was meant to be, and the webhook got each change once.
+
+## Import
+
+[`import apply`](IMPORT.md) verifies the old wiki as a separate bare Git
+tree and reads its branch from HEAD. It publishes the wiki, parent and LFS
+links in the same transaction. The old wiki needs the same object format
+as its parent. A verification failure leaves both unpublished.

@@ -340,26 +340,26 @@ def fill(s):
 # Keep only made-up facts. Never dump a database or keep the settings of a server.
 COLUMNS = {
     "version": "id version",
-    "user": "id name type visibility is_restricted is_admin is_active prohibit_login",
-    "user_redirect": "lower_name",
-    "repo_redirect": "owner_id lower_name",
-    "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror",
+    "user": "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description",
+    "user_redirect": "lower_name redirect_user_id",
+    "repo_redirect": "owner_id lower_name redirect_repo_id",
+    "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror default_branch description created_unix updated_unix archived_unix fork_id",
     "issue": "id repo_id is_pull is_closed poster_id",
-    "pull_request": "id issue_id has_merged",
+    "pull_request": "id issue_id has_merged merge_base merged_commit_id",
     "comment": "id issue_id type poster_id",
     "attachment": "id repo_id release_id uuid size",
     "lfs_meta_object": "repository_id oid size",
     "release": "id repo_id is_tag is_draft is_prerelease",
     "protected_branch": "repo_id require_signed_commits",
-    "secret": "name",
+    "secret": "name owner_id repo_id",
+    "team": "id org_id name description",
+    "team_user": "id org_id team_id uid",
+    "org_user": "id org_id uid",
+    "review": "id issue_id commit_id",
 }
 COUNTS = [
-    "team",
-    "team_user",
     "team_repo",
-    "org_user",
     "collaboration",
-    "repo_unit",
     "star",
     "watch",
     "repo_topic",
@@ -373,7 +373,6 @@ COUNTS = [
     "project_issue",
     "label",
     "milestone",
-    "review",
     "reaction",
     "issue_label",
     "issue_content_history",
@@ -399,6 +398,9 @@ def facts(server):
         columns = COLUMNS.copy()
         if server.program == "forgejo":
             columns.update(forgejo_version="id version", forgejo_sem_ver="version", forgejo_migration="id")
+        columns["repo_unit"] = "id repo_id type " + (
+            "default_permissions" if server.program == "forgejo" else "anonymous_access_mode everyone_access_mode"
+        )
         records = {
             t: db.execute(
                 f'SELECT {cols.replace(" ", ",")} FROM "{t}" ORDER BY 1,2'
@@ -410,8 +412,8 @@ def facts(server):
         counts = {t: db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in COUNTS}
         assert db.execute('SELECT "index" FROM issue ORDER BY "index"').fetchall() == [(i,) for i in range(2, 7)]
         assert db.execute("SELECT count(*) FROM user").fetchone()[0] == 4
-        assert records["secret"] == [("BUILD_KEY",)]
-        assert len(records["attachment"]) == len(records["pull_request"]) == counts["review"] == 3
+        assert records["secret"] == [("BUILD_KEY", 0, 4)]
+        assert len(records["attachment"]) == len(records["pull_request"]) == len(records["review"]) == 3
         assert counts["tracked_time"] and counts["issue_dependency"] and counts["team_repo"]
         assert any(r[3] == "sha256" for r in records["repository"])
         for _, _, _, uuid, size in records["attachment"]:

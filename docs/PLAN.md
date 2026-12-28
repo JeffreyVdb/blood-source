@@ -171,7 +171,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
 - **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
-- **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
+- **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
 
@@ -620,8 +620,8 @@ From phase 4:
 From phase 4b:
 
 *Import*
-- Only `import plan` exists. It checks local SQLite installations with the layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). It can refuse a busy installation. It counts bytes and checks the structure of bare repositories, without verifying objects or file hashes.
-- Copying, restarting a copy, catching up and independent verification still have to be built.
+- [`import plan` and `import apply`](IMPORT.md) cover local SQLite layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). Apply copies accounts, organisations, teams, repositories with Git history and wikis, and LFS. A retry skips published repositories.
+- Discussions, attachments, releases, most settings, pictures, catching up and independent verification remain.
 
 *Signed commits*
 - Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.
