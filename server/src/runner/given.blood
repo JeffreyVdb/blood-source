@@ -1,0 +1,73 @@
+/// A job as the server gives it. docs/ACTIONS.md says what is in it, under "The answer to claim".
+namespace bs.runner
+
+/// Which caches a job may use. The server decides this, never the job.
+@derive(Eq, Show)
+pub struct CacheScope {
+    /// The number of the repository.
+    pub repository: str,
+    /// The one ref it writes for, and those it reads, the most important first.
+    pub write: str,
+    pub read: Vec<str>,
+}
+
+pub struct Given {
+    pub id: u64,
+    pub token: str,
+    /// For people, and the id in the workflow.
+    pub name: str,
+    pub key: str,
+    pub labels: Vec<str>,
+    pub timeout_ms: u64,
+    /// As it was written, for [[workflow.read_steps]].
+    pub body: workflow.Value,
+    /// Of the workflow around it.
+    pub env: Vec<(str, str)>,
+    pub shell: str,
+    pub directory: str,
+    /// `github`, `vars`, `inputs`, `needs`, `matrix` and `strategy`.
+    pub contexts: Vec<(str, workflow.Value)>,
+    pub secrets: Vec<(str, str)>,
+    /// Name and expression.
+    pub outputs: Vec<(str, str)>,
+    pub cache: Option<CacheScope>,
+    /// Address and token for artifacts, if the server has a place for them.
+    pub artifacts: Option<(str, str)>,
+}
+
+/// The largest description of a job.
+pub const MOST_GIVEN: u64 = 33_554_432
+
+priv fn whole(v: Option<workflow.Value>) -> Option<u64> {
+    if v is .Some(.Number(n)) && n >= 0.0 && n <= 9_007_199_254_740_991.0 { .Some(n.to_u64()) } else { .None }
+}
+priv fn text_in(v: workflow.Value, name: str) -> str { if v.get(name) is .Some(found) { found.as_text() } else { "" } }
+priv fn pairs_in(v: workflow.Value, name: str) -> Vec<(str, str)> {
+    let .Some(.Map(all)) = v.get(name) else { return [] }
+    [(p.0.clone(), p.1.as_text()) for p in all]
+}
+priv fn texts_in(v: workflow.Value, name: str) -> Vec<str> {
+    let .Some(.List(all)) = v.get(name) else { return [] }
+    [one.as_text() for one in all]
+}
+
+pub fn read_given(source: str) -> Given fails { Trouble } {
+    let v = workflow.from_json(source) catch { m => fail Trouble { what: "the server described the job in a way that this runner does not understand: ${m.what}" } }
+    let id = whole(v.get("id")) ?? fail Trouble { what: "the server gave a job without a number" }
+    let token = text_in(v, "token")
+    if token == "" || !only(token, "_-") { fail Trouble { what: "the server gave a job without a token" } }
+    let defaults = v.get("defaults") ?? workflow.Value.Null
+    let contexts: Vec<(str, workflow.Value)> = []
+    for name in ["github", "vars", "inputs", "needs", "matrix", "strategy"] { contexts.push((name.clone(), v.get(name) ?? workflow.Value.Null)) }
+    let cache: Option<CacheScope> = .None
+    if v.get("cache") is .Some(c) && text_in(c, "repository") != "" {
+        cache = .Some(CacheScope { repository: text_in(c, "repository"), write: text_in(c, "write"), read: texts_in(c, "read") })
+    }
+    let artifacts: Option<(str, str)> = .None
+    if v.get("artifacts") is .Some(a) && text_in(a, "url") != "" { artifacts = .Some((text_in(a, "url"), text_in(a, "token"))) }
+    Given {
+        id, token, name: text_in(v, "name"), key: text_in(v, "key"), labels: texts_in(v, "labels"), timeout_ms: whole(v.get("timeout_ms")) ?? 21_600_000,
+        body: v.get("body") ?? workflow.Value.Null, env: pairs_in(v, "env"), shell: text_in(defaults, "shell"), directory: text_in(defaults, "directory"),
+        contexts, secrets: pairs_in(v, "secrets"), outputs: pairs_in(v, "outputs"), cache, artifacts,
+    }
+}

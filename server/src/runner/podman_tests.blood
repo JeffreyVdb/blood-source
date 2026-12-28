@@ -1,0 +1,25 @@
+namespace bs.runner
+
+test "limits are never above those of the runner" {
+    let b = Bounds { memory: 1000, processors: 1500, processes: 50 }
+    assert limits_of(b, Wishes {}) == ["--memory=1000", "--memory-swap=1000", "--cpus=1.500", "--pids-limit=50"]
+    assert limits_of(b, Wishes { memory: .Some(5000), processors: .Some(20), processes: .Some(7) }) == ["--memory=1000", "--memory-swap=1000", "--cpus=0.020", "--pids-limit=7"]
+}
+
+test "a frame for the helper" {
+    let env = Variables.new()
+    env.set("A", "b\nc")
+    let f = frame(["sh", "-c"], env, ["/x"], "")?
+    assert f.view_of()[0..16].to_vec() == [16, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    assert std.text.from_utf8_lossy(f.view_of()[16..f.len()]) == "\u{0}sh\u{0}-c\u{0}A=b\nc\u{0}/x\u{0}"
+    env.set("B=C", "x")
+    assert (try frame(["sh"], env, [], "")).is_err()
+}
+
+test "a job is read, and a wrong one is refused" {
+    let g = read_given(r#"{"id":7,"token":"bs_job_x","name":"n","key":"k","labels":["a"],"timeout_ms":5000,"env":{"A":"1"},"defaults":{"shell":"sh"},
+        "github":{"sha":"abc"},"secrets":{"S":"v"},"body":{"steps":[]},"cache":{"repository":"3","write":"w","read":["w","m"]}}"#)?
+    assert g.id == 7 && g.labels == ["a"] && g.env == [("A", "1")] && g.shell == "sh" && g.secrets == [("S", "v")] && g.artifacts is .None
+    assert g.cache == .Some(CacheScope { repository: "3", write: "w", read: ["w", "m"] })
+    for text in ["", "{}", "[]", "{\"id\":-1,\"token\":\"x\"}", "{\"id\":1}", "{\"id\":1,\"token\":\"a b\"}", "{\"id\":\"1\",\"token\":\"x\"}"] { assert (try read_given(text)).is_err() }
+}
