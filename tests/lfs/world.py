@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git import world  # noqa: E402
 from programs import helper  # noqa: E402
 
@@ -143,9 +144,10 @@ class World(world.World):
         return {oid for (oid,) in self.query("SELECT sha256 FROM lfs_files WHERE repository_id = ?", repository)}
 
     def change(self, text, *values):
-        """Changes the database of a server that is not running."""
+        """Changes the database of a server that is not running. What is made old here goes: see `ages`."""
         import sqlite3
         assert self.server is None or self.server.process.poll() is not None
+        trust_the_clock(self.data)
         db = sqlite3.connect(self.data / "blood-source.db", timeout=20)
         try:
             with db:
@@ -203,7 +205,7 @@ class Clocked(Case):
 
     def world(self, **more):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        self.w = w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
         self.clock = w.top / "clock"
         self.ahead = 0
         w.start(BS_TEST_CLOCK=str(self.clock))
@@ -214,3 +216,5 @@ class Clocked(Case):
         temporary = self.clock.with_suffix(".new")
         temporary.write_text(str(self.ahead))
         temporary.rename(self.clock)
+        # They pass one after the other, and not as a jump.
+        trust_the_clock(self.w.data, self.ahead)

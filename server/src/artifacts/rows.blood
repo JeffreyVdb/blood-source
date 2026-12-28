@@ -71,7 +71,7 @@ priv struct Same { id: i64, is_ready: bool, is_mine: bool, is_over: bool, is_new
 
 priv fn create_one(rules: Rules, job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
     check_name(name)?
-    let now = bs.db.now()
+    let now = bs.work.waits_from() catch { e => fail Failure.Work(e) }
     let last = now + std.num.clamp(rules.artifact_days, 1, 36_500) * bs.db.DAY
     let expires = std.num.clamp(expires_at ?? last, std.num.min(now + bs.db.DAY, last), last)
     let secret = bs.secrets.new_text()

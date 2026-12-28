@@ -203,6 +203,10 @@ pub shareable service VersionControl {
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error };
     /// Makes the commits that `head` has and `onto` lacks again, one after the other, on top of `onto`.
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error };
+    /// Brings packs in that another process made, for refs that are about to lead to `tips`. Whatever lies there, the
+    /// repository stays as it was unless all of it is right. Whoever calls it holds the repository until it has made the refs.
+    /// Takes as long as a push of the same size. It is the only way in for objects from a worker.
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error };
     /// Brings the commit `id` and everything that led to it here from another repository of this server.
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
@@ -236,19 +240,15 @@ pub shareable service VersionControl {
     /// it. Not durable. Only one at a time may maintain a repository, and [[VersionControl.drop_taken]] comes first.
     fn set_apart(repo: Repository, place: str, full: bool, since: i64, needed: Vec<str>) -> Apart fails { Error };
     /// Packs what is in a place, which takes as long as the repository is large. It is on disk when this returns.
-    /// Needs nothing else, and can be done again after it was cut short.
-    /// Every process that does it inherits the open file `claim`, unless that is -1: a lock on it stays until the last one
-    /// has ended, also if this process is killed.
-    fn pack_apart(place: str, what: Apart, claim: i32) -> Packed fails { Error };
-    /// Removes what [[VersionControl.pack_apart]] made so far.
-    fn empty_place(place: str, what: Apart);
+    /// All new files together may have no more than `most` bytes, unless that is 0.
+    fn pack_apart(place: str, what: Apart, most: u64, until: Option<u64>) -> Packed fails { Error };
     /// Takes the new packs out of the place, looks whether they are sound and have what they have to have, and puts them
-    /// beside the old ones. Nothing that lies in the place is believed. Takes long for a large repository, and harms
+    /// beside the old ones. A damaged one is found. Takes long for a large repository, and harms
     /// nobody at any time. Can be done again after it was cut short.
     fn bring_packs(repo: Repository, place: str, made: Packed, full: bool, needed: Vec<str>) -> Taken fails { Error };
     /// Whether these packs, which [[VersionControl.bring_packs]] brought and found to have all that `known` leads to, still
     /// fit. After a full one a ref can lead to what was left out: ask while nobody can change a ref, and do the rest before
-    /// anybody can.
+    /// anybody can. Others wait meanwhile, so it fails with `TooSlow` after some seconds.
     fn can_bring_in(repo: Repository, made: Packed, full: bool, known: Vec<str>, needed: Vec<str>) -> Fit fails { Error };
     /// The right to delete objects that nothing leads to: `false` while somebody holds the repository. Until
     /// `end_deleting`, whoever wants to hold it waits.
@@ -256,7 +256,8 @@ pub shareable service VersionControl {
     fn end_deleting(repo: Repository);
     /// Puts the index and the graph in place, and deletes the old packs and what is in packs as well. Not while a
     /// backup reads them. `full` says whether something was left out. Changes nothing and fails with `Watched` while
-    /// somebody looks at all objects, see [[is_watched]].
+    /// somebody looks at all objects, see [[is_watched]]. The time from [[Repository.within]] does not end it: what takes long
+    /// is over, and each command here has a short limit of its own.
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error };
     /// Removes what [[VersionControl.bring_packs]] took out of any place and did not use.
     fn drop_taken(repo: Repository) fails { Error };
@@ -412,6 +413,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { in_room(repo, { r => try see_merge(r, query) })? }
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { require_held(repo)?; in_room(repo, { r => try make_merge(r, new) })? }
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { require_held(repo)?; in_room(repo, { r => try make_rebase(r, new) })? }
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error } { bring_foreign(repo, from, tips, limits)? }
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { require_held(repo)?; fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
@@ -433,14 +435,13 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     }
 
     fn set_apart(repo: Repository, place: str, full: bool, since: i64, needed: Vec<str>) -> Apart fails { Error } { link_apart(repo, place, full, since, needed)? }
-    fn pack_apart(place: str, what: Apart, claim: i32) -> Packed fails { Error } { work_apart(place, what, claim)? }
-    fn empty_place(place: str, what: Apart) { empty_apart(place, what) }
+    fn pack_apart(place: str, what: Apart, most: u64, until: Option<u64>) -> Packed fails { Error } { work_apart(place, what, most, until)? }
     fn bring_packs(repo: Repository, place: str, made: Packed, full: bool, needed: Vec<str>) -> Taken fails { Error } { take_packs(repo, place, made, full, needed)? }
     fn can_bring_in(repo: Repository, made: Packed, full: bool, known: Vec<str>, needed: Vec<str>) -> Fit fails { Error } { fits(repo, made, full, known, needed)? }
     fn drop_taken(repo: Repository) fails { Error } { drop_taken(repo)? }
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error } {
         if full && Engine.is_held(repo.dir) { fail invalid("Objects can only be deleted while nobody holds the repository.") }
-        bring_rest(repo, made)?
+        bring_rest(Repository { until: .None, ..repo.clone() }, made)?
     }
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
@@ -451,6 +452,6 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn end_deleting(repo: Repository) { Engine.end_deleting(repo.dir) }
     fn is_whole(repo: Repository, ids: Vec<ObjectId>) -> bool fails { Error } { leads_to_all(repo, ids)? }
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
-    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo, .None)? }
     fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }
 }

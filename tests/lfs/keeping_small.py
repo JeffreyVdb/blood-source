@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import WAYS  # noqa: E402
 from programs import write_program  # noqa: E402
-from lfs.world import PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
+from lfs.world import DAY, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 
 MB = 1_000_000
 
@@ -552,9 +552,65 @@ exec git "$@"
         self.assertIn("the clock went back", problem[0])
         self.assertEqual(self.marks(w), {sha(old)})
         self.pass_days(1)
-        # It may have tried again already.
-        self.remove(w)
+        # It tries again by itself, and takes what had a mark when somebody asked. Asking once more here could come after that, and then the
+        # new one has a mark as well. The daily look only wakes the thread that does both.
+        w.start_task("large-files")
+        until(lambda: w.query("SELECT ended_at FROM lfs_removals")[0][0], 90, lambda: w.query("SELECT * FROM lfs_removals"))
+        until(lambda: self.marks(w), 60)
         self.assertEqual(w.query("SELECT sha256, unused_since IS NULL FROM lfs_files"), [(sha(new), 0)])
+
+    def test_a_clock_that_is_back_for_a_part_of_a_look(self):
+        """It is right again when the look ends. Marks then begin no earlier than without that, and nothing goes before its time."""
+        w, _, _, wait, seen = self.racing()
+        clock = lambda: w.query("SELECT seen_at, wait_from FROM clock")[0]  # noqa: E731
+        since = lambda: dict(w.query("SELECT sha256, unused_since FROM lfs_files"))  # noqa: E731
+
+        def look_while_it_is_back(saved, noticed):
+            """The daily look. In the middle of it the clock is back by 12 hours, and somebody uploads a file. With `noticed`, that is after the
+            server has written down what the clock says, which takes up to a minute."""
+            before = self.ahead
+            runs = lambda: w.query("SELECT runs FROM schedules WHERE kind = 'large-files'")[0][0]  # noqa: E731
+            count = runs()
+            seen.unlink(missing_ok=True)
+            wait.touch()
+            w.start_task("large-files")
+            until(seen.exists, 60)
+            [last, _] = clock()
+            for ahead in (before - DAY // 2, before):
+                # A jump, unlike `pass_days`.
+                temporary = self.clock.with_suffix(".new")
+                temporary.write_text(str(ahead))
+                temporary.rename(self.clock)
+                w.run_task("cleanup")
+                if ahead != before:
+                    if noticed:
+                        until(lambda: clock()[0] < last and clock()[1] >= last, 90, clock)
+                    w.upload("bob/tool", saved)
+            right = int(time.time() * 1000) + before
+            wait.unlink()
+            until(lambda: runs() > count, 60)
+            self.assertIsNotNone(w.query("SELECT ended_at FROM lfs_looks")[0][0], "the look said nothing")
+            return right
+
+        old, first, second = b"old" * 1000, b"first" * 1000, b"second" * 1000
+        w.upload("bob/tool", old)
+        w.contents("bob/tool", "a", b"a\n")
+        self.pass_days(1)
+        right = look_while_it_is_back(first, noticed=True)
+        marks = since()
+        self.assertGreaterEqual(marks[sha(old)], right)
+        self.assertIsNone(marks[sha(first)])
+        # Almost its whole time later. Something new has to be there, or nothing would be looked at.
+        self.pass_days(29.9)
+        w.contents("bob/tool", "b", b"b\n")
+        look_while_it_is_back(second, noticed=False)
+        self.assertEqual(since()[sha(old)], marks[sha(old)])
+        self.assertIsNone(since()[sha(second)])
+        self.assertEqual(w.get("bob/tool", old, "bob")[:2], (200, old))
+        self.pass_days(0.2)
+        w.contents("bob/tool", "c", b"c\n")
+        w.run_task(result=None)
+        self.assertEqual(set(since()), {sha(first), sha(second)})
 
     def test_packing_goes_on_while_objects_are_listed(self):
         """Nothing is taken from a repository meanwhile, and the others do not wait for it."""

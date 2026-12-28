@@ -201,7 +201,7 @@ test "patterns of files" {
 test "a branch that takes signed commits only" {
     provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         furnish()?
-        provide { Protections.Live } {
+        provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live, Protections.Live } {
             let open = Door { is_open: .Some(true), people: names(["bob"]) }
             let made = Protections.create(ann(), 1, "main", Wish { push: open.clone(), force_push: open.clone(), deletion: open })?
             assert !made.require_signed && push(bob(), "main", "a", "5", false) == "yes"

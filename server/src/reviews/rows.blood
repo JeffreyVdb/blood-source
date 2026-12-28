@@ -107,15 +107,15 @@ priv fn all_talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Tal
     let m = open(who, of, .ReadMerges)?
     let all = bs.work.all<LineComment>(sql"${select_comments(who, m)} ORDER BY thread, c.created_at, c.id")?
     let is_moderator = may_moderate(who, m.repository_id)?
-    let now = bs.db.now()
+    let past = over()?
     // A conversation of which nothing is left is only shown to whoever can bring something of it back.
     let living: std.Set<i64> = std.Set.new()
     for c in all {
         let is_theirs = is_moderator || who.account_id() == .Some(c.author_id)
-        if c.deleted_at is .None || (is_theirs && c.can_return(now)) { let _ = living.insert(c.thread) }
+        if c.deleted_at is .None || (is_theirs && c.can_return(past)) { let _ = living.insert(c.thread) }
     }
     Talks {
-        base: m.merge_base.clone(), head: m.head_commit.clone(), version: m.head_version,
+        over: past, base: m.merge_base.clone(), head: m.head_commit.clone(), version: m.head_version,
         comments: [c.clone() for c in all if living.contains(c.thread)],
         reactions: bs.work.all<Reaction>(sql"SELECT x.line_id, x.account_id, x.content, x.created_at FROM reactions x JOIN line_comments c ON c.id = x.line_id JOIN reviews r ON r.id = c.review_id
             WHERE x.issue_id = ${m.id} AND c.deleted_at IS NULL AND ${seen_by(who)} ORDER BY x.id")?,

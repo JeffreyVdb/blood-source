@@ -5,8 +5,8 @@
 #include <stdlib.h>
 #include <sys/resource.h>
 
-/* The number of a user by name, from wherever this machine keeps its users: 0 and *uid, or ENOENT if there is no such user, or another error number. `name` ends with a zero byte. */
-int32_t bs_link_user(const char *name, uint32_t *uid) {
+/* The number of a user by name and that of its own group, from wherever this machine keeps its users: 0, ids[0] and ids[1], or ENOENT if there is no such user, or another error number. `name` ends with a zero byte. */
+int32_t bs_link_user(const char *name, uint32_t *ids) {
   size_t size = 1024;
   for (;;) {
     char *buffer = malloc(size);
@@ -14,7 +14,10 @@ int32_t bs_link_user(const char *name, uint32_t *uid) {
     int error;
     if (!buffer) return ENOMEM;
     error = getpwnam_r(name, &entry, buffer, size, &found);
-    if (error == 0 && found) *uid = (uint32_t)found->pw_uid;
+    if (error == 0 && found) {
+      ids[0] = (uint32_t)found->pw_uid;
+      ids[1] = (uint32_t)found->pw_gid;
+    }
     free(buffer);
     if (error == ERANGE && size < 1 << 20) {
       size *= 4;

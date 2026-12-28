@@ -215,19 +215,23 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Accepting asks again** whether the sender may still give it away, and whether the receiver may have one more. Between the two everything can have changed.
 - **Two answers of the API, as in Forgejo:** 202 if it happened, 201 if it waits.
 
-*The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
+*Packing and the worker.* [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how both work.
 
-- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
-- **Symbolic links, not copies and not hard links.** Through a hard link the worker could write to a pack, although its unit shows it the repositories read-only. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
-- **The server believes nothing that lies in `work/`.** It takes the new packs out of there, checks their hashes and walks through all that has to stay, before an old pack goes. That costs about half as much as packing does, and it is the only thing that protects the repositories from a damaged or false result.
+- **Packing is done by the server, not by the worker.** It was in the worker first, and the server checked the result. But old packs are deleted afterwards, and checks that find damage do not find an index that was written on purpose to name objects that are not there. To be sure, the server has to make the index of each new pack itself. Measured with rust-lang/rust, 3.7 million objects, Git 2.56.1, four cores of a busy PC, on 2026-12-28: packing everything took 43 s and 2.1 GB of memory, and making an index of that pack 145 s and 1.7 GB with two threads, before any index over all packs. So a worker that packs costs more than it saves. The price is that a restart in the middle of packing repeats it.
+- **The worker is for what comes from other servers,** and the server does not trust it: a Linux user of its own, orders that only the server writes, results that are read like a request from the internet.
+- **One way in for objects that a worker made:** copied, read from beginning to end by Git, with an index made here. They are only added, and nothing is deleted for them.
+- **Rights of files, and the sandbox of systemd on top.** A repository is opened to the worker's group for as long as a job is about it. The alternative was to have all of them open to the group all the time, which would have meant going through every file at the upgrade and after each push. Users for each job (`DynamicUser=`) would need root when a job begins.
+- **The server is in the group of the worker,** not the other way round. So it needs no capability to give files to that group, and the worker has no group that it could use elsewhere.
+- **With `worker.user`, the server never starts a worker itself.** That one would have every right that the user of its own takes away. Jobs fail then, and the log says why.
+- **An upgrade stops both services.** Nothing of value runs in the worker that could not begin again.
+- **65% of the memory for the server, 25% for the worker,** so that both together leave something for the rest of the machine.
+- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order.
+- **Packing happens beside the repository,** with symbolic links to its packs. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
 - **What the database names of merge requests and of runs that are not done counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
-- **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
-- **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
-- **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
-- **The worker sees less than the server:** its unit shows it `work/`, and the repositories read-only. In the place of everything else in the data directory it has an empty one, so a file that appears later is out of its reach as well. A list of what to hide could only name files that are there when it starts. The server makes the two directories, and a socket in `work/` that answers nothing but workers.
-- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it. Full packs could stay in the worker, because every condition is checked again in the step that deletes.
-- **An ordinary upgrade leaves the worker running.** It ends after its job. Going back, removing, changed settings and a program of the same version stop both.
-- **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
+- **The old packs go only if they were read,** and new ones that would lose something that is needed now are not brought in at all.
+- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it.
+- **Owners take turns with packing,** so that somebody with a thousand repositories does not hold up everybody else.
+- **One rule for everything that is deleted for its age** ([the list](BACKGROUND-WORK.md#what-is-deleted-for-its-age)): after a jump of the clock by more than a day, nothing is old until the whole wait has passed. A clock that counts only while the machine runs was considered, but it begins again with each start. So the server writes down now and then what the clock says, and while it runs it adds up small steps, too. A step of less than a day across a restart cannot be told from a server that was off, so many of those still add up.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 
 - **A deploy key is a subject of its own** in `bs.access.decide`, not an account with few rights. So nothing that asks for a person can take it for one, and what it may do is one line there: read, and write if somebody said so. [SSH.md](SSH.md#deploy-keys) has the rest.
@@ -327,7 +331,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 
 - **`serve` alone opens the database.** Two writing processes lost 37% of the writes in one probe, and in the other a paced writer failed with `Busy` after 5 s beside one that never paused. Threads on our pool waited 50 ms at most in that test.
 - **What takes seconds or less stays in `serve`:** expiry, schedules, deadlines, webhooks. Separate threads for network, database and heavy work, so that a slow webhook holds up nothing else. A restart delays these by seconds and loses none.
-- **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded.
+- **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded. *Changed in [phase 4b](#decided-in-phase-4b): packing is back in `serve`, and the worker is for what comes from other servers.*
   - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with links to the packs. It writes there, syncs, and renames the result to `done`. `serve` checks the result, then takes the repository's lock, checks again what today's maintenance checks, and installs it.
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
   - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
@@ -344,12 +348,12 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Done: packing in `work/`, the worker with its unit, and before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
+| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. Mirrors come next |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
 
-**Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It is built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's.
+**Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It was built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's. For packing, the argument against it won in the end.
 
 ### Moving from Forgejo or Gitea
 
@@ -611,12 +615,16 @@ From phase 4b:
 *Transfers*
 - Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
 
-*The worker*
-- After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.
-- A repository that is purged while it is packed: the packing fails or runs to its end, and what it made is thrown away.
-- An index of a new pack that somebody wrote on purpose, with all hashes right and the wrong objects in it, is not found. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) says what else is not.
-- The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
-- The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.
+*Packing and the worker*
+- A packing that was not finished when the server ends begins again from the start.
+- The checks before old packs go find damage, not an index that somebody wrote on purpose. Whoever can write into `packing/` can write into the repositories, too.
+- **A worker without a user of its own is not isolated**: in a container, with a unit of your own, or as a child of the server.
+- The worker as a service can send away what it reads, and fill the disk of `work/`. There is no quota.
+- There is no way to stop one job or one packing from the page of administrators.
+- A server that is off for more than a day in every month never deletes anything for its age, and neither does a machine whose clock begins in 1970 at every start.
+- The two users were not tested where SELinux enforces its rules: the containers with AlmaLinux 9 have it switched off.
+- The two services were tested in containers, not on a small machine that is short of memory for both.
+- The system writes no core dump of the server, which makes a crash harder to look into.
 
 *Large files*
 - Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
@@ -626,7 +634,7 @@ From phase 4b:
 - The limit for files in ordinary commits looks at pushes and at files changed through the API. A merge request from a fork can bring a larger one.
 - The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
-- The clean-up runs in the server itself, in the lane for reading. It is meant to move to `blood-source worker`.
+- The clean-up runs in the server itself, in the lane for reading.
 - Files that change through `contents/`, what a runner says at the end of a job, and the lines of its log, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
 - Landlock is not used for the process that makes small pictures, because the filter already refuses to open anything.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.

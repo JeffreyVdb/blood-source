@@ -270,15 +270,16 @@ def test(c, asked, home):
     c.wait_until(lambda: c.logs("ssh").count("Server listening") > 0, 30)
     there()
     all_of(acknowledged)
-    # There is no service for a worker in here, so the server starts one, which ends with it.
+    # The server packs by itself, and starts no worker for it.
     c.server("maintenance", "run", "--full")
-    assert "started a worker" in c.logs() and "did a job" in c.logs(), c.logs()[-2000:]
+    assert any("packed a repository as a whole" in line and "ada/engine" in line for line in c.logs().splitlines()), c.logs()[-2000:]
+    assert "started a worker" not in c.logs(), c.logs()[-2000:]
     there()
     all_of(acknowledged)
     began = time.monotonic()
     c("restart", "blood-source")
     c.wait_until(lambda: c.ask("/readyz")[0] == 200, 30)
-    assert time.monotonic() - began < 15, "the worker held up the stop"
+    assert time.monotonic() - began < 15, "the server took too long to stop after it packed"
     there()
     print(f"        upgraded: {len(at_the_stop)} pushes acknowledged before it stopped, {len(acknowledged)} at the end, none lost")
 

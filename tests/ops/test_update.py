@@ -169,6 +169,38 @@ def a_killed_update_keeps_memberships():
         check_memberships(h.newest())
 
 
+def deleting_waits_after_an_update_only_if_the_server_was_off():
+    """The database of a server as it was before migration 20, which writes down what the clock says."""
+    now, day = int(time.time() * 1000), 86_400_000
+    kills = 0
+    with h.scratch() as top:
+        repos.installation(top + "/old")
+        repos.Repository(top + "/old", "one")
+        db = repos.connect(top + "/old")
+        older.go_back(db, 19)
+        db.execute("DELETE FROM schedules")
+        db.commit()
+        db.close()
+        for last in (None, now - 3 * day, now - 3_600_000):
+            data = f"{top}/{last}"
+            shutil.copytree(top + "/old", data)
+            db = repos.connect(data)
+            db.execute("INSERT INTO schedules (kind, rule, next_at, last_finished_at) VALUES ('cleanup', '', 0, ?)", (last,))
+            db.commit()
+            db.close()
+            for n in range(12):
+                kills += killed(["migrate", "--data", data], n * 0.004)
+            ops.run("migrate", "--data", data)
+            with h.copy_of(data) as db:
+                assert db.execute("SELECT * FROM clock").fetchall() == [(1, last or 0, 0, 0)]
+            ops.run("maintenance", "run", "--data", data)
+            with h.copy_of(data) as db:
+                [(seen, settled)] = db.execute("SELECT seen_at, settled_at FROM clock").fetchall()
+            waits = last is None or last < now - day
+            assert (settled >= now and seen >= now) if waits else settled == 0, (last, seen, settled)
+    return f"{kills} kills"
+
+
 def the_old_program_refuses_it_afterwards():
     old = os.environ.get("BLOOD_SOURCE_PHASE1")
     if not old:
@@ -224,6 +256,7 @@ def a_killed_update_is_repaired():
 
 if __name__ == "__main__":
     h.main([
-        an_update_keeps_everything, repositories_from_before_object_formats, the_old_program_refuses_it_afterwards,
+        an_update_keeps_everything, repositories_from_before_object_formats, deleting_waits_after_an_update_only_if_the_server_was_off,
+        the_old_program_refuses_it_afterwards,
         a_killed_update_is_repaired, a_killed_update_keeps_memberships,
     ])

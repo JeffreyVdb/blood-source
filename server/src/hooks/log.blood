@@ -96,7 +96,7 @@ priv fn repeat_delivery(who: bs.access.Subject, home: Home, id: i64, uuid: str) 
 /// Deletes from the log what is too old or too much, and the webhooks of accounts that are gone for good.
 /// What still waits stays. Answers how many rows went.
 pub fn clear_log() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
-    let before = bs.db.now() - KEPT_MS
+    let before = bs.db.aged(KEPT_MS)? - KEPT_MS
     let gone = bs.db.run(sql"DELETE FROM webhooks WHERE account_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND a.deleted_at IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = webhooks.account_id)")?
     gone += bs.db.run(sql"DELETE FROM webhook_deliveries WHERE state <> 'waiting' AND COALESCE(finished_at, created_at) < $before")?

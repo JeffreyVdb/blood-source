@@ -325,6 +325,9 @@ test "a deleted repository can come back until it is purged" {
             Repositories.delete(person(1), r.id)?
             assert Repositories.purge()? == Purged { gone: 0, waiting: 0, problems: [] }
             let _ = sql.exec("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL", [])?
+            // Not while the clock may be wrong.
+            assert Repositories.purge()?.gone == 0
+            bs.fixtures.running()?
             let path = l.repository(r.storage_key)
             {
                 // A backup reads the directory.

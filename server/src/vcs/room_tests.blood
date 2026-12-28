@@ -70,8 +70,8 @@ exit 128
             assert !Engine.take(.Listing, 1)
             // A deadline holds in a queue too, and nobody waits there for a server that stops.
             let late = Effort { until: now_ns() + ns_of(50), slot: .Listing }
-            assert (try take_slot(late.command(["ask"]), .Listing, .Some(late.until))) is .Err(.TooSlow)
-            assert (try take_slot(Command { args: ["ask"], limit_ms: 50 }, .Listing, .None)) is .Err(.Busy)
+            assert (try take_slot(late.command(["ask"]), .Listing)) is .Err(.TooSlow)
+            assert (try take_slot(Command { args: ["ask"], limit_ms: 50 }, .Listing)) is .Err(.Busy)
             assert Engine.take(.Short, 1)
         }
     }

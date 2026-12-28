@@ -399,7 +399,8 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
         let (a, issue, entry, may) = own(who, repository, on, id)?
         let now = bs.db.now()
         if may {
-            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${now + DELETED_GRACE} WHERE id = $id")?
+            let from = bs.work.waits_from() catch { e => fail Failure.Work(e) }
+            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${from + DELETED_GRACE} WHERE id = $id")?
         } else {
             // Somebody else's file. If this was its only text, it would be lost to everybody.
             let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"
@@ -419,10 +420,11 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Atta
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
     let _ = bs.work.allowed(who, repository, .Discuss) catch { e => fail Failure.Work(e) }
     let (me, issues, merges) = (doer(who)?, manages(who, repository, false)?, manages(who, repository, true)?)
+    let over = bs.work.aged(DELETED_GRACE) catch { e => fail Failure.Work(e) }
     // What was deleted by somebody else stays so, as with comments.
     write({ tx => provide { sql.InTx(tx) } {
         let changed = run(sql"UPDATE attachments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
-            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND (deleted_by = $me OR EXISTS (
+            WHERE uuid = $name AND repository_id = $repository AND purge_after > $over AND (deleted_by = $me OR EXISTS (
                 SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id WHERE u.attachment_id = attachments.id AND CASE i.is_merge WHEN 1 THEN $merges ELSE $issues END))")?
         if changed == 0 { fail Failure.Work(.NotFound) }
         let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)

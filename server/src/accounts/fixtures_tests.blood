@@ -36,8 +36,15 @@ pub fn prepare() needs { World } fails { sql.Error } {
     pass(1_790_000_000)
 }
 
-/// Lets time pass, in seconds.
-pub fn pass(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+/// Lets time pass, in seconds, while a server is running.
+pub fn pass(seconds: i64) needs { std.sys.Clock.TestControl, sql.Db, std.sys.Clock } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(seconds))
+    // Without that table nothing is ever old, which the test would see.
+    let _ = (try running()).is_ok()
+}
+
+/// Makes it look as if a server had been running since 1970 until now, so that what is old enough goes. See `bs.db.aged`.
+pub fn running() needs { sql.Db, std.sys.Clock } fails { sql.Error } { let _ = sql"UPDATE clock SET seen_at = ${bs.db.now()}, settled_at = 0 WHERE id = 1".exec()? }
 
 pub fn operator() -> bs.access.Subject needs { bs.access.Operator } { bs.access.Operator.subject() }
 

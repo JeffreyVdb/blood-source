@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from logs.jobs import Jobs, wait_until  # noqa: E402
 from merges.full_disk import Disk  # noqa: E402
 
@@ -221,8 +222,7 @@ class Torment:
                 raise self.failures[0]
             self.check(world, [(w, w.acknowledged, w.sent) for w in writers], [(s, s.confirmed) for s in senders])
             # The last kill can have come in the middle of some work.
-            problems = [p for p in world.server.problems() if not p["msg"].startswith("the last server ended during")]
-            assert not problems, problems[:5]
+            world.check_restart()
             self.examine(world.data)
             self.finish(world, writers)
 
@@ -284,6 +284,7 @@ class Torment:
             db.execute("UPDATE jobs SET state = 'done', result = 'success', finished_at = 1")
             db.execute("UPDATE artifacts SET created_at = 1 WHERE state IN ('open', 'stored')")
         db.close()
+        trust_the_clock(world.data)
         world.start()
         # The logs of jobs that ended so long ago are over too.
         world.ours("POST", "admin/schedules/cleanup/run")

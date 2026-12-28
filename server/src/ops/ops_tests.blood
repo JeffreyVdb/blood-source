@@ -1,7 +1,7 @@
 /// Backup and restore from inside. `tests/ops` kills them, fills their disk and feeds them bad input.
 namespace bs.ops
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys, copenssl.Sys }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys, copenssl.Sys, bs.worker.Rights }
 
 test "paths of a manifest stay inside the backup" {
     for good in ["a", "database/blood-source.db", "repositories/a/b..c/.d", "é/🩸"] { assert is_plain_path(good) }
