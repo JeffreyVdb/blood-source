@@ -10,13 +10,27 @@ What GitHub runs, where, and how to add to it. Every step calls a script, so all
 
 | Job | What it does |
 |---|---|
-| Check and build (x64) | All static checks, the web interface with its tests, the release build, `binary`, `smoke`, and the programs that tests need. The jobs marked with * wait for it and use its programs |
-| Blood tests, sanitizers, httpd (x64) | `asan`, `tsan` and `test`, two at a time, and the suite `httpd`. `ubsan` too if a `.c` or `.h` file changed, because it looks at nothing else |
+| Check and build (x64) | Static checks except `check` and `lint`, the web interface with its tests, the release build, `binary`, `smoke` and the test programs. The four jobs marked with * wait for this job and share its programs |
+| Blood tests, asan (x64) | `check` and `lint`, then `asan` and `test` together |
+| Blood tests, tsan (x64) | The suite `httpd`, then `tsan` and, when a `.c` or `.h` file changed, `ubsan` together |
 | Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store runner` |
-| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories runner runner_setup ssh store tasks whole worker`. `ops`, `runner`, `runner_setup` and `store` run alone |
-| Git, crashes, merges (x64) * | The suites `git crash merges logs`, one after the other, and `limits` and `runs` |
-| API, commands, issues, reviews (x64) * | All other suites. `actions_whole` and `answers` run alone |
-| Browser 1 of 2, 2 of 2 (x64) * | `tests/web`, in halves of about the same length. `speed.mjs` runs alone |
+| Runner setup, tasks and worker (x64) * | `smoke` on Enterprise Linux 9 and the suites `runner_setup tasks worker whole` |
+| Git, crashes, merges and runner (x64) * | `git crash merges logs runner store` one after the other, then `limits runs hooks ssh repositories link oidc` |
+| Browser 1 of 2, backups and files (x64) * | The first half of `tests/web`, then `ops lfs setup attachments` |
+| Browser 2 of 2, API and commands (x64) * | The second half of `tests/web`, then all other suites |
+
+Each browser finishes before the other suites on its machine start. `speed.mjs` still runs alone. Each half lists its files and suites in the matrix in `ci.yml`.
+
+### Where the time goes
+
+On 2026-12-28 the [first attempt on 74bc2395](https://github.com/JeffreyVdb/blood-source/actions/runs/52323357837/attempts/1) took 25 min 18 s. The x64 Blood job waited 4 s to start, spent 54 s getting ready (26 s restoring objects), 35 s on `httpd` and 23 min 41 s in `scripts/check asan tsan test ubsan`. All 1,071 tests passed three times. No C changed. Cancellation left no time to save the objects. The [second attempt at that job](https://github.com/JeffreyVdb/blood-source/actions/runs/52323357837/attempts/2) restored the same cache, spent 975 s on the same step, then 4 s trimming and 14 s saving the objects.
+
+Two things made a change to much of the server expensive.
+
+- Blood shares a pool of worker slots between processes. One compiler can take all the slots, leaving the other one worker for a whole batch. On 74bc2395 `asan` took 707 s and `tsan` 1,421 s. On [the pull request](https://github.com/JeffreyVdb/blood-source/actions/runs/52318040421) they took 1,324 s and 899 s. Now the two run on separate machines. Each compiler can use four workers. With two compilers on one machine we allow eight slots in the pool. Each run has its own database.
+- The job with `runner_setup` waited 454 s for the programs, then took another 904 s. The two browser jobs took 242 s and 210 s after the same wait. Moving suites into both halves and the Git job made room for the second Blood job. The four jobs can start sooner because `check` and `lint` now run beside the build.
+
+The old logs give only the total for each invocation of `blood test`. In CI `scripts/check` now asks Blood for `--self-profile` so the log also shows how much of it went into compiling, linking and running the tests.
 
 ## When its files change
 
@@ -67,7 +81,7 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 ## Adding a suite
 
 1. Add `tests/<name>/run.py` and its line in `scripts/parts.txt`.
-2. Add the name to `EXTERNAL_SUITES` in `ci.yml`, in the x64 job that is over first, and to `main.yml` for arm64. If the way it works depends on the processor or the C library, put it into the arm64 job of `ci.yml` instead.
+2. Add the name to `EXTERNAL_SUITES` (or `suites` in the browser matrix) in `ci.yml`, in the x64 job that is over first, and to `main.yml` for arm64. If the way it works depends on the processor or the C library, put it into the arm64 job of `ci.yml` instead.
 3. `scripts/check external` runs two suites at a time. If yours keeps the disk or the processors busy, or has tight limits on time, name it in `ALONE` in [`scripts/lib/run_suites.py`](../scripts/lib/run_suites.py) with the reason. A test that counts what it got done in a time fails when something starves it.
 4. A program of its own goes into [`programs.blood`](../server/src/testing/programs.blood). It is one file for all, because most of each would be the server, which takes more than a minute to compile again.
 
@@ -81,7 +95,12 @@ GitHub keeps 10 GB for a repository and throws away what was not used for longes
 |---|---|---|
 | `downloads-<arch>` | Archives, Blood packages and npm packages. Compared with the hashes in the lock files whenever they are used | `ci.yml` on main |
 | `objects-build-<arch>` | Compiled code of the release build and, on arm64, of the Blood tests | `ci.yml` on main |
-| `objects-tests-X64` | Compiled code of `test`, `asan` and `tsan` | `ci.yml` on main |
+| `objects-asan-X64` | Compiled code of `asan` and `test` | `ci.yml` on main |
+| `objects-tsan-X64` | Compiled code of `tsan` and, when C changed, `ubsan` | `ci.yml` on main |
 | `objects-ubsan-X64`, `objects-sanitizers-ARM64` | Compiled code of the sanitizers on main | `main.yml` |
+
+The key for objects comes from the checkout before setup. Save with the key that the restore step asked for. Computing it again after setup would include the generated `build_info.blood`, which changes with each commit. The logs of [74bc2395](https://github.com/JeffreyVdb/blood-source/actions/runs/52323357837/attempts/1) show the x64 build asking for `fb069744…` and saving under `9a8fc89e…`.
+
+Each half first looks for its own objects, then falls back to the old `objects-tests-X64` while it still exists. Only pushes to main save caches. Pull requests, including those from forks, only restore them. The programs passed to other jobs are artifacts of that same run. `release.yml` builds without these caches.
 
 Results of tests are never kept: every test runs every time. `scripts/trim-objects` takes old code out before a cache is written.
