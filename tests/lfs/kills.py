@@ -329,7 +329,7 @@ def unused(k):
     k.w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(second))
     k.w.change("UPDATE large_files SET unused_since = ? WHERE sha256 = ?", OLD, sha(second))
     # So that the repository is looked at, whatever happened in it.
-    k.w.change("DELETE FROM lfs_looks")
+    k.w.change("UPDATE lfs_looks SET ended_at = NULL")
     k.start()
     return first, second
 

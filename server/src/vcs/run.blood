@@ -53,6 +53,8 @@ priv struct Command {
     priv quota: Option<Quota> = .None,
     /// With these words among its errors a stream was not whole, also if Git was content.
     priv broken_by: Option<str> = .None,
+    /// With anything at all among its errors a stream was not whole. Git can leave out what it cannot read, say so, and end well.
+    priv is_strict: bool = false,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
