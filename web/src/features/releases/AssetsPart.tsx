@@ -1,6 +1,7 @@
 import { createSignal, For, Show, untrack } from 'solid-js';
 import * as t from '#texts/releases';
 import * as fields from '#texts/fields';
+import { getJson } from '../../api/client';
 import { change, forget as forgetPages } from '../../api/page';
 import type { Asset, WriteReleaseData } from '../../api/shapes-releases';
 import { repoAddress } from '../../app/addresses';
@@ -32,14 +33,33 @@ export function AssetsPart(props: { data: WriteReleaseData }) {
   });
   let picker!: HTMLInputElement;
   const refresh = () => Promise.all(forget.map((below) => forgetPages(below)));
+  /** Deleted files after those that came with the page, by the same number at once. */
+  const [more, setMore] = createSignal<Asset[]>([]);
+  let pages = 1;
+  const loadDeleted = async (upTo: number) => {
+    const found: Asset[] = [];
+    for (let page = 2; page <= upTo; page += 1)
+      found.push(...(await getDeleted(ours(repo), release.id, page)));
+    pages = upTo;
+    setMore(found);
+  };
+  const deleted = () => {
+    const first = props.data.deleted_assets;
+    const known = new Set([...first, ...props.data.assets].map(({ id }) => id));
+    return [...first, ...more().filter(({ id }) => !known.has(id))];
+  };
+  // Each change moves the later ones to another place in the list.
   const remove = (file: Asset) =>
-    run(`-${file.id}`, () => change('DELETE', `${api}/${file.id}`, undefined, { forget }));
+    run(`-${file.id}`, async () => {
+      await change('DELETE', `${api}/${file.id}`, undefined, { forget });
+      await loadDeleted(pages);
+    });
   const bringBack = (file: Asset) =>
-    run(`+${file.id}`, () =>
-      change('POST', `${ours(repo)}/releases/${release.id}/assets/${file.id}/undelete`, undefined, {
-        forget,
-      }),
-    );
+    run(`+${file.id}`, async () => {
+      const back = `${ours(repo)}/releases/${release.id}/assets/${file.id}/undelete`;
+      await change('POST', back, undefined, { forget });
+      await loadDeleted(pages);
+    });
   const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
 
   return (
@@ -89,7 +109,7 @@ export function AssetsPart(props: { data: WriteReleaseData }) {
               </li>
             )}
           </For>
-          <For each={props.data.deleted_assets} keyed={(file) => file.id}>
+          <For each={deleted()} keyed={(file) => file.id}>
             {(file) => (
               <li>
                 <Icon name="bin" />
@@ -112,6 +132,16 @@ export function AssetsPart(props: { data: WriteReleaseData }) {
             )}
           </For>
         </ul>
+      </Show>
+      <Show when={deleted().length < props.data.deleted_total}>
+        <p>
+          <ActButton
+            busy={busy('more')}
+            onClick={() => void run('more', () => loadDeleted(pages + 1))}
+          >
+            {t.moreDeleted}
+          </ActButton>
+        </p>
       </Show>
       <UploadList of={uploads} />
       <div
@@ -159,6 +189,27 @@ export function AssetsPart(props: { data: WriteReleaseData }) {
     </section>
   );
 }
+
+interface AnsweredAsset {
+  id: number;
+  uuid: string;
+  name: string;
+  size: number;
+  download_count: number;
+  created_at: string;
+}
+
+/** The same number at once as the page has, `DELETED_ON_PAGE` in server/src/web/page/releases.blood. */
+const DELETED_AT_ONCE = 30;
+const getDeleted = (api: string, release: number, page: number): Promise<Asset[]> =>
+  getJson(`${api}/releases/${release}/deleted-assets?limit=${DELETED_AT_ONCE}&page=${page}`, {
+    read: (json) =>
+      (json as AnsweredAsset[]).map(({ download_count, created_at, ...file }) => ({
+        ...file,
+        downloads: download_count,
+        at: created_at,
+      })),
+  });
 
 function Rename(props: {
   file: Asset;

@@ -80,13 +80,13 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
 | `/releases` | `releases` | `items` with their notes, 10 to a page, the last published first, drafts by when they were made, `latest`, `may_write` |
 | `/releases/tag/{tag}` | `release` | `release`, `is_latest`, `may_write` |
-| `/releases/new?tag=`, `/releases/edit/{tag}` | `new-release`, `edit-release` | `release` as it is typed, with its `version`, `assets`, `deleted_assets`. For those who may write |
-| `/releases/deleted` | `deleted-releases` | `items` of the last 30 days. For those who may write |
+| `/releases/new?tag=`, `/releases/edit/{tag}` | `new-release`, `edit-release` | `release` as it is typed, with its `version`, `assets`, the first 30 `deleted_assets` and `deleted_total`. For those who may write |
+| `/releases/deleted?page=` | `deleted-releases` | `items` of the last 30 days, 30 to a page. For those who may write |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`, `releases`. The tab of the board is there only with `board`, and the address answers 404 without it. So is that of releases, which those who only read see once something is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
+`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`, `releases`. The tab of the board is there only with `board`, and its address answers 404 without it. The tab and addresses of releases work the same way with `releases`, except that readers see the tab only once a release is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
 
 The pages of releases are never kept, because they show drafts to those who may write. The first page of a repository names the latest release, which is in its key. `/actions` belongs to later work. Nothing links there yet.
 

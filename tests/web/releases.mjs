@@ -213,6 +213,102 @@ describe("writing releases", { concurrency: 1 }, () => {
   );
 
   inPage(
+    "a change of any other field is not undone unasked",
+    { who: "vera" },
+    async (page) => {
+      const { id } = await api("POST", "/releases", {
+        tag_name: "v0.6",
+        target_commitish: "main",
+        name: "Before",
+        body: "Same",
+        draft: true,
+      });
+      const now = () => api("GET", `/releases/${id}`);
+      const name = field(page, "Name");
+      await visit(page, `${RELEASES}/edit/v0.6`);
+      await field(page, "Notes").fill("Mine");
+      // The notes are as they were, and still somebody has to decide. The tag is another one, too.
+      await api("PATCH", `/releases/${id}`, {
+        name: "Theirs",
+        tag_name: "v0.6.1",
+        prerelease: true,
+      });
+      await button(page, "Save as draft").click();
+      await says(page, "They changed: Tag, Name, Pre-release.");
+      assert.equal((await now()).name, "Theirs");
+      assert.equal((await now()).body, "Same");
+      // Theirs is all of it, not only the notes.
+      await button(page, "Use the saved text instead").click();
+      assert.equal(await name.inputValue(), "Theirs");
+      assert.equal(await page.locator("#tag").inputValue(), "v0.6.1");
+      assert.equal(await field(page, "Notes").inputValue(), "Same");
+      assert.ok(await page.locator("[name=prerelease]").isChecked());
+      // What nobody else touched is no reason to ask, and what was saved here is what the next change begins with.
+      await field(page, "Notes").fill("Mine");
+      await button(page, "Save as draft").click();
+      await page.waitForURL(`**${RELEASES}/edit/v0.6.1`);
+      await says(page, "Saved the draft");
+      await field(page, "Notes").fill("Mine again");
+      await button(page, "Save as draft").click();
+      for (let i = 0; i < 100 && (await now()).body !== "Mine again"; i += 1)
+        await page.waitForTimeout(100);
+      const { body, name: called, tag_name } = await now();
+      assert.deepEqual(
+        [body, called, tag_name],
+        ["Mine again", "Theirs", "v0.6.1"],
+      );
+      await api("DELETE", `/releases/${id}`);
+    },
+  );
+
+  inPage(
+    "deleted files and releases beyond the first page",
+    { who: "vera" },
+    async (page) => {
+      const { id } = await api("POST", "/releases", {
+        tag_name: "v0.5",
+        draft: true,
+      });
+      for (let i = 0; i < 32; i += 1) {
+        const answer = await fetch(
+          `${address}/api/v1/repos${PULSE}/releases/${id}/assets?name=f${i}`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `token ${people.vera.token}`,
+              "Content-Type": "application/octet-stream",
+            },
+            body: "x",
+          },
+        );
+        const file = await answer.json();
+        await api("DELETE", `/releases/${id}/assets/${file.id}`);
+        const other = await api("POST", "/releases", {
+          tag_name: "many",
+          name: `many ${i}`,
+          draft: true,
+        });
+        await api("DELETE", `/releases/${other.id}`);
+      }
+      await visit(page, `${RELEASES}/edit/v0.5`);
+      await button(page, "Bring back f31").waitFor();
+      assert.equal(await button(page, "Bring back f0").count(), 0);
+      await button(page, "Show more deleted files").click();
+      await button(page, "Bring back f0").click();
+      await link(page, "f0").waitFor();
+      await button(page, "Bring back f1").waitFor();
+      assert.equal(await button(page, "Show more deleted files").count(), 0);
+      await visit(page, `${RELEASES}/deleted`);
+      await button(page, "Bring back many 31").waitFor();
+      await link(page, "Next").click();
+      await button(page, "Bring back many 0").click();
+      await says(page, "The release many 0 is back");
+      await api("DELETE", "/releases/tags/many");
+      await api("DELETE", `/releases/${id}`);
+    },
+  );
+
+  inPage(
     "back to a draft, deleted, and brought back",
     { who: "vera" },
     async (page) => {

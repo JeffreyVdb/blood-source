@@ -97,7 +97,7 @@ function Tags(props: { data: TagsData }) {
 
 function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
   const archive = (end: string) =>
-    `${repoAddress(props.repo)}/archive/${encodePath(props.tag.name)}${end}`;
+    `${repoAddress(props.repo)}/archive/refs/tags/${encodePath(props.tag.name)}${end}`;
   const who = () => props.tag.note?.tagger ?? props.tag.commit?.author;
   const when = () => props.tag.note?.tagged_at ?? props.tag.commit?.committed_at;
   return (

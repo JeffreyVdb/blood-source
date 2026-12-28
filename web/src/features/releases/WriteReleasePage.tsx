@@ -4,7 +4,7 @@ import * as d from '#texts/discussion';
 import * as settings from '#texts/settings';
 import * as t from '#texts/releases';
 import { ApiError, getJson } from '../../api/client';
-import { BASE, change, fetchPage } from '../../api/page';
+import { BASE, change, fetchPage, forget } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import type { TagsData } from '../../api/shapes-history';
 import type { WriteReleaseData } from '../../api/shapes-releases';
@@ -17,7 +17,7 @@ import { FormError, TextArea, TextField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { TextShape } from '../../design/Shape';
 import { toast } from '../../design/toast';
-import { ours } from '../discussion/api';
+import { forgejo, ours } from '../discussion/api';
 import { Conflict } from '../discussion/Conflict';
 import { createDraft } from '../discussion/draft-form';
 import { DraftNote } from '../discussion/DraftNote';
@@ -52,24 +52,42 @@ type Field = 'tag' | 'target' | 'tag-message' | 'title' | 'body' | 'prerelease' 
 /** What a button of the form does with the release. */
 type Way = 'publish' | 'draft' | 'save';
 
+/** What of a release can change, by its name in the API, and what the form calls it. */
+const FIELDS = {
+  tag: t.tag,
+  target: t.target,
+  tag_message: t.tagMessage,
+  title: t.name,
+  body: t.notes,
+  prerelease: t.prerelease,
+  hide_archives: t.archives,
+  draft: t.isPublic,
+} as const;
+type Saved = Pick<WriteReleaseData['release'], keyof typeof FIELDS | 'version'>;
+
 function Write(props: { data: WriteReleaseData }) {
   const navigate = useNavigate();
   const { repo, release } = untrack(() => props.data);
   const isNew = release.id === 0;
   /** A published one keeps its tag. */
   const isPublished = !release.draft;
+  let form!: HTMLFormElement;
   let writing!: Writing;
   let way: Way = 'publish';
   /** What the server had when the writing began, or when somebody saw that it had changed. */
-  let base = { body: release.body, version: release.version };
-  const [conflict, setConflict] = createSignal<{ saved: string; mine: string }>();
+  let base: Saved = release;
+  /** Not for a text from last time that began with another version: nobody knows what that one said. */
+  let isBaseKnown = true;
+  const [conflict, setConflict] = createSignal<{ saved: Saved; mine: string; also: string[] }>();
   const [doing, setDoing] = createSignal<Way>();
   const [isDeleting, setDeleting] = createSignal(false);
   const draft = createDraft({
     place: () => `${repo.id}/releases/${release.id || 'new'}`,
     version: () => base.version,
     onRestore: ({ version }) => {
-      if (version !== undefined && version !== base.version) base = { body: '\0', version };
+      if (version === undefined || version === base.version) return;
+      base = { ...base, version };
+      isBaseKnown = false;
     },
   });
   const tags = useTags(untrack(() => props.data));
@@ -80,8 +98,8 @@ function Write(props: { data: WriteReleaseData }) {
         ? {}
         : {
             tag: values.tag.trim(),
-            target: values.target?.trim() ?? release.target,
-            tag_message: values['tag-message']?.trim() ?? release.tag_message,
+            target: values.target?.trim() ?? base.target,
+            tag_message: values['tag-message']?.trim() ?? base.tag_message,
           }),
       title: values.title.trim(),
       body: values.body ?? '',
@@ -103,19 +121,51 @@ function Write(props: { data: WriteReleaseData }) {
       );
     } catch (error) {
       if (!(error instanceof ApiError) || error.code !== 'outdated' || isNew) throw error;
-      const now = await getSaved(repo, release.tag);
-      const mine = values.body ?? '';
-      const isSame = now.body === base.body || now.body === mine;
+      const now = await getSaved(repo, release.id);
+      // Only a change that this one would undo is a reason to ask, in whatever field.
+      const mine: Partial<Saved> = body;
+      const changed = (Object.keys(FIELDS) as (keyof typeof FIELDS)[]).filter(
+        (field) =>
+          field in mine &&
+          now[field] !== mine[field] &&
+          !(isBaseKnown && now[field] === base[field]),
+      );
       base = now;
-      if (isSame) return send(values);
-      setConflict({ saved: now.body, mine });
+      isBaseKnown = true;
+      if (changed.length === 0) return send(values);
+      const also = changed.filter((field) => field !== 'body').map((field) => FIELDS[field]);
+      setConflict({ saved: now, mine: body.body, also });
       return;
     }
     draft.sent();
     if (way !== 'draft') return navigate(releaseAddress(repo, tag));
     toast(isPublished ? t.withdrawn : t.draftSaved);
+    setConflict(undefined);
+    // Saving a draft counts its version up by one. What the server has now could be somebody else's already.
+    base = { ...base, ...body, version: base.version + 1 };
     navigate(editAddress(repo, tag), { replace: !isNew });
-    if (!isNew) base = await getSaved(repo, tag);
+  };
+  /** Puts what the server has into the form, in place of everything that was typed. */
+  const take = (saved: Saved) => {
+    draft.sent();
+    setConflict(undefined);
+    // Published or withdrawn meanwhile, it has another form.
+    if (saved.draft !== release.draft) return forget(repoAddress(repo));
+    writing.set(saved.body);
+    const put = (name: Field, value: string | boolean) => {
+      const field = form.elements.namedItem(name);
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+      if (typeof value === 'boolean') (field as HTMLInputElement).checked = value;
+      else field.value = value;
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    };
+    put('tag', saved.tag);
+    put('target', saved.target || repo.default_branch);
+    put('tag-message', saved.tag_message);
+    put('title', saved.title);
+    put('prerelease', saved.prerelease);
+    put('archives', !saved.hide_archives);
+    writing.focus();
   };
   const { busy, at, submit } = createForm<Field>({
     check: ({ tag }) => (isPublished || tag?.trim() ? undefined : { at: 'tag', text: t.enterTag }),
@@ -149,7 +199,10 @@ function Write(props: { data: WriteReleaseData }) {
     <div class="write-release">
       <form
         class="writing-form"
-        ref={draft.keep}
+        ref={(element) => {
+          form = element;
+          draft.keep(element);
+        }}
         // Whoever sends it with Ctrl+Enter gets what the first button does.
         onSubmit={(event) => {
           if (!event.submitter) way = isPublished ? 'save' : 'publish';
@@ -162,14 +215,14 @@ function Write(props: { data: WriteReleaseData }) {
         <Show when={conflict()}>
           {(both) => (
             <Conflict
-              saved={both().saved}
+              saved={both().saved.body}
               mine={both().mine}
-              onTake={() => {
-                writing.set(both().saved);
-                setConflict(undefined);
-                writing.focus();
-              }}
-            />
+              onTake={() => void take(both().saved)}
+            >
+              <Show when={both().also.length > 0}>
+                <p>{t.alsoChanged({ fields: both().also.join(', ') })}</p>
+              </Show>
+            </Conflict>
           )}
         </Show>
         <Show when={!isPublished}>
@@ -303,14 +356,15 @@ function Way(props: { busy: boolean; quiet?: boolean; onClick: () => void; child
   );
 }
 
-/** What the server has now, however fresh the page is. */
-const getSaved = (repo: Repo, tag: string) =>
-  getJson(`${BASE}/page${editAddress(repo, tag)}`, {
-    read: (json) => {
-      const { body, version } = (json as WriteReleaseData).release;
-      return { body, version };
-    },
+/** What the server has now, however fresh the page is. Somebody can have given it another tag. */
+const getSaved = async (repo: Repo, id: number): Promise<Saved> => {
+  const tag = await getJson(`${forgejo(repo)}/releases/${id}`, {
+    read: (json) => (json as { tag_name: string }).tag_name,
   });
+  return getJson(`${BASE}/page${editAddress(repo, tag)}`, {
+    read: (json) => (json as WriteReleaseData).release,
+  });
+};
 
 const TYPING_MS = 250;
 

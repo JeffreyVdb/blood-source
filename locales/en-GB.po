@@ -13611,7 +13611,7 @@ msgstr ""
 
 #. Below the name of a release.
 msgctxt "releases.tagMoved"
-msgid "Somebody moved the tag after the release was published."
+msgid "Somebody moved the tag after the release was published. The uploaded files are still those of the original release, but the source archives come from where the tag is now."
 msgstr ""
 
 #. Below the name of a release.
@@ -13801,7 +13801,7 @@ msgstr ""
 
 #. Below releases.askDelete.
 msgctxt "releases.deleteAbout"
-msgid "Its notes and files are gone for everybody. You can bring it back for 30 days."
+msgid "Its notes and files will be hidden. You can bring it back for 30 days; after that it is permanently deleted."
 msgstr ""
 
 #. Below releases.deleteAbout. <tag/> is its name.
@@ -13831,7 +13831,7 @@ msgstr ""
 
 #. Below the heading releases.files. {size} is a size such as “2 GB”.
 msgctxt "releases.filesAbout"
-msgid "Each at most {size}. What you do here counts at once."
+msgid "Each file can be at most {size}. Changes here are saved immediately, without using the form above. Deleted files can be brought back for 30 days."
 msgstr ""
 
 #. A verb. On a button.
@@ -13862,6 +13862,21 @@ msgstr ""
 #. Behind the name of a file. Beside it is releases.bringBack.
 msgctxt "releases.fileDeleted"
 msgid "Deleted"
+msgstr ""
+
+#. A button below the list of files, for deleted ones that are not in it yet.
+msgctxt "releases.moreDeleted"
+msgid "Show more deleted files"
+msgstr ""
+
+#. Below discussion.changedMeanwhile, before the two versions of the notes. {fields} are names of fields such as releases.tag, with commas between them.
+msgctxt "releases.alsoChanged"
+msgid "They changed: {fields}. If you save yours, the release gets what stands in this form."
+msgstr ""
+
+#. One of the {fields} in releases.alsoChanged: whether the release is public.
+msgctxt "releases.isPublic"
+msgid "Published or draft"
 msgstr ""
 
 #. Title of the page.
@@ -13950,7 +13965,7 @@ msgid "Releases"
 msgstr ""
 
 msgctxt "repository-settings.releasesHint"
-msgid "Shows versions with their notes and files. Tags stay without it."
+msgid "Shows versions with their notes and files. Switching this off hides existing releases without deleting them; tags stay."
 msgstr ""
 
 #. Heading.
@@ -13965,12 +13980,12 @@ msgstr ""
 
 #. Label of a field.
 msgctxt "repository-settings.topicsLabel"
-msgid "Topics, with spaces between them"
+msgid "Topics, separated by spaces or commas"
 msgstr ""
 
 #. Below the field.
 msgctxt "repository-settings.topicsHint"
-msgid "At most 25, each with at most 35 small letters, digits, dots and hyphens."
+msgid "At most 25, each up to 35 characters: a–z, 0–9, dots and hyphens, starting with a letter or digit."
 msgstr ""
 
 msgctxt "repository-settings.savedTopics"
@@ -13998,12 +14013,12 @@ msgstr ""
 
 #. {size} is a size, such as 50 GB.
 msgctxt "errors.assets-full"
-msgid "The releases of this owner have as many files as they may, which is {size}. Delete files that nobody needs, or ask an administrator."
+msgid "All releases in this owner’s repositories can hold at most {size} of files together, and there is no room left. Deleted files still count for 30 days, so ask an administrator to raise the limit."
 msgstr ""
 
 #. {names} are words that somebody typed, with commas between them.
 msgctxt "errors.bad-topics"
-msgid "Not possible as topics: {names}. A topic has at most 35 letters, digits, dots and hyphens, and begins with a letter or digit."
+msgid "Cannot be used as topics: {names}. A topic has at most 35 characters (a–z, 0–9, dots and hyphens) and begins with a letter or digit."
 msgstr ""
 
 msgctxt "errors.outdated.release"
@@ -14015,7 +14030,7 @@ msgid "There is a release or a draft for this tag already."
 msgstr ""
 
 msgctxt "errors.tag-has-release"
-msgid "A release has this tag. Delete the release first."
+msgid "A release or draft uses this tag. Delete it first."
 msgstr ""
 
 #. {most} is a number.

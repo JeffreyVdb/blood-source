@@ -70,8 +70,10 @@ export interface WriteReleaseData extends OfRepo {
     tag_state: TagState;
   };
   assets: Asset[];
-  /** Those that can come back. */
+  /** The first of those that can come back, the last one that was deleted first. */
   deleted_assets: Asset[];
+  /** How many can come back. */
+  deleted_total: number;
   /** Bytes that one file can have, and how many files there can be. */
   file_most: number;
   files_most: number;
@@ -87,4 +89,7 @@ export interface DeletedReleasesData extends OfRepo {
     deleted_at: string;
     purge_after: string;
   }[];
+  number: number;
+  size: number;
+  total: number;
 }

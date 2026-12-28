@@ -6,6 +6,7 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { Pages } from '../../design/Pages';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
 import { changeIn, ours } from '../discussion/api';
@@ -77,6 +78,11 @@ export default function DeletedReleasesPage() {
                 </For>
               </ul>
             </Show>
+            <Pages
+              page={data().number}
+              more={data().number * data().size < data().total}
+              label={t.pages}
+            />
           </Page>
         );
       }}

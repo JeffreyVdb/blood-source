@@ -133,8 +133,9 @@ const ZIP = '.zip';
 const TAR_GZ = '.tar.gz';
 
 function Files(props: { repo: Repo; release: Release }) {
+  // With its whole name, because a branch can be called the same.
   const archive = (end: string) =>
-    `${repoAddress(props.repo)}/archive/${encodePath(props.release.tag)}${end}`;
+    `${repoAddress(props.repo)}/archive/refs/tags/${encodePath(props.release.tag)}${end}`;
   const hasArchives = () => props.release.commit !== null && !props.release.hide_archives;
   return (
     <Show when={props.release.assets.length > 0 || hasArchives()}>
