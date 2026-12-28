@@ -12,7 +12,7 @@ priv fn is_from_outside(event: str, repository: i64, head: Option<i64>) -> bool 
 priv fn needs_no_asking(event: str) -> bool { ["push", "create", "delete", "release", "schedule", "workflow_dispatch", "workflow_run"].any({ e => e == event }) }
 
 /// Everybody who had a hand in it.
-@derive(Eq, Show)
+@derive(Eq, Show, Copy)
 priv struct People {
     actor: Option<i64>,
     /// For an outside run: who proposed it, and who pushed its newest version.
@@ -32,7 +32,8 @@ priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fail
     if account == bs.runners.account() { return false }
     let found = bs.accounts.subject_of(account) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
-        _ => return false,
+        // It asks for nothing but a row, so nothing else can be the matter.
+        _ => fail bs.work.Failure.NotFound,
     }
     let .Some(who) = found else { return false }
     let place = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }

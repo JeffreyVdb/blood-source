@@ -2,7 +2,7 @@
 namespace bs.actions
 
 /// What to run again.
-@derive(Eq, Show)
+@derive(Eq, Show, Copy)
 pub enum Again {
     All,
     /// Those that failed or were cancelled, and those that need them.

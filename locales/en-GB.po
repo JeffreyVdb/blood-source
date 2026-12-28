@@ -2650,7 +2650,7 @@ msgstr ""
 
 #. {reason} is a sentence in English about the file.
 msgctxt "errors.workflow-broken"
-msgid "This workflow cannot be used: {reason}"
+msgid "This workflow cannot be used: {reason}."
 msgstr ""
 
 msgctxt "errors.workflow-off"
@@ -12065,6 +12065,36 @@ msgstr ""
 #. Below background-work.webhook: what that does and why.
 msgctxt "background-work.webhookAbout"
 msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.advance"
+msgid "Move a run on"
+msgstr ""
+
+#. Below background-work.advance: what that does and why.
+msgctxt "background-work.advanceAbout"
+msgid "Works out which jobs of a run can start now, and ends the run when all of them are done."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.scheduled"
+msgid "Start a workflow on time"
+msgstr ""
+
+#. Below background-work.scheduled: what that does and why.
+msgctxt "background-work.scheduledAbout"
+msgid "Starts a workflow whose schedule says that it is time."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.deadlines"
+msgid "Look after open runs"
+msgstr ""
+
+#. Below background-work.deadlines: what that does and why.
+msgctxt "background-work.deadlinesAbout"
+msgid "Ends jobs whose runner is gone or that take too long, and runs that waited too long."
 msgstr ""
 
 #. Title of the page with everything that somebody has to do.

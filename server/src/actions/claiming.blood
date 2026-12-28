@@ -152,7 +152,8 @@ priv fn package_of(job: i64) -> Result<Package, workflow.Mistake> needs { Engine
     .Ok(Package {
         job, run: r.id, number: r.number, attempt: j.attempt, place: j.place, repository: place.id, owner_id: place.owner_id, owner: place.owner.clone(), name: place.name.clone(),
         is_private: place.is_private, key: at.id.clone(), title: j.name.clone(), is_outside: r.is_outside, may_write: !r.is_outside, permissions: j.permissions.clone(),
-        timeout_ms: j.timeout_ms, site: Site.url(), env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env], shell: w.defaults.shell.clone(), directory: w.defaults.directory.clone(), body: Language.to_json(at.body),
+        timeout_ms: j.timeout_ms, site: Site.url(), env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
+        shell: w.defaults.shell.clone(), directory: w.defaults.directory.clone(), body: Language.to_json(at.body),
         contexts: as_texts(contexts_for(p, j)), passing,
     })
 }

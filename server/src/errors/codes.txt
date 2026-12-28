@@ -47,6 +47,7 @@ bad-invitation {} This invitation is not valid. It may have expired or been used
 bad-issue-sort {} Issues can be sorted by relevance, latest, oldest, recentupdate, leastupdate, mostcomment, leastcomment, nearduedate and farduedate.
 bad-issue-state {} The state can be open or closed.
 bad-issue-type {} The type can be issues or pulls.
+bad-job-report {} This is not what a job can report.
 bad-label-color {} Enter the colour as six digits or letters from a to f, such as #1a2b3c.
 bad-merge-method {} A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged.
 bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only.
@@ -65,6 +66,7 @@ bad-return-address {} The address to return to has to be a path on this server.
 bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
 bad-rule-order {} The order has to name rules of this repository, each once.
+bad-run-input {"name":"version"} The input version is missing, unknown, or has a value that it does not take.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.
@@ -105,6 +107,7 @@ busy {"with":"pushes"} The server is busy with other pushes. Try again in a mome
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
 cards-need-column {} The column still has cards. Choose another column for them.
 changes-asked {} Somebody asked for changes.
+check-of-server {} This check is reported by the server itself, so nobody else can report under its name.
 checks-missing {"count":2} 2 checks have not passed yet.
 closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
@@ -136,6 +139,7 @@ head-unreadable {} Whoever opened the merge request may not read its branch any 
 higher-role {} The account has a higher role in this organisation already. Remove it from that team first.
 identity-taken {} This identity belongs to another account.
 invitation-for-email {} This invitation is for one email address. Sign in through the identity provider with that address.
+job-done {} This job is over already.
 key-damaged {} The key is damaged. Copy the whole line of the .pub file again.
 key-format {} This is not a public key. Paste the one line of a .pub file.
 key-taken {} This key is already in use. A key can belong to one account only.
@@ -198,6 +202,7 @@ no-provider {} This server has no identity provider.
 no-read-only-keys {} Keys that can only read are not supported. Use a token with the scope read:repository instead.
 no-restricted-accounts {} Accounts cannot be restricted here. They can be disabled.
 no-roles-here {} Only the repository of an organisation can have teams in a rule: Owners, Writers or Readers.
+no-run-place {} There is no such branch or tag.
 no-such-account {} There is no such account.
 no-such-address {} There is nothing at this address.
 no-such-branch {} There is no such branch.
@@ -208,11 +213,13 @@ no-sudo {} Acting for others with sudo is not possible here. Use a token of that
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
 no-template-repositories {} There are no template repositories. Leave template out.
+no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
+not-by-hand {} This workflow has no workflow_dispatch, so it cannot be started by hand.
 not-fast-forward {} The base branch has commits that this branch lacks. Update the branch first.
 not-found {} This does not exist, or you may not see it.
 not-in-base {} This commit is not in the base branch.
@@ -289,6 +296,11 @@ review-without-verdict {} Only a submitted review that approves or asks for chan
 reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+run-done {} This run is done already.
+run-not-done {} This run is not done yet. Cancel it first.
+run-not-waiting {} This run does not wait for approval.
+run-other-commit {} This run is for another commit than the one that you looked at. Look at it again.
+runs-too-deep {"most":500} Runs can start each other at most 500 times in a row.
 same-branches {} A merge request needs two different branches.
 secret-key-unusable {} The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor.
 server-failed {} The server could not do this. Its log says why.
@@ -338,6 +350,7 @@ too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one p
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
+too-many-runs {"most":500} There are 500 runs in this repository that are not done, and no more can start.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
@@ -345,6 +358,8 @@ webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothin
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
 webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
+workflow-broken {"reason":"line 3: no such key"} This workflow cannot be used: line 3: no such key.
+workflow-off {} This workflow is switched off.
 wrong-account-kind {} This is not possible for this kind of account.
 wrong-kind {} This exists, but it is of another kind, for example a file where a directory was asked for.
 wrong-password {} The name or the password is wrong.

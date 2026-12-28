@@ -84,7 +84,7 @@ priv fn plain(v: workflow.Value) -> str {
 /// JSON that this server wrote itself. Null if it cannot be read after all.
 priv fn value_of(json: str) -> workflow.Value needs { Language } {
     if json == "" || json == "null" { return .Null }
-    Language.from_json(json) catch { _ => .Null }
+    Language.from_json(json) catch { workflow.Mistake { .. } => .Null }
 }
 
 // Conditions

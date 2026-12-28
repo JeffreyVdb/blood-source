@@ -140,14 +140,14 @@ test "a workflow that is called has its jobs below the caller, its inputs and it
         }
         // Without the file, the job says why.
         provide { Shelf(stock(CALLS)) } {
-            let run = begun(furnish_again()?)?
+            let run = begun(furnish_again())?
             assert state_of(run)? == "failure" && shown(run)?.contains("the file is not there")
         }
     }
 }
 
 /// The people are there already.
-priv fn furnish_again() -> Cast needs { sql.Db } fails { bs.work.Failure } { Cast { ann: 1, bob: 2, eve: 3, repository: 1 } }
+priv fn furnish_again() -> Cast { Cast { ann: 1, bob: 2, eve: 3, repository: 1 } }
 
 test "what is wrong with a workflow makes a run that failed and says why" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {

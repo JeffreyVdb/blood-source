@@ -77,7 +77,8 @@ test "time is over for a job that runs too long, one that does not stop, and wha
             assert shown(third)? == "a cancelled: no-runner" && state_of(third)? == "cancelled"
 
             let id = bs.work.write({ tx => provide { sql.InTx(tx) } { add_run(NewRun {
-                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: ALONE.clone(), workflow_commit: ONE.clone(), event: "issues", commit: ONE.clone(), ref: MAIN.clone(), is_approved: false,
+                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: ALONE.clone(), workflow_commit: ONE.clone(),
+                event: "issues", commit: ONE.clone(), ref: MAIN.clone(), is_approved: false,
             })? } })? ?? 0
             later(7 * 86_400 + 1)?
             assert state_of(id)? == "cancelled: not-approved"

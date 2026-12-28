@@ -71,7 +71,7 @@ priv fn read_workflows(l: bs.store.Layout, repository: i64, commit: str) -> Vec<
         let .Some(dir) = if_there(try bs.vcs.VersionControl.directory(git, id, path, 1000))? else { continue }
         let files = [e.clone() for e in dir.entries if (e.kind is .File | .Program) && is_workflow(e.name.lossy())]
         files.truncate(MOST_FILES)
-        let contents = if_there(try bs.vcs.VersionControl.read_files(git, [f.id.clone() for f in files], MOST_CONTENT + 1, MOST_TOGETHER))? ?? []
+        let contents = if_there(try bs.vcs.VersionControl.read_files(git, [f.id for f in files], MOST_CONTENT + 1, MOST_TOGETHER))? ?? []
         let out: Vec<Found> = []
         for i in 0..files.len() {
             let bytes: Option<Vec<u8>> = if i < contents.len() { contents[i].clone() } else { .None }
@@ -85,7 +85,7 @@ priv fn read_workflows(l: bs.store.Layout, repository: i64, commit: str) -> Vec<
 priv fn found(path: str, bytes: Option<Vec<u8>>) -> Found {
     let .Some(b) = bytes else { return Found { path: path.clone(), content: "", mistake: "The file is too large." } }
     if b.len() > MOST_CONTENT { return Found { path: path.clone(), content: "", mistake: "The file is larger than 512 KiB." } }
-    let content = std.text.from_utf8(b) catch { _ => return Found { path: path.clone(), content: "", mistake: "The file is not UTF-8." } }
+    let content = std.text.from_utf8(b) catch { std.Malformed { .. } => return Found { path: path.clone(), content: "", mistake: "The file is not UTF-8." } }
     Found { path: path.clone(), content }
 }
 

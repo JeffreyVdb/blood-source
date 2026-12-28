@@ -143,7 +143,10 @@ test "strangers can fill only their own places" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
         provide { Shelf(with_fork(PULL)) } {
             let c = furnish()?
-            let one = NewRun { repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: PULL.clone(), workflow_commit: ONE.clone(), event: "issue_comment", commit: ONE.clone(), ref: MAIN.clone(), actor: .Some(c.eve), is_approved: false }
+            let one = NewRun {
+                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: PULL.clone(), workflow_commit: ONE.clone(),
+                event: "issue_comment", commit: ONE.clone(), ref: MAIN.clone(), actor: .Some(c.eve), is_approved: false,
+            }
             bs.work.write({ tx => provide { sql.InTx(tx) } {
                 for _ in 0..MOST_UNAPPROVED { assert add_run(one)? is .Some(_) }
                 assert add_run(one)? is .None

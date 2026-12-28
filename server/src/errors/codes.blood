@@ -560,7 +560,7 @@ pub fn Code.said(c: Code) -> Said {
         .TooManyRuns { most } => said_with("too-many-runs", [("most", .Count(most))], "There are $most runs in this repository that are not done, and no more can start."),
         .RunsTooDeep { most } => said_with("runs-too-deep", [("most", .Count(most))], "Runs can start each other at most $most times in a row."),
         .NoWorkflow => said("no-workflow", "There is no such workflow at this place."),
-        .WorkflowBroken { reason } => said_with("workflow-broken", [("reason", .Word(reason.clone()))], "This workflow cannot be used: $reason"),
+        .WorkflowBroken { reason } => said_with("workflow-broken", [("reason", .Word(reason.clone()))], "This workflow cannot be used: $reason."),
         .WorkflowOff => said("workflow-off", "This workflow is switched off."),
         .NotByHand => said("not-by-hand", "This workflow has no workflow_dispatch, so it cannot be started by hand."),
         .BadRunInput { name } => said_with("bad-run-input", [("name", .Word(name.clone()))], "The input $name is missing, unknown, or has a value that it does not take."),

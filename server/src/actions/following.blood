@@ -281,11 +281,12 @@ priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { R
     let .Some(at) = Sources.resolve(repository, ref)? else { return [] }
     let known: Vec<(str, Vec<Read>)> = []
     let out: Vec<NewRun> = []
+    let branch = if r.head_ref == "" { short_ref(r.ref) } else { r.head_ref.clone() }
+    let what = workflow.Happened { event: "workflow_run", action: action.clone(), ref: "refs/heads/$branch", workflow: r.name.clone() }
     for f in read_at(repository, at.commit, mut known)? {
         let .Some(w) = f.flow else { continue }
         if bs.work.number(sql"SELECT count(*) FROM workflows WHERE repository_id = $repository AND path = ${f.found.path} AND is_on = 0")? > 0 { continue }
-        let branch = if r.head_ref == "" { short_ref(r.ref) } else { r.head_ref.clone() }
-        if !Language.is_wanted(w, workflow.Happened { event: "workflow_run", action: action.clone(), ref: "refs/heads/$branch", workflow: r.name.clone() }) { continue }
+        if !Language.is_wanted(w, what) { continue }
         out.push(NewRun {
             repository, path: f.found.path.clone(), name: if w.name.trim() == "" { f.found.path.clone() } else { w.name.clone() }, title: r.title.clone(), content: f.found.content.clone(),
             workflow_commit: at.commit.clone(), event: "workflow_run", action: action.clone(), payload: payload_after(r, place, action, told, branch)?,
