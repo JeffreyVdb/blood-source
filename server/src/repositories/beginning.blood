@@ -22,8 +22,8 @@ pub struct Start {
 pub struct Begun {
     /// `None` if the template has no files.
     pub commit: Option<str>,
-    /// Its small files that may stand for large ones.
-    pub pointers: Vec<Vec<u8>>,
+    /// Each large file that the new repository refers to, once.
+    pub pointers: Vec<bs.files.Pointer>,
     /// Bytes on disk.
     pub size: i64 = 0,
 }
@@ -40,6 +40,8 @@ pub enum Unusable {
     TooLong { path: str, most: u64 },
     /// More files than one can look through, or fill in.
     TooManyFiles { most: u64 },
+    /// More distinct pointers than can be carried over.
+    TooManyPointers,
     /// Comparing all paths with all patterns takes more steps than this.
     TooManySteps { most: u64 },
     /// With the names filled in, this is no path, or there is something already.
@@ -52,6 +54,7 @@ pub fn Unusable.code(u: Unusable) -> bs.errors.Code {
         .TooManyPatterns => .TooMany { what: .TemplatePatterns, most: bs.starters.MOST_PATTERNS },
         .TooLong { path, most } => .TemplateFileLong { path: bs.system.shortened(path, 200), most },
         .TooManyFiles { most } => .TooMany { what: .TemplateFiles, most },
+        .TooManyPointers => .TooMany { what: .TemplatePointers, most: MOST_POINTERS },
         .TooManySteps { most } => .TooMany { what: .TemplateSteps, most },
         .BadPath { path } => .TemplatePath { path: bs.system.shortened(path, 200) },
     }
@@ -61,6 +64,8 @@ pub fn Unusable.code(u: Unusable) -> bs.errors.Code {
 pub const MOST_LOOKED_AT: u64 = 100_000
 /// So many files are filled in or left out. Each means a run of Git.
 pub const MOST_CHANGED: u64 = 1000
+/// Distinct pointers in the new commit, even without a file of patterns.
+priv const MOST_POINTERS: u64 = 1000
 /// The longest file in which something is filled in, before and after.
 pub const MOST_FILLED_IN: u64 = 1_048_576
 /// All of them together.
@@ -106,13 +111,19 @@ needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fai
 }
 
 /// All that could stand for a file in Git LFS. The new repository has nothing but its one commit, so nothing is found that is not in it.
-priv fn pointers_in(repo: bs.vcs.Repository) -> Vec<Vec<u8>> needs { bs.vcs.VersionControl } fails { CopyFailed } {
+priv fn pointers_in(repo: bs.vcs.Repository) -> Vec<bs.files.Pointer> needs { bs.vcs.VersionControl } fails { CopyFailed, Unusable } {
     let files = bs.vcs.VersionControl.open_small(repo, bs.files.BEFORE_HASH) catch { e => fail from_git(e) }
     defer bs.vcs.VersionControl.close_small(move files)
-    let out: Vec<Vec<u8>> = []
+    let out: Vec<bs.files.Pointer> = []
+    let seen: Set<str> = Set.new()
     loop {
         let .Some(some) = bs.vcs.VersionControl.read_small(mut files) catch { e => fail from_git(e) } else { return out }
-        for one in some { out.push(one.clone()) }
+        for one in some {
+            let .Some(p) = bs.files.pointer_in(one) else { continue }
+            if p.size >= 1u64 << 62 || !seen.insert("${p.sha256}:${p.size}") { continue }
+            if out.len() == MOST_POINTERS { fail Unusable.TooManyPointers }
+            out.push(p)
+        }
     }
 }
 

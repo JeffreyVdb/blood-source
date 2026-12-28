@@ -2686,6 +2686,10 @@ msgctxt "errors.too-many.template-patterns"
 msgid "The file of the template with the patterns can have at most {most} of them."
 msgstr ""
 
+msgctxt "errors.too-many.template-pointers"
+msgid "There can be at most {most} distinct Git LFS pointers in a template."
+msgstr ""
+
 msgctxt "errors.too-many.template-steps"
 msgid "Comparing the files of the template with its patterns can take at most {most} steps. Use fewer patterns, or fewer stars in them."
 msgstr ""

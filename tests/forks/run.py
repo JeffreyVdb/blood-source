@@ -645,12 +645,14 @@ class Templates(Case):
     def test_templates_that_need_repair(self):
         w = self.world(ssh=False)
         many = {f"f/{n}.md": "$YEAR" for n in range(1001)}
+        pointers = {f"p/{n}": f"version https://git-lfs.github.com/spec/v1\noid sha256:{n:064x}\nsize 10\n" for n in range(1001)}
         for n, (plan, files, code, values) in enumerate((
             ("a\n\n[b", {"a": "1"}, "template-line", {"line": 3}), ("a\n" * 101, {"a": "1"}, "too-many", {"what": "template-patterns", "most": 100}),
             ("#" * 70_000, {"a": "1"}, "template-file-long", {"path": ".forgejo/template", "most": 65_536}),
             ("*", {"a": "x" * 1_100_000}, "template-file-long", {"path": "a", "most": 1_048_576}), ("*", {"a": "$REPO_DESCRIPTION" * 1000}, "template-file-long", {"path": "a", "most": 1_048_576}),
             ("**", many, "too-many", {"what": "template-files", "most": 1000}), ("[exclude]\n**", many, "too-many", {"what": "template-files", "most": 1000}),
             ("**", {"x/$REPO_DESCRIPTION": "1"}, "template-path", {"path": "x/$REPO_DESCRIPTION"}), ("**", {"$REPO_NAME": "1", "My-app": "2"}, "template-path", {"path": "My-app"}),
+            (None, pointers, "too-many", {"what": "template-pointers", "most": 1000}),
         )):
             self.template(w, name=f"t{n}", plan=plan, files=files)
             # A long description, and one that leads out of the repository.

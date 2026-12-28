@@ -432,6 +432,7 @@ too-many {"what":"tag-rules","most":50} There can be at most 50 rules for tags i
 too-many {"what":"teams","most":50} There can be at most 50 teams.
 too-many {"what":"template-files","most":50} There can be at most 50 files in the template that have to be read or filled in.
 too-many {"what":"template-patterns","most":50} There can be at most 50 patterns in the file of the template.
+too-many {"what":"template-pointers","most":50} There can be at most 50 distinct Git LFS pointers in a template.
 too-many {"what":"template-steps","most":50} There can be at most 50 steps to compare the files of the template with its patterns.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.

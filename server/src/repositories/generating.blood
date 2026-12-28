@@ -47,8 +47,9 @@ needs { sql.Db, Storage, Copies, Locks, bs.secrets.Secrets, std.sys.Clock } fail
     if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
     let owner = room_for(who, new)?
     let person = person_of(who) ?? fail Failure.Refused(.SignIn)
-    if !Locks.begin_making(person, effort.until) { fail Failure.Busy }
+    if !Locks.begin_making(person, effort.until) { fail if effort.is_over() { too_slow(w) } else { Failure.Busy } }
     defer Locks.end_making(person)
+    if effort.is_over() { fail too_slow(w) }
     let key = new_key()
     let begun = Begun { commit: .None, pointers: [], size: 0 }
     if w.copied.files {
@@ -132,6 +133,7 @@ priv fn stays_with(who: bs.access.Subject, from: Repository) -> bool needs { sql
 }
 
 priv fn insert_made(who: bs.access.Subject, copied: Repository, w: FromTemplate, key: str, begun: Begun, effort: bs.vcs.Effort) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if effort.is_over() { fail too_slow(w) }
     let from = usable_template(who, copied.id, w)?
     if from.storage_key != copied.storage_key { fail Failure.Busy }
     let stays = stays_with(who, from)?
@@ -149,19 +151,24 @@ priv fn insert_made(who: bs.access.Subject, copied: Repository, w: FromTemplate,
         let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES ($id, 1)")?
         let at: u64 = 0
         while at < begun.pointers.len() {
-            let end = std.num.min(at + 1000, begun.pointers.len())
-            bs.lfs.bring_files(from.id, id, begun.pointers[at..end]) catch { e => fail Failure.Database(e) }
-            at = end
             if effort.is_over() { fail too_slow(w) }
+            let end = std.num.min(at + 64, begun.pointers.len())
+            bs.lfs.begin_with(from.id, id, begun.pointers[at..end]) catch { e => fail Failure.Database(e) }
+            at = end
         }
     }
+    if effort.is_over() { fail too_slow(w) }
     if w.copied.labels { for_copy(try bs.issues.copy_labels(who, from.id, id))? }
+    if effort.is_over() { fail too_slow(w) }
     if w.copied.rules { for_copy(try bs.protection.copy_rules(who, from.id, id, from.owner_id == made.owner_id))? }
+    if effort.is_over() { fail too_slow(w) }
     if w.copied.webhooks { for_copy(try bs.hooks.copy_webhooks(who, from.id, id))? }
     // Somebody else may have kept the database waiting. What was written goes again, and then the files.
     if effort.is_over() { fail too_slow(w) }
     note("made-from-template", id, who, std.json.encode(Made { template: from.id, files: w.copied.files, labels: w.copied.labels, webhooks: w.copied.webhooks, rules: w.copied.rules }))?
-    seen(who, id)?
+    let result = seen(who, id)?
+    if effort.is_over() { fail too_slow(w) }
+    result
 }
 
 /// Asked for by somebody who may lack the right, unlike [[for_owner]].
