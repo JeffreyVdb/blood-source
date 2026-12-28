@@ -110,7 +110,23 @@ priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash:
             if !allowed_ref(text[5..].trim()) { fail bad_input() } // slice: prefix is ASCII
         } else if !oid_for(text.trim(), hash) { fail bad_input() }
     }
-    for pack in git.packs { bs.vcs.import_index(repo, pack)? }
+    for pack in git.packs {
+        let fd = std.sys.Fs.open("${repo.dir}/objects/pack/$pack", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let header = std.bytes.Bytes.with_capacity(12)
+        while header.len() < 12 {
+            if std.sys.Fs.read_at(fd, header.len(), 12 - header.len(), mut header)? == 0 { fail bad_input() }
+        }
+        // The pack header gives an unsigned 32-bit count. Include the
+        // fan-out, both hashes, CRCs, 64-bit offsets and a reverse index.
+        let objects = std.bytes.load_u32_be(header.view_of(), 8).to_u64()
+        let most = 65536 + objects * 56
+        let space = Spaces.of(repo.dir)?
+        if most > std.u64.saturating_sub(space.free, bs.large.Traffic.limits().keep_free) {
+            fail decline("Not enough space for the pack index above the free space reserve.")
+        }
+        bs.vcs.import_index(repo, pack, most)?
+    }
     let commits = ""
     for tip in keep {
         if !oid_for(tip.oid, hash) { fail bad_input() }

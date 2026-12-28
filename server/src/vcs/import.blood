@@ -2,10 +2,10 @@
 /// configuration, hooks, indexes, bitmaps or commit graph ever get here.
 namespace bs.vcs
 
-pub fn import_index(repo: Repository, name: str) needs { Machine } fails { Error } {
+pub fn import_index(repo: Repository, name: str, most: u64) needs { Machine } fails { Error } {
     if !is_hash_in(name, "pack-", ".pack") { fail invalid("Invalid pack name.") }
     let file = "${repo.dir}/objects/pack/$name"
-    let cmd = Command { args: ["index-pack", "--threads=1", file], most_file: 1_099_511_627_776, ..foreign_command() }
+    let cmd = Command { args: ["index-pack", "--threads=1", file], most_file: most, ..foreign_command() }
     let done = attempt(repo, cmd, [], 4096)?
     if done.code != 0 || name != "pack-${std.text.from_utf8_lossy(done.output).trim()}.pack" {
         fail invalid("The pack does not match its name.")
