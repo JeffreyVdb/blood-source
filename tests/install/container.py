@@ -252,6 +252,16 @@ def test(c, asked, home):
     c.wait_until(lambda: c.logs("ssh").count("Server listening") > 0, 30)
     there()
     all_of(acknowledged)
+    # There is no service for a worker in here, so the server starts one, which ends with it.
+    c.server("maintenance", "run", "--full")
+    assert "started a worker" in c.logs() and "did a job" in c.logs(), c.logs()[-2000:]
+    there()
+    all_of(acknowledged)
+    began = time.monotonic()
+    c("restart", "blood-source")
+    c.wait_until(lambda: c.ask("/readyz")[0] == 200, 30)
+    assert time.monotonic() - began < 15, "the worker held up the stop"
+    there()
     print(f"        upgraded: {len(at_the_stop)} pushes acknowledged before it stopped, {len(acknowledged)} at the end, none lost")
 
     def healthy(service="blood-source"):

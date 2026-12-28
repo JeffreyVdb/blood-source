@@ -2,8 +2,8 @@
  *
  * In C because arguments are bytes: a file in a repository can have a name that is not UTF-8, and a
  * `str` of Blood cannot hold one. It also closes every other descriptor of the server in the child,
- * so that no child keeps the lock of the data directory or somebody's connection open. One is passed
- * on deliberately: see leash.blood. */
+ * so that no child keeps the lock of the data directory or somebody's connection open. Two are passed
+ * on deliberately: see leash.blood, and the claim of a job in bs.worker. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,7 +29,7 @@ static void close_pair(int pair[2]) {
 /* What a child gets before its program runs. */
 struct plan {
     char **argv, **envp;
-    int in, out, err, keep;
+    int in, out, err, keep, claim;
     /* The most memory of its own and the most seconds of the processor, for it and for each process
      * that it starts. 0 for no limit. */
     uint64_t memory, seconds;
@@ -79,6 +80,8 @@ static int become(const struct plan *p) {
     if ((failed = place(p->in, 0)) || (failed = place(p->out, 1)) || (failed = place(p->err, 2))) return failed;
     /* Last, because an end that is 3 was copied by now. See leash.blood. */
     if (p->keep >= 0 && (failed = place(p->keep, 3))) return failed;
+    /* Its number is 10 or more, so nothing was copied over it. */
+    if (p->claim >= 0 && (failed = place(p->claim, 4))) return failed;
     if (chdir("/") != 0) return errno;
     /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. */
     int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
@@ -165,32 +168,42 @@ static int make_pipe(int pair[2]) {
     return 0;
 }
 
+/* Makes the lists for execve from `args` arguments and `vars` variables, each ending with NUL. Returns an errno. */
+static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, char ***made) {
+    if (args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return EINVAL;
+    char **list = calloc(args + vars + 2, sizeof *list);
+    if (!list) return ENOMEM;
+    size_t at = 0;
+    for (uint64_t i = 0; i < args + vars && at < len; i++) {
+        /* Neither the arguments nor the environment are written to. One empty place ends the arguments. */
+        list[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
+        at += strlen((const char *)words + at) + 1;
+        if (i + 1 == args + vars && at == len) {
+            *made = list;
+            return 0;
+        }
+    }
+    free(list);
+    return EINVAL;
+}
+
 /* Starts a program in a process group of its own. `words` holds `args` arguments, the first being
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
  * ended, or -1 where the system has none. `keep` is above 2 and becomes descriptor 3 of the child and
- * of all that it starts, unless it is -1. `memory` is in bytes and `seconds` of the processor, each for
+ * of all that it starts, unless it is -1. So does `claim`, which is above 9 and becomes 4. `memory` is in bytes and `seconds` of the processor, each for
  * one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
  * zero. */
-int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, uint64_t memory,
+int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, uint64_t memory,
                      uint64_t seconds, int32_t score, int32_t *ends, size_t count) {
-    if (count != 4 || args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return -EINVAL;
-    char **list = calloc(args + vars + 2, sizeof *list);
-    if (!list) return -ENOMEM;
-    size_t at = 0;
-    for (uint64_t i = 0; i < args + vars; i++) {
-        if (at >= len) {
-            free(list);
-            return -EINVAL;
-        }
-        /* Neither the arguments nor the environment are written to. One empty place ends the arguments. */
-        list[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
-        at += strlen((const char *)words + at) + 1;
-    }
+    if (count != 4) return -EINVAL;
+    if (claim >= 0 && claim < 10) return -EINVAL;
+    char **list = NULL;
+    int failed = split(words, len, args, vars, &list);
+    if (failed) return -failed;
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
     pid_t pid = -1;
-    int failed = at == len ? 0 : EINVAL;
-    if (!failed) failed = make_pipe(in);
+    failed = make_pipe(in);
     if (!failed) failed = make_pipe(out);
     if (!failed) failed = make_pipe(err);
     if (!failed && (fcntl(in[1], F_SETFL, O_NONBLOCK) != 0 || fcntl(out[0], F_SETFL, O_NONBLOCK) != 0
@@ -200,7 +213,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     keep_descriptors_here();
     if (!failed) {
         struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
-                            .keep = keep, .memory = memory, .seconds = seconds};
+                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds};
         set_score(&plan, score);
         failed = start(&pid, &plan);
     }
@@ -220,6 +233,30 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     /* Closed in other children, as pidfd_open says. */
     ends[3] = (int32_t)syscall(SYS_pidfd_open, pid, 0);
     return pid;
+}
+
+/* Starts a program that works beside the server: another process of ours, which writes to the same errors and output,
+ * reads nothing, and lives on when the server is killed. `words` are as above. Returns its id, or an errno below
+ * zero. */
+int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars) {
+    char **list = NULL;
+    int failed = split(words, len, args, vars, &list);
+    if (failed) return -failed;
+    pid_t pid = -1;
+    int nothing = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int in = nothing < 0 ? -1 : fcntl(nothing, F_DUPFD_CLOEXEC, 3);
+    if (in < 0) failed = errno;
+    keep_descriptors_here();
+    if (!failed) {
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1};
+        /* A server that is under pressure can do without it. */
+        set_score(&plan, 200);
+        failed = start(&pid, &plan);
+    }
+    if (in >= 0) close(in);
+    if (nothing >= 0) close(nothing);
+    free(list);
+    return failed ? -failed : pid;
 }
 
 /* The numbers of linux/ioprio.h, which not every system has. */
@@ -252,6 +289,11 @@ int32_t bs_vcs_has_ended(int32_t pid) {
         done = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
     } while (done != 0 && errno == EINTR);
     return done != 0 || info.si_pid == pid;
+}
+
+/* Asks a child to end. */
+void bs_vcs_ask_to_end(int32_t pid) {
+    if (pid > 1) kill(pid, SIGTERM);
 }
 
 /* Kills what is left of the child's process group and takes its status: the exit code, or 256 and
@@ -305,4 +347,80 @@ uint64_t bs_vcs_memory(void) {
     }
     fclose(f);
     return all;
+}
+
+/* Whoever can write to a directory can put a link into it at any moment, and with that lead to any other file. So what
+ * comes from there is found from the directory above it, one name after the other, and no link is followed. */
+
+/* The next of the words that end with NUL. NULL after the last one. */
+static const char *next_word(const uint8_t *words, size_t len, size_t *at) {
+    if (*at >= len || words[len - 1] != 0) return NULL;
+    const char *word = (const char *)words + *at;
+    *at += strlen(word) + 1;
+    return word;
+}
+
+/* Opens the directory `below`, which is some names with '/' in between, in `base`. Returns -1 and sets errno. */
+static int open_below(const char *base, const char *below) {
+    int dir = open(base, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    while (dir >= 0 && *below) {
+        char name[256];
+        size_t n = strcspn(below, "/");
+        if (n == 0 || n >= sizeof name) {
+            close(dir);
+            errno = EINVAL;
+            return -1;
+        }
+        memcpy(name, below, n);
+        name[n] = 0;
+        below += n + (below[n] == '/');
+        int next = strcmp(name, "..") == 0 ? -1 : openat(dir, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int why = next < 0 && strcmp(name, "..") == 0 ? EINVAL : errno;
+        close(dir);
+        errno = why;
+        dir = next;
+    }
+    return dir;
+}
+
+/* Moves a file out of a directory that somebody else can write to: `words` are a directory, a path below it, the name of
+ * the file and its new path, each ending with NUL. It has to be a file with no other name, since whoever has one can go on
+ * writing to it. Returns 0, or an errno: ELOOP if it is no file, has several names or a link leads there, and EXDEV
+ * if the new path is on another file system. */
+int32_t bs_vcs_take(const uint8_t *words, size_t len) {
+    size_t at = 0;
+    const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at), *to = next_word(words, len, &at);
+    if (!to || !*name || strchr(name, '/')) return EINVAL;
+    int dir = open_below(base, below);
+    if (dir < 0) return errno == ENOTDIR ? ELOOP : errno;
+    struct stat st;
+    int why = 0;
+    if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) why = errno;
+    else if (!S_ISREG(st.st_mode)) why = ELOOP;
+    else if (st.st_nlink != 1) why = ELOOP;
+    else if (renameat(dir, name, AT_FDCWD, to) != 0) why = errno;
+    /* It can have been exchanged in between. What it is now, nobody else can change. */
+    else if (lstat(to, &st) != 0) why = errno;
+    else if (!S_ISREG(st.st_mode)) why = ELOOP;
+    else if (st.st_nlink != 1) why = ELOOP;
+    close(dir);
+    return why;
+}
+
+/* Opens such a file to read it, for a copy. `words` are the first three of bs_vcs_take. Returns the descriptor, or an
+ * errno below zero. */
+int32_t bs_vcs_open_below(const uint8_t *words, size_t len) {
+    size_t at = 0;
+    const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at);
+    if (!name || !*name || strchr(name, '/')) return -EINVAL;
+    int dir = open_below(base, below);
+    if (dir < 0) return errno == ENOTDIR ? -ELOOP : -errno;
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int why = errno;
+    close(dir);
+    if (fd < 0) return -why;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) return fd;
+    close(fd);
+    return -ELOOP;
 }

@@ -261,7 +261,7 @@ test "administrators see what the server does by itself on a page" {
         }
         assert expect(t, t.ada, "GET", page, "", 200)? == std.text.join([
             r#"{"page":"admin","section":"tasks","state":"","schedules":[],"tasks":[],"places":[],"#,
-            r#""counts":{"waiting":0,"running":0,"failed":0},"total":0,"at":1,"size":30}"#,
+            r#""counts":{"waiting":0,"running":0,"failed":0},"worker":{"whose":"none","version":null,"since":null,"doing":null,"waiting":0},"total":0,"at":1,"size":30}"#,
         ], "")
         provide { bs.store.Database(t.db) } {
             let _ = bs.db.run(sql"INSERT INTO schedules (kind, rule, other_name, is_on, next_at, runs, last_started_at, last_finished_at, last_result, last_error)
@@ -287,7 +287,7 @@ test "administrators see what the server does by itself on a page" {
         assert all.contains(std.text.join([
             r#""places":[{"task":101,"owner":"bob","name":"vault","number":null},{"task":102,"owner":"bob","name":"vault","number":1},"#,
             r#"{"task":103,"owner":"bob","name":"shed","number":null},{"task":105,"owner":"bob","name":"square","number":null}],"#,
-            r#""counts":{"waiting":3,"running":1,"failed":1},"total":5,"at":1,"size":30}"#,
+            r#""counts":{"waiting":3,"running":1,"failed":1},"worker":{"whose":"none","version":null,"since":null,"doing":null,"waiting":0},"total":5,"at":1,"size":30}"#,
         ], ""))
         assert !all.contains("hook.example") && !all.contains("hidden")
 

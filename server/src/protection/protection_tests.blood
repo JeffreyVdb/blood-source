@@ -235,6 +235,8 @@ test "who may change rules, and which ones are refused" {
 priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, file: str, second: i64) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
     let who = bs.vcs.Person { name: bs.vcs.Text.of("t"), email: bs.vcs.Text.of("t@example.org"), seconds: 1_700_000_000 + second, zone: 0 }
     let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(file) ?? bs.vcs.TreePath.top(), content: b"x".to_vec(), kind: .File }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: [move edit], author: who.clone(), committer: who, message: file.clone() })?.commit
 }
 

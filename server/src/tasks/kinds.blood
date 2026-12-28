@@ -27,10 +27,10 @@ priv const MERGE_TRIES: i64 = 10
 
 priv fn own_kinds() -> Vec<Kind> {
     [
-        Kind { name: bs.lfs.TIDY.clone(), lane: .Heavy, start: .Every("@every 24h") },
-        Kind { name: bs.lfs.FORGET.clone(), lane: .Heavy, start: .Asked, attempts: 5 },
+        Kind { name: bs.lfs.TIDY.clone(), lane: .Reading, start: .Every("@every 24h") },
+        Kind { name: bs.lfs.FORGET.clone(), lane: .Reading, start: .Asked, attempts: 5 },
         Kind { name: bs.attachments.TIDY.clone(), lane: .Data, start: .Every("@every 1h") },
-        Kind { name: bs.sizes.LOOK.clone(), lane: .Heavy, start: .Asked, attempts: 3 },
+        Kind { name: bs.sizes.LOOK.clone(), lane: .Reading, start: .Asked, attempts: 3 },
         Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
         Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
         // The delivery itself counts its tries, and gives up before this.
@@ -38,7 +38,7 @@ priv fn own_kinds() -> Vec<Kind> {
         Kind { name: bs.merges.HOLD.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.FOLLOW.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.AUTO.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
-        Kind { name: bs.merges.FILES.clone(), lane: .Heavy, start: .Asked, attempts: MERGE_TRIES },
+        Kind { name: bs.merges.FILES.clone(), lane: .Reading, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.SWEEP.clone(), lane: .Data, start: .Every("@every 5m") },
         Kind { name: bs.actions.ADVANCE.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.actions.DUE.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },

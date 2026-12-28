@@ -61,7 +61,7 @@ priv fn run(move doors: Vec<bs.link.Door>, args: Vec<str>, limits: bs.link.Limit
     let entry = bs.link.begin(move doors, args[2], stopper, finish, limits)
     scope {
         let link = fork {
-            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo } { bs.link.serve(entry) }
+            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo, NoWork } { bs.link.serve(entry) }
         }
         std.sys.Stdio.eprintln("ready")
         while (std.sys.Signals.wait(signals, .None) ?? Option<std.sys.Signal>.None) is .None {}
@@ -222,4 +222,9 @@ priv fn relay(mut child: std.sys.IoChild, stream: bs.link.Stream) needs { bs.lin
             }
         } else if stream.watch(0) is .Some(lost) { fail lost }
     }
+}
+
+/// There is never work for a worker.
+priv layer NoWork: bs.link.Workers {
+    fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer { bs.link.WorkerAnswer { leave: true } }
 }

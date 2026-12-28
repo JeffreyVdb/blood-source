@@ -342,3 +342,8 @@ test "every kind of this program has a name, a rule that can be read, and work" 
         }
     }
 }
+
+test "packing everything shares its lane with nobody who has somebody waiting" {
+    let slow = [k.name.clone() for k in own_kinds() if k.lane is .Heavy]
+    assert slow == [PACK_ALL.clone()]
+}

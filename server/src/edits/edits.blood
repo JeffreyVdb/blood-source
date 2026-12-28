@@ -50,6 +50,8 @@ pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted)
     let limit = bs.pushes.Pushes.most_in_commit(id) catch { f => fail Problem.Push(f) }
     if limit is .Some(most) { refuse_large(w.edits, most)? }
     let to = if w.new_branch is .Some(name) { bs.vcs.RefName.branch(name) ?? fail Problem.BadBranch } else { from.clone() }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     for _ in 0..TRIES {
         let parent = tip(repo, from)?
         if parent is .None && !(git(try bs.vcs.VersionControl.is_empty(repo))?) { fail Problem.NoBranch }

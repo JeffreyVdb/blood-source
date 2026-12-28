@@ -38,11 +38,11 @@ The settings of sshd: [contrib/sshd/40-blood-source.conf](../contrib/sshd/40-blo
 Then check it and start. If `getenforce` says `Enforcing`, load the [policy](#selinux) first.
 
 ```sh
-install -m 644 contrib/systemd/blood-source.service /usr/lib/systemd/system/
+install -m 644 contrib/systemd/blood-source.service contrib/systemd/blood-source-worker.service /usr/lib/systemd/system/
 install -m 644 contrib/sshd/40-blood-source.conf /etc/ssh/sshd_config.d/
 sshd -t
 systemctl daemon-reload
-systemctl enable --now blood-source
+systemctl enable --now blood-source blood-source-worker
 systemctl reload sshd
 ```
 

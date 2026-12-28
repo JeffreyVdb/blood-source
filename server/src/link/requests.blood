@@ -86,8 +86,31 @@ pub shareable service Admin {
     fn answer(request: str) -> str fails { NotNow };
 }
 
+/// What `blood-source worker` says when it has nothing to do.
+@derive(Eq, Show, std.Json)
+pub struct WorkerCall {
+    pub op: str = "worker",
+    /// The version of its program.
+    pub version: str,
+    /// The server has started it. Otherwise it is a service of its own.
+    pub is_child: bool,
+}
+
+/// What the server answers when there is something, or after a while.
+@derive(Copy, Eq, Show, std.Json)
+pub struct WorkerAnswer {
+    /// The worker is to end: it is of another version, or no longer needed.
+    pub leave: bool,
+}
+
+/// The process that does long work, see `bs.worker`.
+pub shareable service Workers {
+    /// Waits until there is work, for less than a minute.
+    fn call(asked: WorkerCall) -> WorkerAnswer;
+}
+
 /// Everybody who answers.
-pub bundle Desk = { Keys, Sessions, Hooks, Admin }
+pub bundle Desk = { Keys, Sessions, Hooks, Admin, Workers }
 
 // The JSON of the first frame, and of the answers.
 
@@ -137,6 +160,7 @@ priv enum Asked {
     Session(SessionRequest),
     Hook(HookRequest),
     Admin { text: str },
+    Worker(WorkerCall),
 }
 
 /// Reads the first frame. `None` if it is nothing that `purpose` answers.
@@ -149,6 +173,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
             (.Control, "admin") => .Some(Asked.Admin { text }),
+            (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
             _ => .None,
         }
     } catch {

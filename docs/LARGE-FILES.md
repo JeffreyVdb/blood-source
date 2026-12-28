@@ -133,7 +133,7 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 
 ### Unused files
 
-The settings show how many files nothing in Git points to, and whoever administers the repository can have them go without the first 30 days. Nothing is deleted at that moment, because the mark comes from the daily look, which does not read files over 4 KiB. The task `unused-files` does the thorough look first, as described above, and its end deletes what had a mark when somebody asked and what nothing names. If somebody pushes meanwhile, it begins again, up to five times. The settings show that it is searching, and then what went. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
+The settings show how many files nothing in Git points to, and whoever administers the repository can have them go without the first 30 days. Nothing is deleted at that moment, because the mark comes from the daily look, which does not read files over 4 KiB. The task `unused-files` does the thorough look first, as described above, and its end deletes what had a mark when somebody asked and what nothing names. If somebody pushes meanwhile, it begins again, up to five times. The settings show that it is searching, and then what went. It can have to [wait for another search](BACKGROUND-WORK.md#lanes), but not for packing. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
 
 ## Limits
 

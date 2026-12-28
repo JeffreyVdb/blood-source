@@ -34,6 +34,8 @@ priv fn commit_tree(git: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, bef
     for path in was.keys() { if !is.contains(path) { edits.push(.Delete { path: bs.vcs.TreePath.of(path) ?? bs.vcs.TreePath.top(), before: .None }) } }
     if edits.is_empty() && parent is .Some(p) { return p }
     let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     bs.vcs.VersionControl.commit(git, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: "x" })?.commit
 }
 

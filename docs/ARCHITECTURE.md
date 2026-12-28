@@ -1,6 +1,6 @@
 # Architecture
 
-One process, one binary, one data directory. What to build when is in [PLAN.md](PLAN.md).
+One binary, one data directory, and one process that writes the database. A second one beside it does what takes long: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
 
 ```
  HTTP ──> httpd ──> bs.web (routes) ──> services (bs.*) ──> sql.Db ──> csqlite ──> SQLite (C)
@@ -52,7 +52,8 @@ In `server/src/`, one directory per namespace:
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
 | `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory, and bounded files for who last changed what in slow directories (`answers.blood`, `earlier.blood`). It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
-| `bs.maintenance` | Packing repositories in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.maintenance` | Keeping repositories packed in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.worker` | What takes long, in a process of its own: jobs as directories, and who does them. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
@@ -92,13 +93,17 @@ In `server/src/`, one directory per namespace:
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories are deleted or backed up
+  work/                      jobs of the worker, one directory each. Links to packs, and new packs that the server has not checked yet
+    server.sock              there while the server runs. A worker asks it for work
+    worker.lock              held with flock by the one worker, and says who it is
+    git.lock                 held with flock by the worker and every Git that it started
   cache/last-commits/        <k>/<hash of a path>: who last changed what in a directory that Git takes long for.
                              Checked by a hash when read, written without a sync, and never missed: it can go at any time
 ```
 
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
 
-Only the holder of `lock` writes. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
+Only the holder of `lock` writes, except in `work/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
 
@@ -129,7 +134,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 `serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. If there has never been an account, it makes a setup code and writes it to the log just before it answers ([why at every level](CONFIGURATION.md#logs)). On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
-The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
+The socket for sshd is opened between the port and the store, and `control.sock` and `work/server.sock` after the store, because only the holder of `lock` may have them. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 

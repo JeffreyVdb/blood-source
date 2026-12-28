@@ -14,7 +14,9 @@ pub enum Lane {
     Network,
     /// Short work with the database, and small changes of refs.
     Data,
-    /// Git for a long time.
+    /// The server reads whole repositories, for minutes or longer.
+    Reading,
+    /// It waits for the packing of repositories, for hours if there are many.
     Heavy,
 }
 

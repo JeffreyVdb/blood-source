@@ -66,6 +66,8 @@ test "refs that have a commit, and how far they are" {
             let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha256)?
             let l = grow(repo)?
             let v1 = must(RefName.tag("v1"))?
+            VersionControl.hold(repo)
+            defer VersionControl.release(repo)
             let tag = VersionControl.write_tag(repo, NewTag { name: v1.clone(), target: l.two, kind: .Commit, tagger: someone(), message: "One\n\nmore" })?
             VersionControl.change_refs(repo, [
                 point(branch("main"), .Missing, .Some(l.last)), point(branch("side/x"), .Missing, .Some(l.side)), point(v1, .Missing, .Some(tag)),

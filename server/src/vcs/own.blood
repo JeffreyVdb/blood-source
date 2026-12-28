@@ -31,7 +31,7 @@ pub fn run_own(args: Vec<str>, input: [u8], limits: OwnLimits) -> OwnDone needs 
     }
     let may = Engine.found().allowance(limits.slot)
     may.seconds = limits.cpu_s
-    let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may)?
+    let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, -1)?
     let done = capture(move child, input, limits.output)?
     if done.cut { fail .TooLarge { max: limits.output } }
     OwnDone { code: done.code, output: done.output.clone() }
