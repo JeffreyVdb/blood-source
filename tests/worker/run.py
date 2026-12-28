@@ -8,6 +8,7 @@ in server/src/worker/jobs_tests.blood. A worker with a user of its own needs the
 
 import concurrent.futures
 import contextlib
+import fcntl
 import functools
 import json
 import os
@@ -275,9 +276,13 @@ def data_in_another_place():
         assert p.did("say x") == ["x"]
         first = p.service()
         wait(lambda: p.present() == first.pid, why=p.log)
-        p.data.rename(p.top / "moved-away")
-        subprocess.run(["cp", "-a", p.top / "moved-away", p.data], check=True)
-        assert first.wait(60) == 0 and "another data directory is in the place" in p.log(), p.log()
+        lock = p.data / "work/results/worker.lock"
+        replacement = lock.with_suffix(".new")
+        replacement.write_bytes(lock.read_bytes())
+        with replacement.open() as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            replacement.replace(lock)
+            assert first.wait(60) == 0 and "another data directory is in the place" in p.log(), p.log()
 
 
 TESTS = [the_server_starts_one, nothing_is_inherited, nobody_looks_into_it, the_server_hides_too, killed_at_work, one_that_always_ends, only_one_works,

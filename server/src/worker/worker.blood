@@ -70,6 +70,7 @@ pub fn read_settings(l: bs.store.Layout) -> Option<Settings> needs { std.sys.Fs 
 /// The right to be the worker of a data directory.
 pub linear struct Post {
     priv fd: std.os.Fd,
+    pub file: std.sys.FileId,
     priv leash: bs.vcs.Leash,
 }
 
@@ -105,8 +106,10 @@ pub fn take_post(l: bs.store.Layout) -> Post needs { std.sys.Fs, std.sys.Clock, 
         }
         std.time.sleep(std.time.millis(POST_PAUSE_MS))
     }
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail PostError.System { reason: e } }
+    let file = st.file_id() ?? fail PostError.System { reason: std.sys.io(.Invalid, path) }
     let leash = bs.vcs.take_leash(place_of(l, bs.store.WORKER_LEASH)) catch { e => fail PostError.Leash { reason: e } }
-    Post { fd, leash }
+    Post { fd, leash, file }
 }
 
 /// For [[bs.vcs.Found.leash]].
@@ -114,7 +117,7 @@ pub fn Post.leash_end(p: Post) -> i32 { p.leash.end() }
 
 /// Gives it back. Only after every Git has ended.
 pub fn Post.leave(move p: Post) needs { std.sys.Fs, std.os.Libc } {
-    let Post { fd, leash } = move p
+    let Post { fd, leash, .. } = move p
     leash.release()
     std.sys.Fs.close_quiet(move fd)
 }
@@ -146,12 +149,12 @@ pub const JOB_THREADS: u64 = 3
 
 /// For the one who has the [[Post]]: does jobs until the server says that this worker is to end,
 /// until [[bs.vcs.Engine.halt]], or until the lock is not the one of this directory any more.
-pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str) needs { Shop, std.tasks.Tasks } {
+pub fn work_until_told(l: bs.store.Layout, known: std.sys.FileId, socket: str, is_child: bool, settings: str) needs { Shop, std.tasks.Tasks } {
     let calls = std.sync.Channel.new<str>(JOB_THREADS)
     scope {
         let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..JOB_THREADS { hands.push_linear(fork { work_at(l, calls) }) }
-        ask_until_told(l, socket, is_child, settings, calls)
+        ask_until_told(l, known, socket, is_child, settings, calls)
         // Git stops before the lock passes to the next worker. A deliberate stop costs no try.
         bs.vcs.Engine.halt()
         calls.close()
@@ -161,15 +164,15 @@ pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings
 }
 
 /// Keep asking even when all hands are busy. The queue only holds hints. The claim decides who does the job.
-priv fn ask_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str, calls: std.sync.Channel<str>) needs { Shop } {
+priv fn ask_until_told(l: bs.store.Layout, known: std.sys.FileId, socket: str, is_child: bool, settings: str, calls: std.sync.Channel<str>) needs { Shop } {
     let me = Present { pid: std.sys.Process.pid().to_u64(), version: bs.build_info.VERSION, is_child, since: wall_ms() }
+    if is_replaced(l, known) { return }
     write_present(l, me)
-    let known = present(l)
     let last_seen = std.sys.Clock.now()
     let pause_ms: u64 = 500
     let away_ms = if is_child { CHILD_AWAY_MS } else { SERVICE_AWAY_MS }
     while !bs.vcs.Engine.is_halted() {
-        if is_replaced(known, present(l)) {
+        if is_replaced(l, known) {
             std.Log.log(.Warn, "worker", "another data directory is in the place of the one this worker began with")
             return
         }
@@ -198,12 +201,9 @@ priv fn ask_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings
 
 /// Whether the file with the lock is another one than before. Somebody moved the data away and restored a backup in its
 /// place: there, another worker can have the lock, and this one has to ask for it like everybody.
-priv fn is_replaced(known: Option<Present>, now: Option<Present>) -> bool {
-    match now {
-        .None => true,
-        // Nobody could read who it is.
-        .Some(p) => p.pid != 0 && now != known,
-    }
+priv fn is_replaced(l: bs.store.Layout, known: std.sys.FileId) -> bool needs { std.sys.Fs } {
+    let there = std.sys.Fs.stat(place_of(l, bs.store.WORKER_LOCK)) ?? return true
+    there.file_id() != .Some(known)
 }
 
 priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

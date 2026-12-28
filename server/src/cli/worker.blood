@@ -65,12 +65,13 @@ priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> E
         }
         if is_told(signals, POST_NS) { return .Fine }
     }
+    let file = post.file
     git.leash = post.leash_end()
     std.Log.log(.Info, "worker", "ready", [.Str("version", bs.build_info.VERSION), .Str("data", data), .Int("memory_mb", (git.large_room / 1_048_576).to_i64())])
     provide { bs.vcs.Engine.Of(git), bs.vcs.Git } {
         scope {
             let work = fork {
-                bs.worker.work_until_told(l, bs.link.worker_socket(data), is_child, std.json.encode(settings))
+                bs.worker.work_until_told(l, file, bs.link.worker_socket(data), is_child, std.json.encode(settings))
                 // The other thread waits for a signal, which nothing else can end.
                 std.Log.log(.Info, "worker", "stopped, because it is not needed here any more")
                 std.sys.Process.exit(0)

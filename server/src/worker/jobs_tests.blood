@@ -170,6 +170,11 @@ test "what a worker leaves is read as from a stranger" {
         std.sys.Fs.remove(done)?
         std.sys.Fs.symlink("$elsewhere/done", done)?
         assert read_outcome(l, name) is .None && !has_outcome(l, name)
+        std.sys.Fs.symlink("$elsewhere/done", "$place/begun")?
+        std.sys.Fs.symlink("$elsewhere/done", "$place/done.new")?
+        assert (try note_try(place)).is_err() && (try undo_try(place, 0)).is_err()
+        write_outcome(place, failed("new", false))?
+        assert std.sys.Fs.read_text("$elsewhere/done")? == std.json.encode(failed("x", false))
         std.sys.Fs.remove(done)?
         std.sys.Fs.make_dir_all(done)?
         assert read_outcome(l, name) is .None && !has_outcome(l, name)
