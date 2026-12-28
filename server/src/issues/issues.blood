@@ -353,7 +353,8 @@ pub service Issues {
     fn remove_own_times(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     /// The stopwatch that `who` has running.
     fn stopwatch(who: bs.access.Subject) -> Option<Watch> fails { bs.work.Failure };
-    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn) fails { bs.work.Failure };
+    /// `began` is when the stopwatch began that somebody has before them, if another one is not meant.
+    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn, began: Option<i64>) fails { bs.work.Failure };
     /// What everybody may see of these accounts. Those that were deleted are missing.
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure };
 }
@@ -450,8 +451,8 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { remove_own_in(who, repository, number)? } })?
     }
     fn stopwatch(who: bs.access.Subject) -> Option<Watch> fails { bs.work.Failure } { seen_watch(who)? }
-    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn) fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } { turn_in(who, repository, number, turn)? } })?
+    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn, began: Option<i64>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { turn_in(who, repository, number, turn, began)? } })?
     }
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure } { load_people(ids)? }
 }

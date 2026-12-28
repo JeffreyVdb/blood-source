@@ -60,16 +60,19 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             bs.web.reply_nothing(mut call)?
         },
         START | STOP => {
-            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, if id == START { .Start } else { .Stop }))?
+            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, if id == START { .Start } else { .Stop }, began(call)))?
             call.reply(http.Response.empty(201))?
         },
         CANCEL => {
-            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, .Cancel))?
+            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, .Cancel, began(call)))?
             bs.web.reply_nothing(mut call)?
         },
         _ => (),
     }
 }
+
+/// `began` in the address, as our pages have it in `stopwatch`. What is no number fits no stopwatch.
+priv fn began(call: httpd.Call) -> Option<i64> { if call.query("began") is .Some(text) { .Some((try std.num.parse_i64(text)).ok() ?? -1) } else { .None } }
 
 priv fn index(call: httpd.Call) -> i64 fails { bs.web.Refusal } { bs.web.number(call, "index")? }
 

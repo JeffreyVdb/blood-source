@@ -83,7 +83,7 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 
 An issue and a merge request have `links: { waits_for: IssueLine[], blocks: IssueLine[] }`, or `null` if the repository does without dependencies. Only what whoever asks may read is in them.
 
-Both also have `time`, or `null` if the repository does not write down time: `may`, `total`, `estimate`, `shares` for each person, the last 50 `entries`, and the `stopwatch` of whoever asks, with the issue where it runs if that is another one. Lengths are in seconds.
+Both also have `time`, or `null` if the repository does not write down time: `may`, `total`, `estimate`, `shares` for each person, the last 50 `entries`, and the `stopwatch` of whoever asks, with `began`, which says which one is meant, and the issue where it runs if that is another one. Lengths are in seconds.
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 

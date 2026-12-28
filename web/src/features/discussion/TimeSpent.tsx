@@ -78,11 +78,12 @@ export function TimeSpent(props: {
               <Stopwatch
                 watch={time().stopwatch}
                 busy={busy('watch')}
-                onTurn={(to) =>
-                  void (to === 'delete'
-                    ? change('watch', 'DELETE', '/stopwatch/delete')
-                    : change('watch', 'POST', `/stopwatch/${to}`))
-                }
+                onTurn={(to) => {
+                  // It could have been started anew since this page was made.
+                  const which = to === 'start' ? '' : `?began=${time().stopwatch!.began}`;
+                  const method = to === 'delete' ? 'DELETE' : 'POST';
+                  void change('watch', method, `/stopwatch/${to}${which}`);
+                }}
               />
             </Show>
           </Fact>

@@ -189,8 +189,8 @@ export interface SpentTime {
   shares: { person: Someone; seconds: number }[];
   /** The last 50, the newest first. */
   entries: { id: number; person: Someone; seconds: number; at: string; may_remove: boolean }[];
-  /** One's own, wherever it runs. `elsewhere` is nothing if that is here. */
-  stopwatch: { started_at: string; elsewhere: IssueLine | null } | null;
+  /** One's own, wherever it runs. `elsewhere` is nothing if that is here. `began` says which one is meant. */
+  stopwatch: { started_at: string; began: number; elsewhere: IssueLine | null } | null;
 }
 
 /** What this one waits for, and what waits for it. Only what whoever asks may read. */

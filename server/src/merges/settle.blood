@@ -33,7 +33,7 @@ priv struct Giver { account_id: Option<i64>, token_id: Option<i64> }
 /// nothing any more, or the token is gone.
 priv fn right_now(g: Giver) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let account = g.account_id ?? return .None
-    let person = subject_of(account)? ?? return .None
+    let person = bs.work.in_person(account)? ?? return .None
     with_token(person, g.token_id)?
 }
 
@@ -59,8 +59,7 @@ priv fn mark_merged(m: MergeRequest, d: Merged) needs { sql.Db, std.sys.Clock } 
     let _ = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = $id")?
     let what = "\"method\":${json(d.method)},\"commit\":${json(d.commit)},\"onto\":${json_or_null(d.onto)},\"by_hand\":${d.by_hand}"
     let _ = bs.issues.note(id, "merged", d.by, "{$what}")?
-    bs.issues.stop_on_close(id, d.by)?
-    bs.board.follow_state(id, true)?
+    bs.issues.follow_closing(id, d.by)?
     bs.work.tell("merge.merged", m.repository_id, d.by, "{${about(m)},$what}")?
     close_issues(m, d.who, d.by)?
 }
@@ -75,15 +74,5 @@ priv fn close_issues(m: MergeRequest, merger: Option<bs.access.Subject>, by: Opt
         // What waits for others stays open, as when somebody closes it by hand.
         if !bs.issues.open_blockers(who, issue)?.is_empty() { continue }
         let _ = bs.issues.close(issue, by, .Done, .Merge { issue: m.id })?
-    }
-}
-
-/// An account as if it asked in person, with the rights that it has at this moment. `None` if it may do
-/// nothing any more.
-priv fn subject_of(account: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { bs.work.Failure } {
-    bs.accounts.subject_of(account) catch {
-        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
-        // Nothing else happens when a row is read.
-        _ => fail bs.work.Failure.Git { reason: "the account $account cannot be read" },
     }
 }

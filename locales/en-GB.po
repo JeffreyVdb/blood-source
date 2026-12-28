@@ -2656,6 +2656,10 @@ msgctxt "errors.no-stopwatch"
 msgid "You have no stopwatch running here."
 msgstr ""
 
+msgctxt "errors.outdated.stopwatch"
+msgid "This stopwatch was stopped, and another one is running now. Look at it again and retry."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.too-many.dependencies"
 msgid "One can wait for at most {most} others, and at most {most} can wait for one."

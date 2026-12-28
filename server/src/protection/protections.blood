@@ -115,7 +115,7 @@ priv fn rule_named(repository: i64, pattern: str) -> Rule needs { sql.Db } fails
 
 priv fn standings_of(who: bs.access.Subject, repository: i64, branches: [str]) -> Vec<Standing> needs { sql.Db } fails { bs.work.Failure } {
     let r = bs.work.allowed(who, repository, .ReadRepository)?
-    let writes = (try bs.work.allowed(who, repository, .WriteRepository)).is_ok()
+    let writes = bs.work.may(who, repository, .WriteRepository)?
     let rules = rules_of(r.id)?
     // Most branches have the same rule.
     let known: Map<i64, Standing> = Map.new()

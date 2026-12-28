@@ -10,7 +10,7 @@ priv fn spent(who: bs.access.Subject, repository: i64, number: i64) -> Vec<(i64,
 
 priv fn of(f: TimeFilter) -> i64 needs { Issues } fails { bs.work.Failure } { Issues.times(ann(), f, bs.db.Page {})?.total }
 
-priv fn turn(who: bs.access.Subject, number: i64, to: Turn) needs { Issues } fails { bs.work.Failure } { Issues.turn_stopwatch(who, 1, number, to)? }
+priv fn turn(who: bs.access.Subject, number: i64, to: Turn) needs { Issues } fails { bs.work.Failure } { Issues.turn_stopwatch(who, 1, number, to, .None)? }
 
 test "time is written down, summed up and taken away again" {
     provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
@@ -125,15 +125,55 @@ test "a stopwatch does not outlive the right to have it" {
             // It says nothing of what cannot be read any more, and is in nobody's way.
             assert Issues.stopwatch(bob())? is .None
             assert refused(try turn(bob(), 1, .Stop)) == .NotFound
-            Issues.turn_stopwatch(bob(), 3, 1, .Start)?
+            Issues.turn_stopwatch(bob(), 3, 1, .Start, .None)?
             assert spent(ann(), 1, 1)?.is_empty() && Issues.stopwatch(bob())? is .Some(_)
 
             // Time that was spent stays, also of somebody who left.
             wait_for(60)
-            Issues.turn_stopwatch(bob(), 3, 1, .Stop)?
+            Issues.turn_stopwatch(bob(), 3, 1, .Stop, .None)?
             assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1
             let _ = Issues.add_time(ann(), 1, 1, 5, .None, .None)?
             assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1 && Issues.times(eve(), TimeFilter {}, bs.db.Page {})?.total == 0
+        }
+    }
+}
+
+test "an old page does not stop or throw away a newer stopwatch" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            let _ = Issues.open(ann(), 1, New { title: "one" })?
+            turn(bob(), 1, .Start)?
+            let .Some(old) = Issues.stopwatch(bob())? else { return }
+            wait_for(60)
+            turn(bob(), 1, .Stop)?
+            turn(bob(), 1, .Start)?
+            wait_for(3_600)
+            let .Some(new) = Issues.stopwatch(bob())? else { return }
+            for to in [Turn.Cancel, .Stop] { assert refused(try Issues.turn_stopwatch(bob(), 1, 1, to, .Some(old.started_at))) == .Conflict(.Outdated { what: .Stopwatch }) }
+            assert Issues.stopwatch(bob())? == .Some(new) && spent(ann(), 1, 1)? == [(2, 60)]
+            Issues.turn_stopwatch(bob(), 1, 1, .Stop, .Some(new.started_at))?
+            assert spent(ann(), 1, 1)? == [(2, 60), (2, 3_600)]
+        }
+    }
+}
+
+test "a database that fails takes nobody's time away" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            for title in ["one", "two"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            turn(bob(), 1, .Start)?
+            wait_for(60)
+            // Only the question for the rights of the account needs this column.
+            let _ = sql"ALTER TABLE accounts RENAME COLUMN disabled_at TO gone".exec()?
+            assert refused(try Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })) is .Database(_)
+            let _ = sql"ALTER TABLE accounts RENAME COLUMN gone TO disabled_at".exec()?
+            assert Issues.get(bob(), 1, 1)?.closed_at is .None && Issues.stopwatch(bob())? is .Some(_)
+            let _ = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?
+            assert spent(ann(), 1, 1)? == [(2, 60)] && Issues.stopwatch(bob())? is .None
         }
     }
 }
@@ -147,13 +187,13 @@ test "who writes down time, and where nobody does" {
             // Eve wrote it, and still does not manage it.
             for who in [eve(), bob()] { assert refused(try Issues.add_time(who, 2, 1, 5, .None, .None)) == .Refused(.Permission) }
             assert refused(try Issues.add_time(.Stranger, 2, 1, 5, .None, .None)) == .Refused(.SignIn)
-            assert refused(try Issues.turn_stopwatch(eve(), 2, 1, .Start)) == .Refused(.Permission)
+            assert refused(try Issues.turn_stopwatch(eve(), 2, 1, .Start, .None)) == .Refused(.Permission)
             assert refused(try Issues.add_time(eve(), 1, 1, 5, .None, .None)) == .NotFound
 
             let _ = bs.settings.change_in(ann(), 2, bs.settings.Change { only_writers_track: .Some(false) })?
             assert Issues.may_track(eve(), public)?
             let hers = Issues.add_time(eve(), 2, 1, 5, .None, .None)?
-            Issues.turn_stopwatch(eve(), 2, 1, .Start)?
+            Issues.turn_stopwatch(eve(), 2, 1, .Start, .None)?
             assert refused(try Issues.add_time(eve(), 2, 1, 5, .None, .Some("ann"))) == .Refused(.Permission)
             for who in [bob(), bs.access.Subject.Stranger] { assert spent(who, 2, 1)? == [(3, 5)] }
             assert refused(try Issues.remove_time(bob(), 2, 1, hers.id)) == .Refused(.Permission)
@@ -168,7 +208,7 @@ test "who writes down time, and where nobody does" {
             assert !Issues.may_track(ann(), public)?
             for f in [
                 refused(try Issues.add_time(ann(), 2, 1, 5, .None, .None)), refused(try Issues.times(ann(), TimeFilter { repository: .Some(2) }, bs.db.Page {})),
-                refused(try Issues.time_sums(ann(), 2, 1)), refused(try Issues.remove_time(ann(), 2, 1, hers.id)), refused(try Issues.turn_stopwatch(eve(), 2, 1, .Stop)),
+                refused(try Issues.time_sums(ann(), 2, 1)), refused(try Issues.remove_time(ann(), 2, 1, hers.id)), refused(try Issues.turn_stopwatch(eve(), 2, 1, .Stop, .None)),
                 refused(try Issues.change(ann(), 2, 1, Change { estimate: .Some(5) })),
             ] { assert f == .NotFound }
             assert Issues.times(eve(), TimeFilter {}, bs.db.Page {})?.total == 0 && Issues.stopwatch(eve())? is .None

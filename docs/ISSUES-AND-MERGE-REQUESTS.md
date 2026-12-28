@@ -72,6 +72,7 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 - An entry has 1 second to 366 days, and one account at most 1,000 entries on one issue. So no sum can overflow.
 - People remove their own entries, and whoever administers the repository any. The timeline keeps how long they were.
 - Starting the stopwatch somewhere else stops it and adds its time there. A token that is not good for the other place gets 409 with `stopwatch-elsewhere`, so that nobody loses time by it. If the person themselves may no longer add time there, the stopwatch is dropped.
+- Our pages say in `began` which stopwatch they stop or throw away. If another one was started since, that one goes on, and the answer is 409 with `outdated`. Without `began` the addresses mean the one that runs, as in the APIs of Forgejo and Gitea.
 - Whoever closes or merges stops their own stopwatch there, and its time is added. If they have 1,000 entries already, it goes on.
 - `repository_settings.tracks_time` turns it off. Then the addresses are 404, and what was written down stays.
 - There is no event and no webhook for it, because neither Forgejo nor Gitea has one.

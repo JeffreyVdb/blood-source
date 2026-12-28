@@ -119,7 +119,7 @@ priv fn samples() -> Vec<Code> {
         .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers, .TemplatePatterns, .TemplateFiles,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
         .MergeUpdateOff, .SquashTexts, .TeamsCreating,

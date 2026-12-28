@@ -174,8 +174,7 @@ priv fn end_watch(w: Watch, is_kept: bool) needs { sql.Db, std.sys.Clock } fails
 
 /// Whether the account may still write down time on that issue, asked as if it came in person.
 priv fn may_still_track(account: i64, issue: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let found = try bs.accounts.subject_of(account)
-    let .Ok(.Some(person)) = found else { return false }
+    let .Some(person) = bs.work.in_person(account)? else { return false }
     may_track_on(person, issue)?
 }
 
@@ -187,8 +186,9 @@ priv fn may_track_on(who: bs.access.Subject, issue: i64) -> bool needs { sql.Db 
     p?.may_track(c.is_merge)
 }
 
-/// Starting one stops the one that runs elsewhere and writes its time down there, as both official servers do.
-priv fn turn_in(who: bs.access.Subject, repository: i64, number: i64, turn: Turn) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Starting one stops the one that runs elsewhere and writes its time down there, as both official servers do. With
+/// `began`, only the stopwatch is stopped or thrown away that began then, and not one that was started since.
+priv fn turn_in(who: bs.access.Subject, repository: i64, number: i64, turn: Turn, began: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = timed(p, number)?
     p.require_tracking(c.is_merge)?
@@ -196,8 +196,10 @@ priv fn turn_in(who: bs.access.Subject, repository: i64, number: i64, turn: Turn
     let running = watch_of(me)?
     let here = running is .Some(w) && w.issue_id == c.id
     if turn != .Start {
+        let .Some(w) = running else { fail bs.work.Failure.Conflict(.NoStopwatch) }
         if !here { fail bs.work.Failure.Conflict(.NoStopwatch) }
-        end_watch(running ?? fail bs.work.Failure.NotFound, turn == .Stop)?
+        if began is .Some(at) && at != w.started_at { fail bs.work.Failure.Conflict(.Outdated { what: .Stopwatch }) }
+        end_watch(w, turn == .Stop)?
         return
     }
     if here { fail bs.work.Failure.Conflict(.StopwatchRuns) }

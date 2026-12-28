@@ -221,9 +221,10 @@ pub struct ShareShape { pub person: bs.web.page.PersonShape, pub seconds: i64 }
 @derive(std.Json)
 pub struct SpentLine { pub id: i64, pub person: bs.web.page.PersonShape, pub seconds: i64, pub at: str, pub may_remove: bool }
 
-/// `elsewhere` is what it runs on, if that is not the issue of this page.
+/// `elsewhere` is what it runs on, if that is not the issue of this page. `began` is the same moment as `started_at`, to the
+/// millisecond: whoever stops this one says so.
 @derive(std.Json)
-pub struct StopwatchShape { pub started_at: str, pub elsewhere: Option<IssueLine> }
+pub struct StopwatchShape { pub started_at: str, pub began: i64, pub elsewhere: Option<IssueLine> }
 
 priv const MOST_SPENT: u64 = 50
 
@@ -243,7 +244,7 @@ pub fn time_of(at: bs.web.At, i: bs.issues.Issue) -> Option<SpentShape> needs { 
     if me is .Some(_) && bs.web.from_work(try bs.issues.Issues.stopwatch(at.who))? is .Some(w) {
         let elsewhere: Option<IssueLine> = .None
         if w.issue_id != i.id { for one in issue_lines(bs.web.from_work(try bs.issues.Issues.several(at.who, [w.issue_id]))?)? { elsewhere = .Some(one.clone()) } }
-        stopwatch = .Some(StopwatchShape { started_at: bs.web.time_text(w.started_at), elsewhere })
+        stopwatch = .Some(StopwatchShape { started_at: bs.web.time_text(w.started_at), began: w.started_at, elsewhere })
     }
     let ids = [s.account_id for s in sums]
     for t in last { ids.push(t.account_id) }
@@ -299,7 +300,7 @@ priv fn new_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
     if !s.repo.has.issues { fail bs.web.missing() }
     let (who, id) = (s.at.who.clone(), s.at.it.id)
     let templates = bs.web.templates.page(call, s.at, bs.web.from_work(try bs.templates.Templates.all(who, id))?)?
-    let may = may_here(s.at)
+    let may = may_with_issues(s.at)
     let given = Given { labels: [], milestone: .None, assignees: [] }
     // Others may not choose any of it. What they ask for is left out, as if it were not there.
     if may.manage {

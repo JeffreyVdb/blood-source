@@ -321,6 +321,7 @@ outdated {"what":"merge-head"} Somebody pushed to the branch of this merge reque
 outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
+outdated {"what":"stopwatch"} This stopwatch was stopped, and another one is running now. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
 own-fetchexclude {"patterns":"a"} The file .lfsconfig already says what clones leave out: a. The setup does not change that. Edit the file to leave out everything.
 own-fork {} A fork cannot belong to the same account as the original. To work on your own repository, make a branch.

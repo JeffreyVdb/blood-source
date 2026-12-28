@@ -56,7 +56,7 @@ pub fn begin(who: bs.access.Subject, repository: i64, is_merge: bool, new: New) 
     let title = checked_title(new.title)?
     check_body(new.body)?
     let by = bs.work.doer(who)?
-    if !new.labels.is_empty() || !new.assignees.is_empty() || new.milestone is .Some(_) || new.due_at is .Some(_) { let _ = bs.work.allowed(who, repository, .ManageIssues)? }
+    if !new.labels.is_empty() || !new.assignees.is_empty() || new.milestone is .Some(_) || new.due_at is .Some(_) { let _ = bs.work.allowed_on(who, repository, is_merge, .ManageIssues)? }
     let placed = insert_row(NewRow { repository, is_merge, title: title.clone(), body: new.body.clone(), author: by })?
     let c = core(placed.id)?
     tell(c, "opened", .Some(by), [])?
@@ -178,13 +178,24 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
         .Merge { issue: from } => more.push(("issue", std.json.Value.from_i64(from))),
     }
     let _ = note(issue, "closed", by, detail_of(more))?
-    stop_on_close(issue, by)?
     if c.is_merge { bs.merges.on_closed(issue, by)? }
-    bs.board.follow_state(issue, true)?
-    for waiting in other_ends(issue, .Blocks)? { bs.merges.look_again(waiting)? }
+    follow_closing(issue, by)?
     // `issue` is the closed one in an event, so what closed it has another name there.
     tell(c, "closed", by, [(if name == "issue" { "by_issue" } else { name.clone() }, value.clone()) for (name, value) in more])?
     true
+}
+
+/// What follows when an issue or merge request is closed or merged, in the same transaction: the stopwatch of whoever did
+/// it ends, the card moves, and what waited for it is looked at again, wherever that is.
+pub fn follow_closing(issue: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    stop_on_close(issue, by)?
+    bs.board.follow_state(issue, true)?
+    look_at_waiting(issue)?
+}
+
+/// Merges by itself what was asked to and waited only for this one.
+priv fn look_at_waiting(issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for waiting in other_ends(issue, .Blocks)? { bs.merges.look_again(waiting)? }
 }
 
 /// Opens it again, as [[close]]. Answers `false` if it is open or deleted.
@@ -340,6 +351,7 @@ priv fn delete_in(who: bs.access.Subject, repository: i64, number: i64) needs { 
     if c.pinned is .Some(_) { remove_pin(c)? }
     let (by, now) = (who.account_id(), bs.db.now())
     let _ = bs.work.run(sql"UPDATE issues SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE_DAYS * bs.db.DAY} WHERE id = ${c.id}")?
+    look_at_waiting(c.id)?
     tell(c, "deleted", by, [])?
 }
 

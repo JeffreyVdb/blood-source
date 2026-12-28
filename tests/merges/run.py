@@ -598,6 +598,28 @@ def waiting_for_others(w):
     p.check()
 
 
+def waiting_for_another_repository(w):
+    """What it waited for is merged, or deleted, somewhere else, and nothing tells the repository of the one that waits."""
+    p, q = Place(w, "waits-here"), Place(w, "waited-for")
+    for branch in ("one", "two"):
+        p.write(branch, {branch: "x\n"}, push=True)
+        p.open(branch)
+    q.write("one", {"one": "x\n"}, push=True)
+    q.open("one")
+    issue = w.ask("bob", "POST", f"{q.path}/issues", {"title": "i"}, 201)["number"]
+    for n, other in ((1, 1), (2, issue)):
+        p.ask("POST", f"issues/{n}/dependencies", {"index": other, "owner": "bob", "repo": q.name}, 201)
+        p.merge(n, "squash", want=201, merge_when_checks_succeed=True)
+    wait(lambda: followed(w))
+    assert not p.pull(1)["merged"] and not p.pull(2)["merged"]
+    q.merge(1)
+    wait(lambda: p.pull(1)["merged"])
+    assert not p.pull(2)["merged"]
+    q.ask("DELETE", f"issues/{issue}", want=204)
+    wait(lambda: p.pull(2)["merged"])
+    p.check(), q.check()
+
+
 # Forks, and what others may know and do
 
 
@@ -1492,7 +1514,7 @@ def main():
     if not SSHD:
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
-    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, waiting_for_others, forks, blanks_change_during_a_look,
+    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, waiting_for_others, waiting_for_another_repository, forks, blanks_change_during_a_look,
                                         nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
