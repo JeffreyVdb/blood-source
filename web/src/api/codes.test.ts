@@ -25,7 +25,7 @@ const ONLY_PROGRAMS = new Set(
   bad-permission bad-reaction bad-ref-kind bad-rule-order bad-sort bad-update-style bad-verdict
   bad-webhook-content-type bad-webhook-method date-too-early email-always-hidden field-missing
   fields-contradict file-exists file-too-large new-branch-exists no-annotated-tag no-labels
-  no-licence-templates no-limited-token-here no-merge-patch no-mirrors no-organisation-email
+  no-licence-templates no-linked-assets no-limited-token-here no-merge-patch no-mirrors no-organisation-email
   no-password-by-administrator no-preview no-project-workflows no-pronouns no-read-only-keys
   no-restricted-accounts no-sudo no-team-repositories no-team-reviewers no-template-repositories
   not-base64 not-pinned not-possible-yet not-there-yet nothing-changed nul-in-message nul-in-text

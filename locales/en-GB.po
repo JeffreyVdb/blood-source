@@ -13978,3 +13978,44 @@ msgstr ""
 msgctxt "hooks.eventReleaseHint"
 msgid "When one is published, changed or deleted. Drafts are never sent."
 msgstr ""
+
+#. Button.
+msgctxt "repository-settings.saveTopics"
+msgid "Save topics"
+msgstr ""
+
+msgctxt "errors.asset-exists"
+msgid "The release has a file of this name already."
+msgstr ""
+
+#. {size} is a size, such as 50 GB.
+msgctxt "errors.assets-full"
+msgid "The releases of this owner have as many files as they may, which is {size}. Delete files that nobody needs, or ask an administrator."
+msgstr ""
+
+#. {names} are words that somebody typed, with commas between them.
+msgctxt "errors.bad-topics"
+msgid "Not possible as topics: {names}. A topic has at most 35 letters, digits, dots and hyphens, and begins with a letter or digit."
+msgstr ""
+
+msgctxt "errors.outdated.release"
+msgid "The release has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.release-exists"
+msgid "There is a release or a draft for this tag already."
+msgstr ""
+
+msgctxt "errors.tag-has-release"
+msgid "A release has this tag. Delete the release first."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.assets"
+msgid "There can be at most {most} files in one release."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.topics"
+msgid "There can be at most {most} topics in one repository."
+msgstr ""

@@ -145,7 +145,7 @@ function Topics(props: { data: GeneralData }) {
           error={at('topics')}
         />
         <SendButton busy={busy()} quiet>
-          {settings.save}
+          {t.saveTopics}
         </SendButton>
       </form>
     </Part>

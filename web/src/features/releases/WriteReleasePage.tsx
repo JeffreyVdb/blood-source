@@ -37,8 +37,8 @@ export default function WriteReleasePage() {
       {(data) => (
         <Page title={titleOf(data())}>
           <Show when={!data().repo.archived} fallback={<p class="lead prose">{t.archived}</p>}>
-            {/* Another release is another form. */}
-            <Show when={`${data().repo.id}/${data().release.id}`} keyed>
+            {/* Another release is another form, and so is a draft that was published. */}
+            <Show when={`${data().repo.id}/${data().release.id}/${data().release.draft}`} keyed>
               <Write data={data()} />
             </Show>
           </Show>
