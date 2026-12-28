@@ -107,12 +107,13 @@ jobs:
           restore-keys: |
             objects-build-${{ runner.arch }}-
       - name: Measure a full Blood rebuild on this pull request
-        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
+        run: bash .github/measure-cold before
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
       - run: scripts/build --packed-web
       - run: scripts/build-helpers
+      - run: bash .github/measure-cold after
       - name: Build the old version
         if: steps.old.outputs.cache-hit != 'true'
         run: scripts/prepare-install
