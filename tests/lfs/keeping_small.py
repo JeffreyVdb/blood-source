@@ -562,8 +562,9 @@ exec git "$@"
         clock = lambda: w.query("SELECT seen_at, wait_from FROM clock")[0]  # noqa: E731
         since = lambda: dict(w.query("SELECT sha256, unused_since FROM lfs_files"))  # noqa: E731
 
-        def look_while_it_is_back(saved):
-            """The daily look. In the middle of it the clock is back by 12 hours, the server notices, and somebody uploads a file."""
+        def look_while_it_is_back(saved, noticed):
+            """The daily look. In the middle of it the clock is back by 12 hours, and somebody uploads a file. With `noticed`, that is after the
+            server has written down what the clock says, which takes up to a minute."""
             before = self.ahead
             runs = lambda: w.query("SELECT runs FROM schedules WHERE kind = 'large-files'")[0][0]  # noqa: E731
             count = runs()
@@ -579,7 +580,8 @@ exec git "$@"
                 temporary.rename(self.clock)
                 w.run_task("cleanup")
                 if ahead != before:
-                    until(lambda: clock()[0] < last and clock()[1] >= last, 90, clock)
+                    if noticed:
+                        until(lambda: clock()[0] < last and clock()[1] >= last, 90, clock)
                     w.upload("bob/tool", saved)
             right = int(time.time() * 1000) + before
             wait.unlink()
@@ -591,14 +593,14 @@ exec git "$@"
         w.upload("bob/tool", old)
         w.contents("bob/tool", "a", b"a\n")
         self.pass_days(1)
-        right = look_while_it_is_back(first)
+        right = look_while_it_is_back(first, noticed=True)
         marks = since()
         self.assertGreaterEqual(marks[sha(old)], right)
         self.assertIsNone(marks[sha(first)])
         # Almost its whole time later. Something new has to be there, or nothing would be looked at.
         self.pass_days(29.9)
         w.contents("bob/tool", "b", b"b\n")
-        look_while_it_is_back(second)
+        look_while_it_is_back(second, noticed=False)
         self.assertEqual(since()[sha(old)], marks[sha(old)])
         self.assertIsNone(since()[sha(second)])
         self.assertEqual(w.get("bob/tool", old, "bob")[:2], (200, old))
