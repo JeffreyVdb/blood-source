@@ -1,0 +1,26 @@
+/// What tests/attachments cannot bring about from outside.
+namespace bs.attachments
+
+test "the limit of a person holds at the end of an upload too" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("attachments")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let _ = sql.migrate(bs.store.migrations())?
+        for dir in [l.tmp.clone(), l.repositories.clone(), l.large_files.clone(), l.new_large_files()] { std.sys.Fs.create_dir_mode(dir, 448)? }
+        bs.repositories.add_accounts()?
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+            VALUES (1, '0123456789abcdef0123456789abcdef', 1, 'a', 'a', 1, 'main', 1, 1)".exec()?
+        let (who, upload) = (bs.repositories.person(1), Upload { repository: 1, name: "a" })
+        provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
+            // An administrator can have lowered it, or the person has a new agent with files of its own.
+            for (most, fits) in [(5u64, true), (9, false)] {
+                let i = begin_upload(l, Limits { person: 100 }, who, upload, .Some(5))?
+                if (try i.add(l, "hello")) is .Err(e) { i.give_up(); fail e }
+                let done = try keep_upload(l, Limits { person: most }, who, upload, .None, move i)
+                assert if fits { done is .Ok(_) } else { done is .Err(.Full { most: 9 }) }
+            }
+            assert bs.db.number(sql"SELECT count(*) FROM attachments")? == 1 && std.sys.Fs.list(l.new_large_files())?.is_empty()
+        }
+    }
+}

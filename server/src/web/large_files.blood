@@ -90,7 +90,7 @@ priv fn parse_range(text: str, size: u64) -> Wanted {
         return .Some(Part { from: std.u64.saturating_sub(size, last), to: size })
     }
     let from = digits(ends[0]) ?? return .Whole
-    let last = if ends[1] == "" { std.u64.MAX - 1 } else { digits(ends[1]) ?? return .Whole }
+    let last = if ends[1] == "" { std.u64.MAX } else { digits(ends[1]) ?? return .Whole }
     if last < from { return .Whole }
     if from >= size { return .Outside }
     .Some(Part { from, to: std.num.min(size, std.u64.saturating_add(last, 1)) })
@@ -108,5 +108,7 @@ test "one part of a file, or all of it" {
         assert parse_range(bad, 10) == .Whole
     }
     assert parse_range("bytes=10-", 10) == .Outside && parse_range("bytes=0-0", 0) == .Outside && parse_range("bytes=-0", 10) == .Outside
+    // The largest number there is has no other one behind it.
+    assert parse_range("bytes=18446744073709551615-", 10) == .Outside && parse_range("bytes=18446744073709551615-18446744073709551615", 10) == .Outside
     assert parse_range("bytes=1-18446744073709551615", 10) == .Some(Part { from: 1, to: 10 })
 }
