@@ -510,4 +510,4 @@ From phase 5 (still being built):
 *Workflows*
 - The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
-- Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.
+- A runner group cannot be made: a runner takes the jobs of one repository, one account or everybody.

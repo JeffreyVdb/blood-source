@@ -22,7 +22,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b: on or off, the list of files with sizes and since when they are unused, and locks are there by API ([LARGE-FILES.md](LARGE-FILES.md)). Pages, and the limit for ordinary commits, are open |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
 | Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
-| Actions | On, secrets, variables, runners, approval for outside contributors | 5: in the API and on the command line, pages follow. Secrets, variables and runners are also for an account and an organisation, runners also for the server. Off until somebody switches them on: [ACTIONS.md](ACTIONS.md#settings) |
+| Actions | On, secrets, variables, runners, approval for outside contributors | 5: in the interface, in the API and on the command line. Secrets, variables and runners are also for an account and an organisation, runners also for the server. Off until somebody switches them on: [ACTIONS.md](ACTIONS.md#settings) |
 | Packages | On, linked packages | 7b |
 
 **What a transfer ends**: orders to merge automatically, roles in the rules of branches, and that maintainers may push to the branches of open merge requests from forks. Webhooks stay if whoever made them administers the repository afterwards too. Otherwise they are switched off, and the settings say why. Secrets, variables and runners of the repository stay. The page says the rest before one confirms. The reasons are in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md).

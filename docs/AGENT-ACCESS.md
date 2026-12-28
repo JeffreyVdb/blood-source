@@ -12,12 +12,13 @@ Decided on 2026-12-26: agents interface with Blood Source very easily, and searc
 
 ## One request for each question
 
-Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them, and `tests/agents/run.py` tests them.
+Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them, tested in `tests/agents/run.py`. The one about runs is in `runs.blood` beside it, tested in `actions_pages_tests.blood`.
 
 | Address | What is in it |
 |---|---|
 | `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text and merge requests |
 | `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict. `head.paused` has `code` and `message` if it does not follow its branch at the moment, and is null otherwise |
+| `GET repos/{owner}/{repo}/actions/runs/{number}/brief` | A run with its jobs, why each one waits and what to do about it, annotations, and for up to 5 jobs that failed the step and the last 50 lines of its log |
 | `GET waiting` | What waits for whoever asks: `assigned`, `review_asked`, `changes_asked`, `checks_failed`, each with its `total` |
 
 - **Limits:** a text has at most 8000 bytes, a comment 2000, and a conversation 8 lines of code. There are at most 20 conversations and 20 reviews, and 50 checks, files, tasks and references. `full=true` gives the texts whole.
@@ -25,9 +26,23 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 - **`cut`** has a sentence for everything that was left out. If it is empty, the answer is complete.
 - **Rights** are those of the services behind it. What somebody may not see is not there, neither as a title nor in a count, and a hidden repository answers like one that does not exist. Whoever may not merge learns that and not what the rules are.
 
+### Actions
+
+What a person can do in the pages of Actions has an address too. Those of Forgejo's API are in [COMPATIBILITY.md](COMPATIBILITY.md#what-fj-070-calls-for-actions). These are ours, below `/api/blood-source/v1/repos/{owner}/{repo}/actions`. `{number}` is the number of the run in its address in the interface, and `{place}` that of the job.
+
+| Request | For |
+|---|---|
+| `GET workflows` | All workflows, whether they are on, and their schedules |
+| `GET workflows/{workflow}/form?ref=` | What somebody has to say to start one by hand |
+| `POST runs/{number}/approve` with `commit`, `trust` | Letting a run from outside begin. `commit` is the one that was looked at. If it is another by now, nothing runs. `trust: true` also lets all later runs of this person begin |
+| `POST runs/{number}/jobs/{place}/cancel` | Cancelling one job |
+| `GET trusted`, `PUT` and `DELETE trusted/{username}` | Whose runs from outside need no approval |
+
+The log of a job can be searched without loading it: `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?q=error&qi=true&tail=50`.
+
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `waiting`, `run list`, `show`, `log`, `start`, `again`, `cancel`, `approve`, `delete`, `workflow list`, `on`, `off`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -35,6 +50,7 @@ blood-source waiting
 blood-source mr show 12
 blood-source mr comment 12 --at src/main.c:40 --body "Why twice?"
 blood-source mr merge 12 --when-ready
+blood-source run show 34
 ```
 
 - **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
