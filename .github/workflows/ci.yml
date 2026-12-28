@@ -216,7 +216,7 @@ jobs:
     name: SSH, sign-in, backups, webhooks, tasks (x64)
     needs: programs
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
       EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621

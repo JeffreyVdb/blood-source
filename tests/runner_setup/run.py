@@ -7,7 +7,7 @@ that on a machine of CI, which is thrown away, or if BLOOD_SOURCE_TEST_ROOT says
     1     everything with that name, with sudo. What is there already with that name goes
     all   also a second machine: a network namespace with a pair of interfaces
 
-Jobs come from tests/runner/fake_server.py, and run in real containers. Python's standard library only.
+Jobs come from tests/runner/fake_server.py and in one test from the real server, and run in real containers. Python's standard library only.
 """
 
 import hashlib
@@ -26,7 +26,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "runner"))
+sys.path[:0] = [str(ROOT / "tests" / "runner"), str(ROOT / "tests")]
+from accounts import run as accounts  # noqa: E402
+from actions import run as actions  # noqa: E402
 from fake_server import SECRET, FakeServer  # noqa: E402
 
 NAME = "bs-runner-test"
@@ -616,6 +618,43 @@ class Approval(Machine):
         sudo("rm", "-r", ETC, check=True)
 
 
+@unittest.skipUnless(CHANGES, "changes this machine: set BLOOD_SOURCE_TEST_ROOT=1")
+class RealServer(actions.Case):
+    """The whole way with the server itself: a machine joins, does a job, and takes itself away."""
+
+    WORK = f"""on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: {IMAGE}
+    steps: [{{run: "echo made on a real runner"}}]
+"""
+
+    def setUp(self):
+        Machine.clear()
+        self.addCleanup(Machine.clear)
+        super().setUp()
+
+    def machines(self):
+        return [(one["name"], one["state"]) for one in json.loads(self.admin("runner", "list", "--json"))["runners"]]
+
+    def test_from_joining_to_leaving(self):
+        self.with_actions()
+        words = ["setup", "--server", f"http://{self.server.address}", *Machine.options, "--name", "shed", "--yes", "--no-wait"]
+        said = runner(*words, "--code", self.admin("runner", "code").strip())
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertEqual(self.machines(), [("shed", "approved")])
+        self.write(f"{self.PLACE}/ci.yml", self.WORK.encode())
+        done = self.until(lambda: self.rows("SELECT id, result FROM jobs WHERE state = 'done'"), "the job did not end", 120)
+        self.assertEqual([result for _, result in done], ["success"], Machine.log())
+        self.assertIn(b"made on a real runner", self.raw("bob", "GET", f"/api/v1/{actions.ONE}/actions/jobs/{done[0][0]}/logs")[1])
+        # A second setup keeps its place, and no new machine joins.
+        said = runner(*words)
+        self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
+        said = runner("remove", "--yes")
+        self.assertEqual((said.returncode, left(), self.machines()), (0, [], []), said.stderr)
+
+
 class Killed(Machine):
     """kill -9 after each line that says what happens now."""
 
@@ -669,8 +708,9 @@ def main():
     words = sys.argv[1:]
     if words and os.path.isfile(words[0]):
         BINARY = Path(words.pop(0)).resolve()
+    accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, Killed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")
