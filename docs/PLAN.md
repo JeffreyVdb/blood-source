@@ -564,6 +564,7 @@ From phase 5 (still being built):
 - `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
 - **Open:** artifacts have a limit for each repository, and logs one for each job, but there is none for each owner. Somebody with many repositories can use the disk up to the 200 MB that stay free. What a good limit is, and where an owner sees it, is to be decided before people sign up by themselves.
 - **Open:** a job whose runner was killed before the job began fails as `lost`, like every other. Nothing of it ran, so it could wait for a runner again.
+- **Open:** reading one step of a log, or its end, runs on the threads that answer pages. A request reads up to 16 MiB for a step, and 8 at once with 4 workers made a plain request take 25 to 46 ms instead of 1. Some 2 MiB for each request would do, because `next` says where to go on.
 - There are no groups of runners. A runner is for the whole server, for an account or for one repository.
 - Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
 - Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.
