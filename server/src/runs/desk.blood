@@ -47,7 +47,10 @@ pub layer Desk.Live: Desk needs { Waiting, bs.actions.Engine, bs.store.Bell, bs.
         let .Some(p) = bs.actions.claim(r.id, claim, bs.secrets.stored(token), { => Waiting.is_last(r.id, question) })? else { return .None }
         let answer = try told(p, token, caches_of(p.job)?, bs.values.Values.for_job(p.repository, p.is_outside)?, labels_of(p.job)?)
         // It can have been cancelled or its repository transferred since, and then these are not its secrets.
-        if !bs.actions.counts(p.job)? { return .None }
+        if !bs.actions.counts(p.job)? {
+            bs.actions.take_back(p.job)?
+            return .None
+        }
         match answer {
             .Ok(text) => .Some(text.clone()),
             .Err(TooMuch { why }) => {

@@ -118,6 +118,8 @@ pub service Artifacts {
 
     // For whoever has an address
 
+    /// Fails unless this address may send now. Ask before the body is read: [[begin]] and [[join]] ask again for themselves.
+    fn need_open(secret: str, artifact: i64) fails { Failure };
     /// Reserves room for a block of `size` bytes. Then [[write]] all of it, and [[finish]] or [[abandon]].
     fn begin(secret: str, artifact: i64, block: str, size: i64) -> Upload fails { Failure };
     fn write(mut u: Upload, bytes: [u8]) fails { Failure };
@@ -173,6 +175,7 @@ pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
     fn address(job: Job, name: str) -> Address fails { Failure } { address_for(job, name)? }
     fn delete_own(job: Job, name: str) -> i64 fails { Failure } { delete_named(job, name)? }
 
+    fn need_open(secret: str, artifact: i64) fails { Failure } { if !is_open_for(secret, artifact, .Write)? { fail Failure.Closed } }
     fn begin(secret: str, artifact: i64, block: str, size: i64) -> Upload fails { Failure } { begin_block(l, rules, secret, artifact, block, size)? }
     fn write(mut u: Upload, bytes: [u8]) fails { Failure } { write_piece(mut u, bytes)? }
     fn finish(move u: Upload) fails { Failure } { finish_block(l, move u)? }

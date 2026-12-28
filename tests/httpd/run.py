@@ -433,6 +433,17 @@ def who_may_not_send_hears_it_first():
             with s.client() as c:
                 c.send(f"POST /upload HTTP/1.1\r\nHost: a\r\n{how}\r\n")
                 assert c.reply()[0] == 403, how
+        # One in pieces does not say how long it gets. It is not kept until its end either, which never comes here.
+        piece = b"10000\r\n" + b"x" * 65_536 + b"\r\n"
+        with s.client() as c:
+            c.send(b"POST /upload HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" + piece * 17)
+            assert c.reply()[0] == 403
+        # And who may send loses nothing of it.
+        with s.client() as c:
+            c.send(b"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" + piece * 17)
+            quick(s)
+            c.send(piece * 3 + b"0\r\n\r\n")
+            assert c.reply()[2] == b"%d %d\n" % (20 * 65_536, zlib.crc32(b"x" * (20 * 65_536)))
         slow = [s.client() for _ in range(20)]
         for n, c in enumerate(slow):
             more = "Expect: 100-continue\r\n" if n % 2 else ""
@@ -478,6 +489,24 @@ def costly_replies_have_a_lane_of_their_own():
         quick(s, "/stream/1000")
         quick(s, "/costly/1000", source="127.0.0.2")
         quick(s, "/costly/1000", limit=15)
+
+
+@case
+def one_address_may_have_all_places_that_wait():
+    """The site counts who may wait. Whoever it lets in does not stand in line for others at the same address, who go on for ever here."""
+    with Server(waiting=4, exchanges=4, place_ms=5000, drain_ms=200) as s:
+        # Whoever is not kept here hangs up, and gives its place back.
+        there = []
+        for path, places in (("/events?lane=waiting", 4), ("/events", 3)):
+            for _ in range(places):
+                c = s.client()
+                there.append(c)
+                c.send(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")
+                c.until(b"number 1\n")
+        # In any other lane the last quarter is for other addresses.
+        one_more = s.client()
+        one_more.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert one_more.head()[0] == 503
 
 
 @case

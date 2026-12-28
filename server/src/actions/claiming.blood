@@ -56,6 +56,15 @@ pub fn give_up(job: i64, reason: str) needs { sql.Db, std.sys.Clock } fails { bs
     } })?
 }
 
+/// Ends a job that a runner has taken, and that lost its rights before the runner heard of it. Without this its place stays taken until it counts as
+/// lost. The claim is used up here too.
+pub fn take_back(job: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { bs.work.write({ tx => provide { sql.InTx(tx) } { end_unbegun(job)? } })? }
+
+priv fn end_unbegun(job: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'running' AND started_at IS NULL")? == 0 { return }
+    if load_job(job)? is .Some(j) && load_run(j.run_id)? is .Some(r) { let _ = end_job(r, j, .Cancelled, j.reason, "")? }
+}
+
 priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         if !is_current() { return .None }
@@ -65,7 +74,7 @@ priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || ->
             if old.state != "running" || old.started_at is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
             if old.cancel_at is .Some(_) || !is_backed(old.run_id)? {
                 // It was cancelled before it began. Nobody gets its secrets any more, and there is nothing to wait for.
-                if load_job(old.id)? is .Some(j) && load_run(old.run_id)? is .Some(r) { let _ = end_job(r, j, .Cancelled, j.reason, "")? }
+                end_unbegun(old.id)?
                 return .None
             }
             // The answer with the first token was lost.
@@ -313,8 +322,8 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
     let kept = if is_running { close_log(job, lines)? } else { lines }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let e = bs.work.first<Ending>(sql"SELECT state, result, cancel_at, log_lines, reason FROM jobs WHERE id = $job AND calls IS NULL")? ?? fail bs.work.Failure.NotFound
-        // A job that was stopped says that it failed, because its steps did.
-        let end = if e.cancel_at is .Some(_) && result is .Failure { Outcome.Cancelled } else { result }
+        // A job that was stopped says that it failed, because its steps did. One that ended well in the same moment had no rights any more either.
+        let end = if e.cancel_at is .Some(_) && (result is .Failure || result is .Success) { Outcome.Cancelled } else { result }
         // The server can have made a failure of a success, and the machine did not hear the answer.
         let is_same = e.result == .Some(end.word()) || (end is .Success && e.reason == TOO_MUCH_GIVEN)
         if e.state == "done" && is_same && e.log_lines == .Some(lines) { return }
