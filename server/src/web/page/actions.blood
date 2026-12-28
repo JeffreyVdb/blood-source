@@ -260,7 +260,9 @@ priv struct ArtifactLine { id: i64, name: str, size: i64, created_at: str, expir
 @derive(std.Json)
 priv struct TouchedShape {
     paths: Vec<str>,
-    /// `Diff` of docs/WEB.md, with those files only and without counts, or null. Its `total` is the number of `paths`, also if some have no change here.
+    /// So many more have no place in `paths`: see [[named]].
+    more: u64,
+    /// `Diff` of docs/WEB.md, with those files only and without counts, or null. Its `total` counts all of them, also those without a change here.
     @std.Json(raw)
     diff: str,
     /// Those of `paths` whose change is not in `diff`.
@@ -348,20 +350,37 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
 }
 
 /// `None` if the run is about no change, or Git cannot say what it is.
+/// A stranger decides how many files a change has, and each is a line on the page.
+priv const MOST_NAMED: u64 = 100
+
+/// The first so many of `paths`, and how many are left out.
+pub fn named(paths: Vec<str>) -> (Vec<str>, u64) {
+    let count = std.num.min(paths.len(), MOST_NAMED)
+    ([paths[i].clone() for i in 0..count], paths.len() - count)
+}
+
+test "a page names a hundred files, and counts the others" {
+    let many = ["$i" for i in 0..130]
+    let (few, more) = named(many)
+    assert few.len() == 100 && few[99] == "99" && more == 30
+    assert named([]) == ([], 0) && named(few) == (few, 0)
+}
+
 priv fn touched_in(s: bs.web.page.Shown, number: i64) -> Option<TouchedShape> needs { bs.web.Services } fails { bs.web.Refusal } {
     let t = bs.web.from_work(try bs.actions.Actions.touched(s.at.who, s.at.it.id, number))? ?? return .None
     let (.Some(base), .Some(head)) = (bs.vcs.ObjectId.parse(t.base), bs.vcs.ObjectId.parse(t.head)) else { return .None }
-    let out = TouchedShape { paths: t.paths.clone(), diff: "null", hidden: [] }
+    let (paths, more) = named(t.paths)
+    let out = TouchedShape { paths: paths.clone(), more, diff: "null", hidden: [] }
     if t.paths.is_empty() { return .Some(out) }
     let r = bs.web.from_git(try bs.browse.relation(s.place, base, head))?
     let .Some(parted) = r.merge_base else {
-        out.hidden = [HiddenShape { path: p.clone(), why: "unknown" } for p in t.paths]
+        out.hidden = [HiddenShape { path: p.clone(), why: "unknown" } for p in paths]
         return .Some(out)
     }
     let query = bs.browse.ChangeQuery { head, base: bs.vcs.ObjectId.parse(parted) }
     let files: Vec<str> = []
-    for i in 0..t.paths.len() {
-        let path = t.paths[i]
+    for i in 0..paths.len() {
+        let path = paths[i]
         // The first so many are looked at, whatever comes of it: each can take a while.
         let change = if i >= MOST_SHOWN { Change.Hidden("many") } else {
             match bs.vcs.TreePath.of(path) {

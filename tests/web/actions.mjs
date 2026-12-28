@@ -737,23 +737,24 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     });
     await visit(page, "/ada/many/actions/runs/2");
     const asks = page.locator(".act-approval");
-    await asks.getByText("It changes 26 workflow or action files:").waitFor();
+    await asks.getByText("It changes 126 workflow or action files:").waitFor();
+    await asks.getByText("26 more files are not in this list.").waitFor();
     await asks
-      .getByText("The changes of 6 files are not on this page.")
+      .getByText("The changes of 106 files are not on this page.")
       .waitFor();
     const rows = asks.locator(".act-paths li");
-    assert.equal(await rows.count(), 26);
+    assert.equal(await rows.count(), 100);
     const hidden = rows.filter({ hasText: "there are too many files" });
-    assert.equal(await hidden.count(), 6);
+    assert.equal(await hidden.count(), 80);
     // The rest of the page counts all of them too, and does not ask for files that are not among these.
-    await page.getByRole("heading", { name: "26 files changed" }).waitFor();
+    await page.getByRole("heading", { name: "126 files changed" }).waitFor();
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     assert.equal(await page.locator(".diff-file").count(), 20);
     assert.equal(await page.getByText("curl https://elsewhere").count(), 0);
     await checkWidth(page);
     await checkAxe(page);
-    // The one that runs is the last, and its line leads to it.
-    await hidden.last().getByRole("link", { name: "test.yml" }).click();
+    // The one that runs is the last of the workflows, and its line leads to it.
+    await hidden.getByRole("link", { name: "test.yml" }).click();
     await page.waitForURL(
       "**/ada/many/pulls/1/files#.forgejo/workflows/test.yml",
     );

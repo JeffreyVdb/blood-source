@@ -87,6 +87,7 @@ function Run(props: { data: RunData }) {
               repo={repo()}
               runs={[run()]}
               paths={props.data.touched?.paths ?? null}
+              more={props.data.touched?.more ?? 0}
               hidden={props.data.touched?.hidden}
               isUnknown={run().outside && !props.data.touched}
               diff={props.data.touched?.diff}

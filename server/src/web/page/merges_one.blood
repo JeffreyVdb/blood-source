@@ -57,6 +57,8 @@ priv struct HeldShape {
     runs: Vec<bs.web.page.actions.RunLine>,
     /// The workflows and actions that it changes, as far as Git could say. Null if it could not for any of the runs.
     paths: Option<Vec<str>>,
+    /// So many more have no place in `paths`.
+    more: u64,
     /// Git could not say it for at least one run from outside, whatever it said for the others.
     unknown: bool,
 }
@@ -77,8 +79,9 @@ priv fn held_of(s: bs.web.page.Shown, number: i64, head: str) -> Option<HeldShap
             for path in t.paths { if seen.insert(path.clone()) { paths.push(path.clone()) } }
         } else if found.items[i].is_outside { is_unknown = true }
     }
-    let changed: Option<Vec<str>> = if is_known { .Some(paths) } else { .None }
-    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed, unknown: is_unknown })
+    let (names, more) = bs.web.page.actions.named(paths)
+    let changed: Option<Vec<str>> = if is_known { .Some(names) } else { .None }
+    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed, more, unknown: is_unknown })
 }
 
 /// `state` is `waiting`, `approved` or `changes`.

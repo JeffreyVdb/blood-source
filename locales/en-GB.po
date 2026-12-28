@@ -14105,6 +14105,13 @@ msgid_plural "It changes {count} workflow or action files:"
 msgstr[0] ""
 msgstr[1] ""
 
+#. After a list of files that has only the first hundred.
+msgctxt "actions-approval.moreFiles"
+msgid "One more file is not in this list."
+msgid_plural "{count} more files are not in this list."
+msgstr[0] ""
+msgstr[1] ""
+
 #. Of a change by somebody who may not write here.
 msgctxt "actions-approval.noFiles"
 msgid "It changes no workflow or action file. What the workflows run can still be different, such as a script or a test."

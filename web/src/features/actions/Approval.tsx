@@ -52,6 +52,8 @@ export function Approval(props: {
   runs: RunLine[];
   /** The files of workflows that it changes, as far as the server could say. Null if it could not at all. */
   paths: string[] | null;
+  /** So many more have no place in `paths`. */
+  more: number;
   /** The server could not say it for one of the runs from outside, whatever is known of the others. */
   isUnknown: boolean;
   /** Those of `paths` whose change is not in `diff`. */
@@ -160,9 +162,14 @@ export function Approval(props: {
               >
                 <div>
                   <p>
-                    <strong>{t.changesFiles({ count: paths().length })}</strong>
+                    <strong>{t.changesFiles({ count: paths().length + props.more })}</strong>
                   </p>
                   <Paths paths={paths()} hidden={props.hidden} changes={props.changes} />
+                  <Show when={props.more > 0}>
+                    <p>
+                      <strong>{t.moreFiles({ count: props.more })}</strong>
+                    </p>
+                  </Show>
                 </div>
               </Show>
             )}
@@ -171,7 +178,7 @@ export function Approval(props: {
             {(count) => (
               <p class="notice">
                 <Icon name="issue" />
-                <span>{t.hidden({ count: count() })}</span>
+                <span>{t.hidden({ count: count() + props.more })}</span>
               </p>
             )}
           </Show>

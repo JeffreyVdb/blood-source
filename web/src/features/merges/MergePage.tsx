@@ -178,6 +178,7 @@ function Merge(props: { data: MergeData }) {
                   repo={props.data.repo}
                   runs={held().runs}
                   paths={held().paths}
+                  more={held().more}
                   isUnknown={held().unknown}
                   may
                   changes={`${at()}/files`}
