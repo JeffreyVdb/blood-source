@@ -557,6 +557,7 @@ From phase 5 (still being built):
 
 *The runner*
 - `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
+- **Open:** artifacts have a limit for each repository, and logs one for each job, but there is none for each owner. Somebody with many repositories can use the disk up to the 200 MB that stay free. What a good limit is, and where an owner sees it, is to be decided before people sign up by themselves.
 - There are no groups of runners. A runner is for the whole server, for an account or for one repository.
 - Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
 - Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.

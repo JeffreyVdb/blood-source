@@ -75,8 +75,17 @@ priv fn end_one(id: i64, which: sql.Query, result: Outcome, reason: str) needs {
 /// Jobs of runners that were removed.
 priv fn without_runner() -> sql.Query { sql"state = 'running' AND calls IS NULL AND runner_id IN (SELECT id FROM runners WHERE deleted_at IS NOT NULL)" }
 
-/// Ends the jobs of a runner that was removed as lost. After the transaction that removed it: the tokens of these jobs are worth nothing from that
-/// one on, and what is not ended here [[keep_deadlines]] finds within a minute.
-pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock, bs.logs.Logs } fails { bs.work.Failure } {
-    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE runner_id = $runner AND state = 'running' ORDER BY id")? { end_one(id, without_runner(), .Failure, "lost")? }
+/// Ends the jobs of a runner as lost, in the transaction that removes it, and answers which ones. Afterwards their logs are for [[close_logs]].
+pub fn end_jobs_of(runner: i64) -> Vec<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let out: Vec<i64> = []
+    for j in rows_where(sql"runner_id = $runner AND state = 'running' AND calls IS NULL")? {
+        let r = load_run(j.run_id)? ?? continue
+        if end_job(r, j, .Failure, "lost", "")? { out.push(j.id) }
+    }
+    out
+}
+
+/// Closes the logs of jobs that are over already. Nobody can add lines to them any more, so nothing is lost if the server ends before this.
+pub fn close_logs(jobs: [i64]) needs { sql.Db, bs.logs.Logs } {
+    for id in jobs { if close_what_is_there(id) is .Some(n) { let _ = (try bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id AND log_lines IS NULL")).ok() } }
 }

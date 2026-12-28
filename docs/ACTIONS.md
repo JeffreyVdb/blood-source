@@ -57,10 +57,12 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - It is for **one repository**. Everywhere else its holder is a stranger, who may read what is public.
 - It acts as the account `actions`, which nobody can sign in as, rename, disable, delete, invite or make a member, and which is in no list. If somebody had this name before the upgrade, the built-in account has the first free one of `actions-2`, `actions-3` and so on. Its number is always -2. A push keeps the number of the job in `pushes.job_id`.
 - Inside: read and write the code, issues, merge requests and statuses of the repository. Never its settings, secrets, webhooks, protected branches or people, never the site. It follows the rules of protected branches as somebody with write access who is not listed. Outside: read only. `permissions:` narrows both.
+- Runs, logs and artifacts need the word `actions` in `permissions:`, also in a repository whose code the job may read. With `actions: read` a job can read those of other runs of its repository, as after `workflow_run`. With `actions: write` it can delete artifacts, but only those of its own run. A test compares every address about a repository with the word that opens it (`server/src/web/job_words_tests.blood`), and a new address has to be added there.
 - Where a protected branch does not count the approval of whoever pushed last, and a job pushed last, one extra approval is needed: whoever let the job do that could be one of those who approve.
 - It cannot approve a merge request, approve, run again or delete a run, switch a workflow on or off, order an automatic merge, or report a check under a name that belongs to Actions (see below). A commit that it pushes closes no issue.
 - Files at issues and merge requests ([attachments](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments)) it can only read, where `permissions:` lets it read a text that uses them: `issues` for issues, `pull-requests` for merge requests and their reviews. It uploads, renames, deletes and restores none, because all jobs share one account, and nobody could say whose a file is. Small copies of pictures come with reading. It does not set up Git LFS, remove unused files, or look for the largest ones.
 - **It ends with the request to end the job**, not when the runner is done with it. That goes for cancelling, a repository that is transferred, archived, deleted or made private, Actions that are switched off, a runner that is removed, and a job that is over or lost. The runner still has 10 minutes to say how the job ended, at its own addresses, which take the token for nothing else.
+- **A runner that was removed says nothing any more.** Its jobs end as lost in the same transaction that removes it. From then on its signs, steps, lines and results are refused with `job-done`, also if they say that a job succeeded.
 - **Somebody has to stand behind it.** Whoever caused the run, approved it or ran it again last must still have the right to do that. For a push, a start by hand, an approval or a new attempt that is write access, and being trusted is not enough. Nor is it for a merge request from a branch of the repository itself, because its run has secrets: trust is for people from outside. If they are disabled, deleted, removed or may only read, the token ends, the runner hears `cancel` with its next sign, and what waits is cancelled. After approval, the stranger who caused the run must still be able to read the repository. A run that a job or `workflow_run` started stands and falls with the one it came from. Nobody has to stand behind a schedule.
 - All of this is looked up for each request as it is now, and once more in the transaction that changes something, so a request that began before does not slip through.
 - It works for the API, and for Git and Git LFS over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
@@ -112,9 +114,9 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Inputs of called workflows and values of matrices | 4 MiB for all jobs of an attempt |
 | What a job gets with `claim` | 16 MiB |
 | Runs that go back to one | 50, if jobs start them |
-| Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
+| Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job. 200 MB of the disk stay free |
 | Artifacts | 2 GiB each in at most 1,000 blocks, 100 for a run, and 10 GiB for a repository unless the settings say otherwise. 200 MB of the disk stay free |
-| People who follow a log at the same time | 8 with a place to wait, half of them for one address. Others are told to ask again after 3 seconds |
+| People who follow a log at the same time | 8 with a place to wait, half of them for one address, or for one network (/64) with IPv6. Others are told to ask again after 3 seconds |
 | Time of a job | 6 hours unless `timeout-minutes` says less, or the settings of the runner |
 
 **Taking turns.** Of the jobs that a runner could take, it gets one of the owner with the fewest running jobs. If several have as few, it is the turn of the one who got a job the longest ago (`action_turns`), and of theirs the oldest job goes first. So one busy repository does not keep the others waiting, also where there is only one runner with one place.
@@ -232,6 +234,8 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 
 **The file.** One for each job, only ever added to. It begins with 32 bytes that name the job and hold a random salt. Each batch has a head with the number of its first line, how many there are, its length, and a checksum over the salt, the head and the lines. A batch that a crash cut short is cut off when the file is next opened, and nobody was told that it is there. Damage before the last whole batch is never cut: the lines after it stay readable, and the text says which are missing.
 
+**Room.** Lines are refused with 507 `disk-full` once less than 200 MB of the disk are free, as artifacts are, so that a job never takes the room of the repositories. The runner keeps them and sends them again. The end of a log is written all the same.
+
 **Text.** Lines are stored as they came. They leave the server only through `bs.logs.plain`, or `bs.logs.coloured` for the web interface: no control characters, no sequences for terminals except colours, no characters that change the order of the text.
 
 **For people**
@@ -254,7 +258,9 @@ They arrive with the protocol of `@actions/artifact`. We looked at its source (M
 
 - A name is there once for each attempt of a run. `overwrite` deletes first. One that was cut short makes room for the same job at once, and for other jobs when that job is over.
 - A run sees the artifacts of its own attempts and no others. If two attempts have the same name, the newer one counts.
-- Addresses for reading are for one artifact and 10 minutes. Every address has a secret of its own, stored as a hash.
+- Addresses for reading are for one artifact and 10 minutes. Every address has a secret of its own, stored as a hash. All of them end when the repository is made private, archived, deleted or transferred, or when its Actions are switched off.
+- Blocks are joined in the lane for long requests, so pages are answered meanwhile.
+- At a start the server deletes what a crash left of blocks that never arrived whole.
 - The hash is computed again whenever an artifact is sent. If it is wrong, the last piece never leaves, so no client takes the file for whole.
 - `GET …/actions/artifacts/{id}/zip` answers with the file itself, not with a redirect.
 - What was not finished after a day goes, unless its job still runs.

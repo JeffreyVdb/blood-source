@@ -17,13 +17,28 @@ priv fn is_full(e: std.sys.IoError) -> bool {
     match e.kind { .Other { code } => code == std.os.ENOSPC, _ => false }
 }
 
-priv fn forget_begun() needs { sql.Db } fails { Failure } {
+priv fn forget_begun(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { Failure } {
     write_rows<()>({ tx => provide { sql.InTx(tx) } {
-        // The files stay until the artifact is joined or given up.
         let _ = run(sql"DELETE FROM artifact_blocks WHERE is_written = 0")?
         let _ = run(sql"UPDATE artifacts SET reserved = 0 WHERE reserved <> 0")?
     } })?
+    // Their files count nowhere, so they go at once. Nobody sends anything yet.
+    let top = "${l.artifacts}/${bs.store.UNFINISHED}"
+    let there = std.sys.Fs.exists(top) catch { e => fail from_disk("look for unfinished artifacts", e) }
+    if !there { return }
+    let kept: std.Set<str> = std.Set.new()
+    for b in rows<Place>(sql"SELECT id, artifact_id FROM artifact_blocks")? { kept.insert("${b.artifact_id}/${b.id}") }
+    try {
+        for dir in std.sys.Fs.list(top)? {
+            let id = std.num.parse_i64(dir.name) ?? continue
+            if id <= 0 || "$id" != dir.name || !(dir.kind is .Dir) { continue }
+            for e in std.sys.Fs.list("$top/$id")? { if !kept.contains("$id/${e.name}") { std.sys.Fs.remove("$top/$id/${e.name}")? } }
+        }
+    } catch { e => fail from_disk("delete blocks that never arrived", e) }
 }
+
+@derive(sql.Row, Copy)
+priv struct Place { id: i64, artifact_id: i64 }
 
 /// Fails unless the disk has room for `more` bytes, besides everything that others have begun to write. Only
 /// one transaction writes at a time, so two cannot count on the same room.

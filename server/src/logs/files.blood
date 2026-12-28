@@ -77,7 +77,14 @@ priv fn write_frame(fd: std.os.Fd, job: i64, mut x: Extent, frame: Vec<u8>) need
     x.end += frame.len()
 }
 
-priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory } fails { Failure } {
+/// Fails unless the disk has room for `more` bytes, besides what stays free for everybody else. What a job prints must not take the room of the
+/// repositories. The end of a log is written all the same: it is small, and no job is over without it.
+priv fn require_room(l: bs.store.Layout, more: u64) needs { bs.ops.Spaces } fails { Failure } {
+    let space = bs.ops.Spaces.of(l.logs) catch { e => fail broken("look for free space", e) }
+    if space.free < bs.artifacts.SPARE + more { fail Failure.DiskFull }
+}
+
+priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory, bs.ops.Spaces } fails { Failure } {
     if job <= 0 || first < 0 || first > MOST_LINES || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
     Memory.enter(job)
     defer Memory.leave(job)
@@ -85,6 +92,7 @@ priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>)
     if !is_there(path)? {
         if first > 0 { fail Failure.Gap { want: 0 } }
         if lines.is_empty() { return 0 }
+        require_room(l, HEAD)?
         make_log(l, job)?
     }
     let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) catch { e => fail broken("open a log", e) }
@@ -102,6 +110,7 @@ priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>)
         fresh.push(line)
     }
     if size > LARGEST - std.num.min(x.end, LARGEST) { fail Failure.Full }
+    require_room(l, size)?
     let at = x.end
     write_frame(fd, job, mut x, frame_of(x.salt, LINES, x.next, fresh))?
     add_mark(mut x, x.next, at)

@@ -2,8 +2,10 @@
 /// transaction of the change.
 namespace bs.actions
 
-/// Cancels all that is open in a repository: it was archived, deleted, or its Actions were switched off.
+/// Cancels all that is open in a repository: it was made private, archived, deleted, went to another owner, or its Actions were switched off. Addresses
+/// that open an artifact without asking who comes are over too.
 pub fn stop_all(repository: i64, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"DELETE FROM artifact_addresses WHERE artifact_id IN (SELECT id FROM artifacts WHERE repository_id = $repository)")?
     for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND state <> 'done' ORDER BY id")? { if load_run(id)? is .Some(r) { cancel_run(r, reason)? } }
 }
 

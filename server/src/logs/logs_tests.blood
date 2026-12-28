@@ -1,6 +1,6 @@
 namespace bs.logs
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, Memory.Live }
+bundle TestMachine = { std.sys.Host, std.os.Libc, bs.ops.Disk, bs.ops.Spaces.Live, Memory.Live }
 
 priv fn numbered(from: i64, count: i64) -> Vec<Line> { [Line { at: 1000 + n, step: n % 3, text: "line $n" } for n in from..from + count] }
 
@@ -57,6 +57,32 @@ test "a batch is stored once, however often and however it overlaps" {
             assert [n.number for n in Logs.read(7, 1, 10, .Some(2))?.lines] == [2, 5]
             // Another log is another one.
             assert Logs.append(8, 0, numbered(0, 2))? == 2 && has_all(7, 8)?
+        }
+    }
+}
+
+/// A disk on which this much is free.
+priv layer Nearly(free: std.sync.Shared<std.sync.Atomic<u64>>): bs.ops.Spaces {
+    fn of(_: str) -> bs.ops.Space fails { std.sys.IoError } { bs.ops.Space { free: free.with({ f => f.load(.Acquire) }), block: 4096 } }
+}
+
+test "lines leave room on the disk for others" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("logs")?
+        defer { tmp.close()? }
+        let l = prepare(tmp.join("data")?)?
+        let free = std.sync.Shared.new_atomic<u64>(bs.artifacts.SPARE + 100_000)
+        defer std.sync.Shared.release_atomic(move free)
+        provide { Nearly(free), Logs.On(l) } {
+            assert Logs.append(7, 0, numbered(0, 5))? == 5
+            let before = Logs.state(7)?
+            let _ = free.with({ f => f.store(bs.artifacts.SPARE, .Release) })
+            assert (try Logs.append(7, 5, numbered(5, 5))) == .Err(.DiskFull) && (try Logs.append(8, 0, numbered(0, 1))) == .Err(.DiskFull)
+            assert Logs.state(7)? == before && Logs.state(8)? is .None
+            // What is there already is said again, and a job that is over gets its end.
+            assert Logs.append(7, 0, numbered(0, 5))? == 5 && Logs.complete(7, .Some(5))? == 5 && has_all(7, 5)?
+            let _ = free.with({ f => f.store(bs.artifacts.SPARE + 100_000, .Release) })
+            assert Logs.append(8, 0, numbered(0, 1))? == 1
         }
     }
 }

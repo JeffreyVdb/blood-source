@@ -217,6 +217,28 @@ test "a job that lost its rights before its runner heard of it is over at once" 
     }
 }
 
+test "nothing that a removed runner says counts" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            let run = begun(c)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            let over = Option<bs.work.Failure>.Some(.Conflict(.JobDone))
+            // Only the row of the runner says so yet, as when its account is gone.
+            let _ = bs.work.run(sql"UPDATE runners SET deleted_at = 1 WHERE id = $r")?
+            assert (try claimed(r, "1")).err() == .Some(bs.work.Failure.NotFound)
+            assert (try start(p.job)).err() == over && (try beat(p.job)).err() == over && (try report_steps(p.job, [])).err() == over
+            assert (try finish(p.job, .Success, "{}", [], 0)).err() == over && !counts(p.job)?
+            assert shown(run)? == "a running" && checks(ONE)?.ends_with(" pending")
+            // Its jobs end with the transaction that removes it, and so do their checks.
+            assert bs.work.write({ tx => provide { sql.InTx(tx) } { end_jobs_of(r)? } })? == [p.job]
+            assert shown(run)? == "a failure: lost" && checks(ONE)?.ends_with(" failure")
+            assert (try finish(p.job, .Success, "{}", [], 0)).err() == over && shown(run)? == "a failure: lost"
+        }
+    }
+}
+
 test "what jobs pass on is limited for the whole run" {
     let source = "on: push\njobs:\n  a: {runs-on: linux, strategy: {fail-fast: false, matrix: {x: [1, 2, 3, 4, 5]}}, steps: [{run: x}]}\n"
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {

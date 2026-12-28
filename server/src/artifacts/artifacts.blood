@@ -194,7 +194,7 @@ pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
     fn read(mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 fails { Failure } { read_piece(l, mut r, mut into, most)? }
     fn close(move r: Reading) { close_file(move r) }
 
-    fn recover() fails { Failure } { forget_begun()? }
+    fn recover() fails { Failure } { forget_begun(l)? }
     fn clean() -> Cleaned fails { Failure } { clean_all(l, rules)? }
 }
 
