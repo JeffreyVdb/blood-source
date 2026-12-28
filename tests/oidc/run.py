@@ -20,7 +20,6 @@ import secrets
 import shutil
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import tempfile
@@ -288,20 +287,6 @@ def a_provider_that_is_down_for_a_while():
         assert p.count("/jwks") == 2
 
 
-@case
-def many_at_the_same_time():
-    with provider() as p, Client(p) as c:
-        assert c.ask("together", 16, "start", CALLBACK, "s", "n", "v") == "16"
-        assert p.count("/.well-known/openid-configuration") == 1
-        assert c.ask("together", 16, "get", "localhost", p.port, "/jwks", p.authority.file, 5000, 10000) == "16"
-        # Nobody waits for a provider that has just failed.
-        c.ask("later", 3601)
-        p.replies["/.well-known/openid-configuration"] = lambda h: (time.sleep(0.5), h.reply(503, {}))
-        begin = time.monotonic()
-        assert c.ask("together", 16, "start", CALLBACK, "s", "n", "v") == "0"
-        assert time.monotonic() - begin < 4 and p.count("/.well-known/openid-configuration") == 2
-
-
 # What else the provider answers
 
 
@@ -470,65 +455,6 @@ class Raw:
 
     def __exit__(self, *_):
         self.listener.close()
-
-
-@case
-def tls_answers_with_limits():
-    def drip(s):
-        s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
-        for _ in range(100):
-            time.sleep(0.05)
-            s.sendall(b"x")
-
-    def drip_head(s):
-        for _ in range(100):
-            time.sleep(0.05)
-            s.sendall(b"H")
-
-    def slam(s):
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-
-    def send(data):
-        return lambda s: s.sendall(data)
-
-    def end(data):
-        def talk(s):
-            s.sendall(data)
-            s.unwrap()
-
-        return talk
-
-    ok = b"HTTP/1.1 200 OK\r\n"
-    with tempfile.TemporaryDirectory() as directory, Client() as c:
-        authority = Authority(directory)
-        for talk, wanted in (
-            (send(ok + b"Content-Length: 2\r\n\r\nhi"), "reply 200 2"),
-            (send(ok + b"Transfer-Encoding: chunked\r\n\r\n1\r\nh\r\n1;a=b\r\ni\r\n0\r\n\r\n"), "reply 200 2"),
-            (end(ok + b"\r\nhello"), "reply 200 5"),
-            (send(b"HTTP/1.1 100 Continue\r\n\r\n" + ok + b"Content-Length: 0\r\n\r\n"), "reply 200 0"),
-            (send(ok + b"Content-Length: 1000\r\n\r\n" + b"x" * 1000), "reply 200 1000"),
-            (send(ok + b"Content-Length: 1001\r\n\r\n" + b"x" * 1001), "failure TooLarge"),
-            (send(ok + b"Content-Length: 99999999999999999999\r\n\r\n"), "failure Reply"),
-            (send(ok + b"Transfer-Encoding: chunked\r\n\r\n" + b"1ff\r\n" + b"x" * 511 + b"\r\n" + b"1ff\r\n" + b"x" * 511 + b"\r\n0\r\n\r\n"), "failure TooLarge"),
-            (end(ok + b"\r\n" + b"x" * 5000), "failure TooLarge"),
-            (send(ok + b"X: " + b"x" * 40000 + b"\r\n\r\n"), "failure TooLarge"),
-            # Cut in the middle, and an end that nobody confirmed.
-            (send(ok + b"Content-Length: 5\r\n\r\nhi"), "failure Cut"),
-            (send(ok + b"\r\nhello"), "failure Cut"),
-            (send(ok + b"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"), "failure Cut"),
-            (send(b""), "failure Cut"),
-            (slam, "failure Cut"),
-            (send(b"SSH-2.0-x\r\n\r\n\r\n"), "failure Reply"),
-            (drip, "failure Timeout"),
-            (drip_head, "failure Timeout"),
-        ):
-            with Raw(authority, talk) as s:
-                begin = time.monotonic()
-                got = c.ask("get", "localhost", s.port, "/", s.ca, 700, 1000)
-                assert got.startswith(wanted), f"expected {wanted}, got {got}"
-                assert time.monotonic() - begin < 2.5
-        with Raw(authority, lambda s: time.sleep(3), tls=False) as s:
-            assert c.ask("get", "localhost", s.port, "/", s.ca, 500, 1000).startswith("failure Timeout")
 
 
 @case

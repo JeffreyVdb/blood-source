@@ -3,18 +3,9 @@
 import collections
 import contextlib
 import os
-import shutil
 import signal
 import sqlite3
 from pathlib import Path
-
-
-def latency_directory():
-    """Isolate latency measurements from neighbours syncing disks. Never for durability tests."""
-    memory = Path("/dev/shm")
-    if os.access(memory, os.W_OK) and shutil.disk_usage(memory).free > (64 << 20):
-        return memory
-    return None
 
 
 class Expired(AssertionError):

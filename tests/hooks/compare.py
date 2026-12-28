@@ -18,10 +18,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from accounts import run as accounts  # noqa: E402
 from git.world import World, environment, reserve  # noqa: E402
 from hooks.steps import Play  # noqa: E402
-from programs import helper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = {"forgejo": "codeberg.org/forgejo/forgejo:17.0.5-rootless", "gitea": "docker.gitea.com/gitea:28.5.0-rootless"}
@@ -233,10 +231,9 @@ def main():
             kept.write_text(json.dumps(plain(play.steps), indent=1, ensure_ascii=False))
             print(f"{sum(map(len, play.steps.values()))} payloads of {len(play.steps)} steps in {kept}")
         else:
-            accounts.BINARY = Path(helper("test_server"))
             w = World(top, people=PEOPLE, config=LOCAL, ssh=False)
             try:
-                w.start(BS_TEST_PACE="600")
+                w.start()
                 play = Play(Ours(w), receiver, top / "clone")
                 report(plain(play.all()), json.loads(kept.read_text()))
             finally:

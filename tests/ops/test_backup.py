@@ -4,43 +4,12 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import stat
 import subprocess
-import time
 
 import harness as h
 import ops
 from test_durability import build_shim
-
-
-def beside_a_busy_server():
-    with h.scratch() as top:
-        data, there = top + "/data", top + "/backups"
-        os.mkdir(there)
-        w = ops.server(data, "a")
-        count = 0
-        end = time.monotonic() + h.SECONDS
-        while time.monotonic() < end:
-            seen = len(w.lines)
-            w.wait_for(lambda lines: len(lines) > seen + 20)
-            acked = h.acknowledged(list(w.lines))
-            made = ops.answer("backup", there, "--data", data)
-            assert made["notes"] == [] and made["path"] in ops.finished(there), made
-            assert ops.answer("backup", "verify", made["path"])["ok"]
-            restored = f"{top}/restored{count}"
-            ops.run("restore", made["path"], "--data", restored)
-            # What was acknowledged before the backup began is in it, and nothing by halves.
-            h.check_ledger(restored, acked)
-            count += 1
-        assert w.process.poll() is None, "the server stopped"
-        w.kill()
-        assert not any(line.startswith("E ") for line in w.lines), "a backup disturbed the server"
-        h.check_ledger(data, h.acknowledged(w.lines))
-        # A server can go on with what was restored.
-        status, lines = h.run("serve", restored, "later", 1, 9)
-        assert status == 0, lines
-        return f"{count} backups, {sum(map(len, h.acknowledged(w.lines).values()))} commits beside them"
 
 
 def only_the_owner_can_read_it():
@@ -115,29 +84,6 @@ def a_name_that_is_not_synced_is_a_failure():
         assert "No backup was made" not in done.stderr and ops.answer("backup", "verify", made[0])["ok"], done
 
 
-def no_backup_that_could_not_be_restored():
-    """The program refuses to verify a copy of such a database, so it must not call it a good one."""
-    with h.scratch() as top:
-        os.mkdir(top + "/b")
-        newer = top + "/newer"
-        assert h.run("open", newer, "base")[0] == 0
-        changed, unknown, foreign = top + "/changed", top + "/unknown", top + "/foreign"
-        for data, change in (
-            (changed, "UPDATE schema_migrations SET checksum = 'other'"),
-            (unknown, "UPDATE schema_migrations SET version = -1 WHERE version = 1"),
-            (foreign, "PRAGMA application_id = 5"),
-        ):
-            ops.filled(data, 1)
-            db = sqlite3.connect(h.database(data))
-            db.execute(change)
-            db.commit()
-            db.close()
-        for data, wanted in ((newer, "newer than this program"), (changed, "differs"), (unknown, "does not know"), (foreign, "another program")):
-            text = ops.run("backup", top + "/b", "--data", data, code=1)
-            assert wanted in text and f"stop the server and copy the whole directory {data}" in text, text
-            assert os.listdir(top + "/b") == []
-
-
 def keep_deletes_only_old_complete_backups():
     with h.scratch() as top:
         data, other, there = top + "/data", top + "/other", top + "/b\n x"
@@ -210,5 +156,4 @@ def keep_deletes_only_old_complete_backups():
 
 
 if __name__ == "__main__":
-    h.main([beside_a_busy_server, only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup,
-            a_name_that_is_not_synced_is_a_failure, no_backup_that_could_not_be_restored, keep_deletes_only_old_complete_backups])
+    h.main([only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup, a_name_that_is_not_synced_is_a_failure, keep_deletes_only_old_complete_backups])

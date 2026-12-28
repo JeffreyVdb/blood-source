@@ -192,7 +192,7 @@ A killed server leaves its `git receive-pack` behind, which could still move ref
 2. With the lock, no Git of ours is running. Then it removes what killed ones left, however young: `*.lock`, `packed-refs.new`, the directories of broken pushes, unfinished packs, and the `.keep` file with which Git protects the pack of a push until the refs have moved. With such a file left, the same push fails for ever and no repack takes the pack. A `.keep` file of an administrator says something else and stays.
 3. Then the pushes that were open are repaired, as described above. Only now are requests answered.
 
-`tests/crash/run.py` kills the server, Git, and both at random during pushes over HTTP and SSH, and holds Git at the two worst moments while the server is replaced.
+`tests/crash/run.py` kills the server at the prepared and committed stages of a Git reference transaction over HTTP and SSH. After restart it clones the repository and verifies the acknowledged history.
 
 **If only Git is killed** and the server goes on, for example because the machine has no memory left, its locks of refs would stay: a signal leaves Git no time to remove them. The server notes that a process was ended by a signal, and removes `*.lock` below `refs/` and `logs/` and at the top, and the `.keep` files of pushes and fetches. It does so before the next push, at the end of one, and before maintenance, and only
 
@@ -373,7 +373,7 @@ None of them refers to an account. All of it is derived from the repositories.
 
 `blood-source activity rebuild [OWNER/NAME]` counts anew, one repository or all. The running server does it; without one, the command does it itself with the server's lock. The wish is a row, so a restart does not forget it. The exit code is 3 if a repository could not be counted.
 
-**Tests.** `tests/activity/run.py` kills the server at random moments of pushes and compares what is in the database with `git log`, before and after the next start.
+**Tests.** `tests/crash/run.py` stops the server at the prepared and committed stages of a ref update and checks the acknowledged history after restart.
 
 ### The answers
 

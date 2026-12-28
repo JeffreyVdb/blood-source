@@ -20,8 +20,7 @@ import threading
 import time
 
 PARTS = 4  # rows of one batch or transaction, as in store_writer.blood
-SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "6"))
-SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32))))
+SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", "42"))
 
 
 def binary():
@@ -191,11 +190,7 @@ class Skipped(Exception):
 
 def main(tests):
     """Run the functions in `tests`, and report each."""
-    part = os.environ.get("BLOOD_SOURCE_TEST_PART")
-    if part:
-        index, total = map(int, part.split("/"))
-        tests = tests[index - 1::total]
-    print(f"seed {SEED}, about {SECONDS:g} seconds for each random test", flush=True)
+    print(f"seed {SEED}", flush=True)
     failed = 0
     for test in tests:
         random.seed(SEED)

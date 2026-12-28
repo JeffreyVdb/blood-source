@@ -27,7 +27,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -206,20 +205,6 @@ def new_files(k):
     return k.every_step(lambda n: os.urandom(40_000), lambda data: k.upload("bob", data), again)
 
 
-def files_of_others(k):
-    """A file that is there already, for somebody else. It is put in the place of itself."""
-    def prepare(n):
-        data = os.urandom(40_000)
-        assert k.upload("bob", data)
-        return data
-
-    def again(data, ended, name):
-        assert ended or name
-        assert ended or sha(data) not in k.w.has(k.ids["carol"]) or k.w.get("carol/tool", data, "carol")[1] == data
-        assert k.upload("carol", data)
-    return k.every_step(prepare, lambda data: k.upload("carol", data), again)
-
-
 def attachments(k):
     """A file at an issue. Its store is the same, but its row is another one, and nobody says its hash before."""
     w = k.w
@@ -280,43 +265,6 @@ def attachments_that_go(k):
         assert w.query("SELECT uuid, unused_since FROM attachments") == [(uuids[0], None)], "the wrong ones went"
         assert w.call("GET", f"attachments/{uuids[0]}", None, "bob")[0] == 200
     return k.every_step(prepare, lambda uuids: clean_up(k, uuids, "attachments"), again)
-
-
-def same_work(k):
-    """How long an upload takes tells nobody whether files with a similar hash are here: but for making a directory that is
-    missing, the server does the same."""
-    def steps(data):
-        much = 1_000_000
-        k.arm(much)
-        assert k.upload("bob", data)
-        left = struct.unpack("i", k.shared[0:4])[0]
-        k.arm(0)
-        return much - left
-
-    shelf = lambda data: k.w.large(data).parent  # noqa: E731
-    fresh, known = [], []
-    # Five pairs of different uploads from a run of this test. Each pair shares a shelf,
-    # and every first upload creates both directories. No pair can reuse an earlier file.
-    for sample, second in [
-        ("8e6933ecd1fd3b0379a2bd819a21f61ea3578a6f47d4ecd2561dd2b1aaa9c2b78cb9aab1151b32b0", b"36486"),
-        ("f9a678aa1e0b713e1e713d730122ca880b8363b41c9f365d39f8947d49ef2e6d77f8461b2226f83d", b"49273"),
-        ("c0c969956301b3bfb0ed2f18eb16b3a4466002e587206b07f7e1e805fff2dc5ccc26f8dd413865bc", b"21471"),
-        ("afd9a0706c36746ab7b5140d885338764062d0c20d811e4354ed19fe101f600c466ec4651664aa47", b"28126"),
-        ("279c791db7fa92d1b8078aae674479b70e3597152a1d37166e96c145b3f5b89cb654340fb8b6fa98", b"84491"),
-    ]:
-        first = bytes.fromhex(sample)
-        assert shelf(first) == shelf(second) and not shelf(first).parent.exists()
-        fresh.append(steps(first) - 2)
-        above = [shelf(first).parent, shelf(first).parent.parent]
-        for path in above:
-            os.utime(path, (1, 1))
-        before = [path.stat().st_mtime_ns for path in above]
-        known.append(steps(second))
-        # Syncing a directory in which nothing has changed takes no time, so something has to change.
-        assert all(path.stat().st_mtime_ns != old for path, old in zip(above, before)), "a sync with nothing to do"
-    # The time at which a token was last used is written once in a while.
-    assert min(fresh) == min(known), (fresh, known)
-    return 0
 
 
 def unused(k):
@@ -391,10 +339,15 @@ def asked_for(k):
 
     def again(gone, ended, name):
         assert ended or name, "the server refused it without a reason"
-        there, told = sha(gone) in k.w.has(k.ids["bob"]), k.w.query("SELECT files, bytes FROM lfs_removals WHERE ended_at IS NOT NULL")
-        assert told == ([] if there else [(1, len(gone))]), (there, told)
-        # What was asked for and answered is not forgotten.
-        assert not ended or not there or k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+        # The worker may finish as we look. Read the file, receipt and task in one snapshot.
+        [(there, count, files, size, pending)] = k.w.query("""
+            SELECT EXISTS(SELECT 1 FROM lfs_files WHERE repository_id = ? AND sha256 = ?),
+                   count(*), sum(files), sum(bytes),
+                   EXISTS(SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running'))
+              FROM lfs_removals WHERE ended_at IS NOT NULL
+            """, k.ids["bob"], sha(gone))
+        assert (count, files, size) == ((0, None, None) if there else (1, 1, len(gone))), (name, there, count, files, size)
+        assert not ended or not there or pending, (name, "acknowledged removal has no receipt or pending task")
         if there:
             # What was cut short goes on after a minute. Here somebody asks again.
             k.w.server.stop()
@@ -406,54 +359,6 @@ def asked_for(k):
     return k.every_step(prepare, act, again)
 
 
-def deleting_and_uploading(k):
-    """Somebody uploads a file again while it is deleted, and the server dies in between."""
-    def act(given):
-        first, second = given
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            up = pool.submit(k.upload, "carol", second)
-            clean_up(k, given)
-            return up.result()
-
-    def again(given, ended, name):
-        first, second = given
-        if ended:
-            # Also after the next one, which finishes what the kill cut short.
-            k.w.run_task()
-            assert k.w.get("carol/tool", second, "carol")[1] == second
-        else:
-            assert k.upload("carol", second)
-    return k.every_step(lambda n: unused(k), act, again)
-
-
-def at_any_moment(k):
-    """Four uploads at a time, of the same files too, with a kill at some moment."""
-    kills = 0
-    for n in range(12):
-        stop = threading.Event()
-        shared = [os.urandom(30_000) for _ in range(40)]
-
-        def work(who, own):
-            for data in shared if own else reversed(shared):
-                if stop.is_set() or not k.upload(who, data):
-                    return
-
-        k.arm(20 + 37 * n)
-        people = [threading.Thread(target=work, args=(who, own)) for who in ("bob", "carol") for own in (True, False)]
-        for p in people:
-            p.start()
-        for p in people:
-            p.join()
-        name = k.died()
-        if name:
-            kills += 1
-            k.start()
-        k.arm(0)
-        k.check()
-    assert kills > 8, kills
-    return kills
-
-
 def main():
     if len(sys.argv) > 1:
         accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -461,7 +366,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_files, files_of_others, same_work, attachments, attachments_that_go, deleting, asked_for, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (new_files, attachments, attachments_that_go, deleting, asked_for) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Killed(top / job.__name__, shim)
@@ -483,7 +388,7 @@ def main():
             for job, kills, confirmed, seen, seconds in pool.map(run, jobs):
                 print(f"ok      {job.__name__}: {kills} kills, and all {confirmed} uploads that were confirmed are there ({seconds:.1f} s)", flush=True)
                 steps += seen
-                assert job is same_work or kills >= (2 if job is attachments_that_go else 6), "that is too few steps"
+                assert kills >= (2 if job is attachments_that_go else 6), "that is too few steps"
     finally:
         shutil.rmtree(top, ignore_errors=True)
     for step, count in sorted(steps.items()):

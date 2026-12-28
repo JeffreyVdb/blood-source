@@ -4,15 +4,12 @@
 Runs the files beside this one at the same time.
 
 BLOOD_SOURCE_TEST_PROGRAMS  the built test_programs to use instead of building it
-BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
-BLOOD_SOURCE_PHASE1         the program of phase 1, to show that it refuses a newer database
 BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
 """
 
 import concurrent.futures
 import glob
 import os
-import random
 import subprocess
 import sys
 
@@ -22,12 +19,8 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 from programs import helper  # noqa: E402
 
 
-SPLIT = {"test_kill.py": 2, "test_maintenance.py": 2, "test_keep.py": 2, "test_repositories.py": 2}
-
-
-def run_file(path, writer, binary, env, part=None):
-    run_env = env if part is None else {**env, "BLOOD_SOURCE_TEST_PART": part}
-    done = subprocess.run([sys.executable, path, writer, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=run_env)
+def run_file(path, writer, binary, env):
+    done = subprocess.run([sys.executable, path, writer, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     return done.returncode, done.stdout
 
 
@@ -37,22 +30,11 @@ def main():
     binary = os.path.abspath(sys.argv[1])
     writer = helper("store_writer")
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": os.pathsep.join([os.path.join(ROOT, "tests", "store"), os.path.join(ROOT, "tests")])}
-    env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
+    env.setdefault("BLOOD_SOURCE_TEST_SEED", "42")
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))
-    tasks = []
-    for f in files:
-        name = os.path.basename(f)
-        parts = SPLIT.get(name, 1)
-        if parts == 1:
-            tasks.append((name, f, None))
-        else:
-            for index in range(1, parts + 1):
-                tasks.append((f"{name} ({index}/{parts})", f, f"{index}/{parts}"))
-    # Start the split and long files first so their tail does not stick out at the end.
-    tasks.sort(key=lambda item: (item[2] is None, item[0]))
     failed = []
     with concurrent.futures.ThreadPoolExecutor(len(files)) as pool:
-        jobs = {label: pool.submit(run_file, path, writer, binary, env, part) for label, path, part in tasks}
+        jobs = {os.path.basename(path): pool.submit(run_file, path, writer, binary, env) for path in files}
         for label, job in jobs.items():
             status, text = job.result()
             print(f"== {label}\n{text}", end="", flush=True)

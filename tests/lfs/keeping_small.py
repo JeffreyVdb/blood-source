@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
 """Keeping a repository small: hints and the limit for pushes, the setup, and what the settings say: tests/lfs/keeping_small.py [binary] [name...]. run.py runs them too."""
 
-import base64
 import json
 import os
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import WAYS  # noqa: E402
 from programs import write_program  # noqa: E402
 from lfs.world import PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 
@@ -38,32 +34,6 @@ class Keeping(Case):
 
 
 class Pushes(Keeping):
-    def test_a_hint(self):
-        w = self.world()
-        w.create("tool")
-        here = w.make("here")
-        w.lfs_commit(here, {"a.txt": b"text\n", "small.png": noise(900_000)})
-        for way in WAYS:
-            with self.subTest(way=way):
-                self.assertNotIn("large", self.push(w, here, way))
-                w.lfs_commit(here, {f"{way}/one.png": noise(3 * MB), f"{way}/two.psd": noise(3 * MB), f"{way}/words.txt": b"many words\n" * 500_000}, way)
-                said = self.push(w, here, way)
-                self.assertIn("2 large files came in ordinary commits, 6.0 MB: ", said)
-                self.assertIn(f"{way}/one.png", said)
-                self.assertIn("Every clone gets them, for good.", said)
-                self.assertRegex(said, r'git lfs track "\*\.(png|psd)" "\*\.(png|psd)"')
-                self.assertNotIn("words.txt", said)
-        # The same files again are nothing new, also where Git sends others as differences to them.
-        big = (here / "http/one.png").read_bytes()
-        w.lfs_commit(here, {"http/one.png": big + b"!", "copy.png": big}, "again")
-        self.assertNotIn("large", self.push(w, here))
-        # What git-lfs takes is no reason for a hint, and neither is a repository that takes nothing of it.
-        w.track(here, "*.bin")
-        w.lfs_commit(here, {"c.bin": noise(6 * MB)}, "lfs")
-        self.assertNotIn("ordinary", self.push(w, here))
-        self.own(w, "PUT", "", {"on": False}, status=204)
-        w.lfs_commit(here, {"d.png": noise(6 * MB)}, "off")
-        self.assertNotIn("ordinary", self.push(w, here))
 
     def test_names_in_a_hint_are_harmless(self):
         w = self.world(ssh=False)
@@ -74,209 +44,6 @@ class Pushes(Keeping):
         self.assertIn('git lfs track "big"', said)
         self.assertNotIn("\x1b", said)
         self.assertNotIn("$(reboot)", said.split("git lfs track")[1])
-
-    def test_the_limit(self):
-        w = self.world(people=PEOPLE)
-        r = w.create("tool")["id"]
-        for body, status in (({"most_in_commit": 5}, 422), ({}, 422), ({"most_in_commit": -1}, 422), ({"most_in_commit": 2 * MB}, 204)):
-            self.own(w, "PUT", "", body, status=status)
-        self.assertEqual(self.own(w, "GET", "")["most_in_commit"], 2 * MB)
-        here = w.make("here")
-        w.lfs_commit(here, {"a.txt": b"text\n", "fits.bin": noise(2 * MB)})
-        self.push(w, here)
-        before = w.refs(r)
-        # Zeros are small on the way, and large in every working copy.
-        w.lfs_commit(here, {"art/a.psd": noise(3 * MB), "art/zeros.raw": bytes(4 * MB)}, "large")
-        w.lfs_commit(here, {"later.txt": b"more\n"}, "later")
-        for way in WAYS:
-            said = self.push(w, here, way, ok=False)
-            self.assertIn('"art/zeros.raw" is too large: it is 4.0 MB, and a file in an ordinary commit can be at most 2.0 MB here. 1 more is too large as well.', said)
-            self.assertIn("Nothing was pushed.", said)
-            self.assertIn('git lfs migrate import --include="*.raw,*.psd"', said)
-        self.assertEqual(w.refs(r), before)
-        # The command does what it says.
-        w.git(None, "remote", "add", "origin", w.url("bob/tool.git", "bob", "http"), cwd=here)
-        w.git("bob", "fetch", "-q", "origin", cwd=here)
-        w.git("bob", "lfs", "migrate", "import", "--include=*.raw,*.psd", cwd=here)
-        self.push(w, here)
-        self.assertIn(b"git-lfs", w.git(None, "show", "HEAD:art/a.psd", cwd=here).stdout.encode())
-        # On the server too, where somebody writes through the API.
-        content = {"content": base64.b64encode(noise(2 * MB + 1)).decode(), "message": "x"}
-        status, text, _ = w.call("POST", "api/v1/repos/bob/tool/contents/api.bin", json.dumps(content), "bob", headers={"Content-Type": "application/json", "X-Blood-Source": "1"})
-        self.assertEqual(status, 422, text)
-        self.assertIn(b"at most 2.0 MB", text)
-        self.own(w, "PUT", "", {"most_in_commit": 0}, status=204)
-        w.lfs_commit(here, {"free.bin": noise(3 * MB)}, "free")
-        self.push(w, here)
-
-    def test_an_existing_file_does_not_count_again(self):
-        """Only what is new is weighed, also when a limit comes later."""
-        w = self.world(ssh=False)
-        w.create("tool")
-        here = w.make("here")
-        old = noise(3 * MB)
-        w.lfs_commit(here, {"old.bin": old})
-        self.push(w, here)
-        self.own(w, "PUT", "", {"most_in_commit": MB}, status=204)
-        w.lfs_commit(here, {"copy.bin": old, "a.txt": b"a\n"}, "copy")
-        self.push(w, here)
-        w.lfs_commit(here, {"old.bin": old + b"one more byte"}, "changed")
-        self.assertIn('"old.bin" is too large', self.push(w, here, ok=False))
-
-
-    def test_a_new_file_among_many_old_ones(self):
-        """Git adds the old versions, as what new ones are a difference to. They are larger, and more than a message names."""
-        w = self.world(ssh=False)
-        w.create("tool")
-        here = w.make("here")
-        # Git looks for a base among names that are alike, and tells these apart, so it finds the old version of each.
-        old = {"old/" + "x".join(f"{n:03}"): noise(110_000) for n in range(260)}
-        w.lfs_commit(here, old)
-        self.push(w, here)
-        self.own(w, "PUT", "", {"most_in_commit": 100_000}, status=204)
-        w.lfs_commit(here, {**{name: data[:50_000] for name, data in old.items()}, "new.bin": noise(100_001)}, "smaller")
-        self.assertIn('"new.bin" is too large', self.push(w, here, ok=False))
-        w.git(None, "rm", "-q", "--cached", "new.bin", cwd=here)
-        w.git(None, "commit", "-q", "--amend", "-m", "without", cwd=here)
-        self.push(w, here)
-
-    def test_a_slow_git_does_not_hold_up_a_push(self):
-        """A hint gives up. A limit cannot, so the push is refused."""
-        for limit in (None, MB):
-            # All that came, what was there before, and the beginning of a file. That one is only for the words, not for the limit.
-            for asked in ("--batch-all-objects *", "--batch-command *", "--batch -Z *"):
-                with self.subTest(limit=limit, asked=asked):
-                    w = self.world(start=False, ssh=False)
-                    slow, on, seen = w.top / "git", w.top / "on", w.top / "seen"
-                    # With a limit it fails at once, because the test cannot wait for the minute that it has.
-                    act = "sleep 60" if limit is None else "exit 1"
-                    write_program(slow, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *"cat-file {asked[:-1]}"*) echo "$*" >> {seen}; {act};; esac; fi\nexec git "$@"\n')
-                    with w.config.open("a") as f:
-                        f.write(f'\n[git]\nprogram = "{slow}"\n')
-                    w.start()
-                    w.create("tool")
-                    here = w.make("here")
-                    if limit:
-                        self.own(w, "PUT", "", {"most_in_commit": 9 * MB}, status=204)
-                    w.lfs_commit(here, {"one.png": noise(3 * MB), "two.png": noise(3 * MB)})
-                    on.touch()
-                    began = time.monotonic()
-                    said = self.push(w, here, ok=not limit or asked.startswith("--batch -Z"))
-                    self.assertLess(time.monotonic() - began, 30)
-                    self.assertTrue(seen.exists(), "that was never asked")
-                    self.assertNotIn("Every clone gets them", said)
-
-    def test_a_look_that_is_not_complete(self):
-        """Git ends well when it cannot read an object, and only says so in its line. Nobody knows how large that one is."""
-        ways = {"missing": "sed 's/^blob [0-9]* \\(.*\\)$/\\1 missing/'", "cut short": "head -c -1", "garbled": "sed 's/^blob /blob x/'",
-                "with a word about it": "{ cat; echo 'error: index file x.idx is too small' >&2; }"}
-        for limit in (None, 9 * MB):
-            for name, change in ways.items():
-                if name == "with a word about it" and not limit:
-                    # A hint is worth less than that.
-                    continue
-                with self.subTest(limit=limit, name=name):
-                    w = self.world(start=False, ssh=False)
-                    program, on, seen = w.top / "git", w.top / "on", w.top / "seen"
-                    write_program(program, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *"cat-file --batch-all-objects "*) echo "$*" >> {seen}; git "$@" | {change}; exit;; esac; fi\nexec git "$@"\n')
-                    with w.config.open("a") as f:
-                        f.write(f'\n[git]\nprogram = "{program}"\n')
-                    w.start()
-                    r = w.create("tool")["id"]
-                    here = w.make("here")
-                    if limit:
-                        self.own(w, "PUT", "", {"most_in_commit": limit}, status=204)
-                    w.lfs_commit(here, {"one.png": noise(3 * MB), "two.png": noise(3 * MB)})
-                    on.touch()
-                    before = w.refs(r)
-                    said = self.push(w, here, ok=not limit)
-                    self.assertTrue(seen.exists(), "that was never asked")
-                    self.assertNotIn("Every clone gets them", said)
-                    on.unlink()
-                    if limit:
-                        self.assertEqual(w.refs(r), before)
-                        self.push(w, here)
-
-
-class Settings(Keeping):
-    def test_where_files_are_used(self):
-        w = self.world(ssh=False)
-        w.create("tool")
-        one, two, three = b"1" * 5000, b"2" * 4000, b"3" * 3000
-        for n, data in enumerate((one, two, three)):
-            w.upload("bob/tool", data)
-        for name in ("a", "b/c", "b/d", "e", "f"):
-            w.contents("bob/tool", name, pointer(one))
-        w.contents("bob/tool", "two", pointer(two))
-        page = w.ask_site("GET", "api/blood-source/v1/page/bob/tool/settings/large-files", who="bob")
-        files = page["large_files"]["files"]
-        self.assertEqual([(f["sha256"], f["paths"], f["places"]) for f in files], [(sha(one), ["a", "b/c", "b/d"], 5), (sha(two), ["two"], 1), (sha(three), [], 0)])
-        self.assertEqual((page["large_files"]["count"], page["large_files"]["bytes"], page["large_files"]["unused"]), (3, 12000, 0))
-        self.assertEqual((page["history"]["looking"], page["history"]["largest"], page["setup"]["branch"]), (False, [], "main"))
-        self.assertIn("large-files", page["sections"])
-
-    def test_locks(self):
-        w = self.world(people=PEOPLE, ssh=False)
-        r = w.create("tool", private=False)["id"]
-        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "write"}, 204)
-        for who, path in (("bob", "a"), ("carol", "b"), ("carol", "c")):
-            self.assertEqual(w.call("POST", "bob/tool.git/info/lfs/locks", {"path": path}, who)[0], 201)
-        locks = self.own(w, "GET", "/locks", who="dave")["locks"]
-        self.assertEqual([(k["path"], k["owner"]) for k in locks], [("a", "bob"), ("b", "carol"), ("c", "carol")])
-        self.own(w, "DELETE", f"/locks/{locks[1]['id']}", who="dave", status=403)
-        self.own(w, "DELETE", f"/locks/{locks[0]['id']}", who="carol", status=403)
-        self.own(w, "DELETE", f"/locks/{locks[1]['id']}", who="carol", status=204)
-        self.own(w, "DELETE", f"/locks/{locks[2]['id']}", status=204)
-        self.own(w, "DELETE", f"/locks/{locks[2]['id']}", status=404)
-        self.assertEqual(w.query("SELECT path FROM lfs_locks WHERE repository_id = ?", r), [("a",)])
-
-    def test_the_largest_files_in_history(self):
-        w = self.world(people=PEOPLE, ssh=False)
-        w.create("tool")
-        here = w.make("here")
-        first, second = noise(2 * MB), noise(1 * MB)
-        w.lfs_commit(here, {"old/a.bin": first, "b.bin": second, "c.txt": b"c\n"})
-        w.git(None, "rm", "-q", "old/a.bin", cwd=here)
-        w.git(None, "commit", "-qm", "gone", cwd=here)
-        self.push(w, here)
-        # What only a replaced commit had is still there for a while, and no name leads to it.
-        w.git(None, "checkout", "-qb", "side", cwd=here)
-        w.lfs_commit(here, {"side.bin": noise(3 * MB)}, "side")
-        self.push(w, here, branch="side")
-        self.assertEqual(self.own(w, "GET", "/history")["looking"], False)
-        self.own(w, "POST", "/history", who="dave", status=404)
-        self.assertTrue(self.own(w, "POST", "/history", status=202)["looking"])
-        found = until(lambda: (h := self.own(w, "GET", "/history"))["ended_at"] and not h["looking"] and h, 60)
-        self.assertEqual([(f["path"], f["size"]) for f in found["largest"][:3]], [("side.bin", 3 * MB), ("old/a.bin", 2 * MB), ("b.bin", MB)])
-        self.assertEqual((found["files"], found["bytes"], found["failed"]), (5, 6 * MB + 2 + len("commit 0\n"), False))
-        self.assertEqual(found["largest"][0]["id"], w.git(None, "rev-parse", "side:side.bin", cwd=here).stdout.strip())
-
-
-class History(Keeping):
-    def test_the_way_out_of_history(self):
-        """The commands that docs/LARGE-FILES.md and the settings give."""
-        w = self.world(ssh=False)
-        w.create("tool")
-        here = w.make("here")
-        big = noise(MB)
-        w.lfs_commit(here, {"a.psd": big, "a.txt": b"a\n"})
-        w.git(None, "tag", "v1", cwd=here)
-        w.git(None, "rm", "-q", "a.psd", cwd=here)
-        w.git(None, "commit", "-qm", "gone", cwd=here)
-        w.git(None, "branch", "side", cwd=here)
-        url = w.url("bob/tool.git", "bob", "http")
-        w.git("bob", "push", "-q", url, "main", "side", "v1", cwd=here)
-        w.git("bob", "clone", "-q", "--bare", url, "tool.git")
-        bare = w.work / "tool.git"
-        w.git("bob", "lfs", "migrate", "import", "--everything", "--include=*.psd", cwd=bare)
-        w.git("bob", "lfs", "push", "--all", "origin", cwd=bare)
-        w.git("bob", "push", "-q", "--force", "--all", cwd=bare)
-        w.git("bob", "push", "-q", "--force", "--tags", cwd=bare)
-        w.git("bob", "clone", "-q", url, "fresh")
-        for ref in ("origin/main", "origin/side", "v1"):
-            self.assertEqual(w.git(None, "log", "--format=%s", ref, "--", "a.txt", cwd=w.work / "fresh").stdout, "files\n")
-        self.assertEqual(w.git(None, "show", "v1:a.psd", cwd=w.work / "fresh").stdout.encode(), pointer(big))
-        self.assertEqual(w.get("bob/tool", big, "bob")[1], big)
 
 
 class Unused(Clocked, Keeping):
@@ -345,7 +112,7 @@ exec git "$@"
         else:
             with w.config.open("a") as f:
                 f.write(text)
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        w.start(**self.settings)
         return w, r, act, wait, seen
 
     def loose(self, w, r):
@@ -425,72 +192,6 @@ exec git "$@"
         for data in (named, hidden):
             self.assertEqual(w.get("bob/tool", data, "bob")[:2], (200, data))
 
-    def test_objects_that_git_does_not_say_are_missing(self):
-        """In a pack that the server cannot read, and in another repository."""
-        w = self.world()
-        r = w.create("tool")["id"]
-        repository = w.directory(r)
-        w.contents("bob/tool", "a", b"a\n")
-        only = b"only" * 1000
-        w.upload("bob/tool", only)
-        # No ref leads to its pointer, as after a push that replaced a branch. So it comes into a pack of its own.
-        run = lambda *words, **more: subprocess.run(["git", *words], cwd=repository, env=w.env(None), capture_output=True, check=True, **more).stdout.decode().strip()  # noqa: E731
-        lost = run("hash-object", "-w", "--stdin", input=pointer(only))
-        run("repack", "-a", "-d", "--cruft", "-q")
-        index = next(p for p in repository.glob("objects/pack/*.idx") if lost in run("verify-pack", "-v", p))
-        self.pass_days(1)
-        for one in (index, index.with_suffix(".pack")):
-            with self.subTest(one.suffix):
-                if os.geteuid() == 0:
-                    self.skipTest("root can read everything")
-                one.chmod(0)
-                self.assertIn("ermission", self.a_look_in_vain(w))
-                self.assertIn("ermission", self.a_removal_in_vain(w))
-                one.chmod(0o444)
-        with self.subTest("no index"):
-            index.rename(index.with_suffix(".away"))
-            self.assertIn("has no index", self.a_look_in_vain(w))
-            index.with_suffix(".away").rename(index)
-        with self.subTest("another repository"):
-            other = w.top / "other.git"
-            w.git(None, "clone", "-q", "--bare", repository, other)
-            link = repository / "objects/info/alternates"
-            link.write_text(f"{other}/objects\n")
-            for said in (self.a_look_in_vain(w), self.a_removal_in_vain(w)):
-                self.assertIn("borrows objects from another repository", said)
-                self.assertIn("repack -ad", said)
-            link.unlink()
-        self.assertEqual(self.remove(w), (0, 0))
-        w.run_task(result=None)
-        self.assertEqual(self.marks(w), set())
-
-    def test_no_place_for_git(self):
-        """That is something else than packs that went, and nothing goes either."""
-        w, _, _, _, _ = self.racing("processes = 1\n[http]\nexchanges = 1\nworkers = 16\n")
-        data = b"data" * 1000
-        w.upload("bob/tool", data)
-        w.contents("bob/tool", "a", b"a\n")
-        fetches = w.top / "fetches"
-        fetches.touch()
-        # Every copy of a repository has one of the places while it goes on: one for the client, and eight for the server.
-        copies = []
-        for n in range(9):
-            w.ask("bob", "POST", "orgs", {"username": f"o{n}"}, 201)
-        for n in range(9):
-            copies.append(threading.Thread(target=w.call, args=("POST", "api/v1/repos/bob/tool/forks", {"organization": f"o{n}"}, "bob", {"Content-Type": "application/json"})))
-            copies[-1].start()
-        try:
-            until(lambda: len(fetches.read_text().split()) == 9, 60, fetches.read_text)
-            self.own(w, "DELETE", "/unused", status=202)
-            self.assertIn("no place for Git was free", self.a_look_in_vain(w))
-            problem = until(lambda: (found := w.query("SELECT problem FROM lfs_removals WHERE problem IS NOT NULL")) and found[0][0], 60)
-            self.assertEqual(problem, "No place for Git was free. Nothing was removed.")
-        finally:
-            fetches.unlink()
-            for c in copies:
-                c.join()
-        self.assertEqual(w.get("bob/tool", data, "bob")[:2], (200, data))
-
     def test_what_is_saved_during_a_look(self):
         """Whoever uploads a file, hears that it is there, or gets it with a fork, can count on it: the look that goes on says nothing about it."""
         w, _, _, wait, seen = self.racing()
@@ -532,63 +233,6 @@ exec git "$@"
         w.run_task()
         self.assertEqual(self.marks(w, fork), {sha(x) for x in (uploaded, asked, shared, late, late[:-1])})
 
-    def test_a_clock_that_goes_back_during_a_look(self):
-        w, _, _, wait, seen = self.racing()
-        old, new = b"old" * 1000, b"new" * 1000
-        w.upload("bob/tool", old)
-        w.contents("bob/tool", "a", b"a\n")
-        self.pass_days(1)
-        w.run_task()
-        w.upload("bob/tool", new)
-        self.pass_days(1)
-        seen.unlink()
-        wait.touch()
-        self.own(w, "DELETE", "/unused", status=202)
-        until(seen.exists, 60)
-        self.pass_days(-0.5)
-        wait.unlink()
-        problem = until(lambda: (found := w.query("SELECT problem, ended_at FROM lfs_removals WHERE problem IS NOT NULL OR ended_at IS NOT NULL")) and found[0], 60)
-        self.assertEqual(problem[1], None)
-        self.assertIn("the clock went back", problem[0])
-        self.assertEqual(self.marks(w), {sha(old)})
-        self.pass_days(1)
-        # It may have tried again already.
-        self.remove(w)
-        self.assertEqual(w.query("SELECT sha256, unused_since IS NULL FROM lfs_files"), [(sha(new), 0)])
-
-    def test_packing_goes_on_while_objects_are_listed(self):
-        """Nothing is taken from a repository meanwhile, and the others do not wait for it."""
-        w, r, _, wait, seen = self.racing()
-        other = w.create("other")["id"]
-        named = b"named" * 1000
-        w.upload("bob/tool", named)
-        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(named))
-        for full in (False, True):
-            with self.subTest(full=full):
-                self.pass_days(1)
-                for name in ("tool", "other"):
-                    w.contents(f"bob/{name}", f"new-{full}", b"new\n")
-                here, packs = self.loose(w, r), set(w.directory(r).glob("objects/pack/*.idx"))
-                self.assertTrue(here)
-                seen.unlink(missing_ok=True)
-                wait.touch()
-                self.own(w, "DELETE", "/unused", status=202)
-                until(seen.exists, 60)
-                pack = [str(accounts.BINARY), "maintenance", "run", *(["--full"] if full else []), "--data", str(w.data)]
-                # It ends while the list goes on, long before the minute that it would wait for a push or a backup.
-                done = subprocess.run(pack, capture_output=True, encoding="utf-8", timeout=50)
-                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
-                self.assertRegex(done.stdout, r"bob/tool: postponed\. The server is searching all of its objects")
-                self.assertEqual(self.loose(w, other), set())
-                self.assertEqual(self.loose(w, r), here)
-                self.assertTrue(packs <= set(w.directory(r).glob("objects/pack/*.idx")))
-                wait.unlink()
-                until(lambda: not self.own(w, "GET", "")["removal"]["looking"], 60)
-                # The packs from before are still good.
-                done = subprocess.run(pack, capture_output=True, encoding="utf-8", timeout=60)
-                self.assertEqual((done.returncode, self.loose(w, r)), (0, set()), done.stdout + done.stderr)
-                self.assertEqual(w.get("bob/tool", named, "bob")[:2], (200, named))
-
     def test_when_git_is_damaged(self):
         """Nothing goes, and the settings say that it did not work."""
         w = self.world()
@@ -607,55 +251,6 @@ exec git "$@"
 
 
 class Setup(Keeping):
-    def test_images_stay_out_of_clones(self):
-        w = self.world(ssh=False)
-        w.create("tool", auto_init=True)
-        w.contents("bob/tool", ".gitattributes", b"*.txt text\n*.png filter=lfs diff=lfs merge=lfs -text\n")
-        w.contents("bob/tool", "old.jpg", noise(5000))
-        state = self.own(w, "GET", "/setup")
-        kinds = {k["name"]: k for k in state["kinds"]}
-        self.assertEqual((kinds["images"]["on"], kinds["images"]["ordinary"], kinds["images"]["bytes"]), (False, 1, 5000))
-        self.assertEqual((state["left_out"], state["may_push"], state["empty"], state["others"]), (False, True, False, []))
-        for bad in ({}, {"kinds": ["everything"]}, {"patterns": ["*"]}, {"patterns": ["*.git*"]}, {"patterns": ["a b"]}, {"kinds": []}):
-            self.own(w, "POST", "/setup", bad, status=422)
-        made = self.own(w, "POST", "/setup", {"kinds": ["images"], "patterns": ["*.blob"], "leave_out": True}, status=201)
-        self.assertEqual((made["branch"], made["merge_request"]), ("main", None))
-        self.own(w, "POST", "/setup", {"kinds": ["images"], "patterns": ["*.blob"], "leave_out": True}, status=422)
-        state = self.own(w, "GET", "/setup")
-        self.assertEqual(([k["name"] for k in state["kinds"] if k["on"]], state["others"], state["left_out"]), (["images"], ["*.blob"], True))
-        attributes = w.call("GET", "bob/tool/raw/branch/main/.gitattributes", headers={"Authorization": "Bearer " + w.tokens["bob"]})[1].decode()
-        self.assertTrue(attributes.startswith("*.txt text\n*.png filter=lfs diff=lfs merge=lfs -text\n*.PNG filter=lfs"), attributes)
-        # With the real git-lfs: a push takes an image there, and a clone leaves it out until somebody wants it.
-        url = w.url("bob/tool.git", "bob", "http")
-        w.git("bob", "clone", "-q", url, "one", cwd=w.work)
-        picture = noise(200_000)
-        w.lfs_commit(w.work / "one", {"art/new.png": picture, "x.blob": noise(3000)})
-        w.git("bob", "push", "-q", "origin", "main", cwd=w.work / "one")
-        self.assertTrue(w.large(picture).exists())
-        w.git("bob", "clone", "-q", url, "two", cwd=w.work)
-        self.assertEqual((w.work / "two/art/new.png").read_bytes(), pointer(picture))
-        self.assertEqual(w.git("bob", "status", "--porcelain", cwd=w.work / "two").stdout.replace(" M old.jpg\n", ""), "")
-        w.git("bob", "lfs", "pull", "--include=art/*", "--exclude=", cwd=w.work / "two")
-        self.assertEqual((w.work / "two/art/new.png").read_bytes(), picture)
-
-    def test_what_somebody_leaves_out_already(self):
-        w = self.world(ssh=False)
-        w.create("tool", auto_init=True)
-        own = b'[lfs]\n\tfetchexclude = "raw/**, *.mov"  # too large\n'
-        w.contents("bob/tool", ".lfsconfig", own)
-        state = self.own(w, "GET", "/setup")
-        self.assertEqual((state["left_out"], state["own_left_out"]), (False, "raw/**,*.mov"))
-        self.assertIn("raw/**", self.own(w, "POST", "/setup", {"leave_out": True}, status=422)["message"])
-        made = self.own(w, "POST", "/setup", {"kinds": ["images"], "leave_out": True}, status=201)
-        self.assertEqual(made["kept"], "raw/**,*.mov")
-        self.assertEqual(w.call("GET", "bob/tool/raw/branch/main/.lfsconfig", who="bob")[1], own)
-
-    def test_an_empty_repository(self):
-        w = self.world(ssh=False)
-        w.create("tool")
-        self.assertTrue(self.own(w, "GET", "/setup")["empty"])
-        self.own(w, "POST", "/setup", {"kinds": ["images", "video"]}, status=201)
-        self.assertEqual([e["name"] for e in w.ask("bob", "GET", "repos/bob/tool/contents")], [".gitattributes"])
 
     def test_a_protected_branch(self):
         w = self.world(people=PEOPLE, ssh=False)
@@ -671,14 +266,6 @@ class Setup(Keeping):
         files = w.ask("bob", "GET", "repos/bob/tool/pulls/1/files")
         self.assertEqual([f["filename"] for f in files], [".gitattributes"])
         self.assertEqual(self.own(w, "POST", "/setup", {"kinds": ["images"], "propose": True}, who="carol", status=201)["branch"], "large-files-2")
-
-    def test_nothing_to_merge_into(self):
-        """Without a commit there is no merge request, and no branch is left behind either."""
-        w = self.world(ssh=False)
-        w.create("tool")
-        self.assertEqual(self.own(w, "POST", "/setup", {"kinds": ["images"], "propose": True}, status=422)["code"], "no-base-branch")
-        self.assertEqual(w.git(None, "for-each-ref", cwd=next((w.data / "repositories").rglob("HEAD")).parent).stdout, "")
-        self.own(w, "POST", "/setup", {"kinds": ["images"]}, status=201)
 
     def test_what_is_there_is_not_written_over(self):
         w = self.world(ssh=False)

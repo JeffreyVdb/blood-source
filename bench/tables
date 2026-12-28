@@ -52,13 +52,17 @@ class Results:
         found = self.values.get((where, name, variant))
         if not found:
             return None
-        middle = statistics.median(found)
-        out = {"median": middle, "min": min(found), "max": max(found), "runs": len(found)}
-        low, _, high = statistics.quantiles(found, n=4, method="inclusive") if len(found) > 1 else (middle,) * 3
-        # What is only counted does not depend on chance.
-        counted = name.startswith("agents/") and not name.endswith("/ms") or name.startswith("later/")
-        out["noisy"] = not counted and (len(found) < 4 or high - low > 0.25 * abs(middle))
-        return out
+        return aggregate(name, found)
+
+
+def aggregate(name, found):
+    middle = statistics.median(found)
+    out = {"median": middle, "min": min(found), "max": max(found), "runs": len(found)}
+    low, _, high = statistics.quantiles(found, n=4, method="inclusive") if len(found) > 1 else (middle,) * 3
+    # What is only counted does not depend on chance.
+    counted = name.startswith("agents/") and not name.endswith("/ms") or name.startswith("later/")
+    out["noisy"] = not counted and (len(found) < 4 or high - low > 0.25 * abs(middle))
+    return out
 
 
 def differ(a, b):

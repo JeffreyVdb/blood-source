@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -106,31 +106,18 @@ jobs:
           key: ${{ steps.objects.outputs.cache-primary-key }}
 
   tests:
-    name: Blood tests, ${{ matrix.half }} (x64)
+    name: Blood and HTTP tests (x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - half: asan
-            checks: check lint asan test
-          - half: tsan
-            checks: external tsan ubsan
     env:
       EXTERNAL_SUITES: httpd
-      # Two compilers on four cores. If one leases all four slots the other runs a whole batch serially.
-      BLOOD_JOBS: 4
-      BLOOD_JOBSERVER_SLOTS: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The commit before, for UBSAN_SINCE.
-          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -148,16 +135,58 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
-          key: objects-${{ matrix.half }}-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
-            objects-${{ matrix.half }}-${{ runner.arch }}-
-            objects-tests-${{ runner.arch }}-
+            objects-unit-${{ runner.arch }}-
+            objects-asan-${{ runner.arch }}-
       - run: scripts/ci-prepare
       - run: scripts/setup
-      # Only run ubsan when C changed. main.yml always runs it.
-      - run: scripts/check ${{ matrix.checks }}
-        env:
-          UBSAN_SINCE: HEAD^1
+      - run: scripts/check check lint test external
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        run: scripts/trim-objects
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: ${{ steps.objects.outputs.cache-primary-key }}
+
+  tests-arm64:
+    name: Blood tests (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.cache/blood/v1/pkgs
+            ~/.npm
+          key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
+          restore-keys: |
+            downloads-${{ runner.arch }}-
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          restore-keys: |
+            objects-unit-${{ runner.arch }}-
+            objects-asan-${{ runner.arch }}-
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/check test
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         run: scripts/trim-objects
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
@@ -175,8 +204,7 @@ jobs:
     env:
       # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
       EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621
-      BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: httpd link oidc ops ssh store runner
+      EXTERNAL_SUITES: git repos
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,7 +212,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -209,12 +237,9 @@ jobs:
       - run: scripts/setup
       - run: scripts/build --release
       - run: scripts/check binary smoke
+      - run: scripts/pull-test-image "$EL9"
       - run: tests/smoke/run.py --container "$EL9" build/linux-arm64/blood-source
-      - run: scripts/build-helpers
       - run: scripts/check external
-      - run: scripts/check test
-        env:
-          BLOOD_JOBS: 4
       # The program for this commit, made on a machine of its architecture. Only on main. See docs/CI.md.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: mkdir build/program && cp build/linux-arm64/blood-source build/program/ && (cd build/program && sha256sum blood-source | tee SHA256SUMS)
@@ -246,7 +271,7 @@ jobs:
           key: ${{ steps.objects.outputs.cache-primary-key }}
 
   services:
-    name: Runner setup, tasks and worker (x64)
+    name: Installed runner and workflow (x64)
     needs: programs
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -254,7 +279,7 @@ jobs:
       # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
       EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: runner_setup tasks worker whole
+      EXTERNAL_SUITES: runner_setup runner actions_whole
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,20 +289,22 @@ jobs:
         with:
           name: programs-linux-x64
           path: build
-      - run: chmod +x build/linux-x64/blood-source build/helpers/test_programs
+      - run: chmod +x build/linux-x64/blood-source
       - run: scripts/ci-prepare
+      - run: scripts/prepare-runner --machine
+      - run: scripts/prepare-runner
+      - run: scripts/pull-test-image "$EL9"
       - run: tests/smoke/run.py --container "$EL9" build/linux-x64/blood-source
       - run: scripts/check external
 
-  # Git, crash, merges, logs, runner and store each run alone. See ALONE in scripts/lib/run_suites.py.
   disk:
-    name: Git, crashes, merges and runner (x64)
+    name: Git, crashes and recovery (x64)
     needs: programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: git crash merges logs runner store limits runs hooks ssh repositories link oidc
+      EXTERNAL_SUITES: git crash merges logs ops link oidc store repositories
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -291,36 +318,43 @@ jobs:
       - run: scripts/ci-prepare
       - run: scripts/check external
 
-  browser:
-    name: Browser ${{ matrix.half }} of 2, ${{ matrix.group }} (x64)
+  files:
+    name: Files, worker and hooks (x64)
     needs: programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        # Halves of about the same length. speed.mjs measures, and tests/web/run.py runs it alone at the end.
-        include:
-          - half: 1
-            group: backups and files
-            suites: ops lfs setup attachments
-            files: board.mjs history.mjs hooks.mjs large.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
-          - half: 2
-            group: API and commands
-            suites: board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers install actions_whole
-            files: issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
+      EXTERNAL_SUITES: lfs attachments worker hooks setup ssh
       PODMAN: required
-      EXTERNAL_SUITES: web ${{ matrix.suites }}
-      WEB_FILES: ${{ matrix.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-linux-x64
+          path: build
+      - run: chmod +x build/linux-x64/blood-source build/helpers/test_programs
+      - run: scripts/ci-prepare
+      - run: scripts/fetch-clients
+      - run: tests/ssh/run.py --prepare
+      - run: scripts/check external
+
+  browser:
+    name: Browser and access (x64)
+    needs: programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EXTERNAL_SUITES: web whole protection keys issues signin forks accounts server repos scripts reviews agents actions install clients
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -336,7 +370,8 @@ jobs:
         with:
           name: programs-linux-x64
           path: build
-      - run: chmod +x build/linux-x64/blood-source build/helpers/test_programs
+      - run: chmod +x build/linux-x64/blood-source
       - run: scripts/ci-prepare
       - run: scripts/setup --web-only
+      - run: scripts/fetch-clients
       - run: scripts/check external

@@ -7,9 +7,21 @@ import shutil
 import harness as h
 import ops
 import repos
-from test_doctor import problem
-from test_doctor_repositories import counted, said
-from test_maintenance import maintain
+from test_doctor import findings, problem
+from test_maintenance import maintain, with_data
+
+
+def said(data, *more, code=0):
+    return findings(data, *more, code=code).get("repositories", [])
+
+
+def counted(test, format=None):
+    """With the commits counted, as a server that ran for a moment has done it."""
+    def inner(top, data, there):
+        ops.run("activity", "rebuild", "--data", data)
+        return test(top, data, there)
+
+    return with_data(inner, format=format)
 
 
 def propose(data, r, number, heads):

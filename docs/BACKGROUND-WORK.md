@@ -27,7 +27,7 @@ A defect such as a failed bounds check ends the whole process. If the server run
 - **In the end it is left out:** a task is `failed` after its attempts. One that is asked for at every start gets one more try after an hour. Work without a task is left out after four times, with an error in the log: an event is passed over, and a repository is not counted, packed or compared by itself for a week, nor are its pages prepared, or until an administrator has it packed. Nothing is deleted.
 - **At the start** open pushes are repaired before the server listens. For one that ended the server in that, the start waits up to four seconds. If that is not enough, it is compared in the background, so that the server comes up. Its open pushes stay open until then, and the next push to it compares it as well.
 
-Code: `server/src/tasks/steps.blood` and `queue.blood`. `tests/tasks/run.py` has a task that ends the server, and a Git that does so whenever it looks into one repository.
+Code: `server/src/tasks/steps.blood` and `queue.blood`.
 
 ### Adding a kind
 
@@ -203,6 +203,6 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Tests
 
-`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/testing/server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets.
 
-`tests/worker/run.py` has the worker: it kills the server, the worker and Git at each step and at random while people push and clone, fills the disk in `work` and in the repository, uses programs of different versions, and deletes, restores, purges, renames, forks and backs up a repository during its job. It holds everything that makes objects or refs outside of a push between those two, while a full pack wants to delete. After each it checks every push that was confirmed. `tests/tasks/probe_work.py` shows with plain Git alone that packing elsewhere and bringing the packs in later loses nothing.
+The worker tests interrupt four named stages of a job and verify recovery, disk exhaustion and protection of live objects. `tests/tasks/probe_work.py` shows with plain Git alone that packing elsewhere and bringing the packs in later loses nothing.

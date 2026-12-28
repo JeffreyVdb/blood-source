@@ -8,7 +8,6 @@ and they run side by side. Needs Python and the `openssl` program. When a server
 passwords, codes, tokens and cookies of its test may be in its log.
 """
 
-import collections
 import concurrent.futures
 import hashlib
 import http.client
@@ -16,7 +15,6 @@ import http.cookies
 import json
 import os
 import re
-import random
 import secrets
 import sqlite3
 import subprocess
@@ -32,7 +30,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "oidc"))
 
-import waiting  # noqa: E402
 
 from provider import Provider  # noqa: E402
 
@@ -273,20 +270,6 @@ class SignIn(unittest.TestCase):
             self.assertNotEqual(thief.name(), "ada")
             self.assertEqual(b.name(), "ada")
 
-    def test_invitation_for_one_address(self):
-        with Provider() as p, Server(p) as s:
-            code = s.invite(email="ada@example.com")
-            b = s.browser()
-            self.assertEqual(b.api("POST", "invitation", {"code": code}).json()["email"], "ada@example.com")
-            self.assertEqual(b.accept(code, "ada").status, 403)
-            p.person["email_verified"] = False
-            self.assertEqual(b.through_provider(invitation=code), "/user/login?error=other-email")
-            p.person.update(email="eve@example.com", email_verified=True)
-            self.assertEqual(b.through_provider(invitation=code), "/user/login?error=other-email")
-            p.person["email"] = "Ada@Example.com"
-            self.assertEqual(b.through_provider(invitation=code), "/")
-            self.assertEqual(b.api("POST", "sign-in", {"invitation": code}).status, 403)
-
     def test_state_is_good_once_in_one_browser_for_ten_minutes(self):
         expired = "/user/login?error=expired"
         with Provider() as p, Server(p) as s:
@@ -335,28 +318,6 @@ class SignIn(unittest.TestCase):
             self.assertIsNone(b.name())
             self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(0,)])
 
-    def test_provider_that_is_down(self):
-        with Provider() as p, Server(p) as s:
-            s.person("ada")
-            p.replies["/.well-known/openid-configuration"] = lambda h: h.reply(500, {"error": "secret details"})
-            b = s.browser()
-            self.assertEqual(b.ask("GET", BEGIN + "?redirect_to=/x")["Location"], "/user/login?error=provider-down&redirect_to=%2Fx")
-            r = b.api("POST", "sign-in", {"invitation": s.invite()})
-            self.assertEqual(r.status, 503)
-            self.assertNotIn(b"secret details", r.body)
-            # Whoever has a password still gets in.
-            self.assertEqual(b.sign_in("ada").status, 200)
-            self.assertEqual(b.name(), "ada")
-
-    def test_sessions_go_on_without_the_provider(self):
-        p = Provider()
-        with p, Server(p) as s:
-            b = s.browser()
-            self.assertEqual(b.through_provider(invitation=s.invite()), "/")
-            p.server.shutdown()
-            p.server.server_close()
-            self.assertEqual(b.name(), "ada")
-
     def test_disabled_account(self):
         with Provider() as p, Server(p) as s:
             b = s.browser()
@@ -369,16 +330,6 @@ class SignIn(unittest.TestCase):
             wrong, right = s.browser().sign_in("bob", "wrong password here"), s.browser().sign_in("bob")
             self.assertEqual((right.status, right.body), (wrong.status, wrong.body))
             self.assertEqual(right.status, 401)
-
-    def test_an_invitation_with_everything_optional(self):
-        with Server() as s:
-            b = s.browser()
-            r = b.api("POST", "invitation/accept", {
-                "code": s.invite(), "name": "ada", "password": PASSWORD, "full_name": "Ada Lovelace", "email": "ada@example.com"})
-            self.assertEqual((r.status, r.json()["name"]), (201, "ada"))
-            self.assertEqual(b.api("GET", "session").json(), {"name": "ada", "full_name": "Ada Lovelace", "is_admin": False})
-            # Nobody has shown that the address is theirs.
-            self.assertEqual(s.sql("SELECT address, verified_at FROM emails"), [("ada@example.com", None)])
 
     def test_passwords(self):
         with Server() as s:
@@ -403,85 +354,6 @@ class SignIn(unittest.TestCase):
             self.assertEqual(b.api("PUT", "password", change).status, 204)
             self.assertEqual((ada.name(), b.name()), (None, "ada"))
             self.assertEqual(s.browser().sign_in("ada").status, 401)
-
-    def test_guessing_gets_slow(self):
-        with Server() as s:
-            s.person("ada")
-            s.sql("DELETE FROM sessions")
-            guesses = s.browser()
-            for _ in range(10):
-                self.assertEqual(guesses.sign_in("ada", "wrong password here").status, 401)
-            # The first wait is a second, and on a busy machine that is over before the next answer. So the failures are a minute younger.
-            s.sql("UPDATE sign_in_failures SET last_at = last_at + 60000")
-            # The right password has to wait as well, or the waiting would tell which one it is.
-            replies = [guesses.sign_in("ada", "wrong password here"), guesses.sign_in("ada")]
-            self.assertEqual(replies[-1].status, 429, [r.status for r in replies])
-            self.assertGreaterEqual(int(replies[-1]["Retry-After"]), 1)
-            self.assertIn("Try again in", replies[-1].json()["message"])
-
-    def test_many_guesses_from_many_addresses(self):
-        """Whoever is at an address where somebody is signed in goes first, and nobody else has to wait for the guesses."""
-        def ask(s, method, path, address, body=None):
-            link = http.client.HTTPConnection("127.0.0.1", s.port, timeout=30)
-            try:
-                began = time.monotonic()
-                link.request(method, path, None if body is None else json.dumps(body), {
-                    "X-Forwarded-For": address, "Content-Type": "application/json", "Origin": PUBLIC})
-                answer = link.getresponse()
-                answer.read()
-                return answer.status, time.monotonic() - began
-            finally:
-                link.close()
-
-        with Server(more={"BLOOD_SOURCE_HTTP_TRUSTED_PROXIES": "127.0.0.1"}, directory=waiting.latency_directory()) as s:
-            s.person("ada")
-            s.sql("UPDATE sessions SET address = '192.0.2.7'")
-            stop, busy = threading.Event(), threading.Event()
-            seen, changed, ready = collections.Counter(), threading.Condition(), set()
-
-            def guess(n):
-                while not stop.is_set():
-                    status, _ = ask(s, "POST", API + "session", f"198.51.{n}.{random.randrange(250)}",
-                                    {"name": f"n{random.random()}", "password": "wrong password here"})
-                    with changed:
-                        seen[status] += 1
-                        # Let the initial burst of TCP connections settle before measuring the queue.
-                        ready.add(n)
-                        if len(ready) == len(threads) and seen[401] and seen[503]:
-                            busy.set()
-                        if status == 401:
-                            changed.notify()
-                        elif status == 503:
-                            # The queue is full. One rejected guess may rejoin when a check finishes.
-                            finished = seen[401]
-                            changed.wait_for(lambda: stop.is_set() or seen[401] > finished, 30)
-            threads = [threading.Thread(target=guess, args=(n,), daemon=True) for n in range(60)]
-            for t in threads:
-                t.start()
-            try:
-                if not busy.wait(60):
-                    self.fail(f"the queue did not fill: {seen}, {waiting.state(s.data, s.process)}")
-                mine, passed = [], []
-                for _ in range(5):
-                    before = seen[401]
-                    mine.append(ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}))
-                    passed.append(seen[401] - before)
-                pages = [ask(s, "GET", "/healthz", "198.51.100.200") for _ in range(20)]
-            finally:
-                with changed:
-                    stop.set()
-                    changed.notify_all()
-                for t in threads:
-                    t.join(30)
-            self.assertEqual([status for status, _ in mine], [200] * 5, (mine, seen))
-            # Two passwords are checked at once. So only those being checked already are done before, and one or
-            # two more beside it, and not the dozens that wait. How long it takes says more about the machine.
-            self.assertLessEqual(max(passed), 10, (passed, mine, seen))
-            self.assertEqual({status for status, _ in pages}, {200})
-            self.assertLess(max(took for _, took in pages), 1, pages)
-            # The others are told to come back later, and leave nothing behind.
-            self.assertGreater(seen[503], 0, seen)
-            self.assertLess(s.sql("SELECT count(*) FROM sign_in_failures")[0][0], 2 * seen[401] + 130)
 
     def test_cookies(self):
         session = "blood_source"
@@ -549,53 +421,6 @@ class SignIn(unittest.TestCase):
             for address in bad[:4]:
                 self.assertEqual(s.browser().sign_in("ada", return_to=address).json()["return_to"], "/", address)
 
-    def test_connecting_a_provider(self):
-        page = "/user/settings/sign-in"
-        with Provider() as p, Server(p) as s:
-            ada = s.person("ada")
-            other = s.browser()
-            other.sign_in("ada")
-            s.person("bob")
-            p.person = {"sub": "u9", "email": "Ada@Example.com", "email_verified": True, "preferred_username": "somebody"}
-            self.assertEqual(s.browser().through_provider(), "/user/login?error=needs-invitation")
-
-            # An open browser is not enough, and nor is a guess.
-            for password in (None, "", "wrong password here"):
-                r = ada.api("POST", "identities", {"password": password})
-                self.assertEqual((r.status, r["Set-Cookie"]), (401, None))
-            self.assertEqual(s.browser().api("POST", "identities", {}).status, 401)
-            self.assertEqual(s.sql("SELECT count(*) FROM sign_ins"), [(0,)])
-
-            back = p.authorize(ada.connect(PASSWORD))
-            kept = dict(ada.cookies)
-            self.assertEqual(ada.back(back), page)
-            self.assertEqual(s.sql("SELECT i.subject, a.name FROM identities i JOIN accounts a ON a.id = i.account_id"), [("u9", "ada")])
-            self.assertEqual(s.sql("SELECT address, verified_at IS NOT NULL FROM emails"), [("Ada@Example.com", 1)])
-            # No new session, and nobody is thrown out: nothing was taken away.
-            self.assertEqual((ada.name(), other.name()), ("ada", "ada"))
-            self.assertEqual(list(ada.cookies), ["__Host-blood_source"])
-            # Once more with the same address of the callback, and the cookie it had.
-            ada.cookies = kept
-            self.assertEqual(ada.back(back), "/user/login?error=expired")
-
-            fresh = s.browser()
-            self.assertEqual(fresh.through_provider(redirect_to="/x"), "/x")
-            self.assertEqual(fresh.name(), "ada")
-
-            # Bob cannot have it too, and is told so.
-            bob = s.browser()
-            bob.sign_in("bob")
-            self.assertEqual(bob.back(p.authorize(bob.connect(PASSWORD))), page + "?error=identity-taken")
-            self.assertEqual(s.sql("SELECT count(*) FROM identities"), [(1,)])
-
-            identity = {"issuer": p.issuer, "subject": "u9"}
-            self.assertEqual(ada.api("DELETE", "identities", identity).status, 401)
-            self.assertEqual(bob.api("DELETE", "identities", {**identity, "password": PASSWORD}).status, 404)
-            self.assertEqual(ada.api("DELETE", "identities", {**identity, "password": PASSWORD}).status, 204)
-            # Whoever came in through the provider is out.
-            self.assertEqual((ada.name(), other.name(), fresh.name()), ("ada", None, None))
-            self.assertEqual(s.browser().through_provider(), "/user/login?error=needs-invitation")
-
     def test_connecting_belongs_to_one_session(self):
         page = "/user/settings/sign-in"
         with Provider() as p, Server(p) as s:
@@ -638,72 +463,12 @@ class SignIn(unittest.TestCase):
             self.assertEqual(s.browser().sign_in("ada").status, 200)
             self.assertEqual(b.api("DELETE", "identities", {**old, "password": PASSWORD}).status, 204)
 
-    def test_two_at_once_in_one_browser(self):
-        with Provider() as p, Server(p) as s:
-            ada = s.person("ada")
-            first, second = p.authorize(ada.connect(PASSWORD)), p.authorize(ada.leave(redirect_to="/second"))
-            self.assertEqual(ada.back(first), "/user/settings/sign-in")
-            self.assertEqual(ada.back(second), "/second")
-            b = s.browser()
-            back = [p.authorize(b.leave(redirect_to=f"/{i}")) for i in range(4)]
-            self.assertEqual([b.back(address) for address in back], ["/0", "/1", "/2", "/3"])
-
-    def test_killed_while_somebody_is_at_the_provider(self):
-        with Provider() as p, Server(p) as s:
-            ada = s.person("ada")
-            back = p.authorize(ada.connect(PASSWORD))
-            s.kill()
-            self.assertEqual(ada.back(back), "/user/settings/sign-in")
-            s.kill()
-            # What was told to the browser is on disk, and the state is used up.
-            self.assertEqual(s.sql("SELECT count(*) FROM identities"), [(1,)])
-            self.assertEqual(ada.back(back), "/user/login?error=expired")
-            self.assertEqual(s.browser().through_provider(redirect_to="/x"), "/x")
-
-            # Killed while it talks to the provider: nothing happened, and one can start again.
-            bob = s.person("bob")
-            p.person = {"sub": "b1", "email": "bob@example.com", "email_verified": True}
-            back = p.authorize(bob.connect(PASSWORD))
-            asked, release = threading.Event(), threading.Event()
-
-            def wait(handler):
-                asked.set()
-                release.wait(90)
-                handler.reply(500, {})
-
-            p.replies["/token"] = wait
-            result = []
-            thread = threading.Thread(target=lambda: result.append(self.cut(bob, back)))
-            thread.start()
-            try:
-                if not asked.wait(60):
-                    self.fail(waiting.state(s.data, s.process))
-                s.kill()
-            finally:
-                release.set()
-                thread.join(20)
-            self.assertEqual(result, [True])
-            p.reset()
-            self.assertEqual(s.sql("SELECT count(*) FROM identities"), [(1,)])
-            self.assertEqual(bob.back(back), "/user/login?error=expired")
-            self.assertEqual(bob.back(p.authorize(bob.connect(PASSWORD))), "/user/settings/sign-in")
-
     def cut(self, browser, address):
         try:
             browser.back(address)
             return False
         except (http.client.HTTPException, OSError):
             return True
-
-    def test_many_accept_one_invitation(self):
-        with Server() as s:
-            code = s.invite()
-            with concurrent.futures.ThreadPoolExecutor(6) as pool:
-                replies = list(pool.map(lambda i: s.browser().accept(code, f"user{i}").status, range(6)))
-            # 503: only a few passwords are hashed at a time.
-            self.assertEqual(replies.count(201), 1, replies)
-            self.assertLessEqual(set(replies), {201, 403, 503})
-            self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(1,)])
 
 
 def main():

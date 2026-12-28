@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git import world  # noqa: E402
-from programs import helper  # noqa: E402
+from programs import clock_environment  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIENTS = Path(os.environ.get("BLOOD_SOURCE_TEST_CLIENTS", ROOT / "build" / "clients"))
@@ -26,7 +26,7 @@ PEOPLE = ("ada", "bob", "carol", "dave")
 
 def need_git_lfs():
     if not (CLIENTS / "git-lfs").exists():
-        subprocess.run([ROOT / "scripts" / "fetch-clients"], check=True, stdout=subprocess.DEVNULL)
+        sys.exit("Run scripts/fetch-clients to get git-lfs.")
     assert (CLIENTS / "git-lfs").exists(), f"no git-lfs for {platform.machine()}"
 
 
@@ -203,10 +203,11 @@ class Clocked(Case):
 
     def world(self, **more):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        w = super().world(start=False, people=PEOPLE, ssh=False, **more)
         self.clock = w.top / "clock"
         self.ahead = 0
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        self.settings = clock_environment(self.clock)
+        w.start(**self.settings)
         return w
 
     def pass_days(self, days):

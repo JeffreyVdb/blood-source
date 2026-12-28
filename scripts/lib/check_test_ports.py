@@ -1,8 +1,9 @@
-"""Reject fixed loopback listeners and returning the port of a socket closed on return."""
+"""Reject common timing, network and port mistakes in the local test suites."""
 
 import ast
 import sys
 import warnings
+from urllib.parse import urlsplit
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -10,10 +11,18 @@ LISTENERS = {"bind", "create_server", "TCPServer", "ThreadingTCPServer", "HTTPSe
 
 
 def mistakes(tree):
+    polling = {id(child) for loop in ast.walk(tree) if isinstance(loop, (ast.For, ast.While))
+               for statement in loop.body for child in ast.walk(statement)}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and node.args:
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
             address = node.args[0]
+            if name in ("sleep", "Timer") and id(node) not in polling:
+                yield node, "wait for an event instead of sleeping"
+            if name in ("urlopen", "urlretrieve", "Request", "get", "post") and isinstance(address, ast.Constant):
+                url = address.value
+                if isinstance(url, str) and url.startswith(("http://", "https://")) and urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
+                    yield node, "fetch pinned inputs during preparation, before tests"
             if name in LISTENERS and isinstance(address, ast.Tuple) and len(address.elts) == 2:
                 host, port = (getattr(item, "value", None) for item in address.elts)
                 if host in ("127.0.0.1", "localhost", "::1", "", "0.0.0.0", "::") and isinstance(port, int) and port > 0:
@@ -29,6 +38,8 @@ def mistakes(tree):
 
 failed = False
 for path in sorted((ROOT / "tests").rglob("*.py")):
+    if path.name.startswith(("measure", "compare", "example", "probe_")):
+        continue
     # Some test programs contain sample code in strings, including escapes of other languages.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)

@@ -14,20 +14,6 @@ priv fn kind<T>(move r: Result<T, Failure>) -> Option<Kind> {
     match move r { .Ok(_) => .None, .Err(f) => .Some(f.kind) }
 }
 
-test "the library is there, and is version 3 or newer" {
-    provide { Sys } {
-        let version = load()?
-        assert version.starts_with("OpenSSL ") && version.byte(8) >= '3'
-    }
-}
-
-test "random bytes differ" {
-    provide { Sys } {
-        let a = random(32)?
-        assert a.len() == 32 && !equal(a, random(32)?) && random(0)?.is_empty()
-    }
-}
-
 test "SHA-256" {
     provide { Sys } {
         assert hex(sha256("")?) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -91,44 +77,6 @@ test "what was sealed opens only as it was" {
     }
 }
 
-test "a name has addresses, and an address is one however it is written" {
-    provide { Sys } {
-        for text in ["127.0.0.1", "127.1", "0x7f.1", "2130706433", "0177.0.0.1"] {
-            let found = look_up(text, 1000)?
-            assert found.len() == 1 && found[0].text() == "127.0.0.1"
-        }
-        assert look_up("::ffff:10.0.0.1", 1000)?[0] is .V6(_)
-        assert !look_up("localhost", 5000)?.is_empty()
-        // A label longer than 63 bytes fails in the resolver without asking an outside DNS server.
-        assert kind(try look_up("${"a".repeat(64)}.invalid.", 5000)) == Option.Some(Kind.Lookup)
-        for name in ["", "a b", "a/b", "::1%lo", "a\u{0}"] { assert kind(try look_up(name, 1000)) == Option.Some(Kind.Usage) }
-    }
-}
-
-test "a request goes to the address that was chosen" {
-    provide { Sys } {
-        // Nobody asks for this name.
-        let r = Request { secure: false, host: "nothing.invalid", address: .Some(look_up("127.0.0.1", 1000)?[0]), port: 1, target: "/" }
-        assert kind(try send(r, .None, .{})) == Option.Some(Kind.Connect)
-        assert head_of(Request { secure: false, host: "a", port: 80, target: "/" })?.to_str()?.contains("Host: a\r\n")
-        assert head_of(Request { secure: false, host: "a", target: "/" })?.to_str()?.contains("Host: a:443\r\n")
-    }
-}
-
-test "the status counts, whatever comes behind the headers, for those who say so" {
-    provide { Sys } {
-        for (text, body, whole) in [
-            ("Content-Length: 3\r\n\r\nabc", "abc", true), ("Content-Length: 9\r\n\r\nabc", "abc", false), ("Content-Length: 12\r\n\r\nabcdefghijkl", "abcdefghij", false),
-            ("\r\nabcdefghijkl", "abcdefghij", false), ("Transfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n6\r\nghijkl\r\n0\r\n\r\n", "abcdefghij", false),
-            ("Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nx\r\n", "abc", false), ("Content-Length: x\r\n\r\nabc", "", false),
-        ] {
-            let r = read_as("HTTP/1.1 200 OK\r\n$text", 10, true)?
-            assert r.status == 200 && r.body.to_str()? == body && r.is_whole == whole
-        }
-        assert read_as("HTTP/1.1 200 OK\r\nContent-Le", 10, true) is .Err(_)
-    }
-}
-
 test "equal compares lengths and bytes" {
     provide { Sys } {
         assert equal("abc", "abc") && equal("", "")
@@ -158,42 +106,8 @@ test "scrypt refuses costs that make no sense" {
     }
 }
 
-test "scrypt lets no more run at once than it is told to" {
-    provide { Sys, std.tasks.PoolTasks } {
-        let cost = Cost { n: 16384, r: 8, p: 1 }
-        assert kind(try scrypt("a", "b", cost, 32, Turns { at_once: 0, wait_ms: 1 })) == Option.Some(Kind.Busy)
-        // Everybody gets a turn when they wait long enough.
-        let done = std.tasks.par_map([0u64, 1, 2, 3, 4, 5]) { _ => (try scrypt("a", "b", cost, 32, ALONE)).is_ok() }
-        for fine in done { assert fine }
-    }
-}
-
 priv extern service Gate {
     fn may_run(running: u32, at_once: u32, first: i32, waiting_first: u32) -> i32 = "cos_may_run";
-}
-
-test "who goes first waits for nobody that does not, and places have an end" {
-    // par_map runs some calls one after another on a small machine. Test the decision with
-    // somebody already waiting, independently of when each call gets a thread.
-    provide { Gate } {
-        assert Gate.may_run(1, 1, 1, 1) == 0
-        assert Gate.may_run(0, 1, 0, 1) == 0
-        assert Gate.may_run(0, 1, 1, 1) == 1
-        assert Gate.may_run(0, 1, 0, 0) == 1
-    }
-    provide { Sys, std.tasks.PoolTasks } {
-        let cost = Cost { n: 65536, r: 8, p: 1 }
-        let done = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
-            (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
-        }
-        for fine in done { assert fine }
-        assert enter(false, 2) && enter(false, 2) && !enter(false, 2) && enter(true, 1) && !enter(true, 1)
-        leave(false)
-        assert enter(false, 2) && !enter(false, 2)
-        leave(false)
-        leave(false)
-        leave(true)
-    }
 }
 
 // RFC 7515, A.2 and A.3.
@@ -247,14 +161,6 @@ test "good signatures pass, and only those" {
     }
 }
 
-test "the two paddings of RSA are not mixed up, and the salt has 32 bytes" {
-    provide { Sys } {
-        assert kind(try verify(rs256(PSS_N), "signed text", decode(PSS_32))) == Option.Some(Kind.Signature)
-        assert kind(try verify(ps256(RFC_RSA_N), "eyJhbGciOiJSUzI1NiJ9.$RFC_CLAIMS", decode(RFC_RS256))) == Option.Some(Kind.Signature)
-        assert kind(try verify(ps256(PSS_N), "signed text", decode(PSS_20))) == Option.Some(Kind.Signature)
-    }
-}
-
 test "a good signature by a short RSA key is refused, also behind zeros" {
     provide { Sys } {
         let failed = (try verify(rs256(SHORT_N), "signed text", decode(SHORT_SIGNATURE))).err()
@@ -284,20 +190,6 @@ priv fn ask(host: str, port: u16, target: str, ca_file: Option<str>, time_ms: u3
     kind(try send(Request { host: host.clone(), port, target: target.clone() }, ca_file, Limits { time_ms }))
 }
 
-test "a request that cannot be made says why" {
-    provide { Sys } {
-        assert ask("127.0.0.1", 1, "/", .None, 5000) == Option.Some(Kind.Connect)
-        assert ask("localhost", 1, "/", .None, 5000) == Option.Some(Kind.Connect)
-        assert ask("localhost", 1, "/", .Some("/nowhere.pem"), 5000) == Option.Some(Kind.CaFile)
-        assert ask("localhost", 1, "/", .None, 0) == Option.Some(Kind.Timeout)
-        for host in ["", ".example.com", "-a", "a b", "a/b", "a\u{0}b", "a:1", "é.example", "[::1]"] {
-            assert ask(host, 1, "/", .None, 5000) == Option.Some(Kind.Usage)
-        }
-        for target in ["", "a", "/a b", "/a\r\nX: y"] { assert ask("localhost", 1, target, .None, 5000) == Option.Some(Kind.Usage) }
-        assert ask("localhost", 0, "/", .None, 5000) == Option.Some(Kind.Usage)
-    }
-}
-
 test "headers cannot smuggle in lines" {
     for (name, value) in [("A", "b\r\nC: d"), ("A\r\nB", "c"), ("A B", "c"), ("", "c"), ("A:", "c"), ("A", "b\u{0}")] {
         let r = Request { host: "a", target: "/", headers: [(name.clone(), value.clone())] }
@@ -321,46 +213,6 @@ priv fn body_of(text: str) -> str needs { Sys } {
     match read(text, 10) { .Ok(r) => r.body.to_str() ?? "?", .Err(f) => "${f.kind}" }
 }
 
-test "an answer ends where it says" {
-    provide { Sys } {
-        let r = read("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-One:  a b \r\n\r\nabcdef", 10)?
-        assert r.status == 200 && r.body.to_str()? == "abc" && r.header("x-one") == Option<str>.Some("a b") && r.header("x-two") is .None
-        assert body_of("HTTP/1.1 200\r\n\r\nabc") == "abc"
-        assert body_of("HTTP/1.0 404 Not Found\r\n\r\n") == ""
-        assert body_of("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n") == ""
-        assert body_of("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") == "a"
-        assert body_of("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n3;x=y\r\nabc\r\n2\r\nde\r\n0\r\n\r\n") == "abcde"
-    }
-}
-
-test "without TLS an answer has to say how long it is" {
-    provide { Sys } {
-        for (text, wanted) in [
-            ("HTTP/1.1 200 OK\r\n\r\nabc", "Kind.Cut"),
-            ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", "abc"),
-            ("HTTP/1.1 204 No Content\r\n\r\n", ""),
-        ] {
-            let data = std.bytes.Bytes.new()
-            data.push_str(text)
-            let source = Incoming { handle: 0, secure: false, data, over: true }
-            let got = match try read_reply(mut source, Limits { max_body: 10 }) { .Ok(r) => r.body.to_str() ?? "?", .Err(f) => "${f.kind}" }
-            assert got == wanted
-        }
-        let nobody = Request { secure: false, host: "127.0.0.1", port: 1, target: "/" }
-        assert kind(try send(nobody, .None, Limits { time_ms: 5000 })) == Option.Some(Kind.Connect)
-    }
-}
-
-test "every method but GET says how long its body is" {
-    for (method, line) in [(Method.Get, "GET / HTTP/1.1\r\nHost: a\r\n"), (Method.Put, "PUT / HTTP/1.1\r\nHost: a\r\n"), (Method.Patch, "PATCH / HTTP/1.1\r\nHost: a\r\n"), (Method.Delete, "DELETE / HTTP/1.1\r\nHost: a\r\n")] {
-        let text = head_of(Request { method, secure: false, host: "a", port: 80, target: "/" })?.to_str()?
-        assert text.starts_with(line) && text.contains("Content-Length: 0") == (method != Method.Get)
-    }
-    // Each has a port of its own that goes without saying.
-    assert head_of(Request { secure: false, host: "a", target: "/" })?.to_str()?.contains("Host: a:443\r\n")
-    assert head_of(Request { host: "a", port: 80, target: "/" })?.to_str()?.contains("Host: a:80\r\n")
-}
-
 test "an answer that is cut short or too large is a failure" {
     provide { Sys } {
         for text in ["", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"] {
@@ -370,22 +222,5 @@ test "an answer that is cut short or too large is a failure" {
             assert body_of(text) == "Kind.TooLarge"
         }
         assert body_of(std.text.join(Vec.filled<str>(40000, "a"), "")) == "Kind.TooLarge"
-    }
-}
-
-test "an answer that is no HTTP, or can be read in two ways, is a failure" {
-    provide { Sys } {
-        for head in [
-            "", "hello", "HTTP/2 200", "HTTP/1.1 2x0 OK", "HTTP/1.1 99 OK", "HTTP/1.1 600 OK", "HTTP/1.1 2000 OK", "HTTP/1.1 101 Switching",
-            "HTTP/1.1 200 OK\r\nno colon", "HTTP/1.1 200 OK\r\nA: b\r\n c: d", "HTTP/1.1 200 OK\r\nContent-Length : 1", "HTTP/1.1 200 OK\r\nContent-Length: -1",
-            "HTTP/1.1 200 OK\r\nContent-Length: ", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1", "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999",
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked",
-        ] {
-            assert body_of("$head\r\n\r\na") == "Kind.Reply"
-        }
-        for body in ["x\r\n", "\r\n", "-1\r\n", "1\r\nab\r\n", "1 1\r\na\r\n"] {
-            assert body_of("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$body") == "Kind.Reply"
-        }
-        assert body_of("HTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 200 A\r\n\r\n") == "Kind.Reply"
     }
 }

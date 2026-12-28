@@ -55,9 +55,12 @@ def clean():
     server.remove(server.STATE)
 
 
+DEFAULT = ",".join(part for part in WHO if part != "cycles")
+
+
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parse.add_argument("--parts", default="resources,pages,browser,new-git,old-git,clone,push,push-first,later,later-row,agents,after-push,restart", help="which, with commas between them")
+    parse.add_argument("--parts", default=DEFAULT, help="which, with commas between them")
     parse.add_argument("--rounds", type=int, default=5)
     parse.add_argument("--quick", action="store_true", help="one round with few repeats, to see that it works")
     parse.add_argument("--variants", help="only these, with commas between them")

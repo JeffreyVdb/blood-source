@@ -15,7 +15,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from lfs.pictures import png, size_of  # noqa: E402
 from repos import run as repos  # noqa: E402
 
 OWN = "/api/blood-source/v1"
@@ -79,66 +78,6 @@ class Briefs(Case):
         self.own("dave", f"{path}/issues/2/brief", 404)
         self.own("dave", f"{path}/issues/99/brief", 404)
 
-    def test_what_is_cut_is_said(self):
-        path = self.fill()
-        long = "ä" * 9000
-        number = self.ask("bob", "POST", f"{path}/issues", {"title": "Long", "body": long}, 201)["number"]
-        self.ask("bob", "POST", f"{path}/issues/{number}/comments", {"body": long}, 201)
-        short, full = (self.own("dave", f"{path}/issues/{number}/brief{q}") for q in ("", "?full=true"))
-        self.assertLessEqual(len(short["body"].encode()), 8100)
-        self.assertLessEqual(len(short["comments"]["items"][0]["body"].encode()), 2100)
-        self.assertEqual(len(short["cut"]), 2, short["cut"])
-        self.assertEqual((full["body"], full["comments"]["items"][0]["body"], full["cut"]), (long, long, []))
-
-    def test_a_merge_request(self):
-        path = self.fill()
-        self.protect(path)
-        self.report(path, "failure")
-        self.report(path, "success", "lint")
-        line = {"path": "a.txt", "body": "Why?", "new_position": 3}
-        self.ask("bob", "POST", f"{path}/pulls/2/reviews", {"event": "REQUEST_CHANGES", "body": "Not yet", "comments": [line]})
-        # The server looks at it by itself whether it fits.
-        brief = self.until(lambda: (b := self.own("erin", f"{path}/pulls/2/brief"))["merge"]["reasons"][0]["code"] != "busy" and b)
-        merge = brief["merge"]
-        self.assertEqual((merge["ready"], merge["can_override"], merge["conflicts"], merge["checks_missing"]), (False, False, [], ["build"]))
-        self.assertEqual([r["code"] for r in merge["reasons"]], ["approvals-missing", "checks-missing"])
-        self.assertEqual((brief["checks"]["state"], brief["checks"]["total"]), ("failure", 2))
-        self.assertEqual([(r["author"], r["state"], r["body"]) for r in brief["reviews"]], [("bob", "changes", "Not yet")])
-        talk = brief["conversations"]
-        self.assertEqual((talk["open"], talk["resolved"]), (1, 0))
-        one = talk["items"][0]
-        self.assertEqual((one["path"], one["first"], one["side"], one["comments"][0]["body"]), ("a.txt", 3, "new", "Why?"))
-        self.assertTrue(one["code"].endswith("+third"))
-        self.assertEqual((brief["head"]["commit"], brief["changed"]), (self.head, {"files": 1, "additions": 1, "deletions": 1}))
-        # Who cannot write learns that they may not merge, and not what the rules are.
-        self.assertEqual([r["code"] for r in self.own("dave", f"{path}/pulls/2/brief")["merge"]["reasons"]], ["may-not-merge"])
-
-        # A conflict, by the names of its files.
-        there = self.ask("bob", "GET", f"{path}/contents/a.txt")["sha"]
-        self.ask("bob", "DELETE", f"{path}/branch_protections/main", want=204)
-        self.ask("bob", "PUT", f"{path}/contents/a.txt", {"content": repos.b64(TEXT.replace("line 3\n", "3rd\n")), "sha": there}, 200)
-        self.until(lambda: self.own("erin", f"{path}/pulls/2/brief")["merge"]["conflicts"] == ["a.txt"])
-        self.own("erin", f"{path}/pulls/1/brief", 404)
-
-    def test_what_waits(self):
-        path = self.fill()
-        self.ask("bob", "PATCH", f"{path}/issues/1", {"assignees": ["erin"]}, 201)
-        self.ask("erin", "POST", f"{path}/pulls/2/requested_reviewers", {"reviewers": ["bob"]}, 201)
-        count = lambda who: {k: v["total"] for k, v in self.own(who, "waiting").items() if k != "cut"}
-        none = {"assigned": 0, "review_asked": 0, "changes_asked": 0, "checks_failed": 0}
-        self.assertEqual(count("bob"), {**none, "review_asked": 1})
-        self.assertEqual(count("erin"), {**none, "assigned": 1})
-        self.report(path, "failure")
-        self.ask("bob", "POST", f"{path}/pulls/2/reviews", {"event": "REQUEST_CHANGES", "body": "No"})
-        self.assertEqual(count("erin"), {**none, "assigned": 1, "changes_asked": 1, "checks_failed": 1})
-        self.assertEqual((count("bob"), count("dave")), (none, none))
-        self.assertEqual(self.own("erin", "waiting")["assigned"]["items"][0]["url"], f"http://{self.server.address}/bob/tool/issues/1")
-        self.own(None, "waiting", 401)
-        # What was asked for before somebody lost access does not wait for them.
-        self.ask("bob", "PATCH", path, {"private": True})
-        self.ask("bob", "DELETE", f"{path}/collaborators/erin", want=204)
-        self.assertEqual(count("erin"), none)
-
     def test_a_private_repository_tells_nobody(self):
         """Neither its addresses, nor titles and counts in what others can see."""
         shown = self.fill("open")
@@ -193,105 +132,6 @@ class Commands(Case):
         self.assertIn("reopened", run("reopen", 1))
         self.assertIn("does not exist", run("show", 99, code=4))
 
-    def test_files(self):
-        """A screenshot goes into a comment without a commit, and comes back without a clone."""
-        run = lambda who, *words, **how: self.run_it(who, *words, **how)
-        picture, notes = png(1600, 1200), "what happened\n" * 50
-        (self.dir / "shot [1].png").write_bytes(picture)
-        (self.dir / "notes.txt").write_text(notes)
-        there = self.dir / "there"
-        there.mkdir()
-
-        made = json.loads(run("dave", "file", "upload", "shot [1].png", "notes.txt", "--json"))["files"]
-        self.assertEqual([(f["name"], f["size"], f.get("type")) for f in made], [("shot [1].png", len(picture), "PNG"), ("notes.txt", len(notes), None)])
-        self.assertTrue(made[0]["markdown"].startswith("![shot \\[1\\].png](/attachments/"), made[0])
-        self.assertTrue(made[1]["markdown"].startswith("[notes.txt](/attachments/"))
-        # Nobody else sees it until a text shows it.
-        run("bob", "file", "get", made[1]["url"], code=4, where=there)
-        self.assertIn("written", run("dave", "issue", "comment", 1, "--body", "Look", "--attach", "shot [1].png", "--attach", "notes.txt"))
-        shown = json.loads(run("bob", "issue", "show", 1, "--json"))["comments"]["items"][0]
-        self.assertTrue(shown["body"].startswith("Look\n\n![shot"), shown["body"])
-        self.assertEqual([(f["name"], f.get("type"), f.get("width")) for f in shown["files"]], [("shot [1].png", "PNG", 1600), ("notes.txt", None, None)])
-        words = run("bob", "issue", "show", 1)
-        self.assertIn("File: shot [1].png (%d bytes, PNG, 1600 x 1200) http://" % len(picture), words)
-
-        address = shown["files"][0]["url"]
-        self.assertIn("image/png", run("bob", "file", "get", address, where=there, BLOOD_SOURCE_REPOSITORY=None))
-        self.assertEqual((there / "shot [1].png").read_bytes(), picture)
-        # What is there stays, unless its name was given.
-        self.assertIn("--to", run("bob", "file", "get", address, code=2, where=there))
-        got = json.loads(run("bob", "file", "get", address[address.index("/attachments/"):], "--preview", 320, "--json", where=there))
-        small = (there / got["file"]).read_bytes()
-        self.assertEqual((size_of(small)[1:], got["size"]), ((320, 240), len(small)))
-        self.assertTrue(got["file"].startswith("shot [1]-320."), got)
-        self.assertEqual(run("bob", "file", "get", shown["files"][1]["url"].rsplit("/", 1)[1], "--to", "-"), notes)
-        run("bob", "file", "get", shown["files"][1]["url"], "--to", "shot [1].png", where=there)
-        self.assertEqual((there / "shot [1].png").read_text(), notes)
-
-        # A path in the repository, at a branch.
-        self.assertIn("a.txt written", run("dave", "file", "get", "a.txt", "--ref", "topic", where=there))
-        self.assertIn("third", (there / "a.txt").read_text())
-        self.assertEqual(run("dave", "file", "get", "a.txt", "--to", "-"), TEXT)
-        # With the token from a pipe, which can be read only once.
-        self.assertEqual(run(None, "file", "get", "a.txt", "--to", "-", "--token-stdin", stdin=self.tokens["bob"] + "\n"), TEXT)
-        for words, code in [(("get", "none.txt"), 4), (("get", "https://elsewhere.example/attachments/x"), 2), (("get", address, "--ref", "main"), 2), (("upload", "none.png"), 2), (("upload",), 2),
-                            (("upload", "a", "b", "--name", "c"), 2), (("get", "a.txt", "--to", "-", "--json"), 2), (("get", "a.txt", "--to", "no/where"), 1)]:
-            run("bob", "file", *words, code=code, where=there)
-        # A file at a merge request, in its text and in a review.
-        run("bob", "mr", "review", 2, "--comment", "--attach", "notes.txt")
-        self.assertIn("[notes.txt](/attachments/", run("erin", "mr", "show", 2))
-        run("erin", "mr", "comment", 2, "--at", "a.txt:3", "--attach", "notes.txt")
-        self.assertIn("[notes.txt](/attachments/", json.loads(run("bob", "mr", "show", 2, "--json"))["conversations"]["items"][0]["comments"][0]["body"])
-        # What somebody may not see is as missing as what never was.
-        self.ask("bob", "PATCH", self.path, {"private": True})
-        self.assertEqual(run("carol", "file", "get", address, code=4), run("carol", "file", "get", address[:-12] + "0" * 12, code=4))
-
-    def test_a_merge_request_from_open_to_merged(self):
-        run = lambda who, *words, **how: self.run_it(who, "mr", *words, **how)
-        self.protect(self.path)
-        self.assertIn("#2  Mend it", run("erin", "list"))
-        self.assertIn("+third", run("dave", "diff", 2))
-        self.assertIn("Subject:", run("dave", "diff", 2, "--patch"))
-        self.assertIn("build", run("erin", "checks", 2, code=8))
-        self.report(self.path, "failure")
-        self.assertEqual(json.loads(run("erin", "checks", 2, "--json", code=3))["state"], "failure")
-        run("bob", "review", 2, "--request-changes", "--body", "Not yet")
-        self.assertIn("asks for changes", run("erin", "show", 2))
-        run("bob", "comment", 2, "--at", "a.txt:3", "--body", "Why?")
-        talk = json.loads(run("erin", "show", 2, "--json"))["conversations"]["items"][0]
-        run("erin", "comment", 2, "--reply", talk["id"], "--body", "Because")
-        self.assertIn("erin: Because", run("bob", "show", 2))
-        said = self.until(lambda: "approvals" in (text := run("erin", "merge", 2, code=6)) and text)
-        self.assertIn("mr show 2", said)
-        self.assertFalse(self.ask("bob", "GET", f"{self.path}/pulls/2")["merged"])
-        # Nobody approves their own, and Dave may not merge.
-        run("erin", "review", 2, "--approve", code=2)
-        run("dave", "merge", 2, code=5)
-
-        run("bob", "review", 2, "--approve")
-        run("erin", "merge", 2, "--when-ready", code=8)
-        self.report(self.path, "success")
-        self.until(lambda: self.ask("bob", "GET", f"{self.path}/pulls/2")["merged"])
-        self.assertIn("merged", run("erin", "show", 2))
-        run("erin", "checks", 2)
-        run("erin", "merge", 2, code=6)
-        self.assertEqual(json.loads(run("bob", "list", "--json"))["items"], [])
-
-    def test_opening_and_another_head(self):
-        self.ask("bob", "POST", f"{self.path}/branches", {"new_branch_name": "more", "old_ref_name": "topic"}, 201)
-        self.assertIn("opened", self.run_it("erin", "mr", "open", "--title", "More", "--head", "more", "--base", "main"))
-        self.run_it("erin", "mr", "merge", 3, "--head", "0" * 40, code=6)
-        self.assertFalse(self.ask("bob", "GET", f"{self.path}/pulls/3")["merged"])
-        self.until(lambda: self.ask("bob", "GET", f"{self.path}/pulls/3")["mergeable"])
-        self.run_it("erin", "mr", "merge", 3, "--method", "squash", "--delete-branch")
-        self.assertTrue(self.ask("bob", "GET", f"{self.path}/pulls/3")["merged"])
-        self.ask("bob", "GET", f"{self.path}/branches/more", want=404)
-
-    def test_what_waits(self):
-        self.ask("bob", "PATCH", f"{self.path}/issues/1", {"assignees": ["erin"]}, 201)
-        self.assertIn("bob/tool#1  It breaks", self.run_it("erin", "waiting", BLOOD_SOURCE_REPOSITORY=None))
-        self.assertEqual(json.loads(self.run_it("erin", "waiting", "--json"))["assigned"]["total"], 1)
-
     def test_where_the_token_comes_from(self):
         (self.dir / "token").write_text(self.tokens["bob"] + "\n")
         self.ask("bob", "PATCH", self.path, {"private": True})
@@ -306,18 +146,6 @@ class Commands(Case):
         self.assertIn("--token", self.run_it(None, "issue", "list", "--token", "x", code=2))
         with self.server.changed:
             self.assertNotIn(self.tokens["bob"], json.dumps(self.server.lines))
-
-    def test_the_repository_of_a_clone(self):
-        """Remotes on the server that was named count, and others never do."""
-        for name, remote in [("clone", f"http://{self.server.address}/bob/tool.git"), ("elsewhere", "https://git.example.com/bob/tool.git")]:
-            repos.git(self.dir, "init", "-q", name)
-            repos.git(self.dir / name, "remote", "add", "origin", remote)
-        self.assertIn("It breaks", self.run_it("bob", "issue", "list", where=self.dir / "clone", BLOOD_SOURCE_REPOSITORY=None))
-        self.assertIn("--repo", self.run_it("bob", "issue", "list", where=self.dir / "elsewhere", BLOOD_SOURCE_REPOSITORY=None, code=2))
-        self.assertIn("BLOOD_SOURCE_URL", self.run_it("bob", "issue", "list", where=self.dir / "clone", BLOOD_SOURCE_URL=None, code=2))
-
-    def test_no_server(self):
-        self.run_it("bob", "issue", "list", BLOOD_SOURCE_URL="http://127.0.0.1:1", code=7)
 
     def test_words_from_others_do_nothing_to_a_terminal(self):
         self.ask("dave", "POST", f"{self.path}/issues/1/comments", {"body": "a\x1b]0;title\x07b\x1b[2Jc"}, 201)

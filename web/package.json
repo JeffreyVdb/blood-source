@@ -25,7 +25,6 @@
   "devDependencies": {
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "26.6.12",
-    "axe-core": "4.14.1",
     "eslint": "10.17.0",
     "eslint-plugin-solid": "0.20.1",
     "jsdom": "31.3.0",

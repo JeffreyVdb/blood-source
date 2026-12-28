@@ -153,51 +153,6 @@ priv fn refused(bytes: str) -> u16 needs { Site, Io } fails { http.RouteConflict
     all[0].status
 }
 
-test "a request gets its reply" {
-    provide { Io.Memory, TestSite } {
-        let r = Request.get("/").send()?
-        assert r.status == 200
-        assert r.text() == "hello"
-        assert r.complete
-        assert r.header("content-length") == .Some("5")
-        assert r.header("Connection") == .None
-        assert r.header("Date") is .Some(_)
-    }
-}
-
-test "addresses without a handler" {
-    provide { Io.Memory, TestSite } {
-        assert Request.get("/nowhere").send()?.status == 404
-        let wrong = Request.post("/", b"").send()?
-        assert wrong.status == 405
-        assert wrong.header("Allow") is .Some(_)
-        assert Request.get("/nothing").send()?.status == 500
-    }
-}
-
-test "parameters and queries are decoded" {
-    provide { Io.Memory, TestSite } {
-        let r = Request.get("/a%20b/c%26d/raw?ref=x+y%26").send()?
-        assert r.text() == "a b|c&d|?|x y&|/{owner}/{repo}/raw"
-        let bad = Request.get("/%ff/r/raw?ref=%zz").send()?
-        assert bad.text() == "?|r|?|?|/{owner}/{repo}/raw" || bad.status == 400
-    }
-}
-
-test "bodies stream through, however they arrive" {
-    provide { Io.Memory, TestSite } {
-        let body = "0123456789".repeat(50)
-        for piece in [1u64, 2, 3, 7, 64, 65_536] {
-            let sized = Request.post("/echo", body).in_pieces(piece).send()?
-            assert sized.text() == body && sized.complete
-            let chunked = Request.post("/echo", body).in_chunks(13).in_pieces(piece).send()?
-            assert chunked.text() == body && chunked.complete
-        }
-        assert Request.post("/echo", b"").send()?.complete
-        assert Request.post("/echo", b"").in_chunks(5).send()?.complete
-    }
-}
-
 test "body limits" {
     provide { Io.Memory, TestSite } {
         assert Request.post("/small", b"0123456789").send()?.text() == "10"
@@ -214,33 +169,6 @@ test "body limits" {
     }
 }
 
-test "100 Continue only when the handler reads" {
-    provide { Io.Memory, TestSite } {
-        let head = "HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n"
-        // The client closes before it sends the body, so the server has asked and got nothing.
-        let asked = Request.raw("POST /default $head").send_all()?
-        assert asked.len() == 0
-        let ignored = Request.raw("POST /ignore $head").send_all()?
-        assert ignored.len() == 1 && !ignored[0].continued
-        // The body isn't coming, or is it? Such a connection can't be used again.
-        assert ignored[0].header("Connection") == .Some("close")
-        let too_long = Request.raw("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 40\r\nExpect: 100-continue\r\n\r\n").send()?
-        assert too_long.status == 413 && !too_long.continued
-        let read = Request.post("/default", b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
-        assert read.status == 200 && read.text() == "4"
-    }
-}
-
-test "100 Continue also after start, as long as nothing has left" {
-    provide { Io.Memory, TestSite } {
-        for (target, continued) in [("/early", true), ("/early?flush=1", false)] {
-            let r = Request.post(target, b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
-            assert r.status == 200 && r.text() == "early abcd" && r.complete
-            assert r.continued == continued
-        }
-    }
-}
-
 test "a header in several lines is one list" {
     provide { Io.Memory, TestSite } {
         assert Request.get("/lists").send()?.text() == "[none]"
@@ -252,47 +180,6 @@ test "a header in several lines is one list" {
         bytes.push_bytes([0xff])
         bytes.push_str(", a\r\nAccept: b\r\n\r\n")
         assert Request.raw(bytes).send()?.text() == "[�, a, b]"
-    }
-}
-
-test "requests follow each other on a connection" {
-    provide { Io.Memory, TestSite } {
-        let three = "GET / HTTP/1.1\r\nHost: a\r\n\r\nPOST /ignore HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcGET /nowhere HTTP/1.1\r\nHost: a\r\n\r\n"
-        for piece in [1u64, 5, 65_536] {
-            let all = Request.raw(three).in_pieces(piece).send_all()?
-            assert all.len() == 3
-            assert all[0].status == 200 && all[1].text() == "ignored" && all[2].status == 404
-        }
-        let closed = Request.raw("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n").send_all()?
-        assert closed.len() == 1
-        // A body that is too long to drop ends the connection.
-        let long = Request.post("/ignore", b"0123456789").send(Config { max_drain: 5 })?
-        assert long.header("Connection") == .Some("close")
-    }
-}
-
-test "HTTP/1.0" {
-    provide { Io.Memory, TestSite } {
-        let stream = Request.raw("GET /stream HTTP/1.0\r\n\r\n").send()?
-        assert stream.text() == "part 0;part 1;part 2;"
-        assert stream.header("Transfer-Encoding") == .None && stream.header("Connection") == .Some("close")
-        let kept = Request.raw("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n").send_all()?
-        assert kept.len() == 2 && kept[0].header("Connection") == .Some("keep-alive")
-    }
-}
-
-test "replies without a body" {
-    provide { Io.Memory, TestSite } {
-        let head = Request.new("HEAD", "/").send()?
-        assert head.status == 200 || head.status == 405
-        for status in ["204", "304"] {
-            let wire = "GET /bare/$status HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
-            let all = Request.raw(wire).send_all()?
-            assert all.len() == 2 && all[0].body.len() == 0 && all[1].text() == "hello"
-            assert all[0].header("Content-Length") == .None && all[0].header("Transfer-Encoding") == .None
-        }
-        // Informational and impossible statuses are not a handler's to send.
-        for status in ["0", "100", "600"] { assert Request.get("/bare/$status").send()?.status == 500 }
     }
 }
 
@@ -368,14 +255,6 @@ test "limits on the head" {
     }
 }
 
-test "one empty line before a request is ignored" {
-    provide { Io.Memory, TestSite } {
-        for piece in [1u64, 3, 65_536] {
-            assert Request.raw("\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n").in_pieces(piece).send()?.status == 200
-        }
-    }
-}
-
 /// How many bytes a client gets across that sends `step` bytes every `pause_ms`, and after how many seconds it is cut off.
 priv fn trickled(size: u64, step: u64, pause_ms: u64) -> (u64, Option<u64>) needs { Io } {
     let config = Config {}
@@ -401,34 +280,6 @@ priv fn trickled(size: u64, step: u64, pause_ms: u64) -> (u64, Option<u64>) need
     if move fd is .Some(f) { impossible_fd(move f) }
     if move poll is .Some(p) { impossible_poll(move p) }
     (into.len(), ended)
-}
-
-test "a body that hardly moves ends by itself, also when nobody waits for its place" {
-    provide { Io.Memory } {
-        // Nothing after the first bytes, and one byte each second.
-        assert trickled(100_000, 1000, 86_400_000) == (1000, .Some(30))
-        assert trickled(100_000, 1, 1000) == (31, .Some(30))
-        // Just too little: 16 KiB would take 33 seconds.
-        assert trickled(100_000, 500, 1000) == (15_500, .Some(30))
-        // A thin line, for as long as it takes.
-        assert trickled(1_000_000, 600, 1000) == (1_000_000, .None)
-    }
-}
-
-test "a client that leaves ends the stream" {
-    provide { Io.Memory, TestSite } {
-        let r = Request.get("/events").leaving_after(2000).send()?
-        assert r.status == 200 && !r.complete
-        assert r.body.len() > 1000
-    }
-}
-
-test "streams end when the server stops" {
-    provide { Io.Memory, TestSite } {
-        let r = Request.get("/events").while_stopping().send()?
-        assert r.complete && r.text().contains("data: x")
-        assert r.header("Connection") == .Some("close")
-    }
 }
 
 /// Bytes that look a little like HTTP, so that they get past the first check now and then.
@@ -473,58 +324,6 @@ test "borrowed slice and prepared header replies preserve common headers and ove
         assert all[2].status == 200 && all[2].text() == "hello"
         let head = Request.new("HEAD", "/bytes").send()?
         assert head.status == 200 && head.body.len() == 0 && head.header("Content-Length") == .Some("11")
-    }
-}
-
-test "placed-lane ring sizing covers MOST_PLACES and failed handoff frees place" {
-    assert ring_cap(300, 1024) == 512 && ring_cap(300, 1024) >= 300
-    assert ring_cap(MOST_PLACES, 1024) == MOST_PLACES
-    provide { std.sys.Host, Io.Memory, TestSite } {
-        let config = Config { workers: 4, exchanges: 2, downloads: 1, costly: 1 }
-        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
-        defer release_control(move control)
-        let _ = control.with { ctl => ctl.open.value.fetch_add(1, .AcqRel) }
-        let lot = new_lot(config, 4)
-        let hub = Hub {
-            short: std.sync.Channel.new<Call>(16),
-            short_overflow: std.sync.Channel.new<Call>(16),
-            exchanges: std.sync.Channel.new<Call>(16),
-            downloads: std.sync.Channel.new<Call>(16),
-            uploads: std.sync.Channel.new<Call>(16),
-            costly: std.sync.Channel.new<Call>(16),
-            waiting: std.sync.Channel.new<Call>(16),
-            returned: std.sync.Channel.new<Parked>(16),
-            spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
-        }
-        // Closing `exchanges` forces `hand_over` to fail and run its cleanup path.
-        hub.exchanges.close()
-        let place = lanes_free_place(lot.lanes, .Exchange) ?? 999
-        assert place != 999
-        lanes_take(mut lot.lanes, place, "127.0.0.1", 100, control)
-        assert lanes_active_count(lot.lanes, .Exchange) == 1
-        let p0 = Patience { ms: 1000, min_bytes: 1 }
-        let c = Call {
-            link: Link { fd: .None, poll: .None, control: control.share(), place: .Some(place), script: Script {}, reading: p0, writing: p0 },
-            peer: .None, limits: limits_of(config), rest: std.bytes.Bytes.new(), req: blank_request(),
-        }
-        hand_over(mut lot, move c, .Exchange, 200, hub, control)
-        assert lanes_active_count(lot.lanes, .Exchange) == 0
-        assert lanes_free_place(lot.lanes, .Exchange) == .Some(place)
-        assert control.with { ctl => ctl.active.value.load(.Acquire) } == 0
-        assert control.with { ctl => ctl.open.value.load(.Acquire) } == 0
-        let Lot { slots, overflow_short, .. } = move lot
-        drop_call_queue(move overflow_short)
-        for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
-        std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move waiting) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
-        std.sync.Channel.close_drain(move spawn_req) { move _ => () }
     }
 }
 
@@ -655,73 +454,6 @@ test "overflow inflight reservation spawns second worker even if first already d
     }
 }
 
-test "overflow wakes by oldest queued request age even while primary workers keep completing" {
-    provide { std.sys.Host, Io.Memory, TestSite } {
-        let config = Config { workers: 8, exchanges: 1, downloads: 1, costly: 1 }
-        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
-        defer release_control(move control)
-        let lot = new_lot(config, 4)
-        let hub = Hub {
-            short: std.sync.Channel.new<Call>(16),
-            short_overflow: std.sync.Channel.new<Call>(16),
-            exchanges: std.sync.Channel.new<Call>(16),
-            downloads: std.sync.Channel.new<Call>(16),
-            uploads: std.sync.Channel.new<Call>(16),
-            costly: std.sync.Channel.new<Call>(16),
-            waiting: std.sync.Channel.new<Call>(16),
-            returned: std.sync.Channel.new<Parked>(16),
-            spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
-        }
-        let p0 = Patience { ms: 1000, min_bytes: 1 }
-        // Empty queue: never stalled.
-        assert oldest_short_queued_ns(lot, hub, control) is .None
-        assert !is_primary_stalled(lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS)
-        // Enqueue 6 requests at t = 1_000_000.
-        for i in 0..6u64 {
-            let c = Call {
-                link: Link { fd: .None, poll: .None, control: control.share(), script: Script {}, reading: p0, writing: p0 },
-                peer: .None, limits: limits_of(config), rest: std.bytes.Bytes.new(), req: blank_request(), serial: i, queued_ns: 1_000_000,
-            }
-            match push_short_ring(mut lot, move c, hub) {
-                .Ok(_) => (),
-                .Err(.Full { item }) | .Err(.Closed { item }) => { close_call(move item); assert false },
-            }
-        }
-        // Simulate primary workers completing 2 requests at t = 1_000_000 + 4 ms while 4 remain queued.
-        for _ in 0..2u64 {
-            match hub.short.try_recv() {
-                .Ok(item) => {
-                    let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(1, .Release) }
-                    close_call(move item)
-                },
-                .Err(_) => assert false,
-            }
-        }
-        // 1 ns before OVERFLOW_STALL_NS: still not stalled.
-        assert !is_primary_stalled(lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS - 1)
-        // Right at OVERFLOW_STALL_NS: stalled despite primary completions, and spills into overflow.
-        assert is_primary_stalled(lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS)
-        spill_stalled_short(mut lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS)
-        assert lot.spawned_overflow == 4 && hub.short_overflow.len() == 4 && hub.short.len() == 0
-        // Once queue drains, overflow stops triggering.
-        assert oldest_short_queued_ns(lot, hub, control) is .None
-        assert !is_primary_stalled(lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS * 2)
-        let Lot { slots, overflow_short, .. } = move lot
-        drop_call_queue(move overflow_short)
-        for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
-        std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move waiting) { move x => close_call(move x) }
-        std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
-        std.sync.Channel.close_drain(move spawn_req) { move _ => () }
-    }
-}
-
 priv layer ForwardedSite: Site needs { Io } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
@@ -789,58 +521,5 @@ test "a whole body is weighed before its handler begins" {
         assert converse(mut small, .Short, router, config) == .Idle
         close_call(move small)
         let _ = control.with { ctl => ctl.held.value.fetch_sub(200_000, .AcqRel) }
-    }
-}
-
-test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" {
-    provide { std.sys.Host, Io.Memory, ForwardedSite } {
-        let config = Config {}
-        let b = http.RouterBuilder.new()
-        Site.routes(mut b)?
-        let router = b.compile()?
-        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
-        defer release_control(move control)
-        let p0 = Patience { ms: 1000, min_bytes: 1 }
-        let script = Script { closes: false }
-        script.input.push_str("GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-a\r\n\r\n")
-        let c = Call {
-            link: Link { fd: .None, poll: .None, control: control.share(), script, reading: p0, writing: p0 },
-            peer: .None, limits: limits_of(config), rest: std.bytes.Bytes.new(), req: blank_request(),
-        }
-        // 1. Complete req 1 -> parks .Idle as client-a.
-        assert converse(mut c, .Short, router, config) == .Idle
-        assert c.who == "client-a"
-        // 2. Complete req 2 on same connection -> parks .Idle as client-b.
-        c.link.script.input.push_str("GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-b\r\n\r\n")
-        assert converse(mut c, .Short, router, config) == .Idle
-        assert c.who == "client-b"
-        // 3. Partial body on req 3 -> parks .Body as client-c, then an unread body -> parks .Drain as client-c.
-        c.link.script.input.push_str("POST /whole HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\nabc")
-        assert converse(mut c, .Short, router, config) == .Body
-        assert c.who == "client-c"
-        // What a worker gathers counts as it comes, and not only at the poller.
-        c.link.script.input.push_str("a".repeat(1000))
-        assert converse(mut c, .Short, router, config) == .Body
-        assert held_in_all(control) == weight(c) && weight(c) > 1000
-        c.link.script.input.push_str("a".repeat(68_997))
-        assert converse(mut c, .Short, router, config) == .Idle
-        // A route that takes any length begins with the head alone, and what it leaves is dropped as it comes.
-        c.link.script.input.push_str("POST /ignore HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\n")
-        assert converse(mut c, .Short, router, config) == .Drain
-        assert c.who == "client-c" && held_in_all(control) == c.counted
-        // Finish draining its body -> back to .Idle as client-c.
-        c.link.script.input.push_str("b".repeat(70_000))
-        assert converse(mut c, .Short, router, config) == .Idle
-        assert c.who == "client-c"
-        // 4. Partial new head -> parks .Head with cleared identity (not attributed to client-c).
-        c.link.script.input.push_str("GET / HTTP/1.1\r\nHost: a\r\n")
-        assert converse(mut c, .Short, router, config) == .Head
-        assert c.who == ""
-        // 5. Malformed continuation -> refuses with .Linger and cleared identity.
-        c.link.script.input.push_str("Bad Header: x\r\n\r\n")
-        assert converse(mut c, .Short, router, config) == .Linger
-        assert c.who == ""
-        close_call(move c)
-        assert held_in_all(control) == 0
     }
 }

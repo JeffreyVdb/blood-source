@@ -285,7 +285,7 @@ The router and the server already have every address of phase 3. Most pages are 
 
    Inside a repository, `RepoFrame` has drawn the head and the tabs around it. Loading, errors, 404, being offline, focus and the scroll position are done.
 3. A new address is a line in `web/src/app/router.ts`. With `page(...)` its data and code are fetched when somebody points at a link.
-4. Add tests to `tests/web/pages.mjs`, and look at it: `tests/web/shoot.py /ada/engine/branches`.
+4. Look at the page with `tests/web/shoot.py /ada/engine/branches`.
 
 [web/README.md](../web/README.md) has the shared parts, forms, shortcuts and pictures.
 
@@ -351,7 +351,7 @@ The same four pages stand in the settings of a repository, of an organisation an
 1. **Server**, `server/src/web/page/repository_settings.blood`: a `Section` in `all_sections()` with its name and the permission that it needs, an arm in `reply_section`, and a function with the shape of its answer. The answer has `page`, `section`, `sections` and `repo` like the others. What somebody may change is still decided for each request.
 2. **Interface**, `web/src/features/repository-settings/sections.ts`: the same name, the words for the list from `locales/en-GB.po`, and `sectionPage(lazy(() => import('./...')))`. That makes it a chunk of its own.
 3. The component gets `data`. It is made of `<Part>`s, with forms from `createSettingsForm`: they say when something was saved, put errors at the field, and ask before somebody leaves with something that was not sent. `<NotOffered>` says why something is missing, `<Confirm>` and `<ConfirmByName>` ask before something dangerous.
-4. The shape goes into `shapes-settings.ts`, a test into `tests/web/settings.mjs`, and the row in SETTINGS.md is marked.
+4. The shape goes into `shapes-settings.ts`, and the row in SETTINGS.md is marked.
 
 A link shows when both lists have the section, so neither side can show a page that the other lacks. `/user/settings` and `/admin` work the same way, with `own.blood` and `site.blood` on the server.
 
@@ -364,7 +364,7 @@ Everything in a repository is hostile: contents, file names, branch names, commi
 - Text goes in as text. There is no `innerHTML` but `<Rendered>`.
 - `raw` and `media` never answer with a type that a browser runs: text is `text/plain`, everything else a download, with `nosniff` and a policy of `sandbox; default-src 'none'`. Images get their real type only when their first bytes prove one of PNG, JPEG, GIF, WebP or AVIF.
 - These rules are for the web addresses. The API's `raw` never names an image type at all.
-- SVG is shown with `<img>`, which runs no scripts. Only `raw` and `media` of the web addresses send it as `image/svg+xml`, with that same policy and `style-src 'unsafe-inline'` for its own colours. Opened directly it has an origin of its own and runs nothing: `tests/web/source.mjs` tries it.
+- SVG is shown with `<img>`, which runs no scripts. Only `raw` and `media` of the web addresses send it as `image/svg+xml`, with that same policy and `style-src 'unsafe-inline'` for its own colours. Opened directly it has an origin of its own and runs nothing.
 - Links in Markdown may be `http`, `https`, `mailto` or relative. Those to other hosts get `rel="nofollow noopener noreferrer"`. Images of other hosts are not loaded: they would tell strangers who reads what. They become links.
 - The content policy of the interface forbids inline scripts, inline styles and other hosts.
 - Changes with a cookie have to come from our own pages: `bs.web.caller` checks `Sec-Fetch-Site` and `Origin`.

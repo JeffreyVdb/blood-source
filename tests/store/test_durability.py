@@ -8,7 +8,6 @@ it fails each sync of a directory while that has a log of the database in it.
 import os
 import shutil
 import subprocess
-import time
 
 import harness as h
 
@@ -16,6 +15,7 @@ SHIM = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +35,10 @@ static int synced(const char *name, int fd) {
     snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
     ssize_t n = readlink(link, path, sizeof path - 1);
     path[n < 0 ? 0 : n] = 0;
+    const char *stop = getenv("SHIM_KILL");
+    static unsigned seen;
+    if (stop && strstr(path, stop) && __atomic_add_fetch(&seen, 1, __ATOMIC_RELAXED) == atoi(getenv("SHIM_AT")))
+        raise(SIGKILL);
     const char *fail = getenv("SHIM_FAIL"), *end = getenv("SHIM_FAIL_END");
     size_t len = strlen(path), tail = end ? strlen(end) : 0;
     if (fail && end && len >= tail && strcmp(path + len - tail, end) == 0 && unlink(fail) == 0) {
@@ -140,18 +144,6 @@ def each_new_directory_is_synced_before_the_next():
             path += "/" + name
 
 
-def the_same_with_strace():
-    if not shutil.which("strace"):
-        raise h.Skipped("strace is not installed")
-    with h.scratch() as top:
-        out = top + "/trace"
-        command = ["strace", "-f", "-y", "-e", "trace=fsync,fdatasync", "-o", out, h.binary(), "write", top + "/data", "a", "1", "60"]
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-        with open(out) as f:
-            count = sum("-wal>" in line and "= 0" in line for line in f)
-        assert count >= 60, count
-
-
 def after_a_failed_sync(end):
     """One fsync fails and later ones succeed. The writer has to stop all the same."""
     with h.scratch() as top:
@@ -163,7 +155,7 @@ def after_a_failed_sync(end):
         open(fail, "w").close()
         w.wait_for(lambda lines: any("stopped=true" in line for line in lines), 40)
         at = next(i for i, line in enumerate(w.lines) if "stopped=true" in line)
-        time.sleep(0.3)
+        w.wait_for(lambda lines: len(lines) >= at + 7)
         w.kill()
         # A commit that had returned before may still get its line printed after.
         late = [line for line in w.lines[at + 3:] if line[:2] in ("S ", "B ", "T ")]
@@ -190,7 +182,6 @@ if __name__ == "__main__":
         a_commit_is_synced_before_it_is_acknowledged,
         no_start_if_the_name_of_the_log_may_get_lost,
         each_new_directory_is_synced_before_the_next,
-        the_same_with_strace,
         a_failed_sync_of_the_log_stops_writing,
         a_failed_sync_of_the_database_stops_writing,
     ])

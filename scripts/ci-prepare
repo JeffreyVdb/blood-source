@@ -31,9 +31,9 @@ for package in aardvark-dns binutils clang curl git iproute2 iptables libclang-r
 done
 if [ "${#packages[@]}" -gt 0 ]; then
     say "Installing ${packages[*]}"
-    as_root apt-get update --quiet=2
+    as_root apt-get -o Acquire::Retries=4 update --quiet=2
     as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
-        apt-get install --quiet=2 --yes --no-install-recommends "${packages[@]}"
+        apt-get -o Acquire::Retries=4 install --quiet=2 --yes --no-install-recommends "${packages[@]}"
 fi
 
 # Tests of a full disk mount a small file system in a user namespace, which Ubuntu 24.04 forbids.

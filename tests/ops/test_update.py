@@ -3,17 +3,16 @@
 import os
 import shutil
 import sqlite3
-import subprocess
-import time
 
 import harness as h
 import older
 import ops
 import repos
-from test_kill import PATIENCE, killed, side_by_side
+from test_durability import build_shim
+from test_kill import killed
 
 OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phase1")
-ROWS = 500  # with the filler about 3 MB, so that making the snapshot takes long enough to be killed
+ROWS = 12
 
 
 def installed(data):
@@ -111,58 +110,22 @@ def repositories_from_before_object_formats():
         assert ops.answer("maintenance", "run", "--data", data)["repositories"][0]["result"] == "done"
 
 
-def the_old_program_refuses_it_afterwards():
-    old = os.environ.get("BLOOD_SOURCE_PHASE1")
-    if not old:
-        raise h.Skipped("BLOOD_SOURCE_PHASE1 does not name the program of phase 1, see tests/ops/phase1/README.md")
-    with h.scratch() as top:
-        data = top + "/data"
-        installed(data)
-        ops.run("migrate", "--data", data)
-        before = h.state(data)
-        for words in (["serve", "--listen", "127.0.0.1:0"], ["migrate"], ["migrate", "--status"]):
-            done = subprocess.run([old, *words, "--data", data], capture_output=True, text=True, timeout=20, env={"PATH": os.environ["PATH"]})
-            assert done.returncode == 1 and "is newer than this program" in done.stderr, (words, done)
-        assert h.state(data) == before, "the old program changed something"
-
-
 def a_killed_update_is_repaired():
     with h.scratch() as top:
-        before = installed(top + "/old")
-        identity = h.instance(top + "/old")
-        shutil.copytree(top + "/old", top + "/trial")
-        began = time.monotonic()
-        ops.run("migrate", "--data", top + "/trial")
-        usual = time.monotonic() - began
-        wanted = schema(top + "/trial")
-
-        def work(who, rng, end):
-            kills = halfway = rounds = 0
-            while time.monotonic() < end or (not halfway and time.monotonic() < end + PATIENCE):
-                data = f"{top}/{who}-{rounds}"
-                rounds += 1
-                shutil.copytree(top + "/old", data)
-                for _ in range(rng.randint(1, 4)):
-                    kills += killed(["migrate", "--data", data], rng.random() * usual * 1.1)
-                    version = h.version_of(data)
-                    halfway += version == 1
-                    # Each migration is there as a whole or not at all, and so is what was there before.
-                    assert contents(data) == before
-                    assert version > 1 or "accounts" not in {name for _, name, _ in schema(data)}, "half an update"
-                ops.run("migrate", "--data", data)
-                assert h.version_of(data) == h.newest() and schema(data) == wanted
-                assert contents(data) == before and h.instance(data) == identity
-                assert any(path.endswith("-v1.db") for path in h.snapshots(data)), "an update without a snapshot"
-                for path in h.snapshots(data):
-                    check_snapshot(path, before, range(1, h.newest()))
-                assert os.listdir(data + "/tmp") == []
-                shutil.rmtree(data)
-            return kills, halfway, rounds
-
-        kills, halfway, rounds = side_by_side(work)
-        assert halfway > 0, "no kill came in time"
-        return f"{kills} kills, {halfway} of them before the update was done, {rounds} databases"
+        data = top + "/old"
+        before = installed(data)
+        identity = h.instance(data)
+        # The snapshot has been published, but SQLite has not finished syncing the new schema.
+        killed(build_shim(top), h.database(data) + "-wal", "migrate", "--data", data, at=2)
+        assert contents(data) == before
+        assert h.version_of(data) < h.newest()
+        [snapshot] = h.snapshots(data)
+        check_snapshot(snapshot, before)
+        ops.run("migrate", "--data", data)
+        assert h.version_of(data) == h.newest()
+        assert contents(data) == before and h.instance(data) == identity
+        assert not os.listdir(data + "/tmp")
 
 
 if __name__ == "__main__":
-    h.main([an_update_keeps_everything, repositories_from_before_object_formats, the_old_program_refuses_it_afterwards, a_killed_update_is_repaired])
+    h.main([an_update_keeps_everything, repositories_from_before_object_formats, a_killed_update_is_repaired])

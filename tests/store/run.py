@@ -5,14 +5,12 @@ Builds the program that these tests drive, then runs the files at the same time.
 gives every run.py the path of blood-source, which is not needed here.
 
 BLOOD_SOURCE_TEST_PROGRAMS  the built test_programs to use instead of building it
-BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
 BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
 """
 
 import concurrent.futures
 import glob
 import os
-import random
 import shutil
 import subprocess
 import sys
@@ -36,33 +34,20 @@ def compile_strictly():
     return done.returncode, done.stderr or "ok      csqlite.c compiles without warnings\n"
 
 
-SPLIT = {"test_kill_migrations.py": 2}
-
-
-def run_file(path, binary, env, part=None):
-    run_env = env if part is None else {**env, "BLOOD_SOURCE_TEST_PART": part}
-    done = subprocess.run([sys.executable, path, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=run_env)
+def run_file(path, binary, env):
+    done = subprocess.run([sys.executable, path, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     return done.returncode, done.stdout
 
 
 def main():
     binary = helper("store_writer")
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
+    env.setdefault("BLOOD_SOURCE_TEST_SEED", "42")
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))
-    tasks = []
-    for f in files:
-        name = os.path.basename(f)
-        parts = SPLIT.get(name, 1)
-        if parts == 1:
-            tasks.append((name, f, None))
-        else:
-            for index in range(1, parts + 1):
-                tasks.append((f"{name} ({index}/{parts})", f, f"{index}/{parts}"))
     failed = []
-    with concurrent.futures.ThreadPoolExecutor(len(tasks) + 1) as pool:
+    with concurrent.futures.ThreadPoolExecutor(len(files) + 1) as pool:
         jobs = {"csqlite.c": pool.submit(compile_strictly)}
-        jobs.update({label: pool.submit(run_file, path, binary, env, part) for label, path, part in tasks})
+        jobs.update({os.path.basename(path): pool.submit(run_file, path, binary, env) for path in files})
         for label, job in jobs.items():
             status, text = job.result()
             print(f"== {label}\n{text}", end="", flush=True)

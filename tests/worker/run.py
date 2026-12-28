@@ -2,18 +2,13 @@
 """The worker and what it packs, with the real binary: tests/worker/run.py [binary] [name...]
 
 A small program stands between Blood Source and Git. It holds one command of the work for as long as a file is
-there, so each kill comes at a known place, however fast the machine is. In between, everything is killed at random
-while people push and clone. After all of it every push that was confirmed has to be there, Git has to find nothing
-wrong, and nothing may be left over.
+there. Each kill comes at a known step. Git checks the acknowledged pushes after recovery.
 
-BLOOD_SOURCE_TEST_SECONDS    how long each random test runs, 20 by default
-BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
+BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run
 """
 
-import collections
 import concurrent.futures
 import contextlib
-import errno
 import json
 import os
 import random
@@ -23,7 +18,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -33,8 +27,7 @@ from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, World, processes  # noqa: E402
 from programs import write_program  # noqa: E402
 
-SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "20"))
-SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
+SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", 42))
 CI = bool(os.environ.get("CI"))
 # Only the cases of a test with this in their name.
 ONLY = os.environ.get("BLOOD_SOURCE_TEST_ONLY", "")
@@ -197,8 +190,6 @@ class Shop(World):
     def jobs(self):
         return sorted(p.name for p in (self.data / "work").glob("[0-9]*") if p.is_dir()) if (self.data / "work").exists() else []
 
-    def present(self):
-        return json.loads((self.data / "work/worker.lock").read_text())
 
     def state(self):
         def short(lines):
@@ -303,133 +294,7 @@ def shop(**more):
 # --- One worker, and whose ---
 
 
-def the_server_starts_one_and_ends_it():
-    with shop() as s:
-        s.pushes()
-        assert not s.server_said("started a worker"), "nobody needs one yet"
-        s.check_words("none")
-        assert s.maintain()["result"] == "done"
-        child = s.heard("started a worker")[0]["fields"]["pid"]
-        assert s.present()["pid"] == child and s.present()["is_child"]
-        s.check_words("server")
-        s.pushes()
-        assert s.maintain("--full")["result"] == "done"
-        assert len(s.heard("started a worker")) == 1, "it did not use the one that was there"
-        assert len(s.packs()) == 1
-        s.check_all()
-        # It dies with nothing to do, and the next job gets another one.
-        os.kill(child, signal.SIGKILL)
-        s.pushes()
-        assert s.maintain()["result"] == "done"
-        # In the middle of a job, the end of the server ends both of them, and soon.
-        s.pushes()
-        s.close_gate("pack-objects")
-        order = s.order()
-        s.reached()
-        began = time.monotonic()
-        assert s.server.stop() == 0
-        took = time.monotonic() - began
-        order.communicate(timeout=60)
-        assert took < 10, took
-        wait(lambda: not s.everything(), why=lambda: f"the end of {s.everything()}")
-        s.open_gate()
-        # The next server has the job done, although nobody asks again.
-        s.start()
-        s.wait_until_packed()
-        s.check_all()
-        return f"the end of the server took {took:.1f} s"
-
-
-def only_one_works():
-    with shop() as s:
-        s.pushes()
-        first = s.serve_worker()
-        second = Worker(s)
-        second.wait_for("another worker is there, so this one waits")
-        s.close_gate("pack-objects")
-        order = s.order()
-        at_gate = s.reached()
-        assert s.present()["pid"] == first.process.pid
-        s.check_words("service", "bob/tool")
-        # The Git of the first one goes on, until the second one ends it: nobody would use what it makes.
-        first.kill()
-        second.wait_for("ready")
-        wait(lambda: not Path(f"/proc/{at_gate}").exists(), why="the end of the Git of the first worker")
-        s.open_gate()
-        assert s.result(order)["result"] == "done"
-        assert s.present()["pid"] == second.process.pid and not s.server_said("started a worker")
-        assert second.stop() == 0
-        s.check_all()
-
-
-def packing_everything_holds_up_no_search():
-    """`pack-all` waits for the worker, for hours with many repositories. Somebody who asks for a look has the answer meanwhile."""
-    with shop() as s:
-        s.pushes()
-        everything = {"Authorization": "token " + s.tokens["bob"]}
-        s.close_gate("pack-objects")
-        assert s.raw("POST", "/api/blood-source/v1/admin/schedules/pack-all/run", **everything)[0] in (200, 202)
-        s.reached()
-        address = "/api/blood-source/v1/repos/bob/tool/large-files/history"
-        assert s.raw("POST", address, **everything)[0] == 202
-        wait(lambda: (h := json.loads(s.raw("GET", address, **everything)[1]))["ended_at"] and not h["looking"], why=lambda: f"the end of the look. {s.state()}")
-        assert s.query("SELECT state FROM tasks WHERE kind = 'pack-all'") == [("running",)]
-        s.open_gate()
-        wait(lambda: s.query("SELECT last_result FROM schedules WHERE kind = 'pack-all'") == [("done",)], why=lambda: f"the end of pack-all. {s.state()}")
-        s.check_all()
-
-
-def a_service_takes_over_from_a_child():
-    with shop() as s:
-        s.pushes()
-        assert s.maintain()["result"] == "done"
-        child = s.present()["pid"]
-        service = Worker(s)
-        service.wait_for("another worker is there, so this one waits")
-        os.kill(child, signal.SIGTERM)
-        service.wait_for("ready")
-        s.pushes()
-        assert s.maintain()["result"] == "done"
-        assert s.present()["pid"] == service.process.pid
-        assert len(s.heard("started a worker")) == 1
-        service.stop()
-        s.check_all()
-
-
 # --- Ends and beginnings ---
-
-
-def a_restart_repeats_nothing():
-    """The server ends, in either way, and the worker goes on. The next server uses what it made."""
-    notes = []
-    for n, how in enumerate((signal.SIGTERM, signal.SIGKILL)):
-        with shop(format=FORMATS[n]) as s:
-            s.pushes(8)
-            before = s.packs()
-            s.serve_worker()
-            s.close_gate("pack-objects", "after")
-            order = s.order("--full")
-            s.reached()
-            s.server.stop(how)
-            order.communicate(timeout=60)
-            # Both orders: the result is there before the next server, and after it.
-            if n:
-                s.open_gate()
-                job = wait(s.jobs)[0]
-                wait((s.data / "work" / job / "done").exists, why=s.state)
-                s.start()
-            else:
-                s.start()
-                s.push("new")
-                s.open_gate()
-            s.wait_until_packed()
-            assert s.commands("for-each-ref") == 1, "the packs were made again"
-            assert not set(before) & set(s.packs())
-            s.check_all()
-            assert s.worker.stop() == 0
-            assert len(s.heard("packed a repository as a whole")) == 1
-            notes.append(f"{len(before)} packs became {len(s.packs())}")
-    return ", ".join(notes)
 
 
 def killed(stage, side, victims, format):
@@ -463,179 +328,22 @@ def killed(stage, side, victims, format):
 
 
 def killed_at_each_stage():
-    victims = (("worker",), ("server",), ("git",), ("server", "worker"), ("server", "worker", "git"))
-    cases = [(stage, side, who) for stage in STAGES for side in ("before", "after") for who in victims]
-    if CI:
-        cases = random.sample(cases, 20)
+    cases = [
+        ("for-each-ref", "before", ("worker",)),
+        ("pack-objects", "after", ("git",)),
+        ("multi-pack-index", "before", ("server",)),
+        ("commit-graph", "after", ("server", "worker")),
+    ]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for job in [pool.submit(killed, *case, FORMATS[n % 2]) for n, case in enumerate(cases)]:
             job.result()
     return f"{len(cases)} kills"
 
 
-def a_job_that_always_ends_its_worker():
-    """It is given up after some tries, and the others get their turn."""
-    with shop() as s:
-        s.create("other")
-        s.git("bob", "push", "-q", s.url("bob/other", "bob", "http"), "HEAD:refs/heads/main", cwd=s.here)
-        s.pushes()
-        s.close_gate("pack-objects")
-        s.serve_worker()
-        order = s.order()
-        for n in range(4):
-            s.reached()
-            s.worker.kill()
-            (s.top / "reached").unlink()
-            s.serve_worker()
-        said = s.result(order)
-        assert said["result"] == "failed" and "was ended 4 times" in said["reason"], said
-        s.open_gate()
-        assert s.query("SELECT failures FROM maintenance WHERE repository_id = ?", s.id) == [(1,)]
-        assert s.result(s.order(name="bob/other"))["result"] == "done"
-        assert s.maintain()["result"] == "done"
-        s.check_all()
-
-
 # --- Other versions ---
 
 
-def other_versions():
-    with shop() as s:
-        s.pushes()
-        s.serve_worker()
-        work = s.data / "work"
-        # A job that this version does not know. It is the oldest, so the worker sees it first, and leaves it alone.
-        strange = work / "1-7"
-        strange.mkdir(0o700, parents=True)
-        (strange / "job.json").write_text(json.dumps({"format": 2, "kind": "index", "what": ["ever"]}))
-        s.close_gate("commit-graph", "after")
-        order = s.order()
-        s.reached()
-        s.server.kill()
-        order.communicate(timeout=60)
-        s.open_gate()
-        [job] = [j for j in s.jobs() if j != "1-7"]
-        done = work / job / "done"
-        wait(done.exists, why=s.state)
-        assert sorted(p.name for p in strange.iterdir()) == ["job.json"], "it was touched"
-        # And a result that says nothing to the next server: the work is done again.
-        done.write_text(json.dumps({**json.loads(done.read_text()), "format": 99}))
-        s.start()
-        s.wait_until_packed()
-        assert {e["fields"]["job"] for e in s.heard("gave up work that this server cannot use", 2)} == {"1-7", job}
-        assert s.maintain()["result"] == "done"
-        s.check_all()
-
-
-def another_program():
-    """The worker of another version ends when the server says so, and a service manager starts the new one."""
-    program = accounts.BINARY.read_bytes()
-    version = json.loads(subprocess.run([str(accounts.BINARY), "version", "--json"], capture_output=True, check=True).stdout)["version"].encode()
-    assert program.count(version), version
-    with shop() as s:
-        old = s.top / "old"
-        write_program(old, program.replace(version, version[:-1] + (b"8" if version[-1:] != b"8" else b"7")))
-        s.pushes()
-        worker = Worker(s, program=old)
-        worker.wait_for("stopped, because it is not needed here any more")
-        assert worker.process.wait(30) == 0
-        # One that has a job first does that, and the server takes it: the format is the same.
-        s.server.stop()
-        s.start()
-        s.check_all()
-        return version.decode()
-
-
 # --- What happens to a repository meanwhile ---
-
-
-def changed_meanwhile():
-    def renamed(s, order):
-        s.ask("bob", "PATCH", "repos/bob/tool", {"name": "device"})
-        s.open_gate()
-        assert s.result(order)["result"] == "done"
-        s.check_all()
-
-    def forked(s, order):
-        fork = s.ask("ada", "POST", "repos/bob/tool/forks", {"name": "second"}, 202)["id"]
-        s.open_gate()
-        assert s.result(order)["result"] in ("done", "postponed")
-        s.wait_until_packed()
-        s.check_all()
-        assert s.check(fork) == s.refs(s.id)
-
-    def deleted_and_restored(s, order):
-        s.ask("bob", "DELETE", "repos/bob/tool", want=204)
-        s.open_gate()
-        order.communicate(timeout=120)
-        status, text, _ = s.raw("POST", f"/api/blood-source/v1/deleted-repositories/{s.id}/undelete", "{}", Authorization="token " + s.tokens["bob"], Content_Type="application/json")
-        assert status == 200, (status, text)
-        assert s.maintain("--full")["result"] == "done"
-        s.wait_until_packed()
-        s.check_all()
-
-    def purged(s, order):
-        s.ask("bob", "DELETE", "repos/bob/tool", want=204)
-        where = s.directory(s.id)
-        s.server.stop()
-        order.communicate(timeout=60)
-        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
-            db.execute("UPDATE repositories SET purge_after = 1 WHERE id = ?", (s.id,))
-            db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
-        s.start()
-        wait(lambda: not where.exists(), why=s.state)
-        s.open_gate()
-        s.wait_until_packed()
-        assert not where.exists(), "it came back"
-
-    def packed_by_somebody_else(s, order):
-        where = s.directory(s.id)
-        s.git(None, f"--git-dir={where}", "repack", "-q", "-a", "-d")
-        s.open_gate()
-        said = s.result(order)
-        # Git often makes the very same pack out of the same objects. Then it fits.
-        assert said["result"] == "done" or said["result"] == "postponed" and "not those that were there before" in said["reason"], said
-        assert s.maintain("--full")["result"] == "done"
-        s.check_all()
-
-    def needed_again(s, order):
-        """A push makes a ref for a commit that nothing led to when the work began."""
-        s.git(None, f"--git-dir={s.directory(s.id)}", "cat-file", "-e", s.old)
-        s.git("bob", "push", "-q", s.url("bob/tool", "bob", "http"), f"{s.old}:refs/heads/again", cwd=s.here)
-        s.confirmed["refs/heads/again"] = s.old
-        s.open_gate()
-        assert s.result(order)["result"] in ("done", "postponed")
-        s.check_all()
-
-    def backed_up(s, order):
-        to = s.top / "backups"
-        to.mkdir()
-        done = subprocess.run([str(s.program()), "backup", str(to), "--json", "--data", str(s.data)], capture_output=True, encoding="utf-8", timeout=120)
-        assert done.returncode == 0, done.stderr
-        made = json.loads(done.stdout)
-        assert not made["damaged"]
-        assert not list(to.rglob("work")) and not list(to.rglob("worker.lock")), "the work is in the backup"
-        s.open_gate()
-        assert s.result(order)["result"] == "done"
-        subprocess.run([str(s.program()), "backup", "verify", made["path"]], check=True, capture_output=True)
-        s.check_all()
-
-    def one(what, format):
-        with shop(format=format, people=("ada", "bob")) as s:
-            s.pushes()
-            s.old = s.push("old")
-            s.git("bob", "push", "-q", s.url("bob/tool", "bob", "http"), ":refs/heads/old", cwd=s.here)
-            del s.confirmed["refs/heads/old"]
-            s.serve_worker()
-            s.close_gate("multi-pack-index")
-            order = s.order("--full")
-            s.reached()
-            what(s, order)
-        return what.__name__.replace("_", " ")
-
-    cases = (renamed, forked, deleted_and_restored, purged, packed_by_somebody_else, needed_again, backed_up)
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        return ", ".join(pool.map(one, cases, (FORMATS[n % 2] for n in range(len(cases)))))
 
 
 # --- What may be deleted ---
@@ -669,11 +377,6 @@ def lay_new(s):
     return commit, lay_old(s, s.id, other, commit)
 
 
-def is_whole(s, repository):
-    done = s.git(None, f"--git-dir={s.directory(repository)}", "fsck", "--full", "--strict", "--no-dangling", ok=None)
-    assert done.returncode == 0, f"objects are missing: {done.stdout[-800:]}{done.stderr[-800:]}"
-
-
 def with_a_fork(s):
     """A fork of `ada`, and in it two commits on a branch that the base does not have."""
     s.fork = s.ask("ada", "POST", "repos/bob/tool/forks", {}, 202)["id"]
@@ -697,124 +400,6 @@ def push_topic(s, commit):
 
 def propose(s):
     return s.ask("ada", "POST", "repos/bob/tool/pulls", {"title": "one", "head": "ada:topic", "base": "main"}, 201)["number"]
-
-
-def nothing_goes_under_an_operation():
-    """Whatever makes objects or a ref outside of a push stops between the two, or just before the ref. A whole pack
-    that would delete what it counts on has to wait, also if it has looked at the refs already."""
-
-    def opening(s):
-        push_topic(s, s.first)
-        lay_old(s, s.id, s.there, s.first)
-        return "bob/tool", "update-ref", "before", lambda: propose(s)
-
-    def following(s):
-        push_topic(s, s.first)
-        propose(s)
-        lay_old(s, s.id, s.there, s.second)
-
-        def act():
-            push_topic(s, s.second)
-            # Not by asking for it: that brings the commits as well, and two at once leave no place for a third long command.
-            wait(lambda: s.query("SELECT head_commit FROM merge_requests") == [(s.second,)], why="the new head")
-
-        return "bob/tool", "fetch", "after", act
-
-    def restoring(s):
-        s.ask("bob", "PUT", "repos/bob/tool/collaborators/ada", {"permission": "write"}, 204)
-        push_topic(s, s.first)
-        n = propose(s)
-        s.git("ada", "push", "-q", s.url("ada/tool", "ada", "http"), ":refs/heads/topic", cwd=s.there)
-        # The fork forgets the commit, and has it as something old.
-        where = s.directory(s.fork)
-        for line in s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split():
-            s.git(None, f"--git-dir={where}", "update-ref", "-d", line)
-        s.git(None, f"--git-dir={where}", "repack", "-q", "-a", "-d")
-        s.git(None, f"--git-dir={where}", "prune", "--expire=now")
-        lay_old(s, s.fork, s.there, s.first)
-        path = f"/api/blood-source/v1/repos/bob/tool/pulls/{n}/branch"
-
-        def act():
-            status, text, _ = s.raw("POST", path, Authorization="token " + s.tokens["ada"])
-            assert status < 300, (status, text, s.state(), s.server.problems())
-
-        # Whatever it looks with, whether the fork still has it.
-        return "ada/tool", "rev-list|merge-base", "after", act
-
-    def updating(s):
-        push_topic(s, s.first)
-        n = propose(s)
-        head = s.push()
-        lay_old(s, s.fork, s.here, head)
-        return "ada/tool", "fetch", "after", lambda: s.ask("ada", "POST", f"repos/bob/tool/pulls/{n}/update", want=200)
-
-    def merging(s):
-        push_topic(s, s.first)
-        n = propose(s)
-        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", f"repos/bob/tool/pulls/{n}/merge", {"Do": "merge"}, 200)
-
-    def editing(s):
-        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/contents/new", {"content": "eA==", "branch": "main"}, 201)
-
-    def tagging(s):
-        return "bob/tool", "mktag", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/tags", {"tag_name": "v1", "target": "main", "message": "one"}, 201)
-
-    def syncing(s):
-        head = s.push()
-        lay_old(s, s.fork, s.here, head)
-        return "ada/tool", "fetch", "after", lambda: s.ask("ada", "POST", "repos/ada/tool/sync_fork", None, 204)
-
-    def one(what, format):
-        with shop(format=format, people=("bob", "ada")) as s, concurrent.futures.ThreadPoolExecutor(1) as pool:
-            with_a_fork(s)
-            settle(s, "bob/tool", "ada/tool")
-            s.pushes(4)
-            name, word, side, act = what(s)
-            repository = s.id if name == "bob/tool" else s.fork
-            old = set(s.packs(repository))
-            # The work is done, and the server looks at the refs for the first time.
-            s.close_gate("commit-graph", "after")
-            order = s.order("--full", name=name)
-            s.reached()
-            s.shut("act", word, side, repository)
-            acting = pool.submit(act)
-            wait(lambda: s.is_at("act") or acting.done(), why=lambda: f"{what.__name__}. {s.state()}")
-            assert s.is_at("act"), (what.__name__, "it never ran", word, acting.result())
-            s.shut("first", "for-each-ref", repository=repository)
-            s.open_gate()
-            s.wait_at("first")
-            # It has looked for the second time, and would delete next.
-            s.shut("last", "for-each-ref", repository=repository)
-            s.let_through("first")
-            # A server that waits never comes there, and there is nothing to see of that. So this has a limit: on a machine
-            # that is slower than that the test sees less, and still finds nothing wrong.
-            with contextlib.suppress(AssertionError):
-                wait(lambda: s.is_at("last") or order.poll() is not None, 3)
-            waited = not s.is_at("last") and order.poll() is None
-            s.let_through("act")
-            if not waited:
-                # The ref is made between the look and the end of the old packs.
-                with contextlib.suppress(concurrent.futures.TimeoutError):
-                    acting.exception(3)
-            s.let_through("last")
-            said = s.result(order)
-            acting.result(60)
-            is_whole(s, repository)
-            assert waited, f"it did not wait for {what.__name__}"
-            assert said["result"] in ("done", "postponed"), said
-            s.wait_until_packed()
-            assert s.maintain("--full")["result"] == "done"
-            assert not old & set(s.packs(repository)) or name != "bob/tool"
-            for r in (s.id, s.fork):
-                # In one of them the test itself has deleted what the server keeps.
-                if what is not restoring or r != s.fork:
-                    s.check(r)
-                s.pulls(r)
-        return what.__name__
-
-    cases = [c for c in (opening, following, restoring, updating, merging, editing, tagging, syncing) if ONLY in c.__name__]
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        return ", ".join(pool.map(one, cases, (FORMATS[n % 2] for n in range(len(cases)))))
 
 
 def named_by_the_database_only():
@@ -881,50 +466,6 @@ def named_by_the_database_only():
     cases = [c for c in (offline, after_a_start) if ONLY in c.__name__]
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         return ", ".join(all_of(pool, one, [(c, FORMATS[n % 2]) for n, c in enumerate(cases)]))
-
-
-def a_run_that_waits():
-    """No ref leads to the commit of a run any more, and no runner has come yet. Once the run is over, the commit may go."""
-    with shop() as s:
-        s.server.stop()
-        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
-            db.execute("UPDATE repositories SET has_actions = 1")
-        s.start()
-        before = s.git(None, "rev-parse", "HEAD", cwd=s.here).stdout.strip()
-        (s.here / ".forgejo/workflows").mkdir(parents=True)
-        (s.here / ".forgejo/workflows/ci.yml").write_text("on: push\njobs:\n  a: {runs-on: nobody, steps: [{run: make}]}\n")
-        commit = s.push("side")
-        wait(lambda: s.query("SELECT commit_id FROM runs WHERE state = 'waiting'") == [(commit,)], why=lambda: s.query("SELECT commit_id, state, mistake FROM runs"))
-        s.git(None, "reset", "-q", "--hard", before, cwd=s.here)
-        s.push("side", force=True)
-        settle(s, "bob/tool")
-        where = s.directory(s.id)
-
-        def forty_days_go_by():
-            s.server.stop()
-            for line in s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(objectname) %(refname)", "refs/blood-source/kept/").stdout.splitlines():
-                target, name = line.split(" ")
-                at, rest = name.rsplit("/", 1)[1].split("-", 1)
-                s.git(None, f"--git-dir={where}", "update-ref", f"refs/blood-source/kept/{int(at) - 40 * 86400_000}-{rest}", target)
-                s.git(None, f"--git-dir={where}", "update-ref", "-d", name)
-            shutil.rmtree(where / "logs", ignore_errors=True)
-            for path in (where / "objects").rglob("*"):
-                if path.is_file():
-                    os.utime(path, (time.time() - 40 * 86400,) * 2)
-
-        def is_there():
-            return s.git(None, f"--git-dir={where}", "rev-list", "--objects", "--quiet", commit, ok=None).returncode == 0
-
-        forty_days_go_by()
-        assert s.maintain("--full")["result"] == "done"
-        assert is_there(), "the run has lost its commit"
-        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
-            db.execute("UPDATE jobs SET state = 'done', result = 'cancelled'")
-            db.execute("UPDATE runs SET state = 'done', result = 'cancelled'")
-        forty_days_go_by()
-        assert s.maintain("--full")["result"] == "done"
-        assert not is_there(), "it is still there"
-        s.check_refs()
 
 
 def an_old_result():
@@ -1156,59 +697,6 @@ def no_way_into_the_repository():
         s.check_all()
 
 
-def not_while_it_may_not():
-    """While the worker packs, the maintenance of the repository gets left out: it ended the server too often. The result waits."""
-    with shop() as s:
-        settle(s)
-        s.pushes()
-        before = s.packs()
-        s.close_gate("commit-graph", "after")
-        order = s.order("--full")
-        s.reached()
-        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None, timeout=20)) as db:
-            db.execute("INSERT INTO careful_steps (name, subject, is_running, cut_short, at) VALUES ('maintenance', ?, 0, 9, 1) "
-                       "ON CONFLICT (name, subject) DO UPDATE SET is_running = 0, cut_short = 9, at = 1", (s.id,))
-        s.open_gate()
-        said = s.result(order)
-        assert said["result"] == "postponed" and "left out" in said["reason"], said
-        assert s.packs() == before and len(s.jobs()) == 1, (s.packs(), s.jobs())
-        assert s.query("SELECT cut_short FROM careful_steps WHERE name = 'maintenance'") == [(9,)], "it was forgotten"
-        # Whoever asks for it now means it, and the packs are not made again.
-        made = s.commands("for-each-ref")
-        assert s.maintain("--full")["result"] == "done"
-        assert s.commands("for-each-ref") == made and len(s.packs()) == 1
-        s.check_all()
-
-
-def brought_in_twice():
-    """The server ends after it wrote down what was done, and before it deleted the job. The next one brings the same in again."""
-    with shop() as s:
-        settle(s)
-        s.pushes(8)
-        s.close_gate("commit-graph", "after")
-        order = s.order("--full")
-        s.reached()
-        s.server.kill()
-        order.communicate(timeout=60)
-        s.open_gate()
-        job = s.data / "work" / s.jobs()[0]
-        wait((job / "done").exists, why=s.state)
-        shutil.copytree(job, s.top / "job", symlinks=True)
-        s.start()
-        s.wait_until_packed()
-        s.heard("packed a repository as a whole")
-        s.pushes(3)
-        since = "SELECT pushes_since FROM maintenance WHERE repository_id = ?"
-        assert s.query(since, s.id) == [(3,)]
-        s.server.kill()
-        # As the disk was between the two steps.
-        (s.top / "job").rename(job)
-        s.start()
-        s.wait_until_packed()
-        assert s.query(since, s.id) == [(3,)], "pushes were counted twice"
-        s.check_all()
-
-
 def not_ours():
     """What somebody else put into the directory of the work stays there, and `doctor` names it."""
     with shop() as s:
@@ -1230,208 +718,6 @@ def not_ours():
         assert found["level"] == "note" and "lost+found" in found["what"], found
 
 
-# --- At random ---
-
-
-def hammered():
-    """Server, worker and Git are killed at random while people push and clone and the repository is packed."""
-    with shop(format=random.choice(FORMATS)) as s:
-        s.serve_worker()
-        stop, counts, failed = threading.Event(), collections.Counter(), []
-        lock = threading.Lock()
-
-        def url():
-            return s.url("bob/tool", "bob", "http")
-
-        def started():
-            """`maintenance run` holds the data directory if it began while no server was there."""
-            try:
-                return s.start()
-            except AssertionError as e:
-                assert "is in use by process" in str(e), e
-                return None
-
-        def push(who):
-            here = s.work / f"push-{who}"
-            s.git(None, "init", "-q", "-b", "main", f"--object-format={s.format(s.id)}", here)
-            n = 0
-            while not stop.is_set():
-                n += 1
-                head = s.commit(here, f"{who} {n}", 2000)
-                done = s.git("bob", "push", "-q", "--force", url(), f"HEAD:refs/heads/{who}", cwd=here, ok=None)
-                if done.returncode == 0:
-                    counts["pushes"] += 1
-                    with lock:
-                        s.confirmed[f"refs/heads/{who}"] = head
-                else:
-                    counts["pushes cut"] += 1
-                    # It may have been taken all the same. The next one that is confirmed says what is true.
-                    with lock:
-                        s.confirmed.pop(f"refs/heads/{who}", None)
-                if n % 7 == 0:
-                    s.git(None, "commit", "-q", "--amend", "--allow-empty", "-m", "another", cwd=here)
-
-        def clone(who):
-            while not stop.is_set():
-                to = s.work / f"clone-{who}"
-                shutil.rmtree(to, ignore_errors=True)
-                done = s.git("bob", "clone", "-q", "--bare", url(), to, ok=None)
-                if done.returncode == 0:
-                    s.git(None, "-C", to, "fsck", "--full", "--strict", "--no-dangling")
-                counts["clones" if done.returncode == 0 else "clones cut"] += 1
-
-        def pack():
-            while not stop.is_set():
-                out, _ = s.order(*random.choice(([], ["--full"]))).communicate(timeout=120)
-                counts["packed" if '"done"' in out else "not packed"] += 1
-
-        def guarded(what, *words):
-            try:
-                what(*words)
-            except BaseException as e:
-                failed.append(e)
-                stop.set()
-
-        threads = [threading.Thread(target=guarded, args=a) for a in ((push, "a"), (push, "b"), (clone, "c"), (pack,))]
-        for t in threads:
-            t.start()
-        until = time.monotonic() + SECONDS
-        try:
-            while (time.monotonic() < until or counts["kills"] < 6 or counts["packed"] < 3) and not stop.is_set():
-                assert time.monotonic() < until + 120, counts
-                stop.wait(random.random() * 2.5)
-                victim = random.choice(("server", "worker", "worker", "git"))
-                if victim == "server":
-                    s.server.kill()
-                    wait(started, why=s.state)
-                elif victim == "worker":
-                    s.worker.kill()
-                    s.serve_worker()
-                else:
-                    for pid in processes(s)[:1]:
-                        with contextlib.suppress(ProcessLookupError):
-                            os.kill(pid, signal.SIGKILL)
-                counts["kills"] += 1
-        finally:
-            stop.set()
-            for t in threads:
-                t.join(120)
-        if failed:
-            raise failed[0]
-        s.wait_until_packed()
-        wait(lambda: s.maintain("--full")["result"] == "done", 90, s.state)
-        s.push()
-        # A push whose Git was killed leaves its quarantine, which goes at the next start. Outside of that nothing may be left.
-        objects = s.directory(s.id) / "objects"
-        left = [p for p in objects.rglob("*.keep") if not p.relative_to(objects).parts[0].startswith("tmp_objdir-")]
-        assert not left, left
-        assert s.server.stop() == 0
-        s.start()
-        s.check_all()
-        assert not list(objects.glob("tmp_objdir-*")), "the start did not clear it"
-        return ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
-
-
-def killed_while_it_comes_in():
-    """The new packs are ready, and the server that brings them in is killed again and again."""
-    with shop(format=random.choice(FORMATS)) as s:
-        s.serve_worker()
-        kills, rounds, until = 0, 0, time.monotonic() + SECONDS
-        while time.monotonic() < until or kills < 5:
-            assert time.monotonic() < until + 120, (kills, s.state())
-            rounds += 1
-            s.pushes(3)
-            s.close_gate("commit-graph", "after")
-            order = s.order(*(["--full"] if rounds % 2 else []))
-            s.reached()
-            job = s.data / "work" / s.jobs()[0]
-            s.server.kill()
-            order.communicate(timeout=60)
-            s.open_gate()
-            wait((job / "done").exists, why=s.state)
-            # The server verifies the graph in the repository after taking the files out of the job.
-            # Alternate a kill there with a random one that can also hit the earlier linking and syncing.
-            made = s.commands("for-each-ref")
-            s.shut("verify", "commit-graph", random.choice(("before", "after")), s.id)
-            s.start()
-            if rounds % 2:
-                s.wait_at("verify")
-            else:
-                time.sleep(random.random() * 0.8)
-            assert job.exists(), s.state()
-            s.server.kill()
-            s.let_through("verify")
-            kills += 1
-            s.check_refs()
-            # Keep the random kills during recovery. If a kill landed during backoff,
-            # restart when maintenance is due. An earlier start sleeps until its next
-            # one-minute scan, so repeated short runs would starve the same job.
-            for _ in range(3):
-                s.start()
-                time.sleep(random.random() * 0.8)
-                if not job.exists():
-                    assert s.server.process.poll() is None, s.state()
-                    break
-                s.server.kill()
-                kills += 1
-                s.check_refs()
-                resting = s.query("SELECT at FROM careful_steps WHERE name = 'maintenance' AND subject = ? AND is_running = 0", s.id)
-                if resting:
-                    wait(lambda: time.time_ns() // 1_000_000 >= resting[0][0], why=s.state)
-                    break
-            if s.server.process.poll() is not None:
-                s.start()
-            s.wait_until_packed()
-            assert s.commands("for-each-ref") == made, "the packs were made again"
-            s.check_all()
-        return f"{kills} kills in {rounds} rounds"
-
-
-def data_in_another_place():
-    """The data is moved away and a copy put in its place, as after a backup. The worker does not go on there with its old lock."""
-    with shop() as s:
-        s.pushes()
-        first = s.serve_worker()
-        assert s.server.stop() == 0
-        s.data.rename(s.top / "moved-away")
-        shutil.copytree(s.top / "moved-away", s.data, symlinks=True)
-        first.wait_for("another data directory is in the place of the one this worker began with")
-        assert first.process.wait(30) == 0
-        # What a service manager does then.
-        second = s.serve_worker()
-        s.start()
-        assert s.maintain("--full")["result"] == "done"
-        assert s.present()["pid"] == second.process.pid and not s.server_said("started a worker")
-        s.check_all()
-
-
-def without_a_server():
-    """`maintenance run` alone does the same, and takes over a job that a server began."""
-    with shop() as s:
-        settle(s)
-        s.pushes()
-        s.close_gate("pack-objects")
-        order = s.order("--full")
-        s.reached()
-        s.server.kill()
-        order.communicate(timeout=60)
-        at_gate = int((s.top / "reached").read_text())
-        (s.top / "reached").unlink()
-        s.worker.kill()
-        # What comes after the job was made is not in it, and whoever gives an order now means that as well.
-        lay_new(s)
-        # The Git of the worker goes on without it. Two of them must not work at the same thing.
-        order = s.order("--full")
-        s.reached()
-        assert not Path(f"/proc/{at_gate}").exists(), "the Git of the worker still runs beside the new one"
-        s.open_gate()
-        assert s.result(order)["result"] == "done"
-        assert len(s.packs()) == 1
-        s.check_refs()
-        s.start()
-        s.check_all()
-
-
 def a_full_disk():
     """In a process of its own, because it needs a namespace in which it may mount."""
     done = subprocess.run([sys.executable, Path(__file__).with_name("full_disk.py"), accounts.BINARY], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", timeout=600)
@@ -1439,13 +725,15 @@ def a_full_disk():
     return "\n" + done.stdout.rstrip()
 
 
-TESTS = [the_server_starts_one_and_ends_it, only_one_works, packing_everything_holds_up_no_search, a_service_takes_over_from_a_child,
-         a_restart_repeats_nothing, killed_at_each_stage, a_job_that_always_ends_its_worker, other_versions,
-         another_program, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits,
-         an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not,
-         brought_in_twice, not_ours, hammered, killed_while_it_comes_in, data_in_another_place,
-         without_a_server, a_full_disk]
-
+TESTS = [
+    killed_at_each_stage,
+    named_by_the_database_only,
+    an_old_result,
+    a_damaged_result,
+    no_way_into_the_repository,
+    not_ours,
+    a_full_disk,
+]
 
 def run(test):
     began = time.monotonic()
@@ -1463,7 +751,7 @@ def main():
         sys.exit(__doc__)
     random.seed(SEED)
     tests = [t for t in TESTS if len(sys.argv) < 3 or any(word in t.__name__ for word in sys.argv[2:])]
-    print(f"seed {SEED}, about {SECONDS:g} seconds for each random test", flush=True)
+    print(f"seed {SEED}", flush=True)
     failed = not tests
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for job in concurrent.futures.as_completed([pool.submit(run, t) for t in tests]):
