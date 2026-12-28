@@ -28,8 +28,9 @@ test "a job sends lines and an artifact, and people get them" {
         let t = settle_village(store.handle(), tmp.join("data")?)?.town
         let (id, _) = ids_in(t, "vault")
         let token = "bs_job_${bs.secrets.new_text()}"
+        let words: str = r#"{"actions":"write"}"#
         provide { bs.store.Database(t.db) } {
-            let _ = sql"UPDATE jobs SET token_hash = ${bs.secrets.stored(token)} WHERE id = $id".exec()?
+            let _ = sql"UPDATE jobs SET token_hash = ${bs.secrets.stored(token)}, may_write = 1, permissions = $words WHERE id = $id".exec()?
             let _ = sql"UPDATE repositories SET has_actions = 1 WHERE id = $id".exec()?
         }
         let job = Who { header: "Authorization", value: "Bearer ${runtime_token(id, id, token)}" }
@@ -89,7 +90,16 @@ test "a job sends lines and an artifact, and people get them" {
             assert got.header("Content-Type") == .Some("application/octet-stream") && got.header("X-Content-Type-Options") == .Some("nosniff")
             assert (got.header("Content-Disposition") ?? "").starts_with("attachment") && (got.header("Content-Security-Policy") ?? "").contains("sandbox")
         }
-        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault/actions/artifacts/$artifact", "", 204)?
+        // A job that may write the code has no word about artifacts and logs, and one that may write Actions deletes only what its own run left.
+        let one = "/api/v1/repos/bob/vault/actions/artifacts/$artifact"
+        let (coder, other) = (worker(t, "vault", true, r#"{"contents":"write"}"#)?, worker(t, "vault", true, r#"{"actions":"write"}"#)?)
+        for (method, path) in [("GET", one.clone()), ("GET", "$one/zip"), ("GET", "/bob/vault/actions/runs/1/artifacts/%C3%A9%20%27b"), ("GET", logs.clone()), ("DELETE", one.clone())] {
+            let _ = expect(t, coder, method, path, "", 403)?
+        }
+        assert expect(t, other, "GET", "$one/zip", "", 200)? == "hello world"
+        let _ = expect(t, other, "DELETE", one, "", 403)?
+        assert expect(t, stranger(), "GET", read, "", 200)? == "hello world"
+        let _ = expect(t, plain_token, "DELETE", one, "", 204)?
         let _ = expect(t, stranger(), "GET", read, "", 403)?
 
         // Once the job is over, its token opens nothing.

@@ -58,7 +58,13 @@ priv struct Frame { kind: u32, first: i64, count: u64, length: u64 }
 /// A file with the piece of it that was read last.
 priv struct Window { path: str, size: u64, from: u64 = 0, bytes: std.bytes.Bytes }
 
-priv fn broken(doing: str, e: std.sys.IoError) -> Failure { .Broken { reason: "Could not $doing: ${e.kind.message()} (${e.path})." } }
+/// No more for this user, as Linux says it.
+priv const EDQUOT: i32 = 122
+
+priv fn broken(doing: str, e: std.sys.IoError) -> Failure {
+    if e.kind is .Other { code } && (code == std.os.ENOSPC || code == EDQUOT) { return .DiskFull }
+    .Broken { reason: "Could not $doing: ${e.kind.message()} (${e.path})." }
+}
 
 /// `len` bytes of the file from `at` on, or `None` if it does not have them.
 priv fn Window.get(mut w: Window, fd: std.os.Fd, at: u64, len: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {

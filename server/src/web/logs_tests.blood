@@ -15,7 +15,7 @@ test "a search stops after so many bytes, and goes on from there" {
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.join("data")?)
         for path in [l.root.clone(), l.tmp.clone(), l.repositories.clone(), l.logs.clone()] { std.sys.Fs.make_dir_all(path)? }
-        provide { bs.logs.Logs.On(l) } {
+        provide { bs.ops.Spaces.Live, bs.logs.Logs.On(l) } {
             // 30 batches of 100 KB. In each one there is a line to find.
             let long = "y".repeat(1000)
             for i in 0..30i64 {

@@ -95,7 +95,7 @@ pub const PREFIX: str = "bs_run_"
 pub const CODE_PREFIX: str = "bs_code_"
 pub const CODE_MS: i64 = 3_600_000
 
-/// How many machines can wait on the whole server, and how many of those from one address.
+/// How many machines can wait on the whole server, and how many of those from one address, or one network with IPv6.
 pub const MOST_WAITING: i64 = 50
 pub const MOST_FROM_ONE: i64 = 5
 /// Afterwards a machine that nobody approved is forgotten, and one that was refused too.
@@ -178,20 +178,22 @@ pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secret
         bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(who, home, id, change)? } })?
     }
     fn remove(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let ended = bs.work.write({ tx => provide { sql.InTx(tx) } {
             require_managing(who, home)?
             let r = load(home, id)?
             let _ = bs.work.run(sql"UPDATE runners SET deleted_at = ${bs.db.now()} WHERE id = ${r.id}")?
             tell(who, home, r.id)?
+            bs.actions.end_jobs_of(r.id)?
         } })?
-        bs.actions.runner_gone(id)?
+        bs.actions.close_logs(ended)
     }
     fn leave(r: Runner) fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let ended = bs.work.write({ tx => provide { sql.InTx(tx) } {
             let _ = bs.work.run(sql"UPDATE runners SET deleted_at = ${bs.db.now()} WHERE id = ${r.id} AND deleted_at IS NULL")?
             note(.None, r.home(), r.id)?
+            bs.actions.end_jobs_of(r.id)?
         } })?
-        bs.actions.runner_gone(r.id)?
+        bs.actions.close_logs(ended)
     }
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { make_code_in(who, home)? } })?

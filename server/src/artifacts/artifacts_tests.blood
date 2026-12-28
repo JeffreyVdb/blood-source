@@ -1,7 +1,7 @@
 /// Artifacts on a real database and a real disk.
 namespace bs.artifacts
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, bs.ops.Disk, bs.logs.Memory.Live, Turns.Live }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, bs.ops.Disk, bs.ops.Spaces.Live, bs.logs.Memory.Live, Turns.Live }
 
 priv const DAY: i64 = bs.db.DAY
 
@@ -201,6 +201,82 @@ test "a job sees its own run only, and an address opens one thing" {
     }
 }
 
+test "an address for reading ends when the repository changes hands or closes" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let id = send(job(1), "out", "content")?
+            let other = send(job(3), "out", "content")?
+            let theirs = Artifacts.address(job(3), "out")?
+            // It asks each time, whoever changed the repository.
+            let read = Artifacts.address(job(1), "out")?
+            for (off, on) in [(sql"deleted_at = 1, purge_after = 2", sql"deleted_at = NULL, purge_after = NULL"), (sql"has_actions = 0", sql"has_actions = 1")] {
+                let _ = sql"UPDATE repositories SET $off WHERE id = 1".exec()?
+                assert why(try Artifacts.addressed(read.secret, id)) == "closed"
+                let _ = sql"UPDATE repositories SET $on WHERE id = 1".exec()?
+                assert Artifacts.addressed(read.secret, id)?.id == id
+            }
+            // All that a change ends stays ended, also if it is taken back. Others notice nothing.
+            bs.work.write({ tx => provide { sql.InTx(tx) } { bs.actions.stop_all(1, "The repository was made private.")? } })?
+            assert why(try Artifacts.addressed(read.secret, id)) == "closed" && Artifacts.addressed(theirs.secret, other)?.id == other
+        }
+    }
+}
+
+/// A disk on which this much is free.
+priv layer Nearly(free: std.sync.Shared<std.sync.Atomic<u64>>): bs.ops.Spaces {
+    fn of(_: str) -> bs.ops.Space fails { std.sys.IoError } { bs.ops.Space { free: free.with({ f => f.load(.Acquire) }), block: 4096 } }
+}
+
+test "a block ends when others have used the room that it had" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let free = std.sync.Shared.new_atomic<u64>(SPARE + 1000)
+        defer std.sync.Shared.release_atomic(move free)
+        provide { Nearly(free), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let a = Artifacts.create(job(1), "out", ZIP, .None)?
+            put_block(a, "MQ==", "hello ")?
+            put_block(a, "Mg==", "world")?
+            let u = Artifacts.begin(a.secret, a.artifact, "Mw==", 500)?
+            let first = try Artifacts.write(mut u, std.bytes.of_str("x".repeat(100)))
+            let _ = free.with({ f => f.store(SPARE + 50, .Release) })
+            let second = try Artifacts.write(mut u, std.bytes.of_str("x".repeat(100)))
+            Artifacts.abandon(move u)
+            assert first is .Ok(_) && second is .Err(.DiskFull)
+            // What was there before is still good.
+            Artifacts.join(a.secret, a.artifact, ["MQ==", "Mg=="])?
+            assert Artifacts.finalize(job(1), "out", 11, .Some(sum("hello world")))? == a.artifact
+        }
+    }
+}
+
+test "what a killed server left of a block goes at the next start" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let a = Artifacts.create(job(1), "out", ZIP, .None)?
+            put_block(a, "MQ==", "hello ")?
+            // One that was on its way, one whose row was replaced, and a file that was being joined.
+            let begun = insert(sql"INSERT INTO artifact_blocks (artifact_id, name, size) VALUES (${a.artifact}, 'Mg==', 10) RETURNING id")?
+            let dir = l.unfinished(a.artifact)
+            for name in ["$begun", "999999", WHOLE] { std.sys.Fs.write("$dir/$name", std.bytes.of_str("part"))? }
+            Artifacts.recover()?
+            Artifacts.recover()?
+            assert std.sys.Fs.list(dir)?.len() == 1
+            // The one that had arrived is still good.
+            put_block(a, "Mg==", "world")?
+            Artifacts.join(a.secret, a.artifact, ["MQ==", "Mg=="])?
+            assert Artifacts.finalize(job(1), "out", 11, .Some(sum("hello world")))? == a.artifact
+        }
+    }
+}
+
 test "room is reserved before anything is written" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
@@ -252,7 +328,7 @@ priv fn write_too_much(secret: str, id: i64) needs { Artifacts } fails { Failure
 
 test "names of artifacts are checked" {
     for good in ["a", "my artifact (1).tar.gz", "é", "a'b", "..a"] { check_name(good)? }
-    for bad in ["", ".", "..", "a/b", "a\\b", "a:b", "a\nb", "a\u{202e}b", "a\u{7f}", "a*", "x".repeat(256)] {
+    for bad in ["", ".", "..", "a/b", "a\\b", "a:b", "a\nb", "a\u{202e}b", "a\u{200b}b", "a\u{a0}b", "a\u{7f}", "a*", "x".repeat(256)] {
         if (try check_name(bad)).is_ok() { std.test.fail_msg("${std.json.encode(bad)} is taken") }
     }
     for (text, want) in [("application/zip", "application/zip"), ("Text/HTML", "text/html"), ("text/html; charset=x", "application/octet-stream"), ("a/b/c", "application/octet-stream"),
