@@ -19,6 +19,7 @@ SIDE_BY_SIDE = 2
 
 # Suites that nothing may run beside. Everything else mostly waits: for kills, time limits and its own server.
 ALONE = {
+    "actions_whole": "has eight jobs in containers at a time, kills everything, and has to get enough done meanwhile",
     "answers": "kills without a pause, and counts what it got done",
     "crash": "commits and kills without a pause, and counts what it got done",
     "git": "moves hundreds of megabytes, and has limits on time and memory",

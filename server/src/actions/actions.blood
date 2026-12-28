@@ -62,11 +62,14 @@ pub const LONGEST_JOB_MS: i64 = 360 * bs.db.MINUTE
 pub shareable service Site {
     /// The address of this server, without a slash at the end. There is no request whose `Host` could say it.
     fn url() -> str;
+    /// The same if an administrator chose it, so that containers of a job reach it too. An address to listen on may mean nothing to them.
+    fn chosen_url() -> Option<str>;
     /// How many days artifacts are kept, for `github.retention_days`.
     fn artifact_days() -> i64;
 }
 pub layer Site.Of(setup: bs.web.Setup): Site {
     fn url() -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
+    fn chosen_url() -> Option<str> { setup.public_url.clone() }
     fn artifact_days() -> i64 { setup.rules.artifact_days }
 }
 
