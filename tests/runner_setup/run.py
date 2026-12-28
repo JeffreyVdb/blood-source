@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,6 +170,46 @@ def own_addresses():
 def knock(places, udp_port=None):
     """A script for a container: which of these answer a connection, and a datagram to each."""
     return "\n".join(f"echo x | nc -u -w1 {a} {udp_port or p} >/dev/null 2>&1 & (nc -w3 {a} {p} </dev/null >/dev/null 2>&1 && echo open {a} {p}) &" for a, p in places) + "\nwait; echo tried"
+
+
+@unittest.skipUnless(CHANGES, "installs a runner in the disposable guest")
+class Installer(accounts.Case):
+    def test_from_the_running_server(self):
+        # The path now holds something else. Only the running executable may be offered.
+        program = self.dir / "server"
+        shutil.copy(BINARY, program)
+        accounts.BINARY = program
+        try:
+            server = self.serve()
+        finally:
+            accounts.BINARY = BINARY
+        program.unlink()
+        program.write_text("a replacement")
+        url = f"http://{server.address}"
+        base = "/api/blood-source/v1/runner"
+        code = self.admin("runner", "code").strip()
+        headers = {"Authorization": f"Bearer {code}"}
+        info = server.ask("GET", base + "/binary", **headers)[1]
+        target = info["targets"][0]["target"]
+        self.assertEqual(server.ask("GET", base + "/binary/unknown", **headers)[0], 404)
+        with urllib.request.urlopen(url + base + "/install.sh", timeout=10) as response:
+            installer = response.read()
+        script = self.dir / "install.sh"
+        script.write_bytes(installer)
+        self.assertFalse(left())
+        self.addCleanup(Machine.clear)
+        args = ["sudo", "-n", "bash", str(script), "--runner", "--from-server", "--server", url,
+                "--as-name", NAME, "--yes", "--no-wait", *Machine.options, "--code-file", "-"]
+        done = command(args, input=code.encode() + b"\n", timeout=300, capture_output=True)
+        self.assertEqual(done.returncode, 0, (done.stdout + done.stderr).decode(errors="replace").replace(code, "[code]"))
+        self.assertTrue(code.encode() not in done.stdout + done.stderr and code not in str(server.lines))
+        self.assertEqual(json.loads(self.admin("runner", "list", "--json"))["runners"][0]["state"], "approved")
+        self.assertEqual(server.ask("GET", base + "/binary/" + target, **headers)[0], 401)
+        installed = f"{BASE}/program/blood-source"
+        self.assertEqual(sudo("sha256sum", installed, check=True).stdout.split()[0], hashlib.sha256(BINARY.read_bytes()).hexdigest())
+        # The approved machine can check for updates with its saved secret after the code is spent.
+        checked = sudo(installed, "update", "--check", "--json", "--from-server", url, "--as-name", NAME, check=True)
+        self.assertFalse(json.loads(checked.stdout)["update_available"])
 
 
 class Words(unittest.TestCase):
@@ -568,7 +609,7 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installer, Installed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not chosen or (os.getenv("CI") and (not CHANGES or os.geteuid() == 0)):
         sys.exit("Choose runner setup tests. CI needs an unprivileged user on a disposable machine with BLOOD_SOURCE_TEST_ROOT=all.")

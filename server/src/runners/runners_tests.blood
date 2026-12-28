@@ -74,11 +74,13 @@ test "a code lets in one machine, for an hour, where its maker may" {
         let late = Runners.make_code(me, .Account(ada))?
         bs.fixtures.pass(3600)
         for wrong in [late.code.clone(), "", "bs_code_", "bs_code_x", "é"] {
+            assert !Runners.check_code(wrong)?
             assert (try Runners.join(machine("late", "192.0.2.1", .Some(wrong.clone())).1)) == .Err(.Forbidden(.BadRunnerCode))
         }
-        // Bob makes a code, and is no owner any more when somebody uses it.
+        // Bob makes a code, and is no owner any more when somebody checks or uses it.
         let his = Runners.make_code(bs.fixtures.signed_in(bob)?, .Account(acme))?
         bs.organisations.Organisations.set_role(bs.fixtures.operator(), acme, bob, .Writer)?
+        assert !Runners.check_code(his.code)?
         assert (try Runners.join(machine("his", "192.0.2.1", .Some(his.code.clone())).1)) == .Err(.Forbidden(.BadRunnerCode))
         // In the database is only what cannot be used.
         assert bs.db.number(sql"SELECT count(*) FROM runners WHERE CAST(secret_hash AS TEXT) LIKE 'bs_%'")? == 0

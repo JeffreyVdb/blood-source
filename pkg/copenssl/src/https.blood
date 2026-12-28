@@ -12,7 +12,7 @@ priv const MAX_LINE: u64 = 1024
 priv const BLOCK: u64 = 16_384
 
 @derive(Copy, Eq, Show)
-pub enum Method { Get, Post, Put, Patch, Delete }
+pub enum Method { Get, Head, Post, Put, Patch, Delete }
 
 pub struct Request {
     pub method: Method = .Get,
@@ -93,6 +93,28 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
 /// Sends `request`. With `secure` the server has to prove who it is, by the authorities in `ca_file` if
 /// there is one, else by those of the system. A file replaces the others.
 pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply needs { Sys } fails { Failure } {
+    let handle = start_request(request, ca_file, limits)?
+    defer Sys.cos_close(handle)
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
+    read_reply_for(mut source, limits, request.method == .Head)?
+}
+
+/// Sends `request` and hands each piece of the response body to `on_chunk` without holding the whole
+/// body in memory. Returns the status and headers with an empty body.
+///
+/// An error returned by `on_chunk` stops the transfer immediately and is propagated even when
+/// `limits.any_body` is true.
+pub fn stream<E>(
+    request: Request, ca_file: Option<str>, limits: Limits,
+    on_chunk: |view [u8]| -> Result<(), E> from { on_chunk },
+) -> Result<Reply, E> needs { Sys } fails { Failure } {
+    let handle = start_request(request, ca_file, limits)?
+    defer Sys.cos_close(handle)
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
+    stream_reply<E>(mut source, limits, request.method == .Head, on_chunk)?
+}
+
+priv fn start_request(request: Request, ca_file: Option<str>, limits: Limits) -> u64 needs { Sys } fails { Failure } {
     let text = head_of(request)?
     text.push_str(request.body)
     text.push_bytes(request.bytes)
@@ -100,10 +122,13 @@ pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply nee
     let address = if request.address is .Some(a) { a.text() } else { "" }
     let secure: i32 = if request.secure { 1 } else { 0 }
     check(Sys.cos_open(request.host, address, request.port.to_u32(), secure, ca_file ?? "", limits.connect_ms, limits.time_ms, mut handle))?
-    defer Sys.cos_close(handle)
-    check(Sys.cos_write(handle, text))?
-    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
-    read_reply(mut source, limits)?
+    let code = Sys.cos_write(handle, text)
+    if code != 0 {
+        let f = failure_now(code)
+        Sys.cos_close(handle)
+        fail f
+    }
+    handle
 }
 
 /// Whether `text` can be part of a request without starting a line of its own.
@@ -121,12 +146,12 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     }
     let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
     let out = std.bytes.Bytes.new()
-    out.push_str(match r.method { .Get => "GET ", .Post => "POST ", .Put => "PUT ", .Patch => "PATCH ", .Delete => "DELETE " })
+    out.push_str(match r.method { .Get => "GET ", .Head => "HEAD ", .Post => "POST ", .Put => "PUT ", .Patch => "PATCH ", .Delete => "DELETE " })
     out.push_str(r.target)
     out.push_str(" HTTP/1.1\r\nHost: $host")
     if r.port != (if r.secure { 443u16 } else { 80 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method != .Get { out.push_str("Content-Length: ${r.body.len() + r.bytes.len()}\r\n") }
+    if r.method != .Get && r.method != .Head { out.push_str("Content-Length: ${r.body.len() + r.bytes.len()}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")
@@ -198,6 +223,10 @@ priv fn take_into(mut in: Incoming, count: u64, mut out: std.bytes.Bytes) needs 
 priv fn no_http() -> Failure { problem(.Reply, "the answer is not valid HTTP") }
 
 priv fn read_reply(mut in: Incoming, limits: Limits) -> Reply needs { Sys } fails { Failure } {
+    read_reply_for(mut in, limits, false)?
+}
+
+priv fn read_reply_for(mut in: Incoming, limits: Limits, is_head: bool) -> Reply needs { Sys } fails { Failure } {
     // Answers from 100 to 199 only announce the one that counts. Nobody needs many of them.
     for _ in 0u64..8 {
         let head = take_until(mut in, "\r\n\r\n", MAX_HEAD)?
@@ -205,7 +234,7 @@ priv fn read_reply(mut in: Incoming, limits: Limits) -> Reply needs { Sys } fail
         if status == 101 { fail no_http() }
         if status >= 200 {
             let body = std.bytes.Bytes.new()
-            if status == 204 || status == 304 { return Reply { status, headers, body } }
+            if is_head || status == 204 || status == 304 { return Reply { status, headers, body } }
             let is_whole = true
             read_body(mut in, headers, mut body, limits) catch {
                 e => if limits.any_body { is_whole = false } else { fail e },
@@ -214,6 +243,97 @@ priv fn read_reply(mut in: Incoming, limits: Limits) -> Reply needs { Sys } fail
         }
     }
     fail no_http()
+}
+
+priv fn stream_reply<E>(
+    mut in: Incoming, limits: Limits, is_head: bool,
+    on_chunk: |view [u8]| -> Result<(), E> from { on_chunk },
+) -> Result<Reply, E> needs { Sys } fails { Failure } {
+    for _ in 0u64..8 {
+        let head = take_until(mut in, "\r\n\r\n", MAX_HEAD)?
+        let (status, headers) = parse_head(head) ?? fail no_http()
+        if status == 101 { fail no_http() }
+        if status >= 200 {
+            let body = std.bytes.Bytes.new()
+            if is_head || status == 204 || status == 304 { return .Ok(Reply { status, headers, body }) }
+            let is_whole = true
+            let seen: u64 = 0
+            let sink_err: Option<E> = .None
+            let res = try stream_body<E>(mut in, headers, mut seen, limits, on_chunk)
+            match move res {
+                .Ok(err) => sink_err = move err,
+                .Err(f) => if limits.any_body { is_whole = false } else { fail f },
+            }
+            if move sink_err is .Some(e) { return .Err(e) }
+            return .Ok(Reply { status, headers, body, is_whole })
+        }
+    }
+    fail no_http()
+}
+
+priv fn stream_body<E>(
+    mut in: Incoming, headers: Vec<(str, str)>, mut seen: u64, limits: Limits,
+    on_chunk: |view [u8]| -> Result<(), E> from { on_chunk },
+) -> Option<E> needs { Sys } fails { Failure } {
+    let most = limits.max_body
+    let length = only_header(headers, "content-length")?
+    if only_header(headers, "transfer-encoding")? is .Some(coding) {
+        if length is .Some(_) || std.text.ascii_lower_str(coding) != "chunked" { fail no_http() }
+        return stream_chunks<E>(mut in, mut seen, most, on_chunk)?
+    }
+    if length is .Some(text) {
+        let total = parse_number(text, 10) ?? fail no_http()
+        if !limits.any_body && total > most { fail too_large() }
+        return stream_most<E>(mut in, total, mut seen, most, on_chunk)?
+    }
+    if !in.secure && !limits.any_body { fail problem(.Cut, "the answer does not say how long it is") }
+    while true {
+        let room = if most >= seen { most - seen } else { 0 }
+        let part = std.num.min(room, in.data.len())
+        if part > 0 {
+            if on_chunk(in.data.view_range(0, part)) is .Err(e) { return .Some(e) }
+            in.data.consume(part)
+            seen += part
+        }
+        if !in.data.is_empty() { fail too_large() }
+        if !more(mut in)? { break }
+    }
+    .None
+}
+
+priv fn stream_most<E>(
+    mut in: Incoming, count: u64, mut seen: u64, most: u64,
+    on_chunk: |view [u8]| -> Result<(), E> from { on_chunk },
+) -> Option<E> needs { Sys } fails { Failure } {
+    let room = if most >= seen { most - seen } else { 0 }
+    let left = std.num.min(count, room)
+    while left > 0 {
+        if in.data.is_empty() && !more(mut in)? { fail if count > room { too_large() } else { cut() } }
+        let part = std.num.min(left, in.data.len())
+        if on_chunk(in.data.view_range(0, part)) is .Err(e) { return .Some(e) }
+        in.data.consume(part)
+        seen += part
+        left = left - part
+    }
+    if count > room { fail too_large() }
+    .None
+}
+
+priv fn stream_chunks<E>(
+    mut in: Incoming, mut seen: u64, most: u64,
+    on_chunk: |view [u8]| -> Result<(), E> from { on_chunk },
+) -> Option<E> needs { Sys } fails { Failure } {
+    while true {
+        let line = take_until(mut in, "\r\n", MAX_LINE)?
+        let text = std.text.from_utf8_lossy(line)
+        let end = text.find(";") ?? text.len()
+        let count = parse_number(text[0..end].trim(), 16) ?? fail no_http()
+        if count == 0 { return .None }
+        let err = stream_most<E>(mut in, count, mut seen, most, on_chunk)?
+        if err is .Some(_) { return err }
+        if !take_until(mut in, "\r\n", MAX_LINE)?.is_empty() { fail no_http() }
+    }
+    .None
 }
 
 /// The status and the headers, or `None` if this is no HTTP/1.

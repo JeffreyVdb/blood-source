@@ -14,6 +14,11 @@ pub shareable extern service Sys {
     priv fn cos_version(mut out: [u8]) -> i64 = "cos_version";
     priv fn cos_random(mut out: [u8]) -> i32 = "cos_random";
     priv fn cos_sha256(data: [u8], mut out: [u8]) -> i32 = "cos_sha256";
+    priv fn cos_sha512(data: [u8], mut out: [u8]) -> i32 = "cos_sha512";
+    priv fn cos_sha256_open(mut handle: u64) -> i32 = "cos_sha256_open";
+    priv fn cos_sha256_update(handle: u64, data: [u8]) -> i32 = "cos_sha256_update";
+    priv fn cos_sha256_finish(handle: u64, mut out: [u8]) -> i32 = "cos_sha256_finish";
+    priv fn cos_sha256_close(handle: u64) = "cos_sha256_close";
     priv fn cos_equal(a: [u8], b: [u8]) -> i32 = "cos_equal";
     priv fn cos_scrypt(password: [u8], salt: [u8], n: u64, r: u64, p: u64, at_once: u32, wait_ms: u32, first: i32, mut out: [u8]) -> i32 = "cos_scrypt";
     priv fn cos_enter(first: i32, most: u32) -> i32 = "cos_enter";
@@ -52,6 +57,47 @@ pub fn sha256(data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
     let out = std.bytes.Bytes.zeroed(32)
     check(Sys.cos_sha256(data, mut out.slice_mut(0, 32)))?
     out
+}
+
+/// The 64 bytes of SHA-512.
+pub fn sha512(data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let out = std.bytes.Bytes.zeroed(64)
+    check(Sys.cos_sha512(data, mut out.slice_mut(0, 64)))?
+    out
+}
+
+/// An incremental SHA-256 hash backed by OpenSSL. Call [[Sha256.close]] when done, or
+/// [[Sha256.finish]], which also frees it.
+pub struct Sha256 {
+    handle: u64,
+}
+
+pub fn Sha256.open() -> Sha256 needs { Sys } fails { Failure } {
+    let handle: u64 = 0
+    check(Sys.cos_sha256_open(mut handle))?
+    Sha256 { handle }
+}
+
+pub fn Sha256.update(h: Sha256, data: [u8]) needs { Sys } fails { Failure } {
+    check(Sys.cos_sha256_update(h.handle, data))?
+}
+
+pub fn Sha256.finish(mut h: Sha256) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let out = std.bytes.Bytes.zeroed(32)
+    let res = Sys.cos_sha256_finish(h.handle, mut out.slice_mut(0, 32))
+    if h.handle != 0 {
+        Sys.cos_sha256_close(h.handle)
+        h.handle = 0
+    }
+    check(res)?
+    out
+}
+
+pub fn Sha256.close(mut h: Sha256) needs { Sys } {
+    if h.handle != 0 {
+        Sys.cos_sha256_close(h.handle)
+        h.handle = 0
+    }
 }
 
 /// The 32 bytes of HMAC with SHA-256.

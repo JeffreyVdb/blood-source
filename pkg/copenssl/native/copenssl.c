@@ -243,6 +243,59 @@ int32_t cos_sha256(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
     return COS_OK;
 }
 
+int32_t cos_sha512(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    int code = cos_load();
+    unsigned int written = 0;
+    if (code != COS_OK) return code;
+    if (cap != 64) return fail_with(COS_USAGE, "SHA-512 has 64 bytes");
+    api.ERR_clear_error();
+    if (api.EVP_Digest(data, len, out, &written, api.EVP_sha512(), NULL) != 1 || written != 64)
+        return fail_openssl(COS_FAILED, "SHA-512 failed");
+    return COS_OK;
+}
+
+int32_t cos_sha256_open(uint64_t *handle) {
+    *handle = 0;
+    int code = cos_load();
+    if (code != COS_OK) return code;
+    api.ERR_clear_error();
+    EVP_MD_CTX *ctx = api.EVP_MD_CTX_new();
+    if (!ctx) return fail_openssl(COS_FAILED, "cannot start SHA-256");
+    if (api.EVP_DigestInit_ex(ctx, api.EVP_sha256(), NULL) != 1) {
+        api.EVP_MD_CTX_free(ctx);
+        return fail_openssl(COS_FAILED, "cannot start SHA-256");
+    }
+    *handle = (uint64_t)(uintptr_t)ctx;
+    return COS_OK;
+}
+
+int32_t cos_sha256_update(uint64_t handle, const uint8_t *data, size_t len) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    if (!ctx) return fail_with(COS_USAGE, "the SHA-256 hash is closed");
+    if (len == 0) return COS_OK;
+    api.ERR_clear_error();
+    if (api.EVP_DigestUpdate(ctx, data, len) != 1) return fail_openssl(COS_FAILED, "SHA-256 update failed");
+    return COS_OK;
+}
+
+int32_t cos_sha256_finish(uint64_t handle, uint8_t *out, size_t cap) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    unsigned int written = 0;
+    if (!ctx) return fail_with(COS_USAGE, "the SHA-256 hash is closed");
+    if (cap != 32) return fail_with(COS_USAGE, "SHA-256 has 32 bytes");
+    api.ERR_clear_error();
+    if (api.EVP_DigestFinal_ex(ctx, out, &written) != 1 || written != 32)
+        return fail_openssl(COS_FAILED, "SHA-256 failed");
+    return COS_OK;
+}
+
+void cos_sha256_close(uint64_t handle) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    if (!ctx) return;
+    api.EVP_MD_CTX_free(ctx);
+    api.ERR_clear_error();
+}
+
 /* HMAC with SHA-256, or with SHA-1 for receivers that know nothing newer. */
 int32_t cos_hmac(int32_t sha1, const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
     int code = cos_load();
