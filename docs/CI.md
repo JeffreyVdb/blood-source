@@ -57,15 +57,16 @@ podman build --tag localhost/blood-source-ci --file contrib/ci/Containerfile .
 
 That is for a runner [without setup](RUNNERS.md#without-setup). The account that `runner setup` makes cannot build images: build it elsewhere, put it into a registry that the machine reaches, and use its name there.
 
-Name it in the settings of the runner. A job needs 4 processors and 6 GB:
+Name it in the settings of the runner. A job needs 4 processors and 8 GB. It also needs more processes than usual, because every server in a test starts threads for all processors of the machine:
 
 ```toml
 [labels]
 "ubuntu-24.04" = "localhost/blood-source-ci"
 
 [limits]
-memory = "6g"
+memory = "8g"
 processors = 4
+processes = 8192
 ```
 
 **Jobs for arm64** wait for nobody. `if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'` leaves them out on a server of our own, where they show as skipped. Once a runner of that architecture has the label `ubuntu-24.04-arm`, set the variable `HAS_ARM64_RUNNER` of the repository to `true`. On GitHub nothing changes, and only this exact condition is allowed. A skipped job counts as passed for a protected branch, so until then nothing on our own server tests arm64.
