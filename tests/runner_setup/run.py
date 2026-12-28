@@ -655,8 +655,15 @@ class Installed(Machine):
                     self.assertTrue(self.until(lambda: size() > before), "the job does not run")
                     sudo("mv", record, aside, check=True)
                     try:
-                        change()
-                        self.assertTrue(self.until(self.frozen), f"nobody noticed\n{self.log()}")
+                        # The runner can also notice the missing rules and restart itself. Let the watcher
+                        # see them first. Only the runner waits here, the job is in a separate unit.
+                        sudo("systemctl", "freeze", NAME, check=True)
+                        try:
+                            change()
+                            self.assertTrue(self.until(self.frozen), f"nobody noticed\n{self.log()}")
+                        finally:
+                            sudo("systemctl", "thaw", NAME, check=True)
+                        self.assertTrue(self.frozen())
                         then = size()
                         # The account opens every one that it can, and moves its processes wherever it may.
                         said = sudo("-u", NAME, "sh", "-c", f"""
@@ -672,7 +679,7 @@ class Installed(Machine):
                         sudo("mv", aside, record, check=True)
                     self.assertTrue(self.until(lambda: not self.frozen()), self.log())
                     self.assertEqual(self.rules(), whole)
-            self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service ended")
+            self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, f"the service ended\n{self.log()}")
             self.listener.heard.clear()
             self.release(job)
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
