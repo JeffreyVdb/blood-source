@@ -44,6 +44,7 @@ pub enum Record {
 pub fn is_record(text: str) -> bool { text.starts_with("{\"made_by\":\"$MAKER\"") || text.starts_with(OLD_BEGINNING) }
 
 pub fn read_record(n: Names) -> Record needs { std.sys.Fs } {
+    if is_there(n.etc()) && !is_directory(n.etc()) { return .Broken { is_ours: false } }
     if !is_plain(n.mark()) { return if is_there(n.mark()) { .Broken { is_ours: false } } else { .None } }
     let text = text_of(n.mark())
     if !is_record(text) { return .Broken { is_ours: false } }
@@ -55,7 +56,7 @@ pub fn read_record(n: Names) -> Record needs { std.sys.Fs } {
 pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } { match read_record(n) { .Whole(w) => .Some(w.clone()), _ => .None } }
 
 /// Whether the record says whose it is, also if the rest of it is lost.
-pub fn is_record_ours(n: Names) -> bool needs { std.sys.Fs } { is_plain(n.mark()) && is_record(text_of(n.mark())) }
+pub fn is_record_ours(n: Names) -> bool needs { std.sys.Fs } { is_directory(n.etc()) && is_plain(n.mark()) && is_record(text_of(n.mark())) }
 
 priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
@@ -112,11 +113,13 @@ pub fn Part.is_marked(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
             lines_of("/etc/passwd", p.name).any({ l => l.split(":").len() == 7 && l.split(":")[4] == COMMENT })
         },
         "table" => is_table_ours(table_text(p.name)),
-        "directory" => is_plain("${p.name}/$SIGN_FILE") && text_of("${p.name}/$SIGN_FILE").trim() == COMMENT,
+        "directory" => is_directory(p.name) && is_plain("${p.name}/$SIGN_FILE") && text_of("${p.name}/$SIGN_FILE").trim() == COMMENT,
         "file" => {
             if !is_plain(p.name) { return false }
             let text = text_of(p.name)
-            SIGNS.any({ s => text.starts_with(s) }) || (p.name.ends_with("/secret") && text.starts_with("bs_run_")) || (p.detail != "" && p.detail.split(" ").contains(hash_of(text)))
+            if p.name.ends_with("/secret") { return text.starts_with("bs_run_") }
+            if p.name.ends_with("/ca.pem") { return p.detail != "" && p.detail.split(" ").contains(hash_of(text)) }
+            text.starts_with(if p.name.ends_with("/runner.toml") { SIGNS[1] } else { SIGNS[0] })
         },
         // These have no room for a sign. Their numbers were written down before they got them.
         _ => p.is_exact(),
@@ -232,6 +235,7 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host, copenssl.Sys } {
 /// Whether the directory in which the record begins and ends its life has nothing else in it. A kill leaves that, and it can go.
 priv fn is_leftover(n: Names) -> bool needs { std.sys.Fs } {
     let staged = staged_for(n.etc())
+    if !is_directory(staged) { return false }
     let all = std.sys.Fs.list(staged) ?? return false
     let begins = "{\"made_by\":\"$MAKER\""
     all.all({ e =>

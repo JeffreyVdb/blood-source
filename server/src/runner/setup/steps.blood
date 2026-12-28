@@ -268,6 +268,7 @@ priv fn make_base(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
 priv fn clear_staged_base(n: Names) needs { Host } fails { Trouble } {
     let staged = staged_for(n.base())
     if !is_there(staged) { return }
+    if !is_directory(staged) { fail foreign(staged) }
     for name in [SIGN_FILE.clone(), staged_for(SIGN_FILE)] { let _ = try std.sys.Fs.remove("$staged/$name") }
     if (try std.sys.Fs.remove(staged)) is .Err(_) { fail foreign(staged) }
 }
@@ -561,6 +562,7 @@ priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, 
 /// Fails if something is here that would stop a removal. Changes nothing, so it comes before anything else, also before the
 /// server hears of it.
 pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble } {
+    if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
     let w = known_parts(n)
     let has_account = if w.part("account", n.name) is .Some(p) { p.is_ours() } else { false }
     let lines = foreign_ranges(n, w)
@@ -573,6 +575,7 @@ pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble 
     }
     let staged = staged_for(n.base())
     if w.part("directory", n.base()) is .Some(_) && is_there(staged) {
+        if !is_directory(staged) { fail foreign(staged) }
         let all = std.sys.Fs.list(staged) catch { _ => fail foreign(staged) }
         if all.any({ e => e.name != SIGN_FILE && e.name != staged_for(SIGN_FILE) }) { fail foreign(staged) }
     }
