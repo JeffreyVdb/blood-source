@@ -2,6 +2,8 @@
 """Small pictures in place of large ones: tests/lfs/previews.py [binary] [name...]. run.py runs them too."""
 
 import fcntl
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -143,8 +145,10 @@ class Previews(Case):
         """It gets no more rights, and can open, write and start nothing."""
         p = subprocess.Popen([accounts.BINARY, "preview", "--edge", "320"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(p.kill)
-        state = lambda: dict(line.split(":\t", 1) for line in Path(f"/proc/{p.pid}/status").read_text().splitlines())  # noqa: E731
-        until(lambda: state()["Seccomp"] == "2", 10, state)
+        state = lambda pid=p.pid: dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines())  # noqa: E731
+        # Its own filter is the last thing, on top of those that this test may run under.
+        until(lambda: int(state()["Seccomp_filters"]) > int(state("self")["Seccomp_filters"]), 10, state)
+        self.assertEqual(state()["Seccomp"], "2")
         self.assertEqual(state()["NoNewPrivs"], "1")
         limits = Path(f"/proc/{p.pid}/limits").read_text()
         for name, most in (("Max file size", "0"), ("Max core file size", "0"), ("Max processes", "0"), ("Max open files", "16")):
@@ -171,11 +175,41 @@ class Previews(Case):
         w.server.process.kill()
         w.server.process.wait()
         with open(w.data / "git.lock", "rb+") as lock:
-            until(lambda: self.is_free(lock) or not Path(f"/proc/{child}").exists(), 10)
-            self.assertTrue(Path(f"/proc/{child}").exists(), "it held the lock until its end")
+            until(lambda: self.is_free(lock) or not self.is_running(child), 10)
+            self.assertTrue(self.is_running(child), "it held the lock until its end")
         asking.join()
         w.start()
         self.assertEqual(size_of(self.media(w, "a.png")[1]), ("jpeg", 320, 261))
+
+    def is_running(self, pid):
+        """Not one that has ended and is only still in the list."""
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
+        except OSError:
+            return False
+
+    def test_only_the_picture_itself_is_remembered(self):
+        """A process that somebody ended says nothing about the picture: the log has it, and the next one who asks has it tried again."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        w.contents("bob/tool", "a.png", png(6000, 6000))
+        got = []
+        asking = threading.Thread(target=lambda: got.append(self.media(w, "a.png")[0]))
+        asking.start()
+        [child] = until(lambda: self.at_work(w), 10)
+        os.kill(child, signal.SIGKILL)
+        asking.join()
+        self.assertEqual((got, self.kept(w)), ([500], []))
+        self.assertIn("ended with signal 9", str(w.server.problems()))
+        self.assertEqual(size_of(self.media(w, "a.png")[1]), ("jpeg", 320, 320))
+        # What the process says itself: one code for the picture, and others for what it could not read or write.
+        ask = lambda **more: subprocess.run([accounts.BINARY, "preview", "--edge", "320"], stderr=subprocess.DEVNULL, **more).returncode  # noqa: E731
+        self.assertEqual(ask(input=b"no picture", stdout=subprocess.DEVNULL), 3)
+        with open("/dev/full", "wb") as full:
+            self.assertEqual(ask(input=png(1000, 1000), stdout=full), 1)
+        directory = os.open("/", os.O_RDONLY)
+        self.addCleanup(os.close, directory)
+        self.assertEqual(ask(stdin=directory, stdout=subprocess.DEVNULL), 1)
 
     def is_free(self, lock):
         try:
