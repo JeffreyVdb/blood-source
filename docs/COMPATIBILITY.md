@@ -458,9 +458,11 @@ Workflows are looked up in `.forgejo/workflows`, and in `.github/workflows` if t
 | `registration-token` | `GET` and `POST` make a new one each time. It works once and for an hour, for `blood-source runner` only: see [Who becomes a runner](ACTIONS.md#who-becomes-a-runner) |
 | `POST runners` | Forgejo's way to make a runner first. `ephemeral: true` is 422 |
 | Who may | Secrets, variables and runners: administrators of the repository, owners of the organisation. Runs: whoever may read. Cancelling and starting: whoever may write. Approving, running again, deleting, switching workflows on and off: the same, but never a job |
-| Not there | Artifacts and logs (404 until their part comes), runner groups, workflows for a whole organisation, variables for the whole server |
+| Not there | One archive with all logs of a run, runner groups, workflows for a whole organisation, variables for the whole server |
 
-Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`.
+Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`. Those about runs and workflows are in [AGENT-ACCESS.md](AGENT-ACCESS.md#actions).
+
+Each job reports its state at the commit as a status, whose `target_url` is its page here: `/{owner}/{repo}/actions/runs/{number}/jobs/{place}`.
 
 The protocol between server and runner is our own business, as long as the above holds.
 

@@ -304,6 +304,82 @@ class Commands(Case):
         everything(2)
 
 
+class RunCommands(Case):
+    """`run` and `workflow` of the program, with a machine that is played here."""
+
+    TEXT = """name: Deploy
+on:
+  workflow_dispatch:
+    inputs: {target: {required: true}, note: {default: nothing}}
+  schedule: [{cron: "5 4 * * *"}]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps: [{run: "echo ${{ inputs.target }} ${{ inputs.note }}"}]
+  after:
+    needs: build
+    runs-on: nowhere
+    steps: [{run: make}]
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.with_actions()
+        self.write(".forgejo/workflows/deploy.yml", self.TEXT.encode())
+        self.until(lambda: self.rows("SELECT 1 FROM workflows"), "the workflow is not known")
+
+    def test_from_the_start_to_the_end(self):
+        run = lambda *words, **how: self.run_it("bob", "run", *words, **how)
+        self.assertIn("no such runs", run("list"))
+        listed = self.run_it("bob", "workflow", "list")
+        for part in ("deploy.yml", "Deploy", "can be started", "5 4 * * *"):
+            self.assertIn(part, listed)
+        self.run_it("bob", "workflow", "off", "deploy.yml")
+        self.assertIn("paused", self.run_it("bob", "workflow", "list"))
+        run("start", "deploy.yml", "--input", "target=x", code=6)
+        self.run_it("bob", "workflow", "on", "deploy.yml")
+        run("start", "deploy.yml", "--input", "target", code=2)
+        run("start", "deploy.yml", code=2)
+        run("start", "missing.yml", "--input", "target=x", code=4)
+        # The value is all after the first sign.
+        self.assertIn("Run 1 started", run("start", "deploy.yml", "--input", "target=a=b", "--input", 'note="quoted"'))
+        self.until(lambda: "no runner" in run("show", 1), "nobody says what it waits for")
+
+        machine = self.runner()
+        given = self.until(lambda: machine.claim(want=None), "no job came")
+        self.private.append(given["token"])
+        self.assertEqual(given["inputs"], {"target": "a=b", "note": '"quoted"'})
+        report = lambda what, body, *more: self.assertEqual(machine.call("POST", f"jobs/{given['id']}/{what}", body, given["token"])[0], 200)
+        report("start", {})
+        lines = [[1_700_000_000_000 + n, 0, f"line {n}" if n else "\x1b[31mred"] for n in range(80)]
+        status, _ = machine.call("POST", f"jobs/{given['id']}/lines", {"first": 0, "lines": lines}, given["token"])
+        self.assertEqual(status, 200)
+        report("finish", {"result": "failure", "steps": [{"number": 0, "name": "make", "state": "done", "result": "failure", "first_line": 0, "lines": 80}], "lines": 80, "summary": "# It broke"})
+        shown = self.until(lambda: "\nfailure, " in (text := run("show", 1)) and text, "the run does not end")
+        for part in ("failure", "step 0 (make) failed", "line 79", "Deploy"):
+            self.assertIn(part, shown)
+        self.assertEqual(json.loads(run("show", 1, "--json"))["jobs"][0]["failed_step"]["name"], "make")
+        self.assertEqual([r["state"] for r in json.loads(run("list", "--json", "--state", "failure", "--workflow", "deploy.yml", "--by", "bob"))["items"]], ["failure"])
+        self.assertIn("no such runs", run("list", "--state", "success"))
+        run("list", "--state", "odd", code=2)
+        self.assertEqual(run("log", 1, 0, "--tail", 1).split(" ", 1)[1], "line 79\n")
+        self.assertEqual(len(run("log", 1, 0, "--search", "LINE 7").splitlines()), 11)
+        self.assertNotIn("\x1b", run("log", 1, 0))
+        run("log", 1, 99, code=4)
+
+        self.assertIn("was asked to run again", run("again", 1, "--failed"))
+        self.assertIn("attempt 2", run("show", 1))
+        self.assertIn("was asked to stop", run("cancel", 1))
+        self.until(lambda: "cancelled" in run("show", 1), "it does not stop")
+        self.run_it("carol", "run", "cancel", 1, code=5)
+        self.run_it("carol", "run", "delete", 1, code=5)
+        self.ask("bob", "PATCH", ONE, {"private": True})
+        for words in (["run", "show", 1], ["run", "list"], ["workflow", "list"], ["run", "log", 1, 0]):
+            self.run_it("carol", *words, code=4)
+        self.assertIn("deleted", run("delete", 1))
+        run("show", 1, code=4)
+
+
 class Runners(Case):
     def state(self, name):
         return next((r for r in self.ours("ada", "GET", "admin/runners") if r["name"] == name), None)
@@ -844,9 +920,9 @@ class Life(Case):
         self.private.append(given["token"])
         return given
 
-    def do(self, given, result="success", outputs=None):
+    def do(self, given, result="success", outputs=None, lines=0):
         self.assertEqual(self.job(given, "start"), {"cancel": False})
-        self.job(given, "finish", {"result": result, "outputs": outputs or {}, "steps": [{"number": 0, "name": "make", "state": "done", "result": result}], "lines": 0})
+        self.job(given, "finish", {"result": result, "outputs": outputs or {}, "steps": [{"number": 0, "name": "make", "state": "done", "result": result}], "lines": lines})
 
     def propose(self, who="bob", branch="new", text=b"x"):
         """A merge request with a workflow of its own. Answers it."""
@@ -943,7 +1019,8 @@ class Life(Case):
         self.assertEqual((again["key"], again["github"]["run_attempt"]), ("build", "2"))
         self.assertNotEqual(again["id"], given["id"])
         self.assertEqual(self.raw(given["token"], "GET", f"/api/v1/{ONE}")[0], 401)
-        self.do(again, outputs={"version": "2"})
+        self.job(again, "lines", {"first": 0, "lines": [[1000, 0, "built it"]]})
+        self.do(again, outputs={"version": "2"}, lines=1)
         broken = self.take()
         self.job(broken, "start")
         self.job(broken, "finish", {"result": "failure", "lines": 0, "reason": "The image\nis not there", "summary": "x", "annotations": [
@@ -963,24 +1040,82 @@ class Life(Case):
         self.assertEqual(self.until(done, "the run does not end"), [("success", 3)])
         jobs = self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/jobs", shape="ActionJobsResponse")["jobs"]
         self.assertEqual([(j["conclusion"], j["steps"][0]["name"]) for j in jobs], [("success", "make")] * 3)
+        # The first one was kept, and has the log that it wrote then.
+        self.assertNotEqual(jobs[0]["id"], again["id"])
+        self.assertIn(b"built it", self.raw("bob", "GET", f"/api/v1/{ONE}/actions/jobs/{jobs[0]['id']}/logs")[1])
+        self.assertIn("built it", self.run_it("bob", "run", "log", 1, 0))
+        self.assertIn("built it", self.run_it("bob", "run", "log", 1, 0, "--search", "built", "--tail", 1))
         ended = [self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/{n}") for n in (1, 2, 3)]
         self.assertEqual([(r["run_attempt"], r["status"], r["conclusion"]) for r in ended], [(1, "completed", "cancelled"), (2, "completed", "failure"), (3, "completed", "success")])
         self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/4", want=404)
 
+    def test_a_search_goes_through_a_long_log_in_parts(self):
+        """The log has more than one request reads. The answer says where it stopped, and the command goes on by itself."""
+        self.workflow("name: CI\non: push\njobs: {a: {runs-on: ubuntu-latest, steps: [{run: make}]}}\n")
+        self.run_of("push")
+        given = self.take()
+        self.job(given, "start")
+        # 86 MiB: one line to find in each of 24 batches.
+        for n in range(24):
+            self.job(given, "lines", {"first": n * 61, "lines": [[1000, 0, f"hit {n}"], *([[1000, 0, "y" * 62_000]] * 60)]})
+        self.job(given, "finish", {"result": "success", "lines": 24 * 61, "steps": [{"number": 0, "name": "make", "state": "done", "result": "success", "first_line": 0, "lines": 24 * 61}]})
+        all_ = [f"hit {n}" for n in range(24)]
+        found = lambda text: [line.split("Z ", 1)[1] for line in text.splitlines() if not line.startswith("[")]
+        address = f"/api/v1/{ONE}/actions/jobs/{given['id']}/logs"
+
+        read = lambda query: (lambda status, text, headers: (status, text.decode(), headers))(*self.raw("bob", "GET", f"{address}?{query}"))
+        for more, after in (("", False), ("&tail=100", True)):
+            status, text, headers = read(f"q=hit{more}")
+            self.assertEqual(status, 200)
+            part = found(text)
+            self.assertTrue(10 < len(part) < 24, part)
+            self.assertEqual(part, all_[-len(part):] if after else all_[:len(part)])
+            self.assertRegex(text.splitlines()[0 if after else -1], r"^\[Lines .* were not searched\. .*\]$")
+            self.assertIn('rel="next"', headers["Link"])
+            following = headers["Link"].split(">")[0].split("?")[1]
+            rest = read(following)
+            self.assertEqual(sorted(found(rest[1]) + part), sorted(all_))
+            self.assertNotIn("Link", rest[2])
+        # The last ones are there without reading the rest, and JSON has no words of ours.
+        status, text, headers = read("q=hit&tail=2")
+        self.assertEqual((found(text), text.count("["), headers.get("Link")), (all_[-2:], 0, None))
+        status, text, headers = read("q=nothing&format=ndjson")
+        self.assertEqual((status, text), (200, ""))
+        self.assertIn('rel="next"', headers["Link"])
+        # The page asks in the same way.
+        first = self.ours("bob", "GET", f"{ONE}/actions/jobs/{given['id']}/lines?q=nothing")
+        self.assertEqual((first["lines"], first["is_complete"]), ([], False))
+        self.assertTrue(61 * 10 < first["next"] < 61 * 24, first["next"])
+
+        self.assertEqual(found(self.run_it("bob", "run", "log", 1, 0, "--search", "HIT")), all_)
+        self.assertEqual(found(self.run_it("bob", "run", "log", 1, 0, "--search", "hit", "--tail", 20)), all_[-20:])
+        self.assertEqual(self.run_it("bob", "run", "log", 1, 0, "--search", "nothing"), "")
+
     def test_a_job_far_down_the_list_runs_again(self):
         """One of more jobs than a page has: the answer is the new one, and an attempt without any job that failed is what it was."""
         many = "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    if: %s\n    strategy: {matrix: {x: [" + ", ".join(map(str, range(60))) + "]}}\n    steps: [{run: make}]\n"
-        self.workflow(many % "true")
+        many += many[many.index("  a:"):].replace("  a:", "  b:")
+        self.workflow(many % (("true",) * 2))
         run = self.run_of("push")
-        self.until(lambda: self.rows("SELECT count(*) FROM jobs") == [(60,)], "there are not all jobs")
+        self.until(lambda: self.rows("SELECT count(*) FROM jobs") == [(120,)], "there are not all jobs")
         self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
         self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
-        [(job, name)] = self.rows("SELECT id, name FROM jobs WHERE entry = 57")
+        [(job, name)] = self.rows("SELECT id, name FROM jobs WHERE place = 117")
         new = self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/jobs/{job}/rerun", want=201)
         self.assertGreater(new["id"], job)
         self.assertEqual((new["name"], new["run_attempt"], self.rows("SELECT count(*) FROM jobs WHERE attempt = 2 AND state <> 'done'")), (name, 2, [(1,)]))
 
-        self.write(".forgejo/workflows/none.yml", (many % "false").encode())
+        # A run in short names 100 jobs, and the others can be chosen all the same.
+        [(number,)] = self.rows("SELECT number FROM runs WHERE id = ?", run)
+        self.run_it("bob", "run", "cancel", number)
+        self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
+        self.assertNotIn(116, [j["place"] for j in json.loads(self.run_it("bob", "run", "show", number, "--json"))["jobs"]])
+        self.assertIn("20 are not here: 20 cancelled", self.run_it("bob", "run", "show", number))
+        self.assertIn("was asked to run again", self.run_it("bob", "run", "again", number, "--job", 116))
+        self.assertEqual(self.rows("SELECT place FROM jobs WHERE attempt = 3 AND state <> 'done'"), [(116,)])
+        self.assertIn(f"run show {number}", self.run_it("bob", "run", "again", number, "--job", 120, code=4))
+
+        self.write(".forgejo/workflows/none.yml", (many % (("false",) * 2)).encode())
         [(last,)] = self.until(lambda: self.rows("SELECT id FROM runs WHERE path LIKE '%/none.yml' AND state = 'done'"), "the run does not end")
         self.ask("bob", "POST", f"{ONE}/actions/runs/{last}/rerun", want=201)
         self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{last}/attempts/1")["conclusion"], "skipped")
@@ -999,8 +1134,11 @@ class Life(Case):
         self.machine.claim(want=204)
         for who, want in [("carol", 403), (None, 401)]:
             self.ask(who, "POST", f"{ONE}/actions/runs/{run}/approve", want=want)
+        [(number,)] = self.rows("SELECT number FROM runs WHERE id = ?", run)
+        self.run_it("carol", "run", "approve", number, "--commit", head, code=5)
+        self.run_it("bob", "run", "approve", number, "--commit", "0" * 40, code=6)
         self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(0,)])
-        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/approve")
+        self.assertIn("approved", self.run_it("bob", "run", "approve", number, "--commit", head))
         self.crash()
         given = self.take()
         self.assertEqual(sorted(given["secrets"]), ["FORGEJO_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"])
@@ -1021,6 +1159,14 @@ class Life(Case):
         # Approved was that commit, and not what comes later.
         self.write("more", b"x", "carol", "carol/tool", branch="new")
         self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id > ? AND approved_at IS NULL AND state = 'blocked'", run), "the second push does not wait")
+        self.machine.claim(want=204)
+        # Somebody looks at the second one while a third arrives. Whether the server has followed that already or not, nothing begins.
+        [(second, number, seen)] = self.rows("SELECT id, number, commit_id FROM runs WHERE id > ? AND state = 'blocked'", run)
+        self.write("again", b"x", "carol", "carol/tool", branch="new")
+        self.run_it("bob", "run", "approve", number, "--commit", seen, "--trust", code=6)
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{second}/approve", want=409)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE id >= ? AND approved_at IS NOT NULL", second), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM action_trust"), [(0,)])
         self.machine.claim(want=204)
 
     def test_a_runner_that_waits(self):

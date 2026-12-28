@@ -12,12 +12,13 @@ Decided on 2026-12-26: agents interface with Blood Source very easily, and searc
 
 ## One request for each question
 
-Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them, and `tests/agents/run.py` tests them.
+Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them, tested in `tests/agents/run.py`. The one about runs is in `runs.blood` beside it, tested in `actions_pages_tests.blood`.
 
 | Address | What is in it |
 |---|---|
 | `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text and merge requests |
 | `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict. `head.paused` has `code` and `message` if it does not follow its branch at the moment, and is null otherwise |
+| `GET repos/{owner}/{repo}/actions/runs/{number}/brief` | A run with its jobs, why each one waits and what to do about it, annotations, and for up to 5 jobs that failed the step and the last 50 lines of its log |
 | `GET waiting` | What waits for whoever asks: `assigned`, `review_asked`, `changes_asked`, `checks_failed`, each with its `total` |
 
 - **Limits:** a text has at most 8000 bytes, a comment 2000, and a conversation 8 lines of code. There are at most 20 conversations and 20 reviews, and 50 checks, files, tasks and references. `full=true` gives the texts whole.
@@ -27,9 +28,24 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 
 **A picture** comes with one request, too: `GET /api/v1/repos/{owner}/{repo}/media/{path}?preview=640` is a small copy of it, without a clone, also of a file in Git LFS. [LARGE-FILES.md](LARGE-FILES.md#small-pictures) says which there are. The brief of an issue or a merge request lists the files at each text (`files`), with size, kind and address.
 
+### Actions
+
+What a person can do in the pages of Actions has an address too. Those of Forgejo's API are in [COMPATIBILITY.md](COMPATIBILITY.md#what-fj-070-calls-for-actions). These are ours, below `/api/blood-source/v1/repos/{owner}/{repo}/actions`. `{number}` is the number of the run in its address in the interface, and `{place}` that of the job.
+
+| Request | For |
+|---|---|
+| `GET workflows` | All workflows, whether they are on, and their schedules |
+| `GET workflows/{workflow}/form?ref=` | What somebody has to say to start one by hand |
+| `GET runs/{number}/jobs/{place}` | One job of the last attempt, as in `brief`. That names at most 100 jobs, those first that failed, and says how many of which state it leaves out. A run can have 512 |
+| `POST runs/{number}/approve` with `commit`, `trust` | Letting a run begin that somebody without write access caused. `commit` is the one that was looked at. If the merge request is at another by now, also because of a push a moment ago, or is closed, it is 409 and nothing runs. A run of a merge request from a fork gets no secrets. One whose workflow comes from the repository itself, such as for `pull_request_target`, `issues` or `issue_comment`, gets them and may write: look whether it runs code from outside, or puts text from outside into a script. `trust: true` also lets later runs of this person in this repository begin without approval, with those that change workflows or get secrets. A merge request from a fork still waits if its author or last pusher may not write and is not trusted. `DELETE trusted/{username}` takes that back |
+| `POST runs/{number}/jobs/{place}/cancel` | Cancelling one job |
+| `GET trusted`, `PUT` and `DELETE trusted/{username}` | Whose runs need no approval, although they may not write |
+
+The log of a job can be searched without loading it: `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?q=error&qi=true&tail=50`. With `q`, `tail` counts the lines that were found: these are the last 50 with that text. Without `q` they are the last 50 of the log. `qi` takes A to Z for a to z. One request reads up to 64 MiB of the log. If there is more, the first line (without `tail` the last one) says which lines were not searched and how to go on, and `Link` has the address. `run log --search` goes on by itself.
+
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `file upload` and `get`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `file upload` and `get`, `waiting`, `run list`, `show`, `log`, `start`, `again`, `cancel`, `approve`, `delete`, `workflow list`, `on`, `off`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -37,6 +53,7 @@ blood-source waiting
 blood-source mr show 12
 blood-source mr comment 12 --at src/main.c:40 --body "Why twice?"
 blood-source mr merge 12 --when-ready
+blood-source run show 34
 blood-source issue comment 7 --body "This is how it looks" --attach shot.png
 blood-source file get docs/plan.png --preview 640
 ```

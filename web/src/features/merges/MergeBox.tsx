@@ -2,7 +2,7 @@ import type { JSX } from '@solidjs/web';
 import { createSignal, For, Show } from 'solid-js';
 import * as fields from '#texts/fields';
 import * as t from '#texts/merging';
-import type { Check, MergeData, Obstacle } from '../../api/shapes-merges';
+import type { MergeData, Obstacle } from '../../api/shapes-merges';
 import { commitAddress, shortId } from '../../app/addresses';
 import { createForm } from '../../app/form';
 import { listInWords } from '../../app/language';
@@ -17,7 +17,7 @@ import { Person } from '../discussion/Person';
 import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
 import { headName } from './addresses';
-import { LOOKS } from './Glance';
+import { CheckLines, checksInWords, lookOf } from './Checks';
 import { MergeForm } from './MergeForm';
 import { offerOf, quoted, standingOf, type Standing } from './standing';
 
@@ -330,20 +330,6 @@ function Fit(props: { data: MergeData }) {
   );
 }
 
-const LOOK_OF: Record<string, StateName> = {
-  ...LOOKS,
-  error: 'failed',
-  skipped: 'skipped',
-};
-const WORDS: Record<string, string> = {
-  success: t.checkPassed,
-  warning: t.checkWarned,
-  pending: t.checkRunning,
-  failure: t.checkFailed,
-  error: t.checkBroken,
-  skipped: t.checkSkipped,
-};
-
 /** What machines said about the last commit, and what a rule still waits for. */
 function Checks(props: { data: MergeData }) {
   const checks = () => props.data.checks;
@@ -352,32 +338,14 @@ function Checks(props: { data: MergeData }) {
       .filter(({ kind }) => kind === 'checks')
       .flatMap(({ names }) => names)
       .filter((name) => !checks().items.some(({ context }) => context === name));
-  const passed = () =>
-    checks().items.filter(({ state }) => state === 'success' || state === 'warning').length;
-  const words = () => {
-    const values = { passed: passed(), count: checks().items.length };
-    const { state } = checks();
-    if (state === 'failure') return t.checksFailed(values);
-    if (state === 'pending') return t.checksRunning(values);
-    return state === 'warning' ? t.checksWarned : t.checksPassed(values);
-  };
-  /** Those that need somebody come first. */
-  const sorted = () => {
-    const order = ['failure', 'error', 'pending', 'warning', 'skipped', 'success'];
-    return checks().items.toSorted((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
-  };
   return (
     <>
       <Show when={checks().state}>
         {(state) => (
-          <Point look={LOOK_OF[state()] ?? 'skipped'}>
+          <Point look={lookOf(state())}>
             <details open={state() !== 'success'}>
-              <summary>{words()}</summary>
-              <ul class="merge-checks">
-                <For each={sorted()} keyed={(check) => check.context}>
-                  {(check) => <CheckLine check={check()} />}
-                </For>
-              </ul>
+              <summary>{checksInWords(checks())}</summary>
+              <CheckLines items={checks().items} />
             </details>
           </Point>
         )}
@@ -388,42 +356,6 @@ function Checks(props: { data: MergeData }) {
         </Point>
       </Show>
     </>
-  );
-}
-
-/** Only an address of the web is a link. Whoever reports a check can write anything there. */
-const webAddress = (url: string) => {
-  try {
-    const { protocol, href } = new URL(url, window.location.origin);
-    return protocol === 'https:' || protocol === 'http:' ? href : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-function CheckLine(props: { check: Check }) {
-  const to = () => (props.check.url ? webAddress(props.check.url) : undefined);
-  return (
-    <li>
-      <State
-        name={LOOK_OF[props.check.state] ?? 'skipped'}
-        word={WORDS[props.check.state] ?? props.check.state}
-      />
-      <span class="check-name">
-        <Show when={to()} fallback={<strong dir="auto">{props.check.context}</strong>}>
-          {(to) => (
-            <a href={to()} rel="noreferrer" dir="auto">
-              {props.check.context}
-            </a>
-          )}
-        </Show>
-        <Show when={props.check.description}>
-          <span class="muted small" dir="auto">
-            {props.check.description}
-          </span>
-        </Show>
-      </span>
-    </li>
   );
 }
 

@@ -111,7 +111,8 @@ priv const MOST_DESCRIPTION: u64 = 255
 priv const MOST_WORD: u64 = 100
 
 priv const SEEN_MS: i64 = 60_000
-priv const ONLINE_MS: i64 = 180_000
+/// A machine that called within this time is there.
+pub const ONLINE_MS: i64 = 180_000
 
 pub service Runners {
     /// For a machine that nobody knows. It learns what became of its wish, and nothing about the server. Asking twice with

@@ -1,6 +1,7 @@
 import type { CommitRow, Diff } from './shapes-history';
 import type { AllIssuesData, IssueFilter, IssueLine, Text, TimelineData } from './shapes-issues';
 import type { OfRepo, Someone } from './shapes';
+import type { RunLine } from './shapes-actions';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
 
@@ -268,6 +269,8 @@ export interface MergeData extends OfMerge {
   people: Someone[];
   reviewers: Reviewer[];
   checks: { state: CheckState | ''; items: Check[] };
+  /** Runs from outside that wait for an approval. Only for those who may give it. */
+  held: { runs: RunLine[]; paths: string[] | null } | null;
   merging: Merging;
 }
 

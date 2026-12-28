@@ -22,6 +22,10 @@ priv fn differs() -> Vec<(str, u16)> {
         ("POST /actions/jobs/{job}/rerun", 403),
         ("PUT /actions/workflows/{workflow}/enable", 403),
         ("PUT /actions/workflows/{workflow}/disable", 403),
+        ("POST /actions/runs/{number}/approve", 403),
+        ("GET /actions/trusted", 403),
+        ("PUT /actions/trusted/{username}", 403),
+        ("DELETE /actions/trusted/{username}", 403),
         // Files at issues and merge requests are only for reading, and how a repository keeps large ones is for people.
         ("POST /attachments", 403),
         ("POST /attachments/{uuid}/undelete", 403),

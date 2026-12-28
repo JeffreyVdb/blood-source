@@ -1,6 +1,7 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/repository-settings';
 import { HOOK_SECTIONS } from '../hooks/sections';
+import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 /**
@@ -42,6 +43,13 @@ export const SECTIONS: Section[] = [
     words: t.largeFiles,
     component: sectionPage(lazy(() => import('./LargeFilesSection'))),
   },
+  {
+    name: 'actions',
+    words: t.actions,
+    component: sectionPage(lazy(() => import('./ActionsSection'))),
+  },
+  ...VALUE_SECTIONS,
+  ...RUNNER_SECTIONS,
   ...HOOK_SECTIONS,
   {
     name: 'danger',

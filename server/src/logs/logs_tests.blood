@@ -257,6 +257,24 @@ test "many batches are found again without reading all of them" {
                 let p = Logs.read(9, from, 2, .None)?
                 assert p.lines[0].number == from && p.lines[0].line.step == from / 100
             }
+            // Going through all of it reads nothing twice.
+            let (from, read): (i64, u64) = (0, 0)
+            while from < 1200 {
+                let p = Logs.sweep(9, from, .None)?
+                assert p.lines[0].number == from && p.next % 100 == 0
+                from = p.next
+                read += p.read
+            }
+            assert read <= x.end && Logs.sweep(9, 250, .None)?.lines[0].number == 250
+            // From the end backwards, each step is short and gets further.
+            let (line, steps): (i64, u64) = (1200, 0)
+            while line > 0 {
+                let there = Logs.before(9, line)?
+                assert there < line && Logs.read(9, there, 10_000, .None)?.read > 0
+                line = there
+                steps += 1
+            }
+            assert steps == x.marks.len() && Logs.before(9, 0)? == 0 && Logs.before(10, 5)? == 0
             // The text of one answer is limited.
             let p = Logs.read(9, 0, 5000, .None)?
             assert !p.is_end && p.lines.len() < 1200 && p.next == p.lines.len().to_i64()

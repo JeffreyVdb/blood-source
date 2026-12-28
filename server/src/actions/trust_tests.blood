@@ -125,6 +125,24 @@ test "a run waits for somebody who may write, and for the commit that they saw" 
             assert (try Actions.approve(bob, c.repository, second, ONE, false)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit))
             assert (try Actions.approve(eve, c.repository, second, FORK, false)).err() == .Some(bs.work.Failure.Refused(.Permission))
             assert (try Actions.again(bob, c.repository, first, .All)).err() == .Some(bs.work.Failure.Conflict(.RunNotWaiting))
+            // The merge request has moved on, and the run of the new commit is not there yet.
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $TWO WHERE issue_id = $issue")?
+            assert (try Actions.approve(bob, c.repository, second, FORK, true)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit)) && Actions.trusted(bob, c.repository)?.is_empty()
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $FORK WHERE issue_id = $issue")?
+            // Nobody looks at what is closed or deleted, merged or not, unless the closing itself started the run.
+            for (gone, back) in [
+                (sql"UPDATE issues SET closed_at = 1 WHERE id = $issue", sql"UPDATE issues SET closed_at = NULL WHERE id = $issue"),
+                (sql"UPDATE merge_requests SET merged_at = 1 WHERE issue_id = $issue", sql"UPDATE merge_requests SET merged_at = NULL WHERE issue_id = $issue"),
+                (sql"UPDATE issues SET deleted_at = 1, purge_after = 2 WHERE id = $issue", sql"UPDATE issues SET deleted_at = NULL, purge_after = NULL WHERE id = $issue"),
+                (sql"UPDATE runs SET issue_id = NULL WHERE number = $second", sql"UPDATE runs SET issue_id = $issue WHERE number = $second"),
+            ] {
+                let _ = bs.work.run(gone)?
+                for trust in [false, true] { assert (try Actions.approve(bob, c.repository, second, FORK, trust)).err() == .Some(bs.work.Failure.Conflict(.RunMergeClosed)) }
+                let _ = bs.work.run(back)?
+            }
+            assert Actions.trusted(bob, c.repository)?.is_empty() && state_of(second)? == "blocked"
+            let _ = bs.work.run(sql"UPDATE issues SET closed_at = 1 WHERE id = $issue")?
+            let _ = bs.work.run(sql"UPDATE runs SET action = 'closed' WHERE number = $second")?
             Actions.approve(bob, c.repository, second, FORK, true)?
             assert Actions.trusted(bob, c.repository)? == [c.eve]
             drive()?
