@@ -90,6 +90,8 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
     let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
     let keep = [p.name(id, "") for id in alive]
     for kind in kinds() {
+        // Keep the rules in force if the containers could still be running.
+        if kind.list[0] == "network" && !wrong.is_empty() { continue }
         let words = kind.list.clone()
         words.push("--filter=label=$LABEL_OWNER=${p.owner}")
         if job is .Some(id) { words.push("--filter=label=$LABEL_JOB=$id") }
