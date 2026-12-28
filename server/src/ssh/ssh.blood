@@ -14,6 +14,9 @@ pub struct Setup {
     pub data: str = "",
 }
 
+@derive(sql.Row, Copy)
+priv struct Person { id: i64 }
+
 /// Who has a key. Layers of `bs.link` are shared by threads, so each call opens the database anew.
 pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.Log } {
     fn find(kind: str, content: str) -> Option<i64> fails { bs.link.NotNow } {
@@ -29,13 +32,14 @@ pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.
     }
     fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } {
         provide { bs.store.Database(db) } {
-            let found = bs.keys.find(key) catch {
+            let found = bs.db.first<Person>(sql"SELECT COALESCE(a.owner_id, a.id) AS id
+                FROM ssh_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = $key") catch {
                 p => {
                     log_failure("a key could not be looked up", "$p")
                     fail bs.link.NotNow { message: p.message() }
                 },
             }
-            if found is .Some(k) { .Some(k.account_id) } else { .None }
+            if found is .Some(person) { .Some(person.id) } else { .None }
         }
     }
 }
@@ -182,7 +186,7 @@ priv fn exit_code(code: u32) -> u8 { if code < 256 { code.to_u8() } else { FATAL
 
 priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.Repository, stream: bs.link.Stream) -> u8 needs { Services } fails { bs.link.Lost, No } {
     let incoming = bs.pushes.Incoming { who: who.clone(), repository: r.id, via: .Ssh { key: asked.key }, protocol: .Some(asked.protocol.clone()), pump: options(stream) }
-    let talk = Talking {}
+    let talk = Talking { is_push: true }
     let done = bs.pushes.receive(incoming, mut talk, { mut t, turn, mut bytes => t.act(stream, turn, mut bytes) }) catch {
         bs.pushes.Failure.NotFound => fail no(NO_REPOSITORY),
         bs.pushes.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
@@ -206,6 +210,7 @@ priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.
 /// The client, as [[bs.vcs.pump]] sees it.
 @derive(Copy)
 priv struct Talking {
+    priv is_push: bool = false,
     /// Everything that it sends was read.
     priv has_ended: bool = false,
     priv lost: Option<bs.link.Lost> = .None,
@@ -230,6 +235,7 @@ priv fn Talking.take_turn(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.T
             .None => .Nothing,
             .Some(0) => {
                 t.has_ended = true
+                if t.is_push { stream.has_arrived() }
                 .End
             },
             .Some(_) => .Some,

@@ -17,24 +17,31 @@ priv enum Look {
 /// Takes the task that has been due for longest. Its state and one more try are committed when this
 /// returns, so that a task which ends the server cannot do so for ever.
 priv fn take(kinds: [Kind]) -> Look needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let skip_suspects = false
     loop {
         // Looking takes no turn from those who write.
         let first: Option<Waiting> = .None
         for k in kinds {
             let kind = k.name.clone()
-            let w = bs.db.first<Waiting>(sql"SELECT id, due_at, cut_short FROM tasks WHERE state = 'waiting' AND kind = $kind ORDER BY due_at, id LIMIT 1")? ?? continue
+            let w = bs.db.first<Waiting>(sql"SELECT id, due_at, cut_short FROM tasks WHERE state = 'waiting' AND kind = $kind
+                AND (NOT $skip_suspects OR cut_short = 0) ORDER BY due_at, id LIMIT 1")? ?? continue
             if first is .Some(f) && (f.due_at, f.id) <= (w.due_at, w.id) { continue }
             first = .Some(w)
         }
-        let .Some(found) = first else { return .Nothing }
         let now = bs.db.now()
-        if found.due_at > now { return .Due(found.due_at) }
+        let .Some(found) = first else { return if skip_suspects { .Due(now + LOOK_AGAIN_MS) } else { .Nothing } }
+        if found.due_at > now { return .Due(if skip_suspects { std.num.min(found.due_at, now + LOOK_AGAIN_MS) } else { found.due_at }) }
         let id = found.id
-        // What ended the server before is done while no other such thing is, see `steps.blood`.
-        if found.cut_short > 0 && is_suspect_at_work()? { return .Due(now + LOOK_AGAIN_MS) }
+        // Look again across the whole lane, including later subjects of this same kind.
+        if found.cut_short > 0 && is_suspect_at_work()? {
+            skip_suspects = true
+            continue
+        }
         let begun = bs.db.write(|tx: u64| -> Option<Work> { provide { sql.InTx(tx) } {
+            // Another lane or a careful step may have started since the read.
+            if found.cut_short > 0 && is_suspect_at_work()? { return .None }
             let w = bs.db.changed<Work>(sql"UPDATE tasks SET state = 'running', started_at = $now, attempts = attempts + 1
-                WHERE id = $id AND state = 'waiting' AND due_at <= $now RETURNING id, kind, subject, step, attempts AS attempt")?
+                WHERE id = $id AND state = 'waiting' AND due_at <= $now AND cut_short = ${found.cut_short} RETURNING id, kind, subject, step, attempts AS attempt")?
                 ?? return .None
             if w.subject == "" {
                 let kind = w.kind.clone()
@@ -87,7 +94,9 @@ priv fn settle(w: Work, most: i64, o: Option<Outcome>) -> Option<Next> needs { s
     let (id, kind, now) = (w.id, w.kind.clone(), bs.db.now())
     bs.db.write(|tx: u64| -> Option<Next> { provide { sql.InTx(tx) } {
         let row = bs.db.first<Running>(sql"SELECT again_at, attempts, cut_short FROM tasks WHERE id = $id AND state = 'running'")? ?? return .None
-        let (cut, was_put_off) = (if o is .None { row.cut_short + 1 } else { 0 }, o is .Some(.Later { .. }))
+        let was_put_off = o is .Some(.Later { .. })
+        // What was only put off has not shown yet that it does no harm.
+        let cut = if o is .None { row.cut_short + 1 } else if was_put_off { row.cut_short } else { 0 }
         let next = match o {
             .None => state_after_cut(row.again_at, row.attempts, cut, most, now),
             // Something that is in the way for a while must not be asked for without a pause.

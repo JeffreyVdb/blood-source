@@ -98,6 +98,8 @@ priv fn client_address(peer: Option<std.sys.IpAddr>, forwarded: str, trusted: Ve
     let .Some(address) = peer else { return "" }
     let hops = forwarded.split(",")
     let left = hops.len()
+    // Only trailing empty entries may be ignored. A gap between proxies ends the walk.
+    while left > 0 && hops[left - 1].trim().is_empty() { left -= 1 }
     while left > 0 && trusted.any({ n => n.contains(address) }) {
         left -= 1
         let .Some(next) = read_hop(hops[left].trim()) else { break }
@@ -109,6 +111,15 @@ priv fn client_address(peer: Option<std.sys.IpAddr>, forwarded: str, trusted: Ve
 /// An address as proxies write it, some with a port behind it.
 priv fn read_hop(text: str) -> Option<std.sys.IpAddr> {
     if (try std.sys.IpAddr.parse(text)) is .Ok(ip) { return .Some(ip) }
+    if text.starts_with("[") {
+        let end = std.bytes.find_byte(text, 1, text.len(), ']')
+        if end < text.len() && (try std.sys.IpAddr.parse(text[1..end])) is .Ok(.V4(ip)) {
+            let tail = text[end + 1..text.len()]
+            if tail.is_empty() { return .Some(.V4(ip)) }
+            if !tail.starts_with(":") { return .None }
+            return .Some((try std.sys.SocketAddr.parse("${text[1..end]}$tail")).ok()?.ip())
+        }
+    }
     let whole = (try std.sys.SocketAddr.parse(if text.ends_with("]") { "$text:0" } else { text })).ok()?
     .Some(whole.ip())
 }

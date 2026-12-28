@@ -76,6 +76,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# Maintenance lowers CPU and I/O priority. Each child also gets its own limits.
+SystemCallFilter=setpriority ioprio_set prlimit64
 SystemCallErrorNumber=EPERM
 
 # There is no PrivateUsers= here: with it, the server could not see that the user git is asking when

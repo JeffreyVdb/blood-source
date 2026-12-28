@@ -161,6 +161,9 @@ pub fn Stream.try_read(s: Stream, mut into: std.bytes.Bytes, most: u64) -> Optio
 /// Waits a moment for more input, after [[Stream.try_read]] had none. It can come back without any.
 pub fn Stream.await_input(s: Stream) needs { Wire } fails { Lost } { s.reading.with { mut r => pause(s, mut r.waiter, .Readable)? } }
 
+/// Says that a push has arrived whole, so that its client is not taken for a slow one while Git works.
+pub fn Stream.has_arrived(s: Stream) { if s.place is .Some(place) { s.state.with { st => note_arrived(st.places, place) } } }
+
 /// Sends what Git wrote to its standard output.
 pub fn Stream.output(s: Stream, bytes: [u8]) needs { Wire } fails { Lost } { send_all(s, .Output, bytes)? }
 
@@ -228,6 +231,7 @@ priv fn read_some(s: Stream, mut r: Reading, mut into: std.bytes.Bytes, most: u6
             let n = std.num.min(most, r.content.len() - r.taken)
             into.push_bytes(r.content.view_of()[r.taken..r.taken + n])
             r.taken += n
+            moved(s, n, true)
             return .Some(n)
         }
         if r.ended { return .Some(0) }
@@ -249,7 +253,6 @@ priv fn read_some(s: Stream, mut r: Reading, mut into: std.bytes.Bytes, most: u6
         match receive(s.fd, mut bytes) {
             .Some => {
                 r.decoder.push(bytes)
-                moved(s, bytes.len(), true)
             },
             .Gone => fail Lost.Gone,
             .Nothing => return .None,

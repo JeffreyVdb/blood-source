@@ -50,11 +50,11 @@ class Reply:
 class Server:
     """A running server with a JSON log. Every line it wrote is checked when it ends."""
 
-    def __init__(self, data, *options):
+    def __init__(self, data, *options, listen="127.0.0.1:0"):
         self.lines = []
         self.changed = threading.Condition()
         self.process = subprocess.Popen(
-            [str(BINARY), "serve", "--data", str(data), "--listen", "127.0.0.1:0", "--log-format", "json", *options],
+            [str(BINARY), "serve", "--data", str(data), "--listen", listen, "--log-format", "json", *options],
             env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -141,8 +141,8 @@ class Case(unittest.TestCase):
         self.dir = Path(temporary.name).resolve()
         self.data = self.dir / "data"
 
-    def serve(self, *options, data=None):
-        server = Server(data or self.data, *options)
+    def serve(self, *options, data=None, **settings):
+        server = Server(data or self.data, *options, **settings)
 
         def stop():
             if server.process.returncode is None:
@@ -212,6 +212,28 @@ class Start(Case):
         self.assertIn(f"in use by process {first.process.pid}", said)
         self.assertEqual(first.ask("/readyz").status, 200)
         self.stop(first)
+
+    def test_explicit_git_memory(self):
+        config = self.dir / "git.toml"
+        config.write_text("[git]\nmemory_mb = 1048576\n")
+        server = self.serve("--config", str(config))
+        self.stop(server)
+        self.assertEqual(server.wait_for("found Git")["fields"]["memory_mb"], 1048576)
+        if os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") < 1 << 40:
+            self.assertTrue(any(e["level"] == "warn" and "git.memory_mb" in e["msg"] for e in server.log()))
+
+    def test_public_url_warning(self):
+        config = self.dir / "proxy.toml"
+        for listen, proxy, url, warning in [
+            ("127.0.0.1", False, False, 0), ("127.0.0.1", True, False, 1), ("127.0.0.1", True, True, 0),
+            ("0.0.0.0", False, False, 1), ("0.0.0.0", True, True, 0),
+        ]:
+            config.write_text('public_url = "https://git.example.org"\n' if url else '')
+            server = self.serve("--config", str(config), listen=f"{listen}:0")
+            for _ in range(2):
+                server.ask("/healthz", headers={"X-Forwarded-For": "192.0.2.1"} if proxy else {})
+            self.stop(server)
+            self.assertEqual(sum(e["level"] == "warn" and "public_url" in e["msg"] for e in server.log()), warning)
 
     def test_address_in_use(self):
         first = self.serve()

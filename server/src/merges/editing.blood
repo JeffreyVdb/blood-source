@@ -131,11 +131,20 @@ pub fn on_closed(issue: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fa
 }
 
 /// What `bs.issues.edit` leaves to this, in its transaction. Title and text say what the commit is called and which issues
-/// the merge closes, and that happens with the rights of whoever asked for it. So they have to ask again, unless the
-/// change came from somebody who could have asked for it themselves.
+/// the merge closes, with the rights of whoever asked for it. Only that account may change them and keep the order, and with
+/// a token only if the order came with the same one: another one may be allowed more.
 pub fn on_edited(who: bs.access.Subject, issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let .Some(m) = load(issue)? else { return }
-    if !able(who, m.repository_id, .WriteRepository)? { let _ = end_asked(m, who.account_id(), "edited")? }
+    let by = who.account_id()
+    if bs.work.number(sql"SELECT count(*) FROM auto_merges WHERE issue_id = $issue AND ${not_from(by, token_of(who))}")? > 0 {
+        let _ = end_asked(again(issue)?, by, "edited")?
+    }
+}
+
+/// The condition that a row of `auto_merges` is not from `by`, or that `by` came with a token that it is not from.
+priv fn not_from(by: Option<i64>, token: Option<i64>) -> sql.Query { sql"(account_id IS NOT $by OR ($token IS NOT NULL AND token_id IS NOT $token))" }
+
+priv fn token_of(who: bs.access.Subject) -> Option<i64> {
+    if who is .Known { credential: .Token { id, .. }, .. } { .Some(id) } else { .None }
 }
 
 /// Fails if this one cannot be opened again. For `bs.issues.reopen`. It can when its branch is gone: the commits
