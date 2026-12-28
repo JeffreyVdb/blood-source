@@ -106,6 +106,9 @@ test "routers with public addresses, and ways that have none" {
 test "networks at the other end of an interface that names no router" {
     let text = r#"[{"dst":"default","dev":"wg0"},{"dst":"198.41.9.0/24","dev":"wg0","scope":"link"},{"dst":"198.41.8.1","dev":"wg0"},{"dst":"198.41.9.0/24","dev":"wg0"},
         {"dst":"198.41.7.0/24","dev":"eth0"},{"dst":"198.41.6.0/24","dev":"wg0","gateway":"198.41.9.1"},{"type":"broadcast","dst":"198.41.9.255","dev":"wg0"},{"dst":"x } accept","dev":"wg0"}]"#
+    let routes = ["{\"dst\":\"198.41.8.$i\",\"dev\":\"wg0\"}" for i in 1u64..206]
+    let near = read_near("[${std.text.join(routes, ",")}]", ["wg0"])
+    assert near.len() == 205 && near.contains("198.41.8.205")
     assert read_near(text, ["wg0"]) == ["198.41.9.0/24", "198.41.8.1"]
     for bad in ["", "{}", "[1, null, []]"] { assert read_near(bad, ["wg0"]).is_empty() }
 }

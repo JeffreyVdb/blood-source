@@ -120,6 +120,7 @@ test "signatures in addresses are hidden" {
     assert masks.hide_text("{\"u\":\"https://x?a=1\\u0026sig=abcdefgh1\"}") == "{\"u\":\"https://x?a=1\\u0026***\"}"
     assert masks.hide_text("u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1") != "u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1"
     for text in ["SIG=abcdefgh1", "Sig=abcdefgh1", "SIG%3Dabcdefgh1", "sIg%3dabcdefgh1", "sig\\u003Dabcdefgh1"] { assert masks.hide_text("?$text") == "?***" }
+    for prefix in ["?", "%253F", "%2526"] { assert masks.hide_text("${prefix}Sig%253Dabcdefgh1") == "$prefix***" }
     for text in ["sig=9", "DESIGN=abcdefghij", "design=abcdefghij", "a_sig=abcdefghij", "sig", "s", "the sig of abcdefghij"] { assert masks.hide_text(text) == text }
 }
 

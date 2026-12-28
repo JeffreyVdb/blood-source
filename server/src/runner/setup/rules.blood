@@ -140,7 +140,7 @@ pub fn read_near(text: str, devices: Vec<str>) -> Vec<str> {
         let to = word_of(route, "dst")
         if is_wide(to) || !devices.contains(word_of(route, "dev")) || word_of(route, "gateway") != "" || route.get("via") is .Some(_) { continue }
         if word_of(route, "type") != "" && word_of(route, "type") != "unicast" { continue }
-        if bs.config.read_network(to) is .Some(_) && !out.contains(to) && out.len() < 200 { out.push(to) }
+        if bs.config.read_network(to) is .Some(_) && !out.contains(to) { out.push(to) }
     }
     out
 }

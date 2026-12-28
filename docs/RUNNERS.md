@@ -82,7 +82,7 @@ A note that a connection closed without a byte and did not open again means the 
 ## What does not
 
 - **The kernel is shared.** A hole in it is a way out that none of this stops. For code of strangers take a machine that has nothing else on it.
-- **Everything behind the address and port of the server.** If a proxy serves other sites at the same address and port, jobs reach those too. Inside of a private network those may be sites that trust everybody who gets there.
+- **Every site at the server’s address and port.** Jobs can reach the server. If a reverse proxy serves other sites at that same address and port, jobs can reach all of them too, with the runner machine’s own source address. Give Blood Source an address or a port of its own, or have the proxy ask for sign-in on private sites instead of trusting an address or a network. Give the runner the server’s public address. A site may show more at an address in a private network such as Tailscale.
 - **Names of a private network can be looked up**, because the name servers are those of the machine. The addresses cannot be reached.
 - **Your own public addresses elsewhere.** Only what is reached without a router counts as near. Another part of your IPv6 network behind the router does not, nor does a NAT64 with a prefix of its own. Add them with `--refuse`.
 - **Abstract sockets of the machine**, which have a name and no file, can be reached by whoever gets out of a container, because the runner has to be in the network of the machine. Containers have a network of their own and do not see them. `ss --listening --family=unix` shows them with an `@`. Programs that use them have to look themselves at who calls.
@@ -109,12 +109,12 @@ Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/
 - **If the directory in `/var/lib` lost the file `made-by-blood-source-runner-setup`**, setup says how to put it back. Without it, `runner remove` leaves the directory.
 - **If the unit for one of the disks was replaced while the disk is mounted**, the command changes nothing, and says what to unmount.
 - **If somebody gave the account more subordinate ids**, the command changes nothing and names the lines, because they would go with the account.
-- **If `setup.json` is missing or damaged**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, and an empty directory in `/etc`.
+- **If `setup.json` is missing or damaged**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, the group with the same name as the account, and an empty directory in `/etc`. If removal cannot tell who made that group, give it another name first. Otherwise `userdel` could remove it with the account.
 - **Installations of versions before this record** are repaired and removed in the same way. Those versions took over a group, subordinate ids or units for disks that had the same name. Nobody can tell that afterwards, so a group with the name and number of the account goes with it.
 
 ## The disks
 
-Both are files of fixed size in `/var/lib/blood-source-runner`, with a file system in each.
+Both are files of fixed size in `/var/lib/blood-source-runner`, with a file system in each. The roots of both, `home` and `state`, belong to root (0755). Only root can change which directories systemd mounts. Setup gives the runner its own directories inside them (0700), including `home/tmp` for temporary files, `state/shm` for shared memory and `state/run` for Podman. The self-test writes `state/runner/check.json` and keeps the boot ID in `state/runner/boot`.
 
 | | `home.disk` | `state.disk` |
 |---|---|---|
@@ -134,9 +134,15 @@ To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB
 
 On btrfs, a snapshot of `/var/lib` needs new room for what is written after it, also for `state.disk`.
 
-## Upgrading from a version without the rules' own service
+## Upgrading
 
-Copy the new program, and run `sudo ./blood-source runner setup` once. Jobs go on. It adds `blood-source-runner-fence.service`, completes the record, reserves the room of `state.disk`, and narrows what the account may do with control groups. If there is no room to reserve, it says so and goes on as before. The new limits of `blood-source-runner-jobs.service` count after the next start of the machine, because that unit is not restarted while jobs run.
+Copy the new program and run `sudo ./blood-source runner setup`. If the runner owns the roots of the disks, setup stops and disables the service that takes new jobs. Jobs already running go on in their own unit. Setup gives both roots to root, checks each directory, moves the boot ID so that running jobs keep their temporary files, then enables and starts the service. Workspaces, Podman storage and log lines waiting for the server stay in place.
+
+If interrupted, run the same command again. If it names a link or file where a directory should be, move it aside and restore the original directory before running setup again. Keep `state/runner` with its jobs and unsent logs. Leave the service stopped until setup finishes.
+
+### From a version without the rules' own service
+
+Setup also adds `blood-source-runner-fence.service`, completes the record, reserves the room of `state.disk`, and narrows what the account may do with control groups. If there is no room to reserve, it says so and goes on as before. The new limits of `blood-source-runner-jobs.service` count after the next start of the machine, because that unit is not restarted while jobs run.
 
 A runner that a full `home` has stopped (its log says "Podman does not work: … database or disk is full") goes on after that setup by itself: the new program frees the room when it starts. The reserve is made then too. Podman's records move at the first start of the service without a job, so run `sudo systemctl restart blood-source-runner` once when none runs.
 
