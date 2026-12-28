@@ -1,3 +1,4 @@
+import { useLocation } from '@solidjs/router';
 import { For, Match, Show, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as browse from '#texts/browse';
@@ -14,6 +15,7 @@ import { Answered } from '../../app/Answered';
 import { accountAddress } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Page } from '../../app/Page';
+import { withQuery } from '../../app/query';
 import { useSession } from '../../app/session';
 import { usePage } from '../../app/use-page';
 import { Avatar } from '../../design/Avatar';
@@ -68,6 +70,7 @@ const asRepositories = (data: ExploreData) => (data.section === 'repos' ? data :
 const asAccounts = (data: ExploreData) => (data.section === 'repos' ? undefined : data);
 
 function Repositories(props: { data: RepositoriesData }) {
+  const location = useLocation();
   const { session } = useSession();
   const filters = () => [
     { value: 'all', words: t.all },
@@ -80,6 +83,7 @@ function Repositories(props: { data: RepositoriesData }) {
       : []),
     { value: 'active', words: t.notArchived },
     { value: 'archived', words: t.archived },
+    { value: 'templates', words: t.templates },
   ];
   return (
     <>
@@ -93,6 +97,12 @@ function Repositories(props: { data: RepositoriesData }) {
           options={REPOSITORY_SORTS}
         />
       </div>
+      <Show when={props.data.topic}>
+        <p>
+          {t.withTopic({ topic: () => <strong>{props.data.q}</strong> })}{' '}
+          <a href={withQuery(location, { topic: undefined, page: undefined })}>{t.everywhere}</a>
+        </p>
+      </Show>
       <p class="list-count muted num">
         {browse.repositories({ count: props.data.repositories.total })}
       </p>

@@ -53,9 +53,9 @@ priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs {
     let owner = room_for(who, new)?
     let (owner_id, name_key, by, at) = (owner.id, bs.names.key(new.name), doer(who), now())
     let row = sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, description, website, is_private,
-            default_branch, object_format, created_by, created_at, updated_at)
+            default_branch, object_format, is_template, created_by, created_at, updated_at)
         VALUES ($key, $owner_id, ${new.name}, $name_key, ${new.description}, ${new.website}, ${new.is_private},
-            ${new.default_branch}, ${new.object_format.name()}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
+            ${new.default_branch}, ${new.object_format.name()}, ${new.is_template}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
         sql.Error.UniqueViolation => fail Failure.NameTaken,
         e => fail Failure.Database(e),
     }
@@ -153,7 +153,7 @@ priv fn setting_failure(e: bs.work.Failure) -> Failure {
 priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) -> (Repository, Repository, Option<i64>) needs { sql.Db, std.sys.Clock } fails { Failure } {
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
     // An archived one can be archived again, as long as nothing else is asked.
-    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_)
+    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
     let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
         let now = allowed(who, id, .ReadRepository)?
         (now.clone(), now)
@@ -190,10 +190,13 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
         }
         changed.push("is_private")
     }
+    let was = sql"SELECT is_template FROM repositories WHERE id = $id".scalar<bool>() catch { e => fail Failure.Database(e) }
+    let is_template = c.is_template ?? was
+    if is_template != was { changed.push("is_template") }
     if changed.is_empty() { return (before.clone(), before) }
     let at = now()
     let _ = run(sql"UPDATE repositories SET description = $description, website = $website, default_branch = $branch,
-        is_private = $is_private, updated_at = $at WHERE id = $id")?
+        is_private = $is_private, is_template = $is_template, updated_at = $at WHERE id = $id")?
     // Whoever agreed to show its commits elsewhere agreed for a public repository, or before somebody thought better of it.
     if is_private && !before.is_private {
         let _ = run(sql"UPDATE merge_requests SET shared_by = NULL WHERE head_repository_id = $id AND merged_at IS NULL AND shared_by IS NOT NULL")?
@@ -273,23 +276,6 @@ priv fn rename_in(who: bs.access.Subject, id: i64, name: str) -> Repository need
     move_to(who, before, before.owner_id, name, "renamed")?
 }
 
-priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let before = allowed(who, id, .OwnRepository)?
-    let owner = find_owner(who, receiver)?
-    if owner.kind != "organisation" && doer(who) != .Some(owner.id) { fail Failure.BadReceiver }
-    require_creating(who, owner)?
-    if owner.id == before.owner_id { return before }
-    let to = owner.id
-    // Whoever owns it needs no permission besides.
-    let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
-    let after = move_to(who, before, to, before.name, "transferred")?
-    look_after_makers(who, .At(.Repository(id)))?
-    for_owner(try bs.protection.forget_roles(id))?
-    for_owner(try bs.merges.on_transferred(id, doer(who)))?
-    for_owner(try bs.actions.on_transferred(id))?
-    after
-}
-
 /// What belongs to a repository besides its row fails in the words of `bs.work`. Only the database can fail here.
 priv fn for_owner(move r: Result<(), bs.work.Failure>) fails { Failure } {
     match move r {
@@ -358,7 +344,7 @@ priv fn look_after_makers(who: bs.access.Subject, those: bs.hooks.Those) needs {
 }
 
 priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {
-    let _ = allowed(who, id, .ReadRepository)?
+    let _ = allowed(who, id, .SeeRepository)?
     let key = bs.names.key(account)
     let found = sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL AND a.kind <> 'organisation'".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
     let is_self = found is .Some(them) && doer(who) == .Some(them)
@@ -381,22 +367,21 @@ priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing
 priv struct Candidate { id: i64, is_admin: bool, belongs_to: Option<i64> }
 
 /// `bs.access` decides about each, because an agent has at most what its person has.
-priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db } fails { Failure } {
-    let r = allowed(who, id, .WriteRepository) catch {
-        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
-        e => fail e,
-    }
+priv fn list_writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> Vec<i64> needs { sql.Db } fails { Failure } {
+    let r = allowed(who, id, .SeeRepository)?
+    if !r.rights.of(part).includes(.Write) { fail if who is .Stranger { Failure.Refused(.SignIn) } else { Failure.Refused(.Permission) } }
     let owner = r.owner_id
     let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
         WHERE a.id > 0 AND a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
             OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
-            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id
+                AND (m.role IN ('owner', 'writer') OR EXISTS (SELECT 1 FROM team_members t WHERE t.organisation_id = $owner AND t.account_id = a.id)))
             OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))
         ORDER BY a.name_key".query_as<Candidate>() catch { e => fail Failure.Database(e) }
     let out: Vec<i64> = []
     for c in rows {
         let them = bs.access.Subject.Known { account: bs.access.Account { id: c.id, is_admin: c.is_admin, belongs_to: c.belongs_to }, credential: .Person }
-        if seen(them, id)?.permission.includes(.Write) { out.push(c.id) }
+        if seen(them, id)?.rights.of(part).includes(.Write) { out.push(c.id) }
     }
     out
 }

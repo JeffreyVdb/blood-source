@@ -104,16 +104,19 @@ pub fn on_page<T: std.Clone>(all: [T], page: bs.db.Page) -> Vec<T> {
 }
 
 /// This address with another page. The rest of the query stays.
-priv fn link_to(call: httpd.Call, page: u64, rel: str) -> str needs { Front } {
+priv fn link_to(call: httpd.Call, page: u64, rel: str) -> str needs { Front } { link_with(call, [("page", "$page")], rel) }
+
+/// This address with other values for some names in the query. The rest stays.
+pub fn link_with(call: httpd.Call, values: Vec<(str, str)>, rel: str) -> str needs { Front } {
     let query: str = ""
     for (name, value) in http.Form.parse(call.raw_query()) {
-        if name == "page" { continue }
+        if values.any({ v => v.0 == name }) { continue }
         std.url.encode_component(mut query, name)
         query.push("=")
         std.url.encode_component(mut query, value)
         query.push("&")
     }
-    "<${site_url(call)}${call.raw_path()}?${query}page=$page>; rel=\"$rel\""
+    "<${site_url(call)}${call.raw_path()}?$query${std.text.join(["${v.0}=${v.1}" for v in values], "&")}>; rel=\"$rel\""
 }
 
 /// Scheme and host of this server, for absolute addresses: `public_url`, or what the client asked.

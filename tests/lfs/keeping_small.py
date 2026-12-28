@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import WAYS  # noqa: E402
 from programs import write_program  # noqa: E402
-from lfs.world import PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
+from lfs.world import DAY, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 
 MB = 1_000_000
 
@@ -167,9 +168,13 @@ class Pushes(Keeping):
 
     def test_a_look_that_is_not_complete(self):
         """Git ends well when it cannot read an object, and only says so in its line. Nobody knows how large that one is."""
-        ways = {"missing": "sed 's/^blob [0-9]* \\(.*\\)$/\\1 missing/'", "cut short": "head -c -1", "garbled": "sed 's/^blob /blob x/'"}
+        ways = {"missing": "sed 's/^blob [0-9]* \\(.*\\)$/\\1 missing/'", "cut short": "head -c -1", "garbled": "sed 's/^blob /blob x/'",
+                "with a word about it": "{ cat; echo 'error: index file x.idx is too small' >&2; }"}
         for limit in (None, 9 * MB):
             for name, change in ways.items():
+                if name == "with a word about it" and not limit:
+                    # A hint is worth less than that.
+                    continue
                 with self.subTest(limit=limit, name=name):
                     w = self.world(start=False, ssh=False)
                     program, on, seen = w.top / "git", w.top / "on", w.top / "seen"
@@ -312,6 +317,333 @@ class Unused(Clocked, Keeping):
         self.assertTrue(w.large(other).exists())
         w.upload("bob/tool", other)
         self.assertEqual(w.get("bob/tool", other, "bob")[1], other)
+
+    def racing(self, config=""):
+        """A server with a Git that can be told what it does while it lists all objects. Each time it writes a line to `seen`. If there is a
+        file `wait`, it lists nothing until that is gone. If there is a file `act`, that is a script to run in place of the list."""
+        w = self.world()
+        r = w.create("tool", private=False)["id"]
+        program, act, wait, seen = (w.top / name for name in ("git", "act", "wait", "seen"))
+        write_program(program, f"""#!/bin/sh
+case "$* " in *"cat-file --batch-all-objects "*)
+    echo list >> {seen}
+    while [ -e {wait} ]; do sleep 0.05; done
+    if [ -e {act} ]; then . {act}; exit 0; fi;;
+*" fetch "*)
+    if [ -e {w.top}/fetches ]; then
+        echo fetch >> {w.top}/fetches
+        while [ -e {w.top}/fetches ]; do sleep 0.05; done
+    fi;;
+esac
+exec git "$@"
+""")
+        w.first_look()
+        w.server.stop()
+        text = f'\n[git]\nprogram = "{program}"\n'
+        if config:
+            w.config.write_text(text + config)
+        else:
+            with w.config.open("a") as f:
+                f.write(text)
+        w.start(BS_TEST_CLOCK=str(self.clock))
+        return w, r, act, wait, seen
+
+    def loose(self, w, r):
+        return {p.name for p in w.directory(r).glob("objects/??/*")}
+
+    def marks(self, w, repository=None):
+        """The files with a mark, of all repositories or of one."""
+        return {oid for (oid,) in w.query("SELECT sha256 FROM lfs_files WHERE unused_since IS NOT NULL AND repository_id = coalesce(?, repository_id)", repository)}
+
+    def kept(self, w):
+        """How often the log says that a repository keeps all of its files, and why."""
+        return [line for line in list(w.server.lines) if line and "keeps all of them" in line["msg"]]
+
+    def a_look_in_vain(self, w):
+        """A daily look that has to end without a result: nothing gets a mark. Answers what the log says of it."""
+        before, marks = len(self.kept(w)), self.marks(w)
+        w.start_task("large-files")
+        until(lambda: self.marks(w) != marks or len(self.kept(w)) > before, 60)
+        self.assertEqual(self.marks(w), marks)
+        self.assertEqual(w.query("SELECT ended_at FROM lfs_looks"), [(None,)])
+        return json.dumps(self.kept(w)[before])
+
+    def a_removal_in_vain(self, w):
+        """The same for somebody who does not want to wait. Answers the reason."""
+        task = lambda: (w.query("SELECT state, attempts FROM tasks WHERE kind = 'unused-files'") or [("gone", 0)])[0]  # noqa: E731
+        state, tries = task()
+        ends = w.query("SELECT ended_at FROM lfs_removals")
+        self.own(w, "DELETE", "/unused", status=202)
+        # One that has failed for good begins at 0.
+        tries = 0 if state == "failed" else tries
+        until(lambda: (now := task())[0] in ("gone", "failed") or (now[0] == "waiting" and now[1] > tries), 60, task)
+        [(problem, end)] = w.query("SELECT problem, ended_at FROM lfs_removals")
+        self.assertIn((end,), ends or [(None,)])
+        self.assertIsNotNone(problem)
+        return problem
+
+    def test_a_list_that_may_not_be_whole(self):
+        """What Git leaves out of its list without failing is not unused: neither for the daily look nor for whoever does not want to wait."""
+        w, r, act, _, seen = self.racing()
+        objects = w.directory(r) / "objects"
+        named, hidden = b"named" * 1000, b"hidden" * 1000
+        for data in (named, hidden):
+            w.upload("bob/tool", data)
+        w.contents("bob/tool", "a", pointer(named))
+        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(hidden))
+        self.pass_days(1)
+        w.run_task()
+        self.assertEqual(self.marks(w), {sha(hidden)})
+        some = 'git "$@" | grep "^commit "\n'
+        again = 'for f in {}; do cp -p "$f" "$f.new" && mv -f "$f.new" "$f"; done\n'
+        cases = {
+            # Somebody packs by hand.
+            "loose objects went": (f"git --git-dir={w.directory(r)} repack -d -q\n{some}", "went"),
+            # The same names again, and other files.
+            "loose objects came back": (again.format(f"{objects}/??/*") + some, "changed meanwhile"),
+            "an index came back": (again.format(f"{objects}/pack/*.idx") + some, "changed meanwhile"),
+            "a pack came back": (again.format(f"{objects}/pack/*.pack") + some, "changed meanwhile"),
+            "Git says something": (f"{some}echo 'error: index file x.idx is too small' >&2\n", "is too small"),
+        }
+        for n, (name, (script, reason)) in enumerate(cases.items()):
+            with self.subTest(name):
+                w.git(None, "repack", "-d", "-q", cwd=w.directory(r))
+                w.contents("bob/tool", f"new-{n}", b"new\n")
+                self.assertTrue(self.loose(w, r))
+                seen.unlink()
+                act.write_text(script)
+                self.assertIn(reason, self.a_look_in_vain(w))
+                w.contents("bob/tool", f"newer-{n}", b"newer\n")
+                self.assertIn(reason, self.a_removal_in_vain(w))
+                self.assertGreaterEqual(len(seen.read_text().split()), 2)
+                act.unlink()
+                # The thorough look finds the hidden one, and the daily one does not.
+                self.assertEqual((self.remove(w), self.marks(w)), ((0, 0), set()))
+                w.contents("bob/tool", f"newest-{n}", b"newest\n")
+                w.run_task(result=None)
+                self.assertEqual(self.marks(w), {sha(hidden)})
+        for data in (named, hidden):
+            self.assertEqual(w.get("bob/tool", data, "bob")[:2], (200, data))
+
+    def test_objects_that_git_does_not_say_are_missing(self):
+        """In a pack that the server cannot read, and in another repository."""
+        w = self.world()
+        r = w.create("tool")["id"]
+        repository = w.directory(r)
+        w.contents("bob/tool", "a", b"a\n")
+        only = b"only" * 1000
+        w.upload("bob/tool", only)
+        # No ref leads to its pointer, as after a push that replaced a branch. So it comes into a pack of its own.
+        run = lambda *words, **more: subprocess.run(["git", *words], cwd=repository, env=w.env(None), capture_output=True, check=True, **more).stdout.decode().strip()  # noqa: E731
+        lost = run("hash-object", "-w", "--stdin", input=pointer(only))
+        run("repack", "-a", "-d", "--cruft", "-q")
+        index = next(p for p in repository.glob("objects/pack/*.idx") if lost in run("verify-pack", "-v", p))
+        self.pass_days(1)
+        for one in (index, index.with_suffix(".pack")):
+            with self.subTest(one.suffix):
+                if os.geteuid() == 0:
+                    self.skipTest("root can read everything")
+                one.chmod(0)
+                self.assertIn("ermission", self.a_look_in_vain(w))
+                self.assertIn("ermission", self.a_removal_in_vain(w))
+                one.chmod(0o444)
+        with self.subTest("no index"):
+            index.rename(index.with_suffix(".away"))
+            self.assertIn("has no index", self.a_look_in_vain(w))
+            index.with_suffix(".away").rename(index)
+        with self.subTest("another repository"):
+            other = w.top / "other.git"
+            w.git(None, "clone", "-q", "--bare", repository, other)
+            link = repository / "objects/info/alternates"
+            link.write_text(f"{other}/objects\n")
+            for said in (self.a_look_in_vain(w), self.a_removal_in_vain(w)):
+                self.assertIn("borrows objects from another repository", said)
+                self.assertIn("repack -ad", said)
+            link.unlink()
+        self.assertEqual(self.remove(w), (0, 0))
+        w.run_task(result=None)
+        self.assertEqual(self.marks(w), set())
+
+    def test_no_place_for_git(self):
+        """That is something else than packs that went, and nothing goes either."""
+        w, _, _, _, _ = self.racing("processes = 1\n[http]\nexchanges = 1\nworkers = 16\n")
+        data = b"data" * 1000
+        w.upload("bob/tool", data)
+        w.contents("bob/tool", "a", b"a\n")
+        fetches = w.top / "fetches"
+        fetches.touch()
+        # Every copy of a repository has one of the places while it goes on: one for the client, and eight for the server.
+        copies = []
+        for n in range(9):
+            w.ask("bob", "POST", "orgs", {"username": f"o{n}"}, 201)
+        for n in range(9):
+            copies.append(threading.Thread(target=w.call, args=("POST", "api/v1/repos/bob/tool/forks", {"organization": f"o{n}"}, "bob", {"Content-Type": "application/json"})))
+            copies[-1].start()
+        try:
+            until(lambda: len(fetches.read_text().split()) == 9, 60, fetches.read_text)
+            self.own(w, "DELETE", "/unused", status=202)
+            self.assertIn("no place for Git was free", self.a_look_in_vain(w))
+            problem = until(lambda: (found := w.query("SELECT problem FROM lfs_removals WHERE problem IS NOT NULL")) and found[0][0], 60)
+            self.assertEqual(problem, "No place for Git was free. Nothing was removed.")
+        finally:
+            fetches.unlink()
+            for c in copies:
+                c.join()
+        self.assertEqual(w.get("bob/tool", data, "bob")[:2], (200, data))
+
+    def test_what_is_saved_during_a_look(self):
+        """Whoever uploads a file, hears that it is there, or gets it with a fork, can count on it: the look that goes on says nothing about it."""
+        w, _, _, wait, seen = self.racing()
+        uploaded, asked, shared, late, gone = (word * 1000 for word in (b"uploaded", b"asked", b"shared", b"late", b"gone"))
+        w.upload("bob/tool", shared)
+        w.contents("bob/tool", "a", b"a\n")
+        fork = w.ask("carol", "POST", "repos/bob/tool/forks", {}, 202)["id"]
+        for data in (uploaded, asked, gone):
+            w.upload("carol/tool", data, "carol")
+        ask = lambda: self.own(w, "DELETE", "/unused", who="carol", repo="carol/tool", status=202)  # noqa: E731
+        ended = lambda: until(lambda: (r := self.own(w, "GET", "", who="carol", repo="carol/tool")["removal"]) and not r["looking"] and r, 60)  # noqa: E731
+        for has_marks in (True, False):
+            with self.subTest(has_marks=has_marks):
+                if has_marks:
+                    self.pass_days(1)
+                    w.run_task()
+                    self.assertEqual(self.marks(w, fork), {sha(x) for x in (uploaded, asked, shared, gone)})
+                seen.unlink()
+                wait.touch()
+                ask()
+                until(seen.exists, 60)
+                w.upload("carol/tool", uploaded, "carol")
+                self.assertNotIn("actions", w.batch("carol/tool", "upload", asked, who="carol")[1]["objects"][0])
+                w.ask("carol", "POST", "repos/carol/tool/sync_fork", None, 204)
+                # The clock was back for a moment, so this one seems to be older than the look.
+                self.pass_days(-1 / 24)
+                late += b"!"
+                w.upload("carol/tool", late, "carol")
+                self.pass_days(1 / 24)
+                wait.unlink()
+                self.assertEqual(ended()["count"], 1 if has_marks else 0)
+                # Nobody saved the one of the first time again.
+                self.assertEqual(self.marks(w, fork), set() if has_marks else {sha(late[:-1])})
+                self.assertEqual(w.get("carol/tool", gone, "carol")[0], 404)
+                for data in (uploaded, asked, shared, late):
+                    self.assertEqual(w.get("carol/tool", data, "carol")[:2], (200, data))
+        # The next look decides anew.
+        self.pass_days(8)
+        w.run_task()
+        self.assertEqual(self.marks(w, fork), {sha(x) for x in (uploaded, asked, shared, late, late[:-1])})
+
+    def test_a_clock_that_goes_back_during_a_look(self):
+        w, _, _, wait, seen = self.racing()
+        old, new = b"old" * 1000, b"new" * 1000
+        w.upload("bob/tool", old)
+        w.contents("bob/tool", "a", b"a\n")
+        self.pass_days(1)
+        w.run_task()
+        w.upload("bob/tool", new)
+        self.pass_days(1)
+        seen.unlink()
+        wait.touch()
+        self.own(w, "DELETE", "/unused", status=202)
+        until(seen.exists, 60)
+        self.pass_days(-0.5)
+        wait.unlink()
+        problem = until(lambda: (found := w.query("SELECT problem, ended_at FROM lfs_removals WHERE problem IS NOT NULL OR ended_at IS NOT NULL")) and found[0], 60)
+        self.assertEqual(problem[1], None)
+        self.assertIn("the clock went back", problem[0])
+        self.assertEqual(self.marks(w), {sha(old)})
+        self.pass_days(1)
+        # It tries again by itself, and takes what had a mark when somebody asked. Asking once more here could come after that, and then the
+        # new one has a mark as well. The daily look only wakes the thread that does both.
+        w.start_task("large-files")
+        until(lambda: w.query("SELECT ended_at FROM lfs_removals")[0][0], 90, lambda: w.query("SELECT * FROM lfs_removals"))
+        until(lambda: self.marks(w), 60)
+        self.assertEqual(w.query("SELECT sha256, unused_since IS NULL FROM lfs_files"), [(sha(new), 0)])
+
+    def test_a_clock_that_is_back_for_a_part_of_a_look(self):
+        """It is right again when the look ends. Marks then begin no earlier than without that, and nothing goes before its time."""
+        w, _, _, wait, seen = self.racing()
+        clock = lambda: w.query("SELECT seen_at, wait_from FROM clock")[0]  # noqa: E731
+        since = lambda: dict(w.query("SELECT sha256, unused_since FROM lfs_files"))  # noqa: E731
+
+        def look_while_it_is_back(saved, noticed):
+            """The daily look. In the middle of it the clock is back by 12 hours, and somebody uploads a file. With `noticed`, that is after the
+            server has written down what the clock says, which takes up to a minute."""
+            before = self.ahead
+            runs = lambda: w.query("SELECT runs FROM schedules WHERE kind = 'large-files'")[0][0]  # noqa: E731
+            count = runs()
+            seen.unlink(missing_ok=True)
+            wait.touch()
+            w.start_task("large-files")
+            until(seen.exists, 60)
+            [last, _] = clock()
+            for ahead in (before - DAY // 2, before):
+                # A jump, unlike `pass_days`.
+                temporary = self.clock.with_suffix(".new")
+                temporary.write_text(str(ahead))
+                temporary.rename(self.clock)
+                w.run_task("cleanup")
+                if ahead != before:
+                    if noticed:
+                        until(lambda: clock()[0] < last and clock()[1] >= last, 90, clock)
+                    w.upload("bob/tool", saved)
+            right = int(time.time() * 1000) + before
+            wait.unlink()
+            until(lambda: runs() > count, 60)
+            self.assertIsNotNone(w.query("SELECT ended_at FROM lfs_looks")[0][0], "the look said nothing")
+            return right
+
+        old, first, second = b"old" * 1000, b"first" * 1000, b"second" * 1000
+        w.upload("bob/tool", old)
+        w.contents("bob/tool", "a", b"a\n")
+        self.pass_days(1)
+        right = look_while_it_is_back(first, noticed=True)
+        marks = since()
+        self.assertGreaterEqual(marks[sha(old)], right)
+        self.assertIsNone(marks[sha(first)])
+        # Almost its whole time later. Something new has to be there, or nothing would be looked at.
+        self.pass_days(29.9)
+        w.contents("bob/tool", "b", b"b\n")
+        look_while_it_is_back(second, noticed=False)
+        self.assertEqual(since()[sha(old)], marks[sha(old)])
+        self.assertIsNone(since()[sha(second)])
+        self.assertEqual(w.get("bob/tool", old, "bob")[:2], (200, old))
+        self.pass_days(0.2)
+        w.contents("bob/tool", "c", b"c\n")
+        w.run_task(result=None)
+        self.assertEqual(set(since()), {sha(first), sha(second)})
+
+    def test_packing_goes_on_while_objects_are_listed(self):
+        """Nothing is taken from a repository meanwhile, and the others do not wait for it."""
+        w, r, _, wait, seen = self.racing()
+        other = w.create("other")["id"]
+        named = b"named" * 1000
+        w.upload("bob/tool", named)
+        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(named))
+        for full in (False, True):
+            with self.subTest(full=full):
+                self.pass_days(1)
+                for name in ("tool", "other"):
+                    w.contents(f"bob/{name}", f"new-{full}", b"new\n")
+                here, packs = self.loose(w, r), set(w.directory(r).glob("objects/pack/*.idx"))
+                self.assertTrue(here)
+                seen.unlink(missing_ok=True)
+                wait.touch()
+                self.own(w, "DELETE", "/unused", status=202)
+                until(seen.exists, 60)
+                pack = [str(accounts.BINARY), "maintenance", "run", *(["--full"] if full else []), "--data", str(w.data)]
+                # It ends while the list goes on, long before the minute that it would wait for a push or a backup.
+                done = subprocess.run(pack, capture_output=True, encoding="utf-8", timeout=50)
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+                self.assertRegex(done.stdout, r"bob/tool: postponed\. The server is searching all of its objects")
+                self.assertEqual(self.loose(w, other), set())
+                self.assertEqual(self.loose(w, r), here)
+                self.assertTrue(packs <= set(w.directory(r).glob("objects/pack/*.idx")))
+                wait.unlink()
+                until(lambda: not self.own(w, "GET", "")["removal"]["looking"], 60)
+                # The packs from before are still good.
+                done = subprocess.run(pack, capture_output=True, encoding="utf-8", timeout=60)
+                self.assertEqual((done.returncode, self.loose(w, r)), (0, set()), done.stdout + done.stderr)
+                self.assertEqual(w.get("bob/tool", named, "bob")[:2], (200, named))
 
     def test_when_git_is_damaged(self):
         """Nothing goes, and the settings say that it did not work."""

@@ -1,10 +1,13 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
+import type { OfRepo } from './shapes';
+import type { Machines, Shelf } from './shapes-actions';
 import type { HooksView } from './shapes-hooks';
 import type { LabelCount } from './shapes-issues';
 
 export type AccountKind = 'person' | 'agent' | 'organisation';
-export type Role = 'owner' | 'writer' | 'reader';
+/** `member` gives nothing by itself: only teams do. */
+export type Role = 'owner' | 'writer' | 'reader' | 'member';
 
 /** One page of a list. `page` counts from 1. */
 export interface ListOf<T> {
@@ -96,6 +99,8 @@ interface Explored {
 }
 export interface RepositoriesData extends Explored {
   section: 'repos';
+  /** `q` is a topic, and only repositories with it are here. */
+  topic: boolean;
   repositories: ListOf<RepoLine>;
 }
 export interface AccountsData extends Explored {
@@ -167,6 +172,17 @@ export interface NewRepositoryData {
   owner: string;
 }
 
+/** Making a repository from a template, which is `repo`. */
+export interface FromTemplateData extends OfRepo {
+  page: 'from-template';
+  owners: NewRepositoryData['owners'];
+  owner: string;
+  /** What of it one may take: `administered` is what only its administrators see. */
+  may: { files: boolean; labels: boolean; administered: boolean };
+  /** What comes from it can't be public. */
+  only_private: boolean;
+}
+
 export interface DeletedRepository {
   id: number;
   name: string;
@@ -176,13 +192,51 @@ export interface DeletedRepository {
   purge_after: string | null;
 }
 
+export type Level = 'none' | 'read' | 'write';
+export type Rights = Record<
+  'code' | 'issues' | 'merge_requests' | 'projects' | 'actions' | 'releases' | 'wiki' | 'packages',
+  Level
+>;
+
+export interface Team {
+  /** The number that the API has for it. */
+  id: number;
+  name: string;
+  description: string;
+  all_repositories: boolean;
+  rights: Rights;
+  members: number;
+  repositories: number;
+}
+
+export interface TeamRepository {
+  owner: string;
+  name: string;
+  private: boolean;
+}
+
+/** All teams, or one with what belongs to it, or neither for the form of a new one. */
+export interface TeamsView {
+  most: number;
+  list: Team[] | null;
+  one: Team | null;
+  members: ListOf<Member> | null;
+  /** Null if the team has all of them. */
+  repositories: ListOf<TeamRepository> | null;
+}
+
 export interface OrganisationSettingsData {
   page: 'organisation-settings';
   /** `hooks` is only the first of those in features/hooks/sections.ts. */
   section:
     | 'profile'
     | 'members'
+    | 'teams'
+    | 'team-new'
+    | 'team'
     | 'labels'
+    | 'secrets'
+    | 'runners'
     | 'hooks'
     | 'hook-new'
     | 'hook'
@@ -192,8 +246,11 @@ export interface OrganisationSettingsData {
   account: Account;
   may: May;
   members: ListOf<Member> | null;
+  teams: TeamsView | null;
   labels: LabelCount[] | null;
   hooks: HooksView | null;
+  shelf: Shelf | null;
+  machines: Machines | null;
   deleted: DeletedRepository[] | null;
   /** How many keep the organisation from being deleted, and how many of those are deleted. */
   repositories: number;

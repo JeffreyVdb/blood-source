@@ -15,6 +15,8 @@ Package {
         // Reads cron rules.
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        // Finds the issues of an external tracker, with a pattern that somebody typed.
+        Dep { name: "regex", source: .Blood, caps: [] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "toml", source: .Blood, caps: [] }
         // Decodes and shrinks pictures, only in the process of its own that bs.previews starts.
@@ -23,9 +25,9 @@ Package {
     // Also for std.os.Libc: bs.store asks who owns the data directory. bs.ops asks for free space.
     // bs.link asks for the number of a user.
     ffi: Ffi {
-        symbols: ["bs_vcs_*", "bs_system_*", "bs_web_*", "bs_link_*", "bs_setup_*", "bs_runner_*", "statvfs"]
+        symbols: ["bs_vcs_*", "bs_system_*", "bs_web_*", "bs_link_*", "bs_setup_*", "bs_runner_*", "bs_worker_*", "statvfs"]
         common: Link {
-            c_sources: ["src/assets/embedded.c", "src/link/native.c", "src/system/memory.c", "src/system/log_writer.c", "src/system/programs.c", "src/runner/setup/native.c", "src/vcs/spawn.c", "src/vcs/leash.c", "src/runner/native.c"]
+            c_sources: ["src/assets/embedded.c", "src/link/native.c", "src/system/memory.c", "src/system/log_writer.c", "src/system/programs.c", "src/runner/setup/native.c", "src/vcs/spawn.c", "src/vcs/leash.c", "src/runner/native.c", "src/worker/share.c"]
             include_dirs: ["generated"]
         }
     }

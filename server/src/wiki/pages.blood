@@ -214,7 +214,7 @@ priv fn save(who: bs.access.Subject, w: Wiki, d: Draft, edits: Vec<bs.vcs.Edit>,
 }
 
 priv fn commit(who: bs.access.Subject, w: Wiki, edits: Vec<bs.vcs.Edit>, by: bs.vcs.Person, message: str) -> bs.vcs.ObjectId needs { Writing } fails { Problem } {
-    let wanted = bs.edits.Wanted { branch: w.it.default_branch.clone(), edits: edits.clone(), author: by.clone(), committer: by.clone(), message: message.clone() }
+    let wanted = bs.edits.Wanted { branch: w.it.default_branch.clone(), edits: edits.clone(), author: by.clone(), committer: by.clone(), message: message.clone(), signs: true }
     match try bs.edits.make(who, w.it.id, w.git, wanted) {
         .Ok(done) => done.commit,
         .Err(.Edit(.Exists { .. })) => fail Problem.Exists,

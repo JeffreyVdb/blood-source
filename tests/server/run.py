@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -24,6 +25,9 @@ import threading
 import time
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import reserve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
@@ -48,14 +52,18 @@ class Reply:
         return self.headers.get(name)
 
 
+# The server hides from the other processes of its user what it has open. In a namespace of users that this one made, it cannot.
+SEEN = (shutil.which("unshare"), "--user", "--map-root-user")
+
+
 class Server:
     """A running server with a JSON log. Every line it wrote is checked when it ends."""
 
-    def __init__(self, data, *options, listen="127.0.0.1:0"):
+    def __init__(self, data, *options, listen="127.0.0.1:0", before=()):
         self.lines = []
         self.changed = threading.Condition()
         self.process = subprocess.Popen(
-            [str(BINARY), "serve", "--data", str(data), "--listen", listen, "--log-format", "json", *options],
+            [*before, str(BINARY), "serve", "--data", str(data), "--listen", listen, "--log-format", "json", *options],
             env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -120,6 +128,7 @@ class Server:
         return int(found[1])
 
     def files(self):
+        """Only of a server that began with SEEN."""
         return len(os.listdir(f"/proc/{self.process.pid}/fd"))
 
     def signal(self, which=signal.SIGTERM):
@@ -153,9 +162,9 @@ class Case(unittest.TestCase):
         self.assertGreater(server.port, 0)
         return server
 
-    def lived_in(self, *options):
+    def lived_in(self, *options, **settings):
         """A server with an account. The start page of a new one leads to its setup (tests/setup)."""
-        server = self.serve(*options)
+        server = self.serve(*options, **settings)
         r = run("admin", "person", "create", "ada", "--data", self.data, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
         return server
@@ -436,7 +445,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "tasks") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "signing", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -461,18 +470,21 @@ class Stop(Case):
         return s
 
     def test_running_request_finishes(self):
-        server = self.lived_in()
+        # Keep the port out of other tests' hands even after the listener closes.
+        held = reserve()
+        self.addCleanup(held.close)
+        address = held.getsockname()
+        server = self.lived_in(listen=f"{address[0]}:{address[1]}")
         s = self.slow(server)
-        idle = socket.create_connection(("127.0.0.1", server.port), timeout=20)
+        idle = socket.create_connection(address, timeout=20)
         self.addCleanup(idle.close)
         # One answer first, so that the server has surely accepted it.
         idle.sendall(b"HEAD /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
         self.assertIn(b" 200 ", idle.recv(65536))
-        port = server.port
         server.signal()
         self.assertEqual(idle.recv(1), b"", "an idle connection is closed at once")
-        with self.assertRaises(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        with self.assertRaises(ConnectionRefusedError):
+            socket.create_connection(address, timeout=5).close()
         self.assertIsNone(server.process.poll(), "the server did not wait for its request")
         got = bytearray()
         while part := s.recv(1 << 20):
@@ -697,7 +709,7 @@ class Load(Case):
         self.assertEqual(len(server.requests()), clients * each)
 
     def test_nothing_grows(self):
-        server = self.lived_in("--workers", "8")
+        server = self.lived_in("--workers", "8", before=SEEN)
 
         def some(count):
             link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)

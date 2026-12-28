@@ -90,14 +90,21 @@ priv enum Due {
     FullIfOld,
 }
 
+/// A time that a clock wrote down which was ahead says nothing. Doing something sooner deletes nothing sooner: see [[bs.db.aged]].
+priv fn known(at: Option<i64>, now: i64) -> Option<i64> { if at is .Some(t) && t <= now { at } else { .None } }
+
+/// The database can hold any number, and none of them may end the server.
+priv fn after(at: i64, ms: i64) -> i64 { std.i64.saturating_add(at, ms) }
+
 priv fn due(c: Candidate, now: i64) -> Due {
-    if c.failures > 0 && c.last_error_at is .Some(at) && now < at + distance(c.failures) { return .Nothing }
-    let full_since = c.last_full_at ?? c.created_at
-    let changed = c.pushed_at is .Some(at) && (c.last_full_at is .None || at > full_since)
-    if changed && now >= full_since + FULL_MS { return .Work(.Full) }
+    let (last_error_at, last_full_at, last_repack_at) = (known(c.last_error_at, now), known(c.last_full_at, now), known(c.last_repack_at, now))
+    if c.failures > 0 && last_error_at is .Some(at) && now < after(at, distance(c.failures)) { return .Nothing }
+    let full_since = last_full_at ?? known(.Some(c.created_at), now) ?? 0
+    let changed = c.pushed_at is .Some(at) && (last_full_at is .None || at > full_since)
+    if changed && now >= after(full_since, FULL_MS) { return .Work(.Full) }
     if c.pushes_since >= PUSHES { return .Work(.Quick) }
-    if c.pushes_since > 0 && (c.last_repack_at is .None || now >= (c.last_repack_at ?? 0) + QUICK_MS) { return .Work(.Quick) }
-    if c.pushed_at is .Some(_) && now >= full_since + LAST_MS { return .FullIfOld }
+    if c.pushes_since > 0 && (last_repack_at is .None || now >= after(last_repack_at ?? 0, QUICK_MS)) { return .Work(.Quick) }
+    if c.pushed_at is .Some(_) && now >= after(full_since, LAST_MS) { return .FullIfOld }
     .Nothing
 }
 

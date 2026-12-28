@@ -60,7 +60,7 @@ export function offerOf(data: Known): Offer | undefined {
 
 /** Whether what hinders it can go away without another commit or another rule. */
 const canPass = (obstacles: Obstacle[]) =>
-  !obstacles.some(({ kind }) => kind === 'not-allowed' || kind === 'files');
+  !obstacles.some(({ kind }) => ['not-allowed', 'files', 'too-many-commits'].includes(kind));
 
 /** These make a commit of their own, whose message can be written. */
 export const hasMessage = (method: Method) =>
@@ -71,8 +71,12 @@ export function askAgainIn(data: Known): number | undefined {
   const standing = standingOf(data);
   if (standing === 'merging' || standing === 'unknown') return 1_500;
   if (data.merge.state !== 'open') return undefined;
-  return data.checks.state === 'pending' || data.merging.asked ? 10_000 : undefined;
+  return isChecking(data.checks) || data.merging.asked ? 10_000 : undefined;
 }
+
+/** One check that failed makes `state` a failure at once, also while others go on. */
+export const isChecking = ({ items }: MergeData['checks']) =>
+  items.some(({ state }) => state === 'pending');
 
 /** Names of branches may have signs in them that mean something to a shell. */
 export const quoted = (name: string) =>

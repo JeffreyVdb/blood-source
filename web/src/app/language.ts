@@ -16,7 +16,7 @@ export function setDocumentLanguage(root: HTMLElement = document.documentElement
 export const isRightToLeft = () => document.documentElement.dir === 'rtl';
 
 /** Makes something when it is first needed: a format costs time, and few pages need them all. */
-function later<T>(make: () => T): () => T {
+export function later<T>(make: () => T): () => T {
   let made: T | undefined;
   return () => (made ??= make());
 }
@@ -43,6 +43,9 @@ export const fullDate = moment({ dateStyle: 'full' });
 export const dateAndMinute = moment({ dateStyle: 'long', timeStyle: 'short' });
 /** 'Sunday, 1 March 2026 at 13:05:00 CET' */
 export const fullTime = moment({ dateStyle: 'full', timeStyle: 'long' });
+
+/** '13:05:09' */
+export const clockTime = moment({ timeStyle: 'medium' });
 
 /** For days that have no time, and are counted in UTC. */
 export const calendar = {

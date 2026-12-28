@@ -8,22 +8,44 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 - Every entry point (API, Git over HTTP, Git over SSH, web, admin socket) turns its credentials into a `Subject` and asks before it does anything. There is no second path.
 - What is not allowed by a line in that function is denied.
-- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
+- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may read no part of a repository gets `Hide`, for every action, and whoever may not read one part gets it for all that is about that part. `Refuse` (403) is only for people who may see it.
 - Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
-- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`, true exactly when `decide` allows `ReadRepository`), and a test compares that filter with `decide`.
+- Lists and counts are filtered in SQL by the same rules, and a test compares each of these conditions with `decide` for random people, agents, teams, tokens and jobs: `visible_repositories` for the code, `known_repositories` for that a repository is there, `visible_conversations` for issues and merge requests.
 
 **Permission on a repository** is the highest of:
 - site administrator: `Owner`
 - the owner itself, and the person an owning agent belongs to: `Owner`. Otherwise an agent, which has at most what its person has, could not read its own repositories
-- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
+- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`. The role member gives nothing by itself
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
+
+**Rights for each part** come from the teams of an organisation. All of the above count for the whole repository. A team instead has a right of its own, none, read or write, for each of code, issues, merge requests, releases, wiki, projects (the board), packages and actions, in repositories that it names or in all of the organisation (`bs.access.Rights`, `bs.organisations.Teams`).
+
+- For each part, the highest right counts: that of the whole repository, and those of all teams somebody is in. A team never takes anything away. An agent has for each part the lower one of its own and its person's.
+- Wiki and packages do not exist yet. Their rights are kept, and count as soon as they do.
+- **Who reads any part knows that the repository is there** (`SeeRepository`): its name, its description, its topics and its owner. All that comes from the code needs `ReadRepository`: files, commits, branches, statuses, sizes, the time of the last push, forks and clones. A part without a right is missing everywhere: in the API, on the pages, in counts, search, activity, lists over all repositories and what one is reminded of.
+- **Issues and merge requests share addresses, and not rights.** Code that knows which of the two it is about asks for that one (`allowed_on`, `may_on`). Only what both have, such as labels, milestones and the board, is content with either.
+- **Merge requests need the code.** They show commits, changes and lines of code, so without the right to read code nobody has a right to merge requests either, whatever a team says.
+- Reading issues and merge requests includes opening them and taking part, as in public repositories. Writing is for managing them. Merging is writing code.
+- A team never administers. It gives no settings, no collaborators and no new repositories. For that there are the roles, and collaborators with `admin`.
+- Whoever joins a team without being in the organisation becomes a member with the role member. Leaving the organisation ends all teams. Owners make, change and delete teams, members see them, and to others they do not exist, by number or name. There can be 100 in an organisation.
+- A transferred repository leaves its teams. A deleted account comes back into the teams that are still there.
+- **A public repository stays readable for everybody**, so a team only matters there for writing.
 
 Site administrators may create repositories for other people, with a token only if it has `write:admin`.
 
 Everybody may ask what they may do themselves, and `Admin` may ask about others. That somebody can do something only because they run the server is told to those who run it. A disabled account may do nothing. Who may write is told to those who may write too, because it says who is in an organisation.
 
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
+
+**Nobody gets a repository without being asked.** Owners give it at once to themselves or to an organisation in which they may create repositories. To anybody else they offer it, and until the receiver accepts, nothing changes: the owner keeps it, and pushes go on.
+- The receiver finds offers at `/user/waiting` and accepts or refuses there. They see the name, whether it is private, who offers it and until when. They cannot read a private repository before it is theirs. For an organisation, whoever may create repositories in it answers.
+- Site administrators can answer for any organisation through the API. Their list at `/user/waiting` shows offers to organisations only where they are owners or writers.
+- An offer ends after [14 days by a reliable clock](BACKGROUND-WORK.md#what-is-deleted-for-its-age), when an owner takes it back, when the repository or one of the two accounts is deleted, and when it is accepted or refused. An attempt to accept after a clock jump or outside the stated dates ends the offer without moving the repository. When it is accepted, the right of whoever made it is asked again. If they lost it, the offer is not there any more for the receiver.
+- One person can have 20 offers waiting, and there can be 100 for one receiver. A repository is offered to one at a time.
+- If the receiver has a repository of that name already, accepting answers 409 and the offer stays.
+- Administrators of the site cannot push a repository on somebody through the API either. On the machine itself, whoever runs the server can.
+- [What a transfer ends](ISSUES-AND-MERGE-REQUESTS.md#forks) happens when it is accepted, not before.
 
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
@@ -146,7 +168,7 @@ A connection that ends without one of the ends was cut: the outcome is unknown. 
 | Socket | Who | What |
 |---|---|---|
 | `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
-| `<data>/work/server.sock`, mode 0600 | The same | [The worker](BACKGROUND-WORK.md#the-worker) asks whether there is work, and nothing else |
+| `<data>/work/server.sock`, mode 0600, or 0660 with the group of `worker.user` | Checked by `SO_PEERCRED`: root, the server's user, `worker.user` | [The worker](BACKGROUND-WORK.md#the-worker) asks whether there is work, and nothing else |
 | `ssh.socket`, mode 0666 in a directory of its own | Checked by `SO_PEERCRED`: root, the server's user, `ssh.user` | `keys` and `session` |
 
 Every user of the machine can connect to `ssh.socket`, because sshd may run its command as another user than the server's, and is then turned away. So that nobody fills the log that way, it gets each kind of refusal once a minute, with the number of those it did not get (`not_logged`).
@@ -174,6 +196,7 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
 1. `bs.access` allows it. A row in `pushes` with state `open` is committed.
 2. `git receive-pack` runs. Its input goes from the client through a pipe, never held as a whole. New objects are in Git's quarantine.
 3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks up again who pushes, because an upload can take hours: whether the account is disabled, whether the token or the SSH key is still there and good for this, whether they still administer the site, and what they may do in this repository. For a change of refs by the API it is the same. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Before all this it looks for [large files](LARGE-FILES.md#large-files-in-ordinary-commits) in the quarantine directory: one can be larger than the repository takes, and several can be a reason for a hint, which goes to the client with the answer. Phase 4 puts protected branches here.
+   While somebody changes a rule for branches or tags, pushes wait for that, and it waits for those that were allowed before: [A rule that changes](ISSUES-AND-MERGE-REQUESTS.md#a-rule-that-changes).
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
 5. Git moves the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
 6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
@@ -286,13 +309,30 @@ The smaller of physical memory and the limits of the enclosing control groups co
 
 **The server itself.** File contents in JSON of 512 KiB and more are built six at a time, and the messages in one list of commits are cut after 2 MiB together. Memory in larger pieces goes back to the system as soon as it is free.
 
-**What the service around it needs.** With systemd: `OOMPolicy=continue`, or systemd stops the whole server when the kernel ends one Git, and `MemoryMax=`, so that Git and the server together leave the rest of the machine alone. The server reads that limit and chooses its numbers by it. The worker does the same with the limit of its own service. A filter of system calls has to allow `prlimit64`, as `@default` of systemd does. If the system refuses it, the server says so in its log and Git runs without limits. `LimitDATA=` and `LimitCPU=` hold for the server too and are not needed.
+**What the service around it needs.** With systemd: `OOMPolicy=continue`, or systemd stops the whole server when the kernel ends one Git, and `MemoryMax=`, so that Git and the server together leave the rest of the machine alone. The server reads that limit and chooses its numbers by it. The worker does the same with the limit of its own service, and the two together stay below what the machine has. A filter of system calls has to allow `prlimit64`, as `@default` of systemd does. If the system refuses it, the server says so in its log and Git runs without limits. `LimitDATA=` and `LimitCPU=` hold for the server too and are not needed.
 
 ## Changes through the API
 
 Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
 
 Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's. Anyone can put that address in a commit. Neither the address nor the picture beside it proves who wrote it.
+
+The server signs such a commit if the committer is who is signed in, see [Signed commits](#signed-commits).
+
+## Signed commits
+
+`bs.vcs` checks whether a signature fits a commit, and `bs.signing` says whose it is.
+
+- **What counts.** The signature is by an SSH key of an account here, and that account has the committer's address: one that it confirmed, or `<name>@noreply.<host>`. Or it is by the server itself. Everything else is not certain, and pages say why.
+- **Now, not then.** The key, the address and the account have to be there at the moment somebody looks. A key that was removed, or an account that is disabled, takes its signatures with it. The dates in a commit prove nothing, because whoever makes it writes them.
+- **The committer, not the author.** A signature speaks for whoever made the commit. The author can be somebody else, so pages always name who signed.
+- **How.** The server checks them itself with OpenSSL, in the form of OpenSSH (`gpg.format=ssh`), for Ed25519, RSA from 2048 bits, ECDSA, and security keys that somebody touched. No program is started. Of OpenPGP and X.509 it only says the kind: checking them would need another library, and lists of keys that nobody has here yet.
+- **In doubt it does not count:** two signatures, two committers, a signature for the other object format, a commit of more than a megabyte.
+- **For a protected branch**, one push has 30 seconds for 1,000 different commits of at most 1 MiB each and 256 MiB in all, headers included. All branches share these limits. The server reads up to 64 at a time. A merge has the same limits. When a limit stops the check, the server refuses the change and says to send smaller parts.
+- **The server's own key** is Ed25519, made at the first start. It signs merges, squashes, rebased commits, updates of a branch, and files that somebody changes through the API as themselves. It says that the server made the commit for its committer, who was signed in. Everybody can read the public half at `/api/v1/signing-key.ssh`. With each of its lines behind `* namespaces="git" ` in a file, `git -c gpg.ssh.allowedSignersFile=<file> verify-commit` checks the same.
+- **The private half** is in the database, encrypted with `secret-key`, and so in every backup. If `secret-key` was replaced, the server makes a new one and keeps the old public halves, so older commits still count. If it is missing or damaged while something else needs it, nothing is signed, the log says so, and branches that ask for signatures take no merges that need a new commit.
+
+Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
 
 ## Events
 
@@ -330,7 +370,7 @@ Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 
 
 ## Maintenance
 
-One thread of the server (`bs.maintenance`) looks after it, one repository at a time, and [the worker](BACKGROUND-WORK.md#the-worker), a process of its own, does the packing beside the repository, in `<data>/work/`. It looks once a minute for what is due, and at once when somebody orders something:
+One thread of the server (`bs.maintenance`) looks after it, one repository at a time, and [packs beside the repository](BACKGROUND-WORK.md#packing-a-repository), in `<data>/packing/`. Owners [take turns](BACKGROUND-WORK.md#limits-and-turns). It looks once a minute for what is due, and at once when somebody orders something:
 
 | When | What |
 |---|---|
@@ -342,15 +382,15 @@ One thread of the server (`bs.maintenance`) looks after it, one repository at a 
 `blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock. If the server ends meanwhile, the command says so, and the work goes on by itself.
 
 - **50 pushes**, because each push adds a pack. Git's own limit is 50 too. In the measurements below, even 300 packs made neither a push nor a clone slower, so packing more often would only cost time.
-- **The 30 days.** `refs/blood-source/kept/` holds what deletes and forced pushes replaced. The time is in the name. A full repack first deletes such refs that are older than 30 days, and entries that old in the logs of the refs. Then it leaves out objects that no ref leads to and that are older than 30 days. It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
+- **The 30 days.** `refs/blood-source/kept/` holds what deletes and forced pushes replaced. The time is in the name. A full repack first deletes such refs that are older than 30 days, and entries that old in the logs of the refs. Then it leaves out objects that no ref leads to and that are older than 30 days. It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack. If the clock jumped, [nothing is old](BACKGROUND-WORK.md#what-is-deleted-for-its-age) until 30 days have passed since.
 - **What merge requests need** never expires, and neither does the commit of a [run](ACTIONS.md) that is not done. A full repack asks the database for them: the heads of merge requests, also earlier ones, where they parted from the base, what reviews and comments speak of, and what a merge that was begun wants to put on a branch. These count like refs, also without a server. So it does not matter if a crash came between the row in the database and the ref that holds its commits.
-- **Old packs go last.** Until then the repository has everything twice, and the server has [checked by itself](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) that nothing is lost without them. They are deleted with `<data>/repositories/maintenance.lock` held exclusively (flock), and `backup` holds it shared. Nobody waits long for that lock: maintenance skips a repository while a backup has it, and tries again after ten minutes.
+- **Old packs go last.** Until then the repository has everything twice, and the server has [checked](BACKGROUND-WORK.md#what-is-checked-before-old-packs-go) that nothing is lost without them. They are deleted with `<data>/repositories/maintenance.lock` held exclusively (flock), and `backup` holds it shared. Nobody waits long for that lock: maintenance skips a repository while a backup has it, and tries again after ten minutes.
 - **Clones** that run meanwhile go on. Git keeps the packs open that it reads from, and looks for new ones when an object is not where it was. Tests replace all packs under a slow clone, and run hundreds of clones beside repacks.
-- **Pushes** are safe beside a quick one, because the new packs have everything that was in the old. A full one leaves objects out, and a push could refer to one of these at that moment. So its result is brought in only while no push to this repository is under way, with the repository's lock, and after Git confirmed that nothing that a ref or a merge request leads to by then would be missing. If there is no such moment within a minute, the old packs stay until the next time.
+- **Pushes** are safe beside a quick one, because the new packs have everything that was in the old. A full one leaves objects out, and a push could refer to one of these at that moment. So its result is brought in only while no push to this repository is under way, with the repository's lock, and after Git confirmed that nothing that a ref or a merge request leads to by then would be missing. If there is no such moment within a minute, the old packs stay until the next time. While the server [lists all objects](BACKGROUND-WORK.md#lanes) to find the large files in use, neither kind is brought in. That can take long, so nothing waits for it, and other repositories are packed meanwhile.
 - **What the server does itself** is safe in the same way. Opening, following, updating and merging a merge request, restoring a branch, bringing a fork up to date, edits and annotated tags all bring or make objects first and a ref that leads to them later. From before the first until after the second they hold the repository (`VersionControl.hold`), and a full one deletes only while nobody does. Functions of `bs.vcs` that make objects fail without that, so it cannot be forgotten. Before any ref is made, Git also looks whether everything is there that it will lead to. In a repository with 10,000 commits that took 8 ms with one ref and 14 ms with 10,000, measured with Git alone on 2026-12-28. This is only in memory: if the server ends, no ref was made, and nobody holds anything any more.
-- **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `work` is on another disk, the new packs need space on both.
+- **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `packing` is on another disk, the new packs need space on both.
 - **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
-- **Stopping.** The worker goes on when the server stops, and the next server uses what it made. A worker that is a child of the server ends with it, and its job begins again.
+- **Stopping** the server ends Git, and packing begins again after the next start. New packs that were finished are used then.
 - Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 

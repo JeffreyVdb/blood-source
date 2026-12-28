@@ -8,8 +8,8 @@ export interface Tab {
   icon?: IconName;
   count?: number;
   current: boolean;
-  /** It is on another server, such as a wiki that is kept elsewhere. */
-  elsewhere?: boolean;
+  /** It leads to another site. */
+  isOutside?: boolean;
   /** For the keyboard: whoever makes the tabs also makes actions of them. */
   keys?: string;
 }
@@ -31,7 +31,7 @@ export function Tabs(props: { label: string; tabs: Tab[] }) {
           <a
             href={tab().to}
             aria-current={tab().current ? 'page' : undefined}
-            rel={tab().elsewhere ? 'nofollow noopener noreferrer external' : undefined}
+            rel={tab().isOutside ? 'nofollow noopener noreferrer external' : undefined}
           >
             <Show when={tab().icon}>{(icon) => <Icon name={icon()} />}</Show>
             {tab().words}

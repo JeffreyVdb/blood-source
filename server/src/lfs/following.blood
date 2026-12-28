@@ -3,12 +3,22 @@
 namespace bs.lfs
 
 /// Gives the repository `to` all files that `from` has, by reference. For forks: in the transaction that makes one,
-/// and when one follows its original.
+/// and when one follows its original. For `seen_in` see [[last_look]].
 pub fn share_all(from: i64, to: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()
-    let _ = sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
-        SELECT $to, sha256, 'fork', added_by, $now FROM lfs_files WHERE repository_id = $from
-        ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL".exec()?
+    let _ = sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at, seen_in)
+        SELECT $to, sha256, 'fork', added_by, $now, ${last_look(to)} FROM lfs_files WHERE repository_id = $from
+        ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL, seen_in = excluded.seen_in".exec()?
+}
+
+/// Files behind the pointers of a new repository made from a template. It has no files of its own yet.
+/// Look up each pointer in the template, however many other files the template has.
+pub fn begin_with(from: i64, to: i64, pointers: [bs.files.Pointer]) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let given = std.json.encode([p.clone() for p in pointers])
+    let _ = sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at, seen_in)
+        SELECT $to, x.sha256, 'merge', x.added_by, ${bs.db.now()}, ${last_look(to)}
+        FROM json_each($given) p CROSS JOIN lfs_files x JOIN large_files f ON f.sha256 = x.sha256
+        WHERE x.repository_id = $from AND x.sha256 = (p.value ->> 'sha256') AND f.size = (p.value ->> 'size')".exec()?
 }
 
 /// Whether commits from `from` can bring files into `to`, or save files that are about to go from there.
@@ -25,9 +35,9 @@ pub fn bring_files(from: i64, to: i64, pointers: [Vec<u8>]) needs { sql.Db, std.
         let .Some(p) = bs.files.pointer_in(text) else { continue }
         if p.size >= 1u64 << 62 { continue }
         let (sha256, size) = (p.sha256.clone(), p.size.to_i64())
-        let _ = sql"UPDATE lfs_files SET unused_since = NULL WHERE repository_id = $to AND sha256 = $sha256 AND unused_since IS NOT NULL".exec()?
-        let _ = sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
-            SELECT $to, x.sha256, 'merge', x.added_by, $now FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
+        let _ = save(to, sha256).exec()?
+        let _ = sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at, seen_in)
+            SELECT $to, x.sha256, 'merge', x.added_by, $now, ${last_look(to)} FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
             WHERE x.repository_id = $from AND x.sha256 = $sha256 AND f.size = $size
             ON CONFLICT (repository_id, sha256) DO NOTHING".exec()?
     }

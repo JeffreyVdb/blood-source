@@ -45,6 +45,8 @@ priv const BROKEN_MS: i64 = 10_000
 priv fn keep_schedule(started: (u64, i64)) needs { Keeping } {
     let broken = false
     let before = started
+    // What the clock is compared with: the start, the last jump, or the last time that it went back.
+    let then = bs.db.Moment { wall: started.1, steady: started.0 }
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(0)
         let wait = try {
@@ -53,6 +55,10 @@ priv fn keep_schedule(started: (u64, i64)) needs { Keeping } {
             // The clock went back, compared with one that nobody can set.
             if now - before.1 < passed - 1000 { mend_times()? }
             before = (ran, now)
+            let at = bs.db.this_moment()
+            let ahead = bs.db.ahead_by(then, at)
+            look_at_clock(ahead)?
+            if ahead < 0 || ahead > bs.db.AHEAD { then = at }
             let next = make_due()?
             broken = false
             if next is .Some(at) { at - bs.db.now() } else { bs.store.LONGEST_MS }

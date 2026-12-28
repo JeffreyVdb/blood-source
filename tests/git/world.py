@@ -6,6 +6,7 @@ belongs to root as `AuthorizedKeysCommand`, so /usr/bin/env starts ours; everyth
 docs/SSH.md, which tests/ssh tests in a container.
 """
 
+import concurrent.futures
 import contextlib
 import fcntl
 import getpass
@@ -33,6 +34,7 @@ SSHD = shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/usr/local/sbi
 SSH = ("ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
        "-o IdentitiesOnly=yes -o IdentityAgent=none")
 ZERO = "0" * 40
+PAUSED = "paused automatic maintenance after four interruptions"
 
 
 def environment(home, **more):
@@ -150,6 +152,28 @@ class World:
         self.server = Server(self, before, settings)
         return self.server
 
+    def check_restart(self, *, repairs=False, repeated_kills=False):
+        """Check what the server reported after a kill and count the changes it repaired."""
+        changes = 0
+        for line in self.server.problems():
+            event = line["level"], line.get("target"), line["msg"]
+            if event in (("warn", "tasks", "the last server ended during this task, so it is done again later"),
+                         ("warn", "tasks", "the last server ended during some work, so it is done again later")):
+                continue
+            if repairs and event == ("warn", "pushes", "repaired the record of pushes that were cut short"):
+                changes += line["fields"]["missing_changes"]
+                continue
+            if repeated_kills and event == ("error", "maintenance", PAUSED):
+                # The fourth interruption sets cut_short to 4. Reporting it once advances it to 5.
+                fields = line["fields"]
+                paused = self.query("""SELECT a.name || '/' || r.name FROM careful_steps s JOIN repositories r ON r.id = s.subject
+                                       JOIN accounts a ON a.id = r.owner_id WHERE s.name = 'maintenance' AND s.subject = ?
+                                       AND s.is_running = 0 AND s.cut_short = 5""", fields["number"])
+                assert paused == [(fields["repository"],)], line
+                continue
+            raise AssertionError(f"the start had a problem: {line}")
+        return changes
+
     def kill_during_read(self, arguments, push):
         """Hold the background reader of a push until the client has heard yes, then kill the server."""
         assert self.server.stop() == 0
@@ -174,6 +198,9 @@ exec {shutil.which("git")} "$@"
             self.server.kill()
         finally:
             gate.unlink(missing_ok=True)
+
+    def gate(self, name="gate"):
+        return Gate(self.top, self.data, name)
 
     def interrupted_twice(self, name):
         """After a kill, before starting again. Four cuts of the same step deliberately quarantine it."""
@@ -282,9 +309,26 @@ exec {shutil.which("git")} "$@"
         if where.is_relative_to("/proc"):
             copy = self.top / "copy.git"
             shutil.rmtree(copy, ignore_errors=True)
-            shutil.copytree(where, copy)
+            # What a worker brought lies in from-work until it is checked. That needs no lock, and Git never looks there.
+            with self.unmaintained():
+                shutil.copytree(where, copy, ignore=shutil.ignore_patterns("from-work"))
             return copy
         return where
+
+    @contextlib.contextmanager
+    def unmaintained(self):
+        """Take the same shared lock as a backup. No pack that another one replaces can disappear meanwhile."""
+        path = self.data / "repositories/maintenance.lock"
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            end = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
+                    time.sleep(0.02)
+            yield
 
     def format(self, repository):
         """The object format of a repository, in which the table, the disk and all ids agree."""
@@ -329,17 +373,7 @@ exec {shutil.which("git")} "$@"
             assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
             now[name] = new
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
-        # Take the same shared lock as a backup. A replacement pack cannot disappear under fsck.
-        path = self.data / "repositories/maintenance.lock"
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
-            end = time.monotonic() + 60
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
-                    time.sleep(0.02)
+        with self.unmaintained():
             where = self.readable(repository)
             self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
         # The server maintains repositories meanwhile, which takes locks too. Those go again.
@@ -348,6 +382,66 @@ exec {shutil.which("git")} "$@"
             assert time.monotonic() < until, f"a lock or the mark on a pack was left: {left}"
             time.sleep(0.05)
         return refs
+
+
+class Gate:
+    """Holds a change of refs between the question whether the rules allow it and the change itself."""
+
+    def __init__(self, top, data, name="gate"):
+        self.reached, self.closed, self.program = top / f"{name}-reached", top / f"{name}-closed", top / f"{name}-git"
+        self.hooks = data / "hooks"
+        self.wait = f"""if [ -e "{self.closed}" ]; then
+    echo $$ > "{self.reached}"
+    while [ -e "{self.closed}" ]; do sleep 0.02; done
+fi"""
+
+    def before_update_ref(self):
+        """A Git to start the server with, for what the server changes by itself."""
+        write_program(self.program, f"""#!/bin/sh
+case " $* " in *" update-ref "*)
+{self.wait} ;;
+esac
+exec {shutil.which("git")} "$@"
+""")
+        return {"BLOOD_SOURCE_GIT_PROGRAM": str(self.program)}
+
+    def after_the_hook(self):
+        """For pushes: the server has answered the hook, and Git has not changed anything yet. After every start."""
+        hook, own = self.hooks / "pre-receive", self.hooks / "answered-by-the-server"
+        own.unlink(missing_ok=True)
+        hook.rename(own)
+        write_program(hook, f"""#!/bin/sh
+"{own}" "$@" || exit
+{self.wait}
+""")
+
+    def close(self):
+        self.reached.unlink(missing_ok=True)
+        self.closed.touch()
+
+    def open(self):
+        self.closed.unlink(missing_ok=True)
+
+    def until_reached(self, is_over, seconds=60):
+        end = time.monotonic() + seconds
+        while not self.reached.exists():
+            assert not is_over() and time.monotonic() < end, "the change never came to the gate"
+            time.sleep(0.01)
+
+    def tightened(self, change, tighten, refs):
+        """Holds `change`, calls `tighten` meanwhile, and lets go. What `change` answered, and `refs()` twice: when
+        `tighten` had its answer, and when both were over. The two are equal if the rule held from its answer on."""
+        self.close()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            try:
+                changing = pool.submit(change)
+                self.until_reached(changing.done)
+                ruling = pool.submit(lambda: (tighten(), refs())[1])
+                # An answer that comes too early comes within this time. One that waits is let go after it.
+                concurrent.futures.wait([ruling], timeout=1)
+            finally:
+                self.open()
+            return changing.result(), ruling.result(), refs()
 
 
 def processes(world):

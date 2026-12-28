@@ -6,7 +6,7 @@ namespace bs.errors
 
 /// What a protected branch does not allow. The English is the whole sentence.
 @derive(Copy, Eq, Show)
-pub enum Guarded { Push, Create, Force, Delete, Files }
+pub enum Guarded { Push, Create, Force, Delete, Files, Unsigned, Commits }
 
 pub fn Guarded.term(g: Guarded) -> Term {
     match g {
@@ -15,6 +15,8 @@ pub fn Guarded.term(g: Guarded) -> Term {
         .Force => term("force", "This branch is protected, and its history cannot be rewritten. Push without force."),
         .Delete => term("delete", "This branch is protected, and you may not delete it."),
         .Files => term("files", "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."),
+        .Unsigned => term("unsigned", "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."),
+        .Commits => term("commits", "This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts."),
     }
 }
 
@@ -33,14 +35,15 @@ pub fn TagGuarded.term(g: TagGuarded) -> Term {
 
 /// What is wrong with a webhook for a service that is no program such as Forgejo. The English is the whole sentence.
 @derive(Copy, Eq, Show)
-pub enum HookPart { Chat, Room, Thread, Token, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
+pub enum HookPart { Chat, Room, Thread, Token, BotToken, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
 
 pub fn HookPart.term(p: HookPart) -> Term {
     match p {
         .Chat => term("chat", "Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel."),
         .Room => term("room", "Enter the id of the room, which begins with !. The settings of the room show it."),
         .Thread => term("thread", "Enter the number of the thread or topic, with digits only."),
-        .Token => term("token", "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."),
+        .Token => term("token", "Enter the token that the service gave you, without spaces. It is needed again after the address or the service was changed."),
+        .BotToken => term("bot-token", "Enter the token of the bot, which looks like 123456:ABC. It is needed again after the address or the service was changed."),
         .Login => term("login", "Enter the name of the account that the token belongs to."),
         .Package => term("package", "Enter an address of the package that begins with https:// or http://."),
         .Manifest => term("manifest", "Enter the path of a file in the repository, such as .build.yml."),
@@ -55,8 +58,8 @@ pub fn HookPart.term(p: HookPart) -> Term {
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things {
-    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks, SshKeys, DeployKeys, TagRules,
-    Attachments, LooseAttachments, Names, Secrets, Variables, Runners, WaitingRunners,
+    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys, DeployKeys, TagRules,
+    Attachments, LooseAttachments, Names, Assets, Topics, Secrets, Variables, Runners, WaitingRunners, Offers, TemplatePatterns, TemplateFiles, TemplatePointers, TemplateSteps,
 }
 
 pub fn Things.term(t: Things) -> Term {
@@ -69,6 +72,9 @@ pub fn Things.term(t: Things) -> Term {
         .PinnedIssues => term("pinned-issues", "pinned issues"),
         .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
         .Labels => term("labels", "labels"),
+        .Teams => term("teams", "teams"),
+        .Dependencies => term("dependencies", "dependencies of one issue"),
+        .Times => term("times", "entries of one account on one issue"),
         .Webhooks => term("webhooks", "webhooks in one place"),
         .SshKeys => term("ssh-keys", "SSH keys"),
         .DeployKeys => term("deploy-keys", "deploy keys in one repository"),
@@ -76,23 +82,31 @@ pub fn Things.term(t: Things) -> Term {
         .Attachments => term("attachments", "files at one text"),
         .LooseAttachments => term("loose-attachments", "uploaded files that no text uses"),
         .Names => term("names", "names"),
+        .Assets => term("assets", "files in one release"),
+        .Topics => term("topics", "topics in one repository"),
         // Actions
         .Secrets => term("secrets", "secrets in one place"),
         .Variables => term("variables", "variables in one place"),
         .Runners => term("runners", "runners in one place"),
         .WaitingRunners => term("waiting-runners", "machines that wait to become runners"),
+        .Offers => term("offers", "offered repositories that wait for an answer"),
+        .TemplatePatterns => term("template-patterns", "patterns in the file of the template"),
+        .TemplateFiles => term("template-files", "files in the template that have to be read or filled in"),
+        .TemplatePointers => term("template-pointers", "distinct Git LFS pointers in a template"),
+        .TemplateSteps => term("template-steps", "steps to compare the files of the template with its patterns"),
     }
 }
 
 /// A text that people write.
 @derive(Copy, Eq, Show)
 pub enum Text {
-    FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
+    TeamName, FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
     Body, LabelName, LockReason, RunnerName,
 }
 
 pub fn Text.term(t: Text) -> Term {
     match t {
+        .TeamName => term("team-name", "name of a team"),
         .FullName => term("full-name", "full name"),
         .Description => term("description", "description"),
         .Location => term("location", "location"),
@@ -114,9 +128,9 @@ pub fn Text.term(t: Text) -> Term {
 /// What Forgejo has and Blood Source does not have yet.
 @derive(Copy, Eq, Show)
 pub enum Feature {
-    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
+    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions,
     // Issues and the settings of a repository
-    Attachments, Dependencies, TimeTracking, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, OtherTrackers,
+    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, TeamsCreating,
 }
 
 pub fn Feature.term(f: Feature) -> Term {
@@ -128,10 +142,7 @@ pub fn Feature.term(f: Feature) -> Term {
         .Releases => term("releases", "releases"),
         .Packages => term("packages", "packages"),
         .Actions => term("actions", "actions"),
-        .Templates => term("templates", "templates"),
         .Attachments => term("attachments", "attachments"),
-        .Dependencies => term("dependencies", "dependencies between issues"),
-        .TimeTracking => term("time-tracking", "time tracking"),
         .Subscriptions => term("subscriptions", "subscriptions to issues"),
         .IssueBranches => term("issue-branches", "branches that belong to issues"),
         .OwnTimes => term("own-times", "times that a client chooses"),
@@ -140,7 +151,7 @@ pub fn Feature.term(f: Feature) -> Term {
         .CodeOff => term("code-off", "repositories without code"),
         .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
         .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
-        .OtherTrackers => term("other-trackers", "external trackers"),
+        .TeamsCreating => term("teams-creating", "teams that create repositories"),
     }
 }
 
@@ -210,7 +221,7 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, MergeRequest, MergeHead, Page }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, Stopwatch, MergeRequest, MergeHead, Release, Page }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
@@ -222,8 +233,10 @@ pub fn Changed.term(c: Changed) -> Term {
         // The board
         .Board => term("board", "The board has changed in the meantime."),
         .Text => term("text", "Somebody else has changed the text."),
+        .Stopwatch => term("stopwatch", "This stopwatch was stopped, and another one is running now."),
         // Merge requests
         .MergeRequest => term("merge-request", "The merge request has changed in the meantime."),
+        .Release => term("release", "The release has changed in the meantime."),
         .MergeHead => term("merge-head", "Somebody pushed to the branch of this merge request."),
         .Page => term("page", "Somebody else has changed this page."),
     }

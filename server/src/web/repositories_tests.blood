@@ -98,6 +98,11 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // The body has no picture.
         ("POST /avatar", 401, 403, 403, 422),
         ("DELETE /avatar", 401, 403, 403, 204),
+        // Nothing is offered. Who may answer an offer is in transfers_tests.blood.
+        ("POST /transfer/accept", 404, 404, 404, 404),
+        ("POST /transfer/reject", 404, 404, 404, 404),
+        ("GET /transfer", 401, 403, 403, 404),
+        ("DELETE /transfer", 401, 403, 403, 404),
 
         ("GET /collaborators", 401, 403, 403, 200),
         ("GET /collaborators/{collaborator}", 401, 403, 403, 204),
@@ -108,7 +113,15 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /assignees", 401, 403, 200, 200),
 
         ("GET /topics", 200, 200, 200, 200),
+        ("PUT /topics", 401, 403, 403, 204),
+        ("PUT /topics/{topic}", 401, 403, 403, 204),
+        ("DELETE /topics/{topic}", 401, 403, 403, 404),
         ("GET /languages", 200, 200, 200, 200),
+        // A person has no teams.
+        ("GET /teams", 401, 405, 405, 405),
+        ("GET /teams/{team}", 401, 405, 405, 405),
+        ("PUT /teams/{team}", 401, 405, 405, 405),
+        ("DELETE /teams/{team}", 401, 405, 405, 405),
         ("GET /subscription", 401, 404, 404, 404),
         ("GET /stargazers", 200, 200, 200, 200),
         ("GET /subscribers", 200, 200, 200, 200),
@@ -254,6 +267,24 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
         ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
 
+        // Releases. There is none. What everybody gets of drafts and of published ones is in tests/releases.
+        ("GET /releases", 200, 200, 200, 200),
+        ("POST /releases", 401, 403, 201, 201),
+        ("GET /releases/latest", 404, 404, 404, 404),
+        ("GET /releases/{id}", 404, 404, 404, 404),
+        ("PATCH /releases/{id}", 401, 403, 404, 404),
+        ("DELETE /releases/{id}", 401, 403, 404, 404),
+        ("GET /releases/tags/{tag}", 404, 404, 404, 404),
+        ("DELETE /releases/tags/{tag}", 401, 403, 404, 404),
+        ("GET /releases/deleted", 401, 403, 200, 200),
+        ("POST /releases/{id}/undelete", 401, 403, 404, 404),
+        ("GET /releases/{id}/assets", 404, 404, 404, 404),
+        ("POST /releases/{id}/assets", 401, 403, 404, 404),
+        ("GET /releases/{id}/assets/{attachment_id}", 404, 404, 404, 404),
+        ("PATCH /releases/{id}/assets/{attachment_id}", 401, 403, 404, 404),
+        ("DELETE /releases/{id}/assets/{attachment_id}", 401, 403, 404, 404),
+        ("GET /releases/{id}/deleted-assets", 401, 403, 404, 404),
+        ("POST /releases/{id}/assets/{attachment_id}/undelete", 401, 403, 404, 404),
         // Webhooks. There is none, and the body has no address.
         // Actions. What is an administrator's comes first, then what everybody may see, and what writers may do.
         ("GET /actions/secrets", 401, 403, 403, 200),
@@ -301,6 +332,16 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /actions/jobs/{job}/rerun", 401, 403, 404, 404),
         ("PUT /actions/workflows/{workflow}/enable", 401, 403, 404, 404),
         ("PUT /actions/workflows/{workflow}/disable", 401, 403, 404, 404),
+        // At our own addresses, about the run that is there.
+        ("GET /actions/workflows/{workflow}/form", 401, 403, 404, 404),
+        ("GET /actions/runs/{number}/brief", 200, 200, 200, 200),
+        ("GET /actions/runs/{number}/jobs/{place}", 200, 200, 200, 200),
+        ("POST /actions/runs/{number}/approve", 401, 403, 422, 422),
+        ("POST /actions/approvals", 401, 403, 422, 422),
+        ("POST /actions/runs/{number}/jobs/{place}/cancel", 401, 403, 204, 204),
+        ("GET /actions/trusted", 401, 403, 200, 200),
+        ("PUT /actions/trusted/{username}", 401, 403, 204, 204),
+        ("DELETE /actions/trusted/{username}", 401, 403, 404, 404),
         ("GET /hooks", 401, 403, 403, 200),
         ("POST /hooks", 401, 403, 403, 422),
         ("GET /hooks/{id}", 401, 403, 403, 404),
@@ -316,7 +357,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /keys", 401, 403, 403, 422),
         ("GET /keys/{id}", 401, 403, 403, 404),
         ("DELETE /keys/{id}", 401, 403, 403, 404),
-        ("PATCH /keys/{id}", 401, 403, 403, 422),
+        ("PATCH /keys/{id}", 401, 403, 403, 404),
 
         // Rules for tags. There is none, and the body has no pattern.
         ("GET /tag_protections", 401, 403, 403, 200),
@@ -334,6 +375,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // Forks. None of these is one.
         ("GET /forks", 200, 200, 200, 200),
         ("POST /forks", 401, 202, 202, 202),
+        // It is no template. What one gives to whom is in tests/forks.
+        ("POST /generate", 401, 422, 422, 422),
+        // None of these is a template.
+        ("PAGE /generate", 401, 404, 404, 404),
         ("GET /sync_fork", 400, 400, 400, 400),
         ("POST /sync_fork", 401, 403, 400, 400),
         ("GET /sync_fork/{branch}", 400, 400, 400, 400),
@@ -404,6 +449,12 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /compare/{range}", 200, 200, 200, 200),
         ("PAGE /branches", 200, 200, 200, 200),
         ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /releases", 200, 200, 200, 200),
+        // A tag without a release has a page of its own.
+        ("PAGE /releases/tag/{tag}", 307, 307, 307, 307),
+        ("PAGE /releases/new", 401, 403, 200, 200),
+        ("PAGE /releases/edit/{tag}", 401, 403, 404, 404),
+        ("PAGE /releases/deleted", 401, 403, 200, 200),
         ("PAGE /board", 200, 200, 200, 200),
         // They lead to the board, for whoever may read it.
         ("PAGE /projects", 307, 307, 307, 307),
@@ -420,6 +471,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /issues/{index}", 200, 200, 200, 200),
         ("PAGE /labels", 200, 200, 200, 200),
         ("PAGE /milestones", 200, 200, 200, 200),
+        ("PAGE /actions", 200, 200, 200, 200),
+        ("PAGE /actions/workflows", 200, 200, 200, 200),
+        ("PAGE /actions/runs/{number}", 200, 200, 200, 200),
+        ("PAGE /actions/runs/{number}/jobs/{place}", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
         // There is no webhook.
@@ -430,7 +485,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
-    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
+    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],"topics":["tools"],"tag":"v3",
     "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","on":false,"file":"n","answers":[]}"#
 
 /// The line of the table for `r`. Our addresses about issues are beside those of Forgejo with the same names. An address that ends with a name with slashes has two routes and one line.
@@ -445,6 +500,7 @@ priv fn line_of(r: Route) -> str {
 
 /// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
 priv fn is_about_repository(r: Route) -> bool {
+    if r.path.starts_with("/api/v1/teams/") { return false }
     let is_file = ["raw", "media", "archive", "actions", "wiki"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
     is_file || r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
@@ -464,11 +520,13 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{filepath}" | "*filepath" => if r.path.contains("/wiki/") { "Home.md" } else if r.method is .Post { "dir/new" } else { "dir/a.txt" },
         "*rest" => if r.path.contains("/wiki/") { "Home" } else if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
-        "{id}" => FILE.clone(),
+        "{id}" => if r.id / IDS == RELEASES { "999999" } else { FILE.clone() },
         "{artifact}" => "out",
         "{attachment_id}" => "1",
+        "{topic}" => "tools",
         "{comment}" => "1000000000001",
         "{section}" => "people",
+        "{team}" => "crew",
         "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
         "{name}" | "*name" => if r.path.contains("/actions/") { "SOME_NAME" } else { "side/x" },
@@ -482,7 +540,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     let is_issue = r.path.ends_with("/issues/{index}/brief") || (r.path.ends_with("/{repo}/issues/{index}") && r.path.starts_with(bs.web.page.BASE))
     let number = if r.id / IDS == REVIEWS { "7" } else if is_issue { "2" } else { "1" }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
+        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx").replace("{attachment_id}", "1")
         // There is no such run. What those that are there answer is in tests/actions.
         .replace("{run}", "999999").replace("{job}", "999999").replace("{attempt}", "1").replace("{workflow}", "none.yml")
     // Except for what jobs print and leave behind: the one that is there has some.
@@ -490,7 +548,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     if ["/logs", "/lines", "/artifacts"].any({ e => r.path.ends_with(e) }) { path = path.replace("999999", "$its_id") }
     // The board. The numbers below 0 are the columns that every board begins with.
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
-    path = path.replace("/runs/{number}", "/runs/1").replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+    path = path.replace("/runs/{number}", "/runs/1").replace("{place}", "0").replace("{username}", "dave").replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
         .replace("{artifact_id}", "$its_id")
     if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
@@ -575,7 +633,9 @@ priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours:
         }
         // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
         let got = send(t, t.reader, method, place_of(t, "vault", r)?, body)?
-        if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
+        // An offer that is not there is missing for everybody.
+        let want: u16 = if name.starts_with("POST /transfer/") { 404 } else { 403 }
+        if got.status != want { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
 
         for (whose, who, repository, want) in [
             ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),

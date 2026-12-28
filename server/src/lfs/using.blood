@@ -16,10 +16,15 @@
 ///
 /// "Not found" is only worth something if everything was there to be looked at. So a look marks nothing and drops nothing if
 /// - an object could not be read, or one is missing that a ref leads to,
+/// - Git may have left some out: it said that something was wrong, a pack cannot be read, packs or objects went or were replaced
+///   meanwhile, or the repository borrows objects from another one,
 /// - the refs in Git are not those of the record,
 /// - something was pushed since it began, or a push is open: one that goes on, or one that a crash left for the repair,
+/// - the clock says less than when it began, or went back since then and is not right again,
 /// - the repository is deleted. It keeps its files for as long as it can come back.
 /// The next day it tries again.
+///
+/// What somebody saves while a look goes on is not for that look to judge, see [[last_look]].
 namespace bs.lfs
 
 /// The task of [[tidy]].
@@ -64,9 +69,19 @@ priv fn look_and_sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Looking }
                 std.Log.log(.Info, "large files", "a repository no longer has files that it did not use", [.Int("repository", r.id), .Int("files", gone)])
             },
             .Err(.Git(.Halted)) => return .Later { at: bs.db.now() },
+            // This look says nothing, and the repository is still due.
+            .Err(.Git(.Busy)) => {
+                next = .Some(soon(next))
+                std.Log.log(.Info, "large files", "no place for Git was free to look for the files that a repository uses, so it keeps all of them until the next look", [.Int("repository", r.id)])
+            },
+            // Mostly somebody runs Git there by hand.
+            .Err(.Git(.Unsteady { detail })) => {
+                next = .Some(soon(next))
+                std.Log.log(.Info, "large files", "packs or objects of a repository changed while its files were looked for, so it keeps all of them until the next look", [.Int("repository", r.id), .Str("reason", bs.system.without_hazards(detail))])
+            },
             .Err(e) => {
                 broken += 1
-                let reason = match e { .Git(g) => "$g", .Database(d) => d.message() }
+                let reason = match e { .Git(g) => g.what(), .Database(d) => d.message() }
                 std.Log.log(.Error, "large files", "could not look for the files that a repository uses, so it keeps all of them", [.Int("repository", r.id), .Str("reason", bs.system.without_hazards(reason))])
             },
         }
@@ -78,6 +93,12 @@ priv fn look_and_sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Looking }
     if next is .Some(at) { return .Later { at } }
     if broken > 0 { return .Failed { reason: "$broken repositories could not be searched for the files that they use. The log says why. They keep all of their files." } }
     .Done
+}
+
+/// In 10 minutes, or at `next` if that is sooner.
+priv fn soon(next: Option<i64>) -> i64 needs { std.sys.Clock } {
+    let at = bs.db.now() + 10 * bs.db.MINUTE
+    std.num.min(at, next ?? at)
 }
 
 priv fn stuck(e: sql.Error) -> Stuck { Stuck { reason: bs.accounts.Problem.Database(e).message() } }
@@ -119,18 +140,21 @@ priv struct Look { number: i64, begun_at: i64, event_id: i64 }
 /// Looks for the files that a repository uses, and answers how many it lost, or `None` if nothing is certain now. `asked_at` is when somebody
 /// asked for it who does not want to wait: then those go too that had a mark at that moment.
 priv fn look_at(l: bs.store.Layout, r: Due, asked_at: Option<i64>) -> Option<i64> needs { Looking } fails { Trouble } {
+    let then = bs.db.this_moment()
     let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
     let git = bs.vcs.Repository.at(l.repository(r.storage_key))
-    let how = Ending { before: asked_at ?? (look.begun_at - bs.large.GRACE), is_asked: asked_at is .Some(_) }
+    let aged = bs.db.aged(bs.large.GRACE) catch { p => fail Trouble.Database(p) }
+    let over = std.num.min(aged, look.begun_at)
+    let how = Ending { before: asked_at ?? (over - bs.large.GRACE), is_asked: asked_at is .Some(_) }
     read_small_files(git, r.id, look)?
     let old = candidates(r.id, look, how.before) catch { p => fail Trouble.Database(p) }
     if !old.is_empty() {
         let lost = search_thoroughly(git, r.id, look, old)?
-        return end_look(git, r.id, look, how, lost)?
+        return end_look(git, r.id, look, then, how, lost)?
     }
     // What has a mark already gets no new one, and then the refs need not be followed.
     if has_news(r.id, look) catch { p => fail Trouble.Database(p) } { bs.vcs.VersionControl.refuse_damage(git, .Connectivity) catch { e => fail Trouble.Git(e) } }
-    end_look(git, r.id, look, how, [])?
+    end_look(git, r.id, look, then, how, [])?
 }
 
 /// Which files go at the end of a look: those with a mark from before this time.
@@ -147,6 +171,16 @@ priv fn read_small_files(git: bs.vcs.Repository, id: i64, look: Look) needs { Lo
         for t in texts { for sha256 in bs.files.hashes_in(t) { found.push(sha256.clone()) } }
         if !found.is_empty() { note_found(id, look, found) catch { p => fail Trouble.Database(p) } }
     }
+}
+
+/// The number of the look at the repository `id` that goes on, or of the last one, and 0 without any. Whoever saves a file writes it
+/// into `seen_in`, as if that look had seen the file. So `seen_in` is below the number of a look only for files that nobody saved since
+/// it began, whatever the clock says. The next look has a higher number and decides anew.
+priv fn last_look(id: i64) -> sql.Query { sql"COALESCE((SELECT number FROM lfs_looks WHERE repository_id = $id), 0)" }
+
+/// Saves a file that the repository has: it is in use, until a look that begins after this finds nothing that names it.
+priv fn save(id: i64, sha256: str) -> sql.Query {
+    sql"UPDATE lfs_files SET unused_since = NULL, seen_in = ${last_look(id)} WHERE repository_id = $id AND sha256 = $sha256 AND (unused_since IS NOT NULL OR seen_in < ${last_look(id)})"
 }
 
 @derive(sql.Row)
@@ -197,7 +231,8 @@ priv fn note_found(id: i64, look: Look, found: [str]) needs { sql.Db } fails { b
 
 /// Marks what was not found, and forgets those of `lost`, which the thorough look did not find either. If something may have
 /// been missed, it does neither, and the next look decides.
-priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, how: Ending, lost: [str]) -> Option<i64> needs { Looking } fails { Trouble } {
+priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, then: bs.db.Moment, how: Ending, lost: [str]) -> Option<i64> needs { Looking } fails { Trouble } {
+    if is_back(then, bs.db.this_moment()) { return .None }
     // Nobody announces or changes refs meanwhile.
     bs.repositories.Locks.enter(id)
     defer bs.repositories.Locks.leave(id)
@@ -205,6 +240,11 @@ priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, how: Ending, lost:
     let ended = try bs.db.write({ tx => provide { sql.InTx(tx) } { conclude(id, look, how, there.targets, lost)? } })
     match ended { .Ok(gone) => gone, .Err(p) => fail Trouble.Database(p) }
 }
+
+/// Whether the clock went back since `then` and still is. After a long look it can be back and all the same say more than when the look
+/// began. A mark would then begin before its time. Once it is right again, nothing of this matters: what waits is compared with
+/// the time when the look began, and a mark begins no earlier than now, see `bs.db.waits_from`.
+priv fn is_back(then: bs.db.Moment, now: bs.db.Moment) -> bool { bs.db.ahead_by(then, now) < 0 - bs.db.AHEAD }
 
 @derive(sql.Row)
 priv struct Recorded { name: str, target: str }
@@ -216,6 +256,8 @@ priv struct State { is_deleted: bool, is_pushing: bool, event_id: i64 }
 /// In a transaction, and with the lock of the repository. The only place where a repository loses a file, apart from those that go as a whole.
 priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [str]) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
+    // Nobody knows by how much it is wrong, so no time from before can be compared with it.
+    if now < look.begun_at || (how.is_asked && now < how.before) { return .None }
     let state = bs.db.first<State>(sql"SELECT r.deleted_at IS NOT NULL AS is_deleted,
             EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id = r.id AND p.state = 'open') AS is_pushing,
             (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = r.id) AS event_id
@@ -226,7 +268,7 @@ priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [s
     let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
     if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return .None }
     let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
-    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = ${bs.db.waits_from()?} WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
     let gone = Total { files: 0, bytes: 0 }
     // Asked again: an upload or a question of git-lfs can have saved it meanwhile.
     for sha256 in lost {
@@ -299,13 +341,23 @@ pub fn forget_asked(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome ne
             .Done
         },
         .Ok(.None) => {
-            let reason = "Something was pushed meanwhile, or Git and the record differ. Nothing was removed."
+            let reason = "Something was pushed meanwhile, Git and the record differ, or the clock went back. Nothing was removed."
             note_problem(id, reason)
             .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
         },
         .Err(.Git(.Halted)) => .Later { at: bs.db.now() },
+        .Err(.Git(.Busy)) => {
+            let reason = "No place for Git was free. Nothing was removed."
+            note_problem(id, reason)
+            .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
+        },
+        .Err(.Git(.Unsteady { detail })) => {
+            let reason = "Packs or objects of the repository changed meanwhile: ${bs.system.without_hazards(detail)}. Nothing was removed."
+            note_problem(id, reason)
+            .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
+        },
         .Err(e) => {
-            let reason = bs.system.without_hazards(match e { .Git(g) => "$g", .Database(d) => d.message() })
+            let reason = bs.system.without_hazards(match e { .Git(g) => g.what(), .Database(d) => d.message() })
             note_problem(id, reason)
             .Failed { reason }
         },

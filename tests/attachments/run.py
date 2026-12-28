@@ -517,6 +517,74 @@ class Limits(Case):
         self.say("bob", "POST", f"{OWN}/attachments/{gone}/undelete")
 
 
+class ClockGoesBack(lfs.Clocked):
+    """What is deleted while the clock is back waits as long as everything else. The server remembers when waits can begin."""
+
+    def test_by_weeks_and_a_restart(self):
+        self.delete_while_it_is_back(40 * DAY, restarts=True)
+
+    def test_by_hours_and_a_restart(self):
+        self.delete_while_it_is_back(DAY // 2, restarts=True)
+
+    def test_by_hours_while_the_server_runs(self):
+        self.delete_while_it_is_back(DAY // 2, restarts=False)
+
+    def delete_while_it_is_back(self, by, restarts):
+        w = self.world(config="")
+        for name in ("tool", "gone"):
+            w.create(name, private=False)
+        w.ask("bob", "POST", f"{ONE}/contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/c", {"content": "YQo=", "branch": "main", "new_branch": "lost", "message": "c"}, 201)
+        w.ask("bob", "POST", f"{ONE}/pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        for _ in range(2):
+            w.ask("bob", "POST", f"{ONE}/issues", {"title": "One"}, 201)
+        comment = w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": "Two"}, 201)["id"]
+        body, kind = form(b"text")
+        files = [json.loads(w.call("POST", f"api/v1/{ONE}/issues/2/assets", body, "bob", headers=kind)[1])["id"] for _ in range(2)]
+        text = json.dumps({"path": "b", "side": "new", "first": 1, "body": "Three"})
+        self.assertEqual(w.call("POST", f"{OWN}/pulls/1/conversations", text, "bob", headers={"Content-Type": "application/json"})[0], 201)
+        [(line,)] = w.query("SELECT id FROM line_comments")
+
+        def kept():
+            repo = w.readable(w.ask("bob", "GET", ONE)["id"])
+            return set(w.git(None, f"--git-dir={repo}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split())
+
+        before = kept()
+        w.server.stop()
+        w.change("DELETE FROM attachment_uses WHERE attachment_id = ?", files[1])
+        w.change("UPDATE attachments SET created_at = 1 WHERE id = ?", files[1])
+        [(seen,)] = w.query("SELECT seen_at FROM clock")
+        if not restarts:
+            self.clock.write_text(f"={seen}")
+            w.start(BS_TEST_CLOCK=str(self.clock))
+        self.clock.write_text(f"={seen - by}")
+        if restarts:
+            w.start(BS_TEST_CLOCK=str(self.clock))
+        # The server looks at the wrong time before the first deletion.
+        w.run_task("cleanup")
+        lfs.until(lambda: w.query("SELECT seen_at, wait_from FROM clock") == [(seen - by, seen)], 90, lambda: w.query("SELECT * FROM clock"))
+        for path in (f"{ONE}/issues/comments/{comment}", f"{ONE}/issues/2/assets/{files[0]}", f"{ONE}/issues/3", f"{ONE}/branches/lost", "repos/bob/gone"):
+            w.ask("bob", "DELETE", path, None, 204)
+        self.assertEqual(w.call("DELETE", f"{OWN}/pulls/1/line-comments/{line}", None, "bob")[0], 204)
+        w.ask("ada", "DELETE", "admin/users/carol", None, 204)
+        w.run_task("attachments")
+        if restarts:
+            w.server.kill()
+        self.clock.write_text(f"={seen}")
+        if restarts:
+            w.start(BS_TEST_CLOCK=str(self.clock))
+        w.run_task("cleanup")
+        w.run_task("attachments")
+        for table in ("repositories", "issues", "timeline", "line_comments", "attachments", "deleted_accounts"):
+            [(count, first)] = w.query(f"SELECT count(*), min(purge_after) FROM {table} WHERE purge_after IS NOT NULL")
+            self.assertTrue(count == 1 and first == seen + 30 * DAY, (table, count, first))
+        [(count, first)] = w.query("SELECT count(*), min(unused_since) FROM attachments WHERE unused_since IS NOT NULL")
+        self.assertTrue(count == 1 and first == seen, (count, first))
+        added = kept() - before
+        self.assertTrue(added and all(int(name.split("/")[-1].split("-")[0]) == seen for name in added), added)
+
+
 class Bodies(Case):
     """What happens while a body arrives. Nobody but the disk ever has more than a piece of it."""
     config = "[attachments]\nfile_mb = 60\n[large_files]\nuploads = 4\nuploads_per_person = 2\n"
@@ -578,6 +646,7 @@ class Bodies(Case):
             out += [("POST", path, here) for path in self.places(repo)]
             out += [(method, f"api/v1/repos/bob/{repo}/contents{file}", here) for method, file in (("POST", "/a"), ("PUT", "/a"), ("DELETE", "/a"), ("POST", ""))]
             out.append(("PUT", f"bob/{repo}.git/info/lfs/objects/{'1' * 64}/5000000", 401))
+            out.append(("POST", f"api/v1/repos/bob/{repo}/releases/1/assets", here))
         return out + [("POST", f"api/blood-source/v1/runner/jobs/1/{step}", 401) for step in ("steps", "finish", "lines")]
 
     def test_many_strangers_take_no_memory(self):
@@ -840,7 +909,7 @@ def main():
         accounts.BINARY = Path(sys.argv.pop(1)).resolve()
     if not accounts.BINARY.is_file():
         sys.exit(__doc__)
-    tests = [t for c in (Using, Privacy, Limits, Bodies, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
+    tests = [t for c in (Using, Privacy, Limits, Bodies, ClockGoesBack, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
     if sys.argv[1:]:
         tests = [t for t in tests if any(re.search(word, t.id()) for word in sys.argv[1:])]
     if not tests:

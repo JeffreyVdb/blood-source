@@ -51,13 +51,14 @@ class Official:
         words = [w for k, v in settings.items() for w in ("--env", f"{prefix}__{k.replace('.', '_0X2E_')}={v}")]
         podman("run", "--detach", "--rm", "--name", self.name, "--publish", "127.0.0.1::3000", *words, image)
         self.address = podman("port", self.name, "3000/tcp").splitlines()[0]
-        for _ in range(300):
+        for _ in range(1500):
             try:
                 urllib.request.urlopen(f"http://{self.address}/api/v1/version", timeout=5).read()
                 break
             except OSError:
                 time.sleep(0.2)
         else:
+            self.stop()
             raise RuntimeError(f"{self.name} does not answer")
 
     def person(self, name, is_admin):
@@ -139,7 +140,7 @@ def main():
     clients.use(words[0] if words else None)
     groups = [g for g in steps.FJ + steps.GT + steps.T3 if len(words) < 2 or g.__name__ in words[1:]]
     pairs = [(g, kind) for g in groups for kind in (FORGEJO, GITEA) if g not in (steps.GT if kind is FORGEJO else steps.FJ)]
-    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
         ours = {g: pool.submit(driven, g) for g in groups}
         theirs = {pair: pool.submit(driven, *pair) for pair in pairs}
     kept = {"steps": {}, "answers": {}}

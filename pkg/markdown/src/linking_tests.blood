@@ -117,3 +117,37 @@ test "a box is ticked in the text" {
     assert (ticked(text, 0, true) ?? "").contains("- [x] one\n- text [x] no") && (ticked(text, 0, true) ?? "").contains("- [ ] code\n```")
     assert ticked(text, boxes.len(), true) is .None && ticked("", 0, true) is .None && ticked("- [ ] é [ ] ü", 0, true) == .Some("- [x] é [ ] ü")
 }
+
+/// Rendered with a link for each `T-1` in the text, as a caller with an external tracker does it.
+priv fn outside(text: str, href: str) -> str {
+    let all: Vec<Vec<Outer>> = []
+    for one in stretches(text) {
+        let found: Vec<Outer> = []
+        let from: u64 = 0
+        // slice: `from` is behind a word of ASCII that was found.
+        while (try one[from..one.len()].find("T-1")).ok() is .Some(at) {
+            found.push(Outer { from: from + at, to: from + at + 3, href: href.clone() })
+            from += at + 3
+        }
+        all.push(found)
+    }
+    let targets: std.Map<str, Target> = std.Map.new()
+    targets.insert("#4", Target { href: "/to", title: "Four" })
+    render_linked(text, docs(), SITE, targets, all)
+}
+
+test "links to another tracker" {
+    let one = "<a class=\"reference\" href=\"https://t.example/1\" rel=\"nofollow noopener noreferrer\">T-1</a>"
+    let four = "<a class=\"reference\" href=\"/to\" title=\"Four\">#4</a>"
+    for (text, want) in [
+        ("See T-1, #4 and *T-1*.", "<p>See $one, $four and <em>$one</em>.</p>"),
+        ("`T-1` [T-1](https://b.example) T-1", "<p><code>T-1</code> <a href=\"https://b.example\" rel=\"nofollow noopener noreferrer\">T-1</a> $one</p>"),
+        ("<b>T-1</b> & é T-1", "<p><b>$one</b> &amp; é $one</p>"),
+    ] { expect_same(outside(text, "https://t.example/1").trim(), want) }
+    // Whatever the caller gives as an address stays inside of the attribute.
+    let bad = outside("T-1", "https://t.example/\"><script>alert(1)</script>")
+    assert !bad.contains("<script") && !bad.contains("\"><s")
+    // Places that are not in the text, or in the wrong order, are left out.
+    let odd = render_linked("T-1", docs(), SITE, std.Map.new(), [[Outer { from: 2, to: 1, href: "x" }, Outer { from: 0, to: 99, href: "x" }]])
+    expect_same(odd.trim(), "<p>T-1</p>")
+}

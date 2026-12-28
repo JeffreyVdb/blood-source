@@ -207,6 +207,37 @@ def add_too_large(w):
     w.git("ada", "push", "-q", w.url("ada/too-large.git", "ada", "http"), *made, cwd=work)
 
 
+def add_signed(w):
+    """Commits with every kind of signature, and a merge request into a branch that asks for them."""
+    begin = Story()
+    begin.commit("main", ADA, "Begin without a signature", [("README.md", "# Signed\n")])
+    add(w, "signed", "Who signed what", begin.stream())
+    work, strange = w.work / "ada-signed", w.work / "strange-key"
+    subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", strange], check=True)
+    root = w.git(None, "rev-parse", "main^{tree}", cwd=work).stdout.strip()
+
+    def commit(subject, parent, who=ADA, key=None, author=None):
+        names = {f"GIT_{role}_{part}": value for role, person in (("AUTHOR", author or who), ("COMMITTER", who)) for part, value in zip(("NAME", "EMAIL"), person)}
+        signing = ["-c", "gpg.format=ssh", "-c", f"user.signingkey={key}"] if key else []
+        return w.git(None, *signing, "commit-tree", *(["-S"] if key else []), "-p", parent, "-m", subject, root, cwd=work, **names).stdout.strip()
+
+    def rewritten(id, old, new):
+        raw = w.git(None, "cat-file", "commit", id, cwd=work).stdout
+        return w.git(None, "hash-object", "-t", "commit", "-w", "--stdin", cwd=work, stdin=raw.replace(old, new)).stdout.strip()
+
+    tip = commit("Signed by Ada, written by Bo", "main", key=w.key("ada"), author=BO)
+    tip = commit("With the key of Bo", tip, key=w.key("bo"))
+    tip = commit("With a key that nobody has here", tip, key=strange)
+    tip = rewritten(commit("Before it was changed", tip, key=w.key("ada")), "Before it was changed", "Changed after it was signed")
+    pgp = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nOf"
+    tip = rewritten(commit("Of a kind that is not checked", tip), "\nOf", pgp)
+    topic = commit("Nobody signed this", tip)
+    w.git("ada", "push", "-q", w.url("ada/signed.git", "ada", "http"), f"{tip}:refs/heads/main", f"{topic}:refs/heads/topic", cwd=work)
+    w.ask("ada", "POST", "repos/ada/signed/contents/made-here.txt", {"content": "eA==", "message": "Made in the browser"}, 201)
+    w.ask("ada", "POST", "repos/ada/signed/branch_protections", {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
+    w.ask("ada", "POST", "repos/ada/signed/pulls", {"title": "Not signed", "base": "main", "head": "topic"}, 201)
+
+
 def add_to(w):
     all_of_them = (
         ("strange", "Every kind of history and change", strange(40)), ("strange-256", "The same with SHA-256", strange(64), "sha256"),
@@ -215,5 +246,7 @@ def add_to(w):
     # They do not depend on each other.
     with ThreadPoolExecutor(4) as pool:
         apart = pool.submit(add_too_large, w)
+        signed = pool.submit(add_signed, w)
         list(pool.map(lambda one: add(w, *one), all_of_them))
         apart.result()
+        signed.result()

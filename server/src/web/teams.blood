@@ -1,5 +1,7 @@
-/// The three roles in an organisation as the teams that clients of Forgejo know. They are always
-/// there and cannot be changed, only who is in them. A member is in exactly one.
+/// The teams of an organisation as clients of Forgejo know them.
+///
+/// Three of them are the roles `owner`, `writer` and `reader`. They are always there and cannot be changed, only
+/// who is in them, and a member is in at most one. The others are those of [[bs.organisations.Teams]].
 namespace bs.web.teams
 
 priv const OF_ORGANISATION: u32 = 1
@@ -9,57 +11,108 @@ priv const IS_MEMBER: u32 = 4
 priv const ADD: u32 = 5
 priv const REMOVE: u32 = 6
 priv const REPOSITORIES: u32 = 7
+priv const CREATE: u32 = 8
+priv const SEARCH: u32 = 9
+priv const CHANGE: u32 = 10
+priv const DELETE: u32 = 11
+priv const HAS_REPOSITORY: u32 = 12
+priv const GIVE: u32 = 13
+priv const TAKE: u32 = 14
+priv const MINE: u32 = 15
+priv const OF_REPOSITORY: u32 = 16
+priv const IS_OF_REPOSITORY: u32 = 17
+priv const JOIN_REPOSITORY: u32 = 18
+priv const LEAVE_REPOSITORY: u32 = 19
 
 pub fn routes() -> Vec<bs.web.Route> {
+    let of_repository = "/api/v1/repos/{owner}/{repo}/teams"
     [
         bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/teams", id: OF_ORGANISATION },
+        bs.web.Route { method: .Post, path: "/api/v1/orgs/{org}/teams", id: CREATE },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/teams/search", id: SEARCH },
+        bs.web.Route { method: .Get, path: "/api/v1/user/teams", id: MINE },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}", id: GET },
+        bs.web.Route { method: .Patch, path: "/api/v1/teams/{id}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "/api/v1/teams/{id}", id: DELETE },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members", id: MEMBERS },
-        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/repos", id: REPOSITORIES },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members/{username}", id: IS_MEMBER },
         bs.web.Route { method: .Put, path: "/api/v1/teams/{id}/members/{username}", id: ADD },
         bs.web.Route { method: .Delete, path: "/api/v1/teams/{id}/members/{username}", id: REMOVE },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/repos", id: REPOSITORIES },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/repos/{owner}/{repo}", id: HAS_REPOSITORY },
+        bs.web.Route { method: .Put, path: "/api/v1/teams/{id}/repos/{owner}/{repo}", id: GIVE },
+        bs.web.Route { method: .Delete, path: "/api/v1/teams/{id}/repos/{owner}/{repo}", id: TAKE },
+        bs.web.Route { method: .Get, path: of_repository.clone(), id: OF_REPOSITORY },
+        bs.web.Route { method: .Get, path: "$of_repository/{team}", id: IS_OF_REPOSITORY },
+        bs.web.Route { method: .Put, path: "$of_repository/{team}", id: JOIN_REPOSITORY },
+        bs.web.Route { method: .Delete, path: "$of_repository/{team}", id: LEAVE_REPOSITORY },
     ]
 }
 
-/// The number of a team is that of its organisation, and one digit for the role.
-priv fn team_number(o: i64, role: bs.access.Role) -> i64 { o * 10 + match role { .Owner => 1, .Writer => 2, .Reader => 3 } }
-
-priv fn role_of(number: i64) -> Option<bs.access.Role> {
-    match number % 10 { 1 => .Some(.Owner), 2 => .Some(.Writer), 3 => .Some(.Reader), _ => .None }
+/// A team by its number.
+@derive(Copy)
+priv enum Which {
+    Role(bs.access.Role),
+    Team(i64),
 }
 
-priv fn rank(role: bs.access.Role) -> u32 { match role { .Owner => 3, .Writer => 2, .Reader => 1 } }
+/// The number of a role is that of its organisation, and one digit. The number of a team ends with 0.
+priv fn role_number(o: i64, role: bs.access.Role) -> i64 { o * 10 + match role { .Owner => 1, .Writer => 2, .Reader => 3, .Member => 0 } }
+pub fn team_number(id: i64) -> i64 { id * 10 }
+
+/// The team with this number, if it is none of the roles.
+pub fn team_numbered(number: i64) -> Option<i64> { if which_of(number) is .Some(.Team(id)) { .Some(id) } else { .None } }
+
+pub fn is_role(number: i64) -> bool { which_of(number) is .Some(.Role(_)) }
+
+priv fn which_of(number: i64) -> Option<Which> {
+    if number <= 0 { return .None }
+    match number % 10 { 0 => .Some(.Team(number / 10)), 1 => .Some(.Role(.Owner)), 2 => .Some(.Role(.Writer)), 3 => .Some(.Role(.Reader)), _ => .None }
+}
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= OF_REPOSITORY { return at_repository(mut call, id)? }
     let who = bs.web.signed_in(call)?.subject.clone()
-    if id == OF_ORGANISATION {
-        let o = bs.web.organisation_at(call, who, "org")?
-        let page = bs.web.wanted_page(call)
-        let out: Vec<Team> = []
-        let all: Vec<bs.access.Role> = [.Owner, .Writer, .Reader]
-        for i in page.offset()..std.num.min(page.offset() + page.size(), all.len()) { out.push(team(o, all[i], bs.web.site_url(call))) }
-        bs.web.set_page_headers(mut call, page, all.len().to_i64())
-        bs.web.reply_json(mut call, 200, out)?
-        return
+    match id {
+        MINE => return mine(mut call)?,
+        OF_ORGANISATION | SEARCH | CREATE => return at_organisation(mut call, id, who)?,
+        _ => (),
     }
     let number = bs.web.number(call, "id")?
-    let .Some(role) = role_of(number) else { fail bs.web.missing() }
+    let which = which_of(number) ?? fail bs.web.missing()
+    if which is .Team(team) { return on_team(mut call, id, who, bs.organisations.Teams.get(who, team)?)? }
+    let .Role(role) = which else { fail bs.web.missing() }
     let o = bs.accounts.Accounts.get(who, number / 10)?
     if o.kind != .Organisation { fail bs.web.missing() }
     match id {
-        GET => bs.web.reply_json(mut call, 200, team(o, role, bs.web.site_url(call)))?,
+        GET => bs.web.reply_json(mut call, 200, shape_of_role(o, bs.web.site_url(call), role))?,
         MEMBERS => {
             let page = bs.web.wanted_page(call)
             let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter { role: .Some(role) }, page)?
-            bs.web.set_page_headers(mut call, page, found.total)
-            let site = bs.web.site_url(call)
-            bs.web.reply_json(mut call, 200, [bs.web.member_shape(m, site) for m in found.items])?
+            reply_members(mut call, page, found)?
         },
         // Every role reaches all of them.
         REPOSITORIES => bs.web.repos.list(mut call, who, bs.repositories.Filter { owner_id: .Some(o.id) })?,
+        HAS_REPOSITORY => {
+            let r = repository_in(call, who, o.id)?
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?
+        },
+        CHANGE | DELETE | GIVE | TAKE => fail bs.web.refuse(422, .TeamOfRole),
         _ => on_member(mut call, id, who, o.id, role, bs.web.person_at(call, "username")?.id)?,
     }
+}
+
+priv fn reply_members(mut call: httpd.Call, page: bs.db.Page, found: bs.db.Listed<bs.organisations.Member>) needs { bs.web.Services } fails { httpd.Error } {
+    bs.web.set_page_headers(mut call, page, found.total)
+    let site = bs.web.site_url(call)
+    bs.web.reply_json(mut call, 200, [bs.web.member_shape(m, site) for m in found.items])?
+}
+
+/// The repository of the address, if it belongs to the organisation and `who` may know of it.
+priv fn repository_in(call: httpd.Call, who: bs.access.Subject, o: i64) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = bs.web.from_repositories(try bs.repositories.Repositories.find(who, bs.web.word(call, "owner")?, bs.web.word(call, "repo")?, .SeeRepository))?
+    if found.repository.owner_id != o { fail bs.web.missing() }
+    found.repository
 }
 
 priv fn on_member(
@@ -74,14 +127,199 @@ priv fn on_member(
             return
         },
         // In Forgejo, one more team never takes anything away. So nobody gets a lower role like this.
-        ADD => if found is .Some(m) && rank(m.role) > rank(role) {
+        ADD => if found is .Some(m) && bs.organisations.rank(m.role) > bs.organisations.rank(role) {
             fail bs.web.refuse(409, .HigherRole)
         } else { bs.web.orgs.set_role(who, o, account, role)? },
-        REMOVE => if found is .Some(m) && m.role == role { bs.organisations.Organisations.remove(who, o, account)? } else { fail bs.web.missing() },
+        REMOVE => if found is .Some(m) && m.role == role { leave_role(who, o, account)? } else { fail bs.web.missing() },
         _ => return,
     }
     bs.web.reply_nothing(mut call)?
 }
+
+/// Whoever is in other teams keeps those, and leaves only this one. Others leave the organisation.
+priv fn leave_role(who: bs.access.Subject, o: i64, account: i64) needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if bs.organisations.Organisations.in_teams(o, account)? {
+        // Leaving is for everybody, but a role is for owners to give. So this one is for owners too.
+        return bs.organisations.Organisations.set_role(who, o, account, .Member)?
+    }
+    bs.organisations.Organisations.remove(who, o, account)?
+}
+
+priv fn at_organisation(mut call: httpd.Call, id: u32, who: bs.access.Subject) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let o = bs.web.organisation_at(call, who, "org")?
+    if id == CREATE {
+        let sent = bs.web.read_json<Sent>(mut call)?
+        let new = bs.organisations.NewTeam {
+            name: sent.name.clone() ?? "", description: sent.description.clone() ?? "", all_repositories: sent.includes_all_repositories ?? false,
+            rights: rights_sent(sent, .None)? ?? bs.access.Rights {},
+        }
+        refuse_creating(sent)?
+        let made = bs.organisations.Teams.create(who, o.id, new)?
+        return bs.web.reply_json(mut call, 201, shape_of(o, bs.web.site_url(call), made))?
+    }
+    let wanted = if id == SEARCH { bs.names.key((call.query("q") ?? "").trim()) } else { "" }
+    let all = [t.clone() for t in roles_of(o, bs.web.site_url(call)) if bs.names.key(t.name).contains(wanted)]
+    for t in teams_in(who, .Of(o.id), wanted)? { all.push(shape_of(o, bs.web.site_url(call), t)) }
+    let page = bs.web.wanted_page(call)
+    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    let shown = bs.web.on_page(all, page)
+    if id == SEARCH { bs.web.reply_json(mut call, 200, Results { ok: true, data: shown })? } else { bs.web.reply_json(mut call, 200, shown)? }
+}
+
+/// All of them. An organisation has at most [[bs.organisations.MOST_TEAMS]]. For an outsider there are none.
+pub fn teams_in(who: bs.access.Subject, those: bs.organisations.Those, text: str) -> Vec<bs.organisations.Team> needs { bs.organisations.Teams } fails { bs.accounts.Problem } {
+    let out: Vec<bs.organisations.Team> = []
+    for page in 1u64..=100 {
+        let found = bs.organisations.Teams.list(who, those, text, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE }) catch {
+            bs.accounts.Problem.Refused(.Permission) => return out,
+            e => fail e,
+        }
+        for t in found.items { out.push(t.clone()) }
+        if found.items.is_empty() || out.len().to_i64() >= found.total { break }
+    }
+    out
+}
+
+/// The teams of whoever asks, in all organisations.
+priv fn mine(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let teams = teams_in(me.subject, .With(me.account), "")?
+    let all: Vec<Team> = []
+    for m in bs.web.page.organisations_of(me)? {
+        let o = bs.accounts.Accounts.get(me.subject, m.id)?
+        if m.role != .Member { all.push(shape_of_role(o, bs.web.site_url(call), m.role)) }
+        for t in teams { if t.organisation_id == o.id { all.push(shape_of(o, bs.web.site_url(call), t)) } }
+    }
+    let page = bs.web.wanted_page(call)
+    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    bs.web.reply_json(mut call, 200, bs.web.on_page(all, page))?
+}
+
+priv fn on_team(mut call: httpd.Call, id: u32, who: bs.access.Subject, t: bs.organisations.Team) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let o = bs.accounts.Accounts.get(who, t.organisation_id)?
+    match id {
+        GET => return bs.web.reply_json(mut call, 200, shape_of(o, bs.web.site_url(call), t))?,
+        CHANGE => {
+            let sent = bs.web.read_json<Sent>(mut call)?
+            refuse_creating(sent)?
+            let change = bs.organisations.TeamChange {
+                name: sent.name.clone(), description: sent.description.clone(), all_repositories: sent.includes_all_repositories, rights: rights_sent(sent, .Some(t.rights))?,
+            }
+            return bs.web.reply_json(mut call, 200, shape_of(o, bs.web.site_url(call), bs.organisations.Teams.change(who, t.id, change)?))?
+        },
+        MEMBERS => {
+            let page = bs.web.wanted_page(call)
+            return reply_members(mut call, page, bs.organisations.Teams.members(who, t.id, page)?)?
+        },
+        IS_MEMBER => {
+            let a = bs.web.person_at(call, "username")?
+            if !bs.organisations.Teams.has(who, t.id, a.id)? { fail bs.web.missing() }
+            return bs.web.reply_json(mut call, 200, bs.web.user_shape(a, "", bs.web.site_url(call)))?
+        },
+        REPOSITORIES => return bs.web.repos.list(mut call, who, bs.repositories.Filter { owner_id: .Some(o.id), team: .Some(t.id) })?,
+        HAS_REPOSITORY => {
+            let r = repository_in(call, who, o.id)?
+            if !teams_in(who, .For { organisation: o.id, repository: r.id }, "")?.any({ one => one.id == t.id }) { fail bs.web.missing() }
+            return bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?
+        },
+        DELETE => bs.organisations.Teams.delete(who, t.id)?,
+        ADD => bs.organisations.Teams.add(who, t.id, bs.web.person_at(call, "username")?.id)?,
+        REMOVE => bs.organisations.Teams.remove(who, t.id, bs.web.person_at(call, "username")?.id)?,
+        GIVE => bs.organisations.Teams.give(who, t.id, repository_in(call, who, o.id)?.id)?,
+        TAKE => bs.organisations.Teams.take(who, t.id, repository_in(call, who, o.id)?.id)?,
+        _ => return,
+    }
+    bs.web.reply_nothing(mut call)?
+}
+
+/// The teams that have a repository, among them the roles, which have all.
+priv fn at_repository(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .SeeRepository)?
+    // No word of `permissions:` is about teams.
+    if at.who.job() is .Some(_) { fail bs.accounts.Problem.Refused(.Permission) }
+    let _ = bs.web.signed_in(call)?
+    let o = bs.accounts.Accounts.get(at.who, at.it.owner_id) catch { bs.accounts.Problem.NotFound => fail bs.web.missing(), e => fail e }
+    if o.kind != .Organisation { fail bs.web.refuse(405, .NoTeamsHere) }
+    let all: Vec<Team> = roles_of(o, bs.web.site_url(call))
+    for t in teams_in(at.who, .For { organisation: o.id, repository: at.it.id }, "")? { all.push(shape_of(o, bs.web.site_url(call), t)) }
+    if id == OF_REPOSITORY { return bs.web.reply_json(mut call, 200, all)? }
+    let key = bs.names.key(bs.web.word(call, "team")?)
+    if id == IS_OF_REPOSITORY {
+        let found = all.find({ t => bs.names.key(t.name) == key }) ?? fail bs.web.missing()
+        return bs.web.reply_json(mut call, 200, found)?
+    }
+    if key == "owners" || key == "writers" || key == "readers" { fail bs.web.refuse(422, .TeamOfRole) }
+    let team = teams_in(at.who, .Of(o.id), key)?.find({ t => bs.names.key(t.name) == key }) ?? fail bs.web.missing()
+    if id == JOIN_REPOSITORY { bs.organisations.Teams.give(at.who, team.id, at.it.id)? } else { bs.organisations.Teams.take(at.who, team.id, at.it.id)? }
+    bs.web.reply_nothing(mut call)?
+}
+
+/// `CreateTeamOption` and `EditTeamOption`.
+@derive(std.Json)
+priv struct Sent {
+    name: Option<str>,
+    description: Option<str>,
+    permission: Option<str>,
+    units: Option<Vec<str>>,
+    units_map: Option<std.Map<str, str>>,
+    includes_all_repositories: Option<bool>,
+    can_create_org_repo: Option<bool>,
+}
+
+priv fn refuse_creating(s: Sent) fails { bs.web.Refusal } {
+    if s.can_create_org_repo == .Some(true) { fail bs.web.refuse(422, .NotPossible { what: .TeamsCreating }) }
+}
+
+/// `units_map` says everything. Otherwise `permission` is for the parts in `units`, or for all of them.
+/// `None` if nothing is said about rights.
+priv fn rights_sent(s: Sent, had: Option<bs.access.Rights>) -> Option<bs.access.Rights> fails { bs.web.Refusal } {
+    let all: Option<bs.access.Level> = if s.permission is .Some(word) && word != "" { .Some(read_level(word)?) } else { .None }
+    let out = bs.access.Rights {}
+    if s.units_map is .Some(map) && !map.is_empty() {
+        for (name, word) in map.entries() {
+            let (part, level) = (read_part(name)?, read_level(word)?)
+            // `repo.issues` and `repo.ext_issues` are the same part here.
+            if level.includes(out.of(part)) { out = out.with(part, level) }
+        }
+        return .Some(out)
+    }
+    if s.units is .Some(names) {
+        for name in names {
+            let part = read_part(name)?
+            let before: bs.access.Level = if had is .Some(h) { h.of(part) } else { .None }
+            out = out.with(part, all ?? if before == .None { bs.access.Level.Read } else { before })
+        }
+        return .Some(out)
+    }
+    if all is .Some(level) {
+        for part in bs.access.all_parts() { out = out.with(part, level) }
+        return .Some(out)
+    }
+    .None
+}
+
+priv fn read_level(word: str) -> bs.access.Level fails { bs.web.Refusal } {
+    match word { "none" => .None, "read" => .Read, "write" => .Write, "admin" | "owner" => fail bs.web.refuse(422, .TeamRight), _ => fail bs.web.refuse(422, .BadField { field: "permission" }) }
+}
+
+priv fn read_part(name: str) -> bs.access.Part fails { bs.web.Refusal } {
+    match name { "repo.ext_issues" => return .Issues, "repo.ext_wiki" => return .Wiki, _ => () }
+    for part in bs.access.all_parts() { if part_name(part) == name { return part } }
+    fail bs.web.refuse(422, .BadField { field: "units" })
+}
+
+/// What a part has as a name in the words of Forgejo.
+priv fn part_name(p: bs.access.Part) -> str {
+    match p {
+        .Code => "repo.code", .Issues => "repo.issues", .Merges => "repo.pulls", .Releases => "repo.releases",
+        .Wiki => "repo.wiki", .Projects => "repo.projects", .Packages => "repo.packages", .Actions => "repo.actions",
+    }
+}
+
+pub fn level_word(l: bs.access.Level) -> str { match l { .None => "none", .Read => "read", .Write => "write" } }
+
+@derive(std.Json)
+priv struct Results { ok: bool, data: Vec<Team> }
 
 /// `Team`.
 @derive(std.Json)
@@ -98,20 +336,31 @@ priv struct Team {
     visibility: str,
 }
 
-/// What a repository has in the words of Forgejo, as far as it exists here.
-priv const UNITS: [str; 4] = ["repo.code", "repo.issues", "repo.pulls", "repo.projects"]
+priv fn roles_of(o: bs.accounts.Account, site: str) -> Vec<Team> { [shape_of_role(o, site, .Owner), shape_of_role(o, site, .Writer), shape_of_role(o, site, .Reader)] }
 
-priv fn team(o: bs.accounts.Account, role: bs.access.Role, site: str) -> Team {
-    let (name, description, permission): (str, str, str) = match role {
+priv fn shape_of_role(o: bs.accounts.Account, site: str, role: bs.access.Role) -> Team {
+    let (name, description, word): (str, str, str) = match role {
         .Owner => ("Owners", "Members with the role owner: they can do everything.", "owner"),
         .Writer => ("Writers", "Members with the role writer: they can push and create repositories.", "write"),
-        .Reader => ("Readers", "Members with the role reader: they can read all repositories.", "read"),
+        .Reader | .Member => ("Readers", "Members with the role reader: they can read all repositories.", "read"),
     }
     let units_map = std.Map.new<str, str>()
-    let access: str = match role { .Owner => "owner", .Writer => "write", .Reader => "read" }
-    for unit in UNITS { units_map.insert(unit.clone(), access.clone()) }
+    for part in bs.access.all_parts() { units_map.insert(part_name(part), word.clone()) }
     Team {
-        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o, site), permission, units: [u.clone() for u in UNITS], units_map,
-        includes_all_repositories: true, can_create_org_repo: role != .Reader, visibility: "public",
+        id: role_number(o.id, role), name, description, organization: bs.web.organisation_shape(o, site), permission: word,
+        units: [part_name(p) for p in bs.access.all_parts()], units_map, includes_all_repositories: true, can_create_org_repo: role.creates(), visibility: "public",
+    }
+}
+
+priv fn shape_of(o: bs.accounts.Account, site: str, t: bs.organisations.Team) -> Team {
+    let units_map = std.Map.new<str, str>()
+    for part in bs.access.all_parts() { units_map.insert(part_name(part), level_word(t.rights.of(part))) }
+    let first = t.rights.code
+    let is_even = bs.access.all_parts().all({ p => t.rights.of(p) == first })
+    Team {
+        id: team_number(t.id), name: t.name.clone(), description: t.description.clone(), organization: bs.web.organisation_shape(o, site),
+        // One word for all of them only if there is one.
+        permission: if is_even { level_word(first) } else { "none" }, units: [part_name(p) for p in bs.access.all_parts() if t.rights.of(p).includes(.Read)],
+        units_map, includes_all_repositories: t.all_repositories, can_create_org_repo: false, visibility: "private",
     }
 }

@@ -23,7 +23,7 @@ priv struct PageShape {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let s = bs.web.page.show(call, .ReadIssues)?
+    let s = bs.web.page.show(call, .ReadProjects)?
     if !s.repo.has.board { fail bs.web.missing() }
     if id != BOARD {
         // The names are those of the address, and `show` has made sure that they are the present ones.

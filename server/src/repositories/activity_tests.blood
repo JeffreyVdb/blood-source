@@ -33,7 +33,7 @@ test "activity counts what decide allows, for everybody and everything" {
                 fill_activity()?
                 for one in everybody()? {
                     // A key is for Git only.
-                    if one is .Known { credential: .SshKey, .. } { continue }
+                    if one is .DeployKey || one is .Known { credential: .SshKey, .. } { continue }
                     let who = with_accounts(one)
                     let (seen, sum, all) = (Set<str>.new(), 0i64, 0i64)
                     let owned: std.Map<i64, i64> = std.Map.new()

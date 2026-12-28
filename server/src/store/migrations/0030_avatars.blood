@@ -3,7 +3,7 @@ namespace bs.store
 
 // The picture itself is in the row: it is small and made anew by this program, so it is there with its row or not at all, and
 // every backup has it.
-priv const M0051: str = r#"
+priv const M0030: str = r#"
 CREATE TABLE avatars (
     id INTEGER PRIMARY KEY,
     account_id INTEGER UNIQUE REFERENCES accounts (id) ON DELETE CASCADE,

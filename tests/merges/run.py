@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 from programs import write_program  # noqa: E402
 
@@ -565,6 +566,59 @@ def closing_issues(w):
     [(kind, who, detail)] = p.timeline(1)
     assert (kind, who, detail["reason"]) == ("closed", "bob", "done") and len(p.events("issue.closed")) == 1
     p.check()
+
+
+def waiting_for_others(w):
+    """A merge request that depends on others is merged after them, and by itself as soon as the last one is closed."""
+    p = Place(w, "waits")
+    for branch in ("one", "two", "three"):
+        p.write(branch, {branch: "x\n"}, push=True)
+        p.open(branch)
+    issue = w.ask("bob", "POST", f"{p.path}/issues", {"title": "i"}, 201)["number"]
+    for number in (2, issue):
+        p.ask("POST", "issues/1/dependencies", {"index": number}, 201)
+    wait(lambda: w.query("SELECT count(*) FROM merge_requests WHERE checked_result = 'clean'") == [(3,)])
+    # Closing is no way around it, and merging waits like for a check.
+    assert p.ask("PATCH", "pulls/1", {"state": "closed"}, 412)["code"] == "dependencies-open"
+    no = p.merge(1, want=405)
+    assert no["code"] == "dependencies-open" and no["values"] == {"count": 2}, no
+    p.merge(1, "squash", want=201, merge_when_checks_succeed=True)
+    p.merge(2)
+    wait(lambda: followed(w))
+    assert not p.pull(1)["merged"]
+    p.ask("PATCH", f"issues/{issue}", {"state": "closed"}, 201)
+    wait(lambda: p.pull(1)["merged"])
+    # A text that closes an issue does not close one that still waits.
+    p.ask("PATCH", f"issues/{issue}", {"state": "open"}, 201)
+    other = w.ask("bob", "POST", f"{p.path}/issues", {"title": "o"}, 201)["number"]
+    p.ask("POST", f"issues/{issue}/dependencies", {"index": other}, 201)
+    p.ask("PATCH", "pulls/3", {"body": f"closes #{issue}"}, 201)
+    p.merge(3)
+    wait(lambda: followed(w))
+    assert w.ask("bob", "GET", f"{p.path}/issues/{issue}")["state"] == "open"
+    p.check()
+
+
+def waiting_for_another_repository(w):
+    """What it waited for is merged, or deleted, somewhere else, and nothing tells the repository of the one that waits."""
+    p, q = Place(w, "waits-here"), Place(w, "waited-for")
+    for branch in ("one", "two"):
+        p.write(branch, {branch: "x\n"}, push=True)
+        p.open(branch)
+    q.write("one", {"one": "x\n"}, push=True)
+    q.open("one")
+    issue = w.ask("bob", "POST", f"{q.path}/issues", {"title": "i"}, 201)["number"]
+    for n, other in ((1, 1), (2, issue)):
+        p.ask("POST", f"issues/{n}/dependencies", {"index": other, "owner": "bob", "repo": q.name}, 201)
+        p.merge(n, "squash", want=201, merge_when_checks_succeed=True)
+    wait(lambda: followed(w))
+    assert not p.pull(1)["merged"] and not p.pull(2)["merged"]
+    q.merge(1)
+    wait(lambda: p.pull(1)["merged"])
+    assert not p.pull(2)["merged"]
+    q.ask("DELETE", f"issues/{issue}", want=204)
+    wait(lambda: p.pull(2)["merged"])
+    p.check(), q.check()
 
 
 # Forks, and what others may know and do
@@ -1194,14 +1248,19 @@ def copying_goes_one_way(w):
                 found.append((str(file.relative_to(root)), "pass(" in line))
         # Large files count from the moment that their rows are there, so this has to be asked in the same transaction.
         text = file.read_text(encoding="utf-8")
-        for call in re.finditer(r"bs\.lfs\.(share_all|bring_files)\(", text):
+        for call in re.finditer(r"bs\.lfs\.(share_all|bring_files|begin_with)\(", text):
             before = text[:call.start()]
             begun = before.rfind("sql.InTx(tx)")
             files.append((str(file.relative_to(root)), begun >= 0 and re.search(r"\badmit(ted)?\(", before[begun:]) is not None))
     # Making a fork, asking Git about two repositories without copying anything, and the two that pass.
     assert found == [("forks/forks.blood", True), ("merges/opening.blood", False), ("merges/passing.blood", True), ("repositories/forking.blood", False)], found
-    # Making a fork is its own transaction, which reads anew who may see the original.
-    assert files == [("forks/forks.blood", True), ("merges/passing.blood", True), ("repositories/forking.blood", False)], files
+    # Making a fork and filling a repository from a template are transactions of their own, which read anew who may see the original.
+    assert files == [("forks/forks.blood", True), ("merges/passing.blood", True), ("repositories/forking.blood", False), ("repositories/generating.blood", False)], files
+    for name, function, asks, brings in (("forking", "insert_fork", "allowed(who, copied.id, .ReadRepository)", "bs.lfs.share_all("),
+                                         ("generating", "insert_made", "usable_template(who, copied.id, w)", "bs.lfs.begin_with(")):
+        text = (root / "repositories" / f"{name}.blood").read_text(encoding="utf-8")
+        body = text.split(f"priv fn {function}(")[1].split("\n}\n")[0]
+        assert 0 <= body.find(asks) < body.find(brings), (name, "brings large files without asking anew")
 
 
 # At the same moment
@@ -1435,6 +1494,7 @@ def deleted_for_good(w):
     assert refs() == sorted([*left, "refs/blood-source/heads/1/1", "refs/pull/1/head"]), "it can still come back"
     w.server.stop()
     execute(w, "UPDATE issues SET purge_after = 1 WHERE number = 1 AND repository_id = ?", p.id)
+    trust_the_clock(w.data)
     execute(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
     w.start()
     wait(lambda: refs() == left)
@@ -1456,7 +1516,7 @@ def main():
     if not SSHD:
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
-    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, blanks_change_during_a_look,
+    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, waiting_for_others, waiting_for_another_repository, forks, blanks_change_during_a_look,
                                         nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
@@ -1474,8 +1534,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during"))]
-            assert not problems, problems
+            w.check_restart(repairs=True, repeated_kills=test in (rights_survive_kills, a_killed_server_still_merges_by_itself))
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)
             if w.server:

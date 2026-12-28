@@ -1,6 +1,6 @@
 # Architecture
 
-One binary, one data directory, and one process that writes the database. A second one beside it does what takes long: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
+One binary, one data directory, and one process that writes the database. A second one beside it, which the server does not trust, works with what comes from other servers: [the worker](BACKGROUND-WORK.md#the-worker). What to build when is in [PLAN.md](PLAN.md).
 
 ```
  HTTP ──> httpd ──> bs.web (routes) ──> services (bs.*) ──> sql.Db ──> csqlite ──> SQLite (C)
@@ -38,10 +38,10 @@ In `server/src/`, one directory per namespace:
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
-| `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
+| `bs.access` | Who may do what: `decide`, the rights for each part of a repository, and the same rules as SQL for lists | 2 |
 | `bs.names` | Which names are allowed | 2 |
 | `bs.errors` | The code and the sentence of every error in JSON | 3 |
-| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
+| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, teams, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.setup` | The first administrator of a new server: the code from the log, only in memory, and how many wrong ones may be tried | 3b |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
@@ -53,12 +53,13 @@ In `server/src/`, one directory per namespace:
 | `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory, and bounded files for who last changed what in slow directories (`answers.blood`, `earlier.blood`). It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Keeping repositories packed in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
-| `bs.worker` | What takes long, in a process of its own: jobs as directories, and who does them. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
+| `bs.worker` | Work with what strangers send, in a process of its own: orders and results as directories, who does them, and who may read what. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
 | `bs.attachments` | Files at issues, merge requests, comments and reviews: which text uses which file, who may see it, and deleting what no text uses | 4b |
 | `bs.avatars` | Pictures of accounts and repositories, and the cell for who has none: [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#pictures) | 4b |
+| `bs.releases`, `bs.topics` | What is published on a tag, with files, and the words that say what a repository is about: [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md) | 4b |
 | `bs.previews` | Small copies of pictures, made in a process of their own and kept in the cache | 4b |
 | `bs.sizes` | The limit for files in ordinary commits, and the largest files in the history of a repository | 4b |
 | `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |
@@ -67,7 +68,7 @@ In `server/src/`, one directory per namespace:
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
-| `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
+| `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.signing`, `bs.statuses`, `bs.forks`, `bs.starters`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
 | `bs.deploykeys`, `bs.makers`, `bs.regex` | SSH keys that open one repository ([SSH.md](SSH.md#deploy-keys)); switching off what somebody made who lost the repository; regular expressions that always end | 4b |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
 | `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
@@ -104,17 +105,22 @@ In `server/src/`, one directory per namespace:
   logs/<n>/<job>.log         what a job printed, n being its number divided by 1000: batches with checksums, only ever added to
   artifacts/<n>/<id>         an artifact that arrived whole. Its row has its size and SHA-256
   artifacts/unfinished/<id>/ the blocks of one that is being sent. No backup has them
-  work/                      jobs of the worker, one directory each. Links to packs, and new packs that the server has not checked yet
+  packing/                   <k>/ for each repository that is being packed: links to its packs, and new ones. For the server only
+  work/                      for the worker, which has a user of its own if install.sh set it up
     server.sock              there while the server runs. A worker asks it for work
-    worker.lock              held with flock by the one worker, and says who it is
-    git.lock                 held with flock by the worker and every Git that it started
+    orders/                  what the worker has to do, one directory each. Only the server writes here
+    results/                 what the worker made. Only the worker writes here, and the server believes none of it
+      worker.lock            held with flock by the one worker, and says who it is
+      git.lock               held with flock by the worker and every Git that it started
   cache/last-commits/        <k>/<hash of a path>: who last changed what in a directory that Git takes long for.
                              Checked by a hash when read, written without a sync, and never missed: it can go at any time
 ```
 
+Nobody but the user of the server can read what it makes there, and nobody else can write it, whatever umask it was started with: every command that writes there sets its own (`keep_private` in `server/src/worker/sharing.blood`). `work/` is shared with the group of the worker, and with nobody else.
+
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
 
-Only the holder of `lock` writes, except in `work/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
+Only the holder of `lock` writes, except in `work/results/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
 
@@ -133,7 +139,7 @@ Only the holder of `lock` writes, except in `work/`, where the [worker](BACKGROU
 
 **A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
 
-**A lost key is not replaced by a new one.** The first start writes `secret-key`, before anything is encrypted with it. If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
+**A lost key is not replaced by a new one.** The first start writes `secret-key`, before anything is encrypted with it. If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`, except the key that signs commits: a new one takes its place without a loss, see [Signed commits](GIT-AND-ACCOUNTS.md#signed-commits).
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 

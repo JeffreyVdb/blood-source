@@ -2,44 +2,55 @@
 /// compares the two for every pair of somebody and a repository.
 namespace bs.access
 
-/// The condition that `who` may read a repository, for a query in which `r` is a row of
-/// `repositories`. Every query that answers with more than one repository has it in its `WHERE`.
+/// The condition that `who` may read the code of a repository, for a query in which `r` is a row of
+/// `repositories`. Every query that answers with something from the code of more than one repository has it
+/// in its `WHERE`.
 ///
 /// A wiki is no repository in any list: `r.wiki_of IS NULL` is in all conditions of this file.
 ///
 /// It is false for all if a token lacks the scope. Then ask [[may_list]] first, to say so.
 pub fn visible_repositories(who: Subject) -> sql.Query {
     if may_list(who) != .Allow { return sql"(0 = 1)" }
-    readable(who)
+    readable(who, .Code)
 }
 
-/// The same for what is read with [[Action.ReadIssues]]: a token needs the scope for issues instead.
-/// Every query that answers with issues of more than one repository, or names an issue of another
-/// repository, has it in its `WHERE`.
+/// The condition that `who` may know of the repository `r`, as [[Action.SeeRepository]] says: for lists of
+/// repositories that show no more than their names and descriptions.
+pub fn known_repositories(who: Subject) -> sql.Query {
+    if may_list(who) != .Allow { return sql"(0 = 1)" }
+    readable(who, .Any)
+}
+
+/// Published releases of `r`, including their files. Jobs use the contents permission.
+pub fn visible_releases(who: Subject) -> sql.Query {
+    if decide(who, .ReadReleases, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
+    readable(who, .Releases)
+}
+
+/// The condition that `who` may read issues of the repository `r`, but not which of them. Where there is an issue, ask
+/// with [[visible_conversations]].
 pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
     if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
-    if who is .Known { credential: .Job { id, repository, rights }, .. } {
-        // The list can have both kinds, so in a private repository it takes the right to read both.
-        return of_job(id, repository, rights.issues.includes(.Read) && rights.pulls.includes(.Read))
-    }
-    readable(who)
+    if who is .Known { credential: .Job { id, repository, rights }, .. } { return of_job(id, repository, rights.issues.includes(.Read)) }
+    readable(who, .Issues)
 }
 
 /// The condition that `who` may read merge requests of the repository `r`, with their reviews: [[Action.ReadMerges]] as SQL.
 pub fn repositories_with_visible_merges(who: Subject) -> sql.Query {
     if decide(who, .ReadMerges, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
     if who is .Known { credential: .Job { id, repository, rights }, .. } { return of_job(id, repository, rights.pulls.includes(.Read)) }
-    readable(who)
+    readable(who, .Merges)
 }
 
 /// The condition that `who` may read the issue or merge request `i` of the repository `r`, and what is said there: [[Action.ReadIssues]]
-/// as SQL, once it is known which of the two it is.
+/// as SQL, once it is known which of the two it is. Every query that answers with issues of more than one repository, or names
+/// an issue of another repository, has it in its `WHERE`. A token needs the scope for issues.
 pub fn visible_conversations(who: Subject) -> sql.Query {
     if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
     if who is .Known { credential: .Job { id, repository, rights }, .. } {
         return sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
     }
-    readable(who)
+    readable(who, .OfIssue)
 }
 
 /// What is public, and the repository of a job if it `may` read there and nobody has cancelled it since it asked.
@@ -51,19 +62,52 @@ priv fn of_job(job: i64, repository: i64, may: bool) -> sql.Query {
 /// Whether `who` may read issues at all.
 pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repository(Repository { is_private: false })) }
 
+/// What a team `t` has to give.
+@derive(Copy, Eq)
+priv enum Wanted {
+    Code,
+    Releases,
+    Issues,
+    Merges,
+    /// The right for the kind of `i`.
+    OfIssue,
+    /// The right for any part.
+    Any,
+}
+
+priv fn given_by_team(w: Wanted) -> sql.Query {
+    match w {
+        // [[has_tie]] asks for these in more than one team.
+        .Merges | .OfIssue => sql"(0 = 1)",
+        .Code => sql"t.code > 0",
+        .Releases => sql"t.releases > 0",
+        .Issues => sql"t.issues > 0",
+        // Merge requests are nothing without the code, and that is here.
+        .Any => sql"t.code + t.issues + t.releases + t.wiki + t.projects + t.packages + t.actions > 0",
+    }
+}
+
 /// Without looking at scopes.
-priv fn readable(who: Subject) -> sql.Query {
+priv fn readable(who: Subject, w: Wanted) -> sql.Query {
     let (account, credential) = match who {
         .Stranger => return sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND r.is_private = 0)",
-        .DeployKey { fingerprint } => return sql"(r.deleted_at IS NULL AND EXISTS (SELECT 1 FROM deploy_keys d
+        // Its repository and the code there, and nothing that people do in it.
+        .DeployKey { .. } if w != .Code && w != .Any => return sql"(0 = 1)",
+        .DeployKey { fingerprint } => return sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND EXISTS (SELECT 1 FROM deploy_keys d
             WHERE d.repository_id = r.id AND d.fingerprint = $fingerprint AND d.is_active = 1))",
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
     if credential is .Job { id, repository, rights } { return of_job(id, repository, rights.contents.includes(.Read)) }
     let tied = match account.belongs_to {
-        .Some(person) => sql"(${has_tie(account.id)} AND (${has_tie(person)}
-            OR EXISTS (SELECT 1 FROM accounts p WHERE p.id = $person AND p.is_admin = 1)))",
-        .None => if account.is_admin { sql"(1 = 1)" } else { has_tie(account.id) },
+        // Each part by itself: what only one of the two may read, the agent may not.
+        .Some(person) => {
+            let is_admin = sql"EXISTS (SELECT 1 FROM accounts p WHERE p.id = $person AND p.is_admin = 1)"
+            if w == .Any {
+                sql"(${is_admin} AND ${has_tie(account.id, .Any)} OR ${is_whole(account.id)} AND ${has_tie(person, .Any)}
+                    OR ${is_whole(person)} AND ${has_tie(account.id, .Any)} OR ${share_a_part(account.id, person)})"
+            } else { sql"(${has_tie(account.id, w)} AND (${has_tie(person, w)} OR $is_admin))" }
+        },
+        .None => if account.is_admin { sql"(1 = 1)" } else { has_tie(account.id, w) },
     }
     let named = match credential {
         .Token { id, limited: true, .. } => sql"EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $id AND t.repository_id = r.id)",
@@ -72,24 +116,52 @@ priv fn readable(who: Subject) -> sql.Query {
     sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR ($named AND $tied)))"
 }
 
-/// The condition that `who` has a part in the repository `r`: owns it, or has a role or permission.
-/// It allows nothing. It narrows [[visible_repositories]] to what somebody calls theirs.
+/// The condition that `who` has a part in the repository `r`: owns it, or has a role, a permission or a team there.
+/// It allows nothing. It narrows [[known_repositories]] to what somebody calls theirs.
 pub fn tied_repositories(who: Subject) -> sql.Query {
     match who {
         .Stranger | .DeployKey { .. } => sql"(0 = 1)",
         .Known { credential: .Job { repository, .. }, .. } => sql"(r.id = $repository)",
-        .Known { account, .. } => has_tie(account.id),
+        .Known { account, .. } => has_tie(account.id, .Any),
     }
 }
 
 /// Whether `who` may read repositories at all. What this refuses, it refuses for every one.
 pub fn may_list(who: Subject) -> Verdict { decide(who, .ReadRepository, .Repository(Repository { is_private: false })) }
 
+/// That the account may read something in the repository: all of it, or what a team gives.
+priv fn has_tie(account: i64, w: Wanted) -> sql.Query {
+    // One team may give the code, and another one its merge requests.
+    let merges = sql"EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.merges > 0) AND EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.code > 0)"
+    if w == .Merges { return sql"(${is_whole(account)} OR ($merges))" }
+    if w == .OfIssue {
+        return sql"(${is_whole(account)} OR CASE i.is_merge WHEN 1 THEN $merges ELSE EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.issues > 0) END)"
+    }
+    sql"(${is_whole(account)} OR EXISTS (SELECT 1 FROM ${teams_of(account)} AND ${given_by_team(w)}))"
+}
+
 /// That the account owns the repository, itself or through an agent, or has any role or
-/// permission. The least of them is reading.
-priv fn has_tie(account: i64) -> sql.Query {
+/// permission for all of it. The least of them is reading.
+priv fn is_whole(account: i64) -> sql.Query {
     sql"(r.owner_id = $account
         OR EXISTS (SELECT 1 FROM accounts o WHERE o.id = r.owner_id AND o.owner_id = $account)
-        OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = r.owner_id AND m.account_id = $account)
+        OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = r.owner_id AND m.account_id = $account AND m.role <> 'member')
         OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = r.id AND c.account_id = $account))"
+}
+
+/// The teams `t` of the account that have the repository `r`, for behind `FROM`. A condition can follow.
+pub fn teams_of(account: i64) -> sql.Query {
+    sql"team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.organisation_id = r.owner_id AND tm.account_id = $account
+        AND t.organisation_id = r.owner_id
+        AND (t.all_repositories = 1 OR EXISTS (SELECT 1 FROM team_repositories x WHERE x.team_id = t.id AND x.repository_id = COALESCE(r.wiki_of, r.id)))"
+}
+
+/// That there is a part which the teams of both give.
+priv fn share_a_part(one: i64, other: i64) -> sql.Query {
+    let sums = sql"max(t.code) AS code, max(t.issues) AS issues, max(t.releases) AS releases,
+        max(t.wiki) AS wiki, max(t.projects) AS projects, max(t.packages) AS packages, max(t.actions) AS actions"
+    sql"EXISTS (SELECT 1 FROM (SELECT $sums FROM ${teams_of(one)}) a, (SELECT $sums FROM ${teams_of(other)}) b
+        WHERE (a.code > 0 AND b.code > 0) OR (a.issues > 0 AND b.issues > 0)
+            OR (a.releases > 0 AND b.releases > 0) OR (a.wiki > 0 AND b.wiki > 0) OR (a.projects > 0 AND b.projects > 0)
+            OR (a.packages > 0 AND b.packages > 0) OR (a.actions > 0 AND b.actions > 0))"
 }

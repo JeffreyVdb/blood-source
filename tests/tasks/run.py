@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from accounts import run as accounts  # noqa: E402
 from git.world import World as GitWorld  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 import waiting  # noqa: E402
 from programs import helper, write_program  # noqa: E402
 
@@ -448,6 +449,24 @@ def test_a_clock_that_jumps_ahead(world):
     return f"noticed after {seconds:.0f} s"
 
 
+def test_a_clock_that_creeps_ahead(world):
+    """Four minutes, and four more, while the server runs. None of them is a jump, and both together are."""
+    def one(what, table):
+        return world.query(f"SELECT {what} FROM {table}")[0][0]
+
+    world.make()
+    world.start()
+    trust_the_clock(world.data)
+    minutes = 60_000
+    world.set_clock(4 * minutes)
+    # It has looked once what this says is due by the new clock.
+    wait(lambda: one("next_at", "schedules WHERE kind = 'actions.deadlines'") > time.time() * 1000 + 3 * minutes, seconds=65)
+    assert one("settled_at", "clock") == 0
+    world.set_clock(8 * minutes)
+    wait(lambda: one("settled_at", "clock") > time.time() * 1000 + 7 * minutes, seconds=65)
+    assert world.stop()[0] == 0
+
+
 def test_a_clock_that_jumps_back(world):
     def next_at():
         return world.query("SELECT next_at FROM schedules WHERE kind = 'test.hourly'")[0][0]
@@ -653,7 +672,7 @@ def main():
     print(f"seed {SEED}, {SECONDS:g} seconds of random kills", flush=True)
     failed = not tests
     # Start the minute-long waits first. Leave room for the servers on small machines.
-    tests.sort(key=lambda t: t not in (test_stopping, test_a_clock_that_jumps_ahead, test_a_clock_that_jumps_back))
+    tests.sort(key=lambda t: t not in (test_stopping, test_a_clock_that_jumps_ahead, test_a_clock_that_creeps_ahead, test_a_clock_that_jumps_back))
     with concurrent.futures.ThreadPoolExecutor(min(len(TESTS), 2 * len(os.sched_getaffinity(0)))) as pool:
         for job in concurrent.futures.as_completed([pool.submit(run, t) for t in tests]):
             ok, text = job.result()

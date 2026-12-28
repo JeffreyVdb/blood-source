@@ -4,14 +4,14 @@ namespace bs.fixtures
 /// All services around accounts, on a database in memory and a clock that the test moves.
 pub bundle World = {
     csqlite.Sys, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, bs.secrets.Secrets, bs.secrets.SecretsControl, bs.access.Operator,
-    bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens, bs.keys.Keys,
+    bs.accounts.Accounts, bs.organisations.Organisations, bs.organisations.Teams, bs.sessions.Sessions, bs.tokens.Tokens, bs.keys.Keys,
     bs.invitations.Invitations, bs.signin.SignIn, bs.identify.Identify,
 }
 
 /// To provide together with `csqlite.Open("", .{ access: .Memory })`.
 pub bundle Live = {
     csqlite.Sys, std.sys.Clock.Test, bs.secrets.Secrets.Testing, bs.access.Operator.Local,
-    bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
+    bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.organisations.Teams.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
     bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
 }
 
@@ -19,6 +19,8 @@ pub bundle Live = {
 pub layer NoLogs: bs.logs.Logs {
     fn append(_: i64, _: i64, _: Vec<bs.logs.Line>) -> i64 fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
     fn read(_: i64, _: i64, _: u64, _: Option<i64>) -> bs.logs.Piece fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn sweep(_: i64, _: i64, _: Option<i64>) -> bs.logs.Piece fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
+    fn before(_: i64, _: i64) -> i64 fails { bs.logs.Failure } { 0 }
     fn state(_: i64) -> Option<bs.logs.State> fails { bs.logs.Failure } { .None }
     fn complete(_: i64, lines: Option<i64>) -> i64 fails { bs.logs.Failure } { lines ?? 0 }
     fn remove(_: i64) -> bs.repositories.Removal fails { bs.logs.Failure } { fail bs.logs.Failure.Bad }
@@ -36,8 +38,15 @@ pub fn prepare() needs { World } fails { sql.Error } {
     pass(1_790_000_000)
 }
 
-/// Lets time pass, in seconds.
-pub fn pass(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+/// Lets time pass, in seconds, while a server is running.
+pub fn pass(seconds: i64) needs { std.sys.Clock.TestControl, sql.Db, std.sys.Clock } {
+    std.sys.Clock.TestControl.advance(std.time.seconds(seconds))
+    // Without that table nothing is ever old, which the test would see.
+    let _ = (try running()).is_ok()
+}
+
+/// Makes it look as if a server had been running since 1970 until now, so that what is old enough goes. See `bs.db.aged`.
+pub fn running() needs { sql.Db, std.sys.Clock } fails { sql.Error } { let _ = sql"UPDATE clock SET seen_at = ${bs.db.now()}, settled_at = 0 WHERE id = 1".exec()? }
 
 pub fn operator() -> bs.access.Subject needs { bs.access.Operator } { bs.access.Operator.subject() }
 

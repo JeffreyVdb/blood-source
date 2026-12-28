@@ -16,8 +16,7 @@ priv enum Spot {
 }
 
 priv fn place_card(who: bs.access.Subject, repository: i64, which: Which, to: Move) -> Placed needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ManageIssues)?
-    let has = parts_of(repository)?
+    let has = parts_for(who, repository, .WriteProjects)?
     let issue = issue_at(repository, which, has)?
     store_columns(repository)?
     // Not 404: the card is there, and what the client knows of the board is old.
@@ -25,7 +24,12 @@ priv fn place_card(who: bs.access.Subject, repository: i64, which: Which, to: Mo
     let spot = spot_for(repository, column.id, issue.id, to, has)?
     put_card(issue.id, column.id, spot)?
     let closed = issue.is_closed
-    if column.is_done && !issue.is_closed && !issue.is_merge { closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)? }
+    if column.is_done && !issue.is_closed && !issue.is_merge {
+        // The card says that it is done, and closing says it for everybody.
+        bs.work.require(bs.access.decide(who, .ManageIssues, target_of(who, repository, .Issue)?))?
+        bs.issues.check_ready(who, issue.id)?
+        closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)?
+    }
     let (after, before) = neighbours(issue.id, column.id, has)?
     Placed { number: issue.number, column: column.id, after, before, is_closed: closed }
 }
@@ -116,8 +120,8 @@ priv fn neighbours(issue: i64, column: i64, has: Has) -> (Option<i64>, Option<i6
 }
 
 priv fn remove_card(who: bs.access.Subject, repository: i64, which: Which, from: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ManageIssues)?
-    let issue = issue_at(repository, which, parts_of(repository)?)?
+    let has = parts_for(who, repository, .WriteProjects)?
+    let issue = issue_at(repository, which, has)?
     if from is .Some(id) {
         let column = found_column(repository, id)? ?? fail bs.work.Failure.NotFound
         if card_at(repository, column.id, issue.number)? is .None { fail bs.work.Failure.NotFound }

@@ -16,6 +16,9 @@ pub linear struct SmallFiles {
 
 /// The objects that Git keeps, in no particular order.
 priv linear struct Objects {
+    priv repo: Repository,
+    /// What had the objects when the list began.
+    priv before: Map<str, Holder>,
     /// A line for each: `<kind> <size> <id>`.
     priv lines: Stream,
     priv held: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -31,15 +34,88 @@ pub const SMALL_FILE: u64 = 4096
 priv const SMALL_AT_ONCE: u64 = 1000
 
 priv fn stream_small(repo: Repository, words: str) -> SmallFiles needs { Machine } fails { Error } {
-    let talk = talk(repo, slow(["cat-file", "--batch-command", "-Z", "--buffer"]))?
-    errdefer Talk.stop(move talk)
+    // The list first: it can have to wait until nothing is taken away any more, and nobody may have a place for Git meanwhile that
+    // those need who take it away.
     let list = list_objects(repo)?
+    errdefer close_objects(move list)
+    let talk = talk(repo, slow(["cat-file", "--batch-command", "-Z", "--buffer"]))?
     SmallFiles { list: move list, talk: move talk, words: std.bytes.of_str(words) }
 }
 
+/// Git walks through the directory `objects` as the system gives it, with `pack` somewhere among the others. What moves from a
+/// file of its own into a pack meanwhile, or the other way round, can be in neither, and Git ends well all the same. So nothing is taken
+/// away until the list is closed: [[bring_rest]] waits. And if something went or was replaced after all, because somebody ran Git by hand,
+/// the end of the list fails with `Unsteady`.
 priv fn list_objects(repo: Repository) -> Objects needs { Machine } fails { Error } {
-    let lines = open_stream(repo, slow(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"]), .Long)?
-    Objects { lines: move lines }
+    let files = files_of(repo)
+    Engine.hold(files)
+    errdefer Engine.let_go(files)
+    let before = begin_holders(files)?
+    let args: Vec<str> = ["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"]
+    let lines = open_stream(repo, Command { is_strict: true, ..slow(args) }, .Long)?
+    Objects { repo: repo.clone(), before, lines: move lines }
+}
+
+/// What is held in [[Engine]] by whoever needs that no pack and no loose object goes. Apart from the repository itself, which those
+/// hold who are about to make a ref: packing that drops nothing does not wait for them.
+priv fn files_of(repo: Repository) -> str { "${repo.dir}/objects" }
+
+/// Whether somebody looks at all objects of the repository now, so that [[VersionControl.finish_packs]] would fail with `Watched`.
+pub fn is_watched(repo: Repository) -> bool needs { Engine } { Engine.is_held(files_of(repo)) }
+
+/// Which file has a name. Another one can get the same name, and even the same number, so the time of the last change counts too.
+@derive(Copy, Eq)
+priv struct Holder { file: Option<std.sys.FileId>, bytes: u64, changed: i64 }
+
+/// The files below `objects` that have objects, by their names there. Fails if there can be objects that Git would leave out without a
+/// word: in a pack that cannot be opened, or in another repository.
+priv fn holders_in(objects: str) -> Map<str, Holder> needs { std.sys.Fs } fails { Error } {
+    let out: Map<str, Holder> = Map.new()
+    try {
+        if std.sys.Fs.exists("$objects/info/alternates")? { fail Error.Borrows }
+        // Git follows links, so they count as what they lead to.
+        for d in std.sys.Fs.list(objects)? {
+            if d.name.len() != 2 || !is_hex(d.name) || d.kind is .File { continue }
+            for e in std.sys.Fs.list("$objects/${d.name}")? { if is_hex(e.name) { out.insert("${d.name}/${e.name}", holder_at(objects, "${d.name}/${e.name}")?) } }
+        }
+        if std.sys.Fs.exists("$objects/pack")? {
+            for e in std.sys.Fs.list("$objects/pack")? {
+                if !e.name.ends_with(".pack") && !e.name.ends_with(".idx") { continue }
+                let name = "pack/${e.name}"
+                let found = holder_at(objects, name)?
+                out.insert(name.clone(), found)
+                let fd = std.sys.Fs.open("$objects/$name", .ReadNonBlock)?
+                std.sys.Fs.close_quiet(move fd)
+            }
+        }
+    } catch {
+        // Without `objects` itself, waiting does not help.
+        std.sys.IoError { kind: .NotFound, path } if path != objects => fail Error.Unsteady { detail: "$path went" },
+        std.sys.IoError { kind, path } => fail system("read the objects of a repository", std.sys.io(kind, path)),
+        e => fail e,
+    }
+    out
+}
+
+priv fn holder_at(objects: str, name: str) -> Holder needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$objects/$name"))?
+    Holder { file: st.file_id(), bytes: st.len, changed: st.changed.ns }
+}
+
+/// The same before Git lists them. It leaves out a pack without an index: one that a crash cut short, or that is just coming.
+priv fn begin_holders(objects: str) -> Map<str, Holder> needs { std.sys.Fs } fails { Error } {
+    let out = holders_in(objects)?
+    for name in out.keys() {
+        // slice: it ends with ".pack".
+        if name.ends_with(".pack") && !out.contains("${name[0..name.len() - 5]}.idx") { fail Error.Unsteady { detail: "$name has no index" } }
+    }
+    out
+}
+
+/// Fails with `Unsteady` if one of these files went, or is another one now.
+priv fn refuse_loss(objects: str, before: Map<str, Holder>) needs { std.sys.Fs } fails { Error } {
+    let now = holders_in(objects)?
+    for name in before.keys() { if now.lookup(name) != before.lookup(name) { fail Error.Unsteady { detail: "$name went or was changed meanwhile" } } }
 }
 
 /// The next ones. `None` is the end, and everything was fine. There can be none in a piece.
@@ -64,19 +140,30 @@ priv fn next_files(mut o: Objects, most: u64) -> Vec<ObjectId> needs { Machine }
         if o.held.len() > LONGEST_LINE { fail Error.Damaged { detail: "the list of objects cannot be read" } }
         if read_stream(mut o.lines, mut o.held, PIPE_BYTES)? == 0 { o.ended = true }
     }
-    if o.ended && o.held.len() > o.at { fail Error.Damaged { detail: "the list of objects is cut short" } }
+    if o.ended {
+        if o.held.len() > o.at { fail Error.Damaged { detail: "the list of objects is cut short" } }
+        refuse_loss(files_of(o.repo), o.before)?
+    }
     ids
 }
 
 priv fn close_objects(move o: Objects) needs { Machine } {
-    let Objects { lines, .. } = move o
+    let Objects { repo, lines, .. } = move o
     close_stream(move lines)
+    Engine.let_go(files_of(repo))
 }
 
 /// Fails if something is missing that the refs lead to, or cannot be read. With `Full` also if any object is not what its id
-/// says. A blemish that harms nothing is no damage, see [[Finding]]. For work that nobody waits for.
+/// says. A blemish that harms nothing is no damage, see [[Finding]]. For work that nobody waits for. As with [[list_objects]],
+/// nothing goes meanwhile.
 priv fn refuse_findings(repo: Repository, kind: FsckKind) needs { Machine } fails { Error } {
-    for f in findings_of(repo, kind, true)? { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
+    let files = files_of(repo)
+    Engine.hold(files)
+    defer Engine.let_go(files)
+    let before = begin_holders(files)?
+    let findings = findings_of(repo, kind, true)?
+    refuse_loss(files, before)?
+    for f in findings { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
 }
 
 /// The id in a line of the list, if it is a file of at most `most` bytes.

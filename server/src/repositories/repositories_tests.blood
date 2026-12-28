@@ -21,7 +21,7 @@ pub layer TestSecrets: bs.secrets.Secrets needs { std.sys.Random } {
 
 /// Writes only `HEAD`. A branch called "broken" fails.
 priv layer PlainGit: Git needs { std.sys.Fs } {
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { StorageFailed } {
         set(path, branch)?
         std.sys.Fs.create_dir_mode(std.path.join(path, "refs"), 448) catch { _ => fail StorageFailed { reason: "refs" } }
     }
@@ -226,11 +226,11 @@ test "who has access, and who may know" {
             assert (try Repositories.standing(person(3), id, "eve")).err() == .Some(Failure.NotFound)
 
             // Without the administrator of the site, who has no part in it.
-            assert Repositories.writers(person(2), id)? == [1, 2, 4]
-            assert (try Repositories.writers(person(3), id)).err() == .Some(Failure.NotFound)
+            assert Repositories.writers(person(2), id, .Code)? == [1, 2, 4]
+            assert (try Repositories.writers(person(3), id, .Code)).err() == .Some(Failure.NotFound)
             // An agent has at most what its person has.
             let _ = sql.exec("UPDATE organisation_members SET role = 'reader' WHERE account_id = 1", [])?
-            assert Repositories.writers(person(2), id)? == [2]
+            assert Repositories.writers(person(2), id, .Code)? == [2]
         }
     }
 }
@@ -275,9 +275,9 @@ test "earlier names lead on, but only those who may read" {
             assert Repositories.rename(person(1), id, "One")?.name == "One"
             assert sql"SELECT count(*) FROM repository_redirects".scalar<i64>()? == 0
             assert Repositories.rename(person(1), id, "two")?.name == "two"
-            assert (try Repositories.transfer(person(1), id, "bob")).err() == .Some(Failure.BadReceiver)
+            assert (try Repositories.transfer(person(1), id, "nobody", [])).err() == .Some(Failure.NoSuchAccount)
             Repositories.set_collaborator(person(1), id, "eve", .Read)?
-            let r = Repositories.transfer(person(1), id, "acme")?
+            let r = Repositories.transfer(person(1), id, "acme", [])?.repository
             assert (r.owner.clone(), r.name.clone()) == ("Acme", "two")
             for old in ["one", "TWO"] {
                 assert Repositories.find(person(3), "ann", old, .ReadRepository)? == Found { repository: Repositories.get(person(3), id, .ReadRepository)?, moved: true }
@@ -325,6 +325,9 @@ test "a deleted repository can come back until it is purged" {
             Repositories.delete(person(1), r.id)?
             assert Repositories.purge()? == Purged { gone: 0, waiting: 0, problems: [] }
             let _ = sql.exec("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL", [])?
+            // Not while the clock may be wrong.
+            assert Repositories.purge()?.gone == 0
+            bs.fixtures.running()?
             let path = l.repository(r.storage_key)
             {
                 // A backup reads the directory.
@@ -439,8 +442,8 @@ priv fn fill(mut rng: std.rand.Rng) needs { sql.Db } fails { sql.Error } {
     }
     for organisation in 10i64..=12 {
         for id in 1i64..=9 {
-            if rng.below(3) > 0 { continue }
-            let role = some_of(mut rng, ["owner", "writer", "reader"])
+            if rng.below(2) > 0 { continue }
+            let role = some_of(mut rng, ["owner", "writer", "reader", "member", "member", "member"])
             let _ = sql"INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES ($organisation, $id, $role, 1)".exec()?
         }
     }
@@ -455,6 +458,17 @@ priv fn fill(mut rng: std.rand.Rng) needs { sql.Db } fails { sql.Error } {
             if rng.below(7) > 0 { continue }
             let permission = some_of(mut rng, ["read", "write", "admin"])
             let _ = sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($id, $who, $permission, 1)".exec()?
+        }
+    }
+    for id in 1i64..=9 {
+        let organisation = 10 + id % 3
+        let parts: Vec<i64> = [if rng.below(3) == 0 { rng.range_i64(1, 3) } else { 0 } for _ in 0..8]
+        let _ = sql"INSERT INTO teams (id, organisation_id, name, name_key, all_repositories, code, issues, merges, releases, wiki, projects, packages, actions, created_at)
+            VALUES ($id, $organisation, ${"t$id"}, ${"t$id"}, ${rng.below(3) == 0}, ${parts[0]}, ${parts[1]}, ${parts[2]}, ${parts[3]}, ${parts[4]}, ${parts[5]}, ${parts[6]}, ${parts[7]}, 1)".exec()?
+        // Also repositories that another owner has by now: those do not count.
+        for r in 1i64..=30 { if rng.below(3) == 0 { let _ = sql"INSERT INTO team_repositories (team_id, repository_id, created_at) VALUES ($id, $r, 1)".exec()? } }
+        for who in 1i64..=9 {
+            if rng.below(4) > 0 { let _ = sql"INSERT INTO team_members (organisation_id, account_id, team_id, created_at) SELECT organisation_id, account_id, $id, 1 FROM organisation_members WHERE organisation_id = $organisation AND account_id = $who".exec()? }
         }
     }
     for token in 1i64..=9 {
@@ -482,6 +496,15 @@ priv fn fill_jobs() needs { sql.Db } fails { sql.Error } {
     }
 }
 
+/// Two keys, each in every third repository, and some of them switched off.
+priv fn fill_keys() needs { sql.Db } fails { sql.Error } {
+    for id in 1i64..=30 {
+        let of = "SHA256:${id % 3}"
+        let _ = sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, is_active, created_at)
+            VALUES ($id, 'k', 'ssh-ed25519', 'x', $of, ${id % 2}, ${id % 5 != 0}, 1)".exec()?
+    }
+}
+
 /// 32 characters, as the table wants them.
 priv fn padded(s: str) -> str {
     let out = s.clone()
@@ -493,7 +516,7 @@ priv fn padded(s: str) -> str {
 priv struct Tied { id: i64, owner_id: Option<i64>, is_admin: bool }
 
 priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error } {
-    let out: Vec<bs.access.Subject> = [.Stranger]
+    let out: Vec<bs.access.Subject> = [.Stranger, .DeployKey { fingerprint: "SHA256:1" }, .DeployKey { fingerprint: "SHA256:2" }]
     let read: Vec<bs.access.Scope> = [bs.access.Scope { area: .Repository, write: false }]
     let other: Vec<bs.access.Scope> = [bs.access.Scope { area: .User, write: true }]
     for a in sql"SELECT id, owner_id, is_admin FROM accounts WHERE kind <> 'organisation' ORDER BY id".query_as<Tied>()? {
@@ -513,23 +536,48 @@ priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error
     out
 }
 
+priv fn is_job(who: bs.access.Subject) -> bool { who is .Known { credential: .Job { .. }, .. } }
+
 test "the filter for lists says the same as decide, for everybody and everything" {
     provide { std.sys.Host, csqlite.Sys } {
-        let (shown, hidden) = (0u64, 0u64)
+        let (shown, hidden, partly, keys) = (0u64, 0u64, 0u64, 0u64)
         for seed in 0u64..12 {
             let rng = std.rand.seeded(seed)
             provide { csqlite.Open("", .{ access: .Memory }) } {
                 let _ = sql.migrate(bs.store.migrations())?
                 fill(mut rng)?
                 fill_jobs()?
+                fill_keys()?
                 for who in everybody()? {
                     let visible = sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?
                     let ids = [v.id for v in visible]
                     for id in 1i64..=30 {
                         let .Some(k) = look_up(who, id)? else { fail sql.Error.NotFound }
                         let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
+                        // A deploy key opens its repository by name, and no list shows it anything.
+                        if who is .DeployKey { fingerprint } {
+                            assert (seed, id, may) == (seed, id, k.facts.given_to_key != .None && !k.facts.is_deleted) && (!may || fingerprint == "SHA256:${id % 3}")
+                            for list in [bs.access.visible_repositories(who), bs.access.known_repositories(who), bs.access.repositories_with_visible_issues(who),
+                                bs.access.repositories_with_visible_merges(who), bs.access.tied_repositories(who)] {
+                                assert sql"SELECT r.id FROM repositories r WHERE $list".query_as<Id>()?.is_empty()
+                            }
+                            if may { keys += 1 }
+                            continue
+                        }
                         assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
                         if may { shown += 1 } else { hidden += 1 }
+                        // The same for knowing that it is there, and for issues of it at all.
+                        let known = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.known_repositories(who)}".query_as<Id>()?.len() == 1
+                        let sees = bs.access.decide(who, .SeeRepository, .Repository(k.facts)) == .Allow
+                        // For jobs a list says no more than what they read of the code.
+                        if !is_job(who) { assert (seed, who.clone(), id, known) == (seed, who.clone(), id, sees) } else { assert !known || sees }
+                        if sees && !may { partly += 1 }
+                        let with_issues = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_issues(who)}".query_as<Id>()?.len() == 1
+                        assert (seed, who.clone(), id, with_issues) == (
+                            seed, who.clone(), id, bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about: .Issue, ..k.facts })) == .Allow,
+                        )
+                        let releases = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.visible_releases(who)}".query_as<Id>()?
+                        assert (seed, who.clone(), id, releases.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadReleases, .Repository(k.facts)) == .Allow)
                         // The same for merge requests, and for what is said at one of the two.
                         let one = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?
                         assert (seed, who.clone(), id, one.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)
@@ -543,7 +591,7 @@ test "the filter for lists says the same as decide, for everybody and everything
                 }
             }
         }
-        assert shown > 2000 && hidden > 2000
+        assert shown > 2000 && hidden > 2000 && partly > 150 && keys > 50
     }
 }
 

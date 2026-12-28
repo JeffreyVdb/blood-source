@@ -35,6 +35,9 @@ pub struct Target {
     pub text: Option<str> = .None
 }
 
+/// A place in one of the [[stretches]] of a text that leads to another server.
+pub struct Outer { pub from: u64, pub to: u64, pub href: str }
+
 /// More in one text stay text.
 pub const MOST_CANDIDATES: u64 = 500
 
@@ -50,13 +53,26 @@ pub fn candidates(source: str, site: str) -> Vec<Candidate> {
     out
 }
 
+/// The stretches of a text in which references count, in order. A caller that looks for its own kind of reference in
+/// them gives [[render_linked]] what it found, for each stretch.
+pub fn stretches(source: str) -> Vec<str> {
+    if source.len > MOST_SOURCE { return [] }
+    let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE)
+    p.linking = Linking { is_on: true, keeps: true }
+    read_page(mut p, Place { links: "/", images: "/", folder: "" }, source)
+    let out: Vec<str> = []
+    for one in p.linking.pieces { out.push(one.clone()) }
+    out
+}
+
 /// Renders a text like [[render]], with a link for each candidate that `targets` has, by its text. Boxes of
-/// tasks get their number as `data-task`, for [[ticked]].
-pub fn render_linked(source: str, place: Place, site: str, move targets: std.Map<str, Target>) -> str {
+/// tasks get their number as `data-task`, for [[ticked]]. `outer` is what the caller found in each of the
+/// [[stretches]], in order and apart from each other. It goes before `targets`.
+pub fn render_linked(source: str, place: Place, site: str, move targets: std.Map<str, Target>, move outer: Vec<Vec<Outer>> = []) -> str {
     if source.len > MOST_SOURCE { return plain_readme(source) }
     // The links are ours and not of the text, so the page may grow by them.
     let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE * 4)
-    p.linking = Linking { is_on: true, site: site.clone(), targets: move targets }
+    p.linking = Linking { is_on: true, site: site.clone(), targets: move targets, outer: move outer }
     read_page(mut p, place, source)
     if p.full { return plain_readme(source) }
     p.out.into_str_lossy()
@@ -127,6 +143,12 @@ priv struct Linking {
     /// Where each text is in `found`.
     priv known: std.Map<str, u64> = std.Map.new()
     priv boxes: Vec<bool> = []
+    /// Whether `stretches` are wanted.
+    priv keeps: bool = false
+    priv pieces: Vec<str> = []
+    /// How many pieces there were, and what is in each.
+    priv piece: u64 = 0
+    priv outer: Vec<Vec<Outer>> = []
     /// How long the output was behind a word such as `closes`, for the address that may follow.
     priv closing_at: u64 = 0
 }
@@ -145,23 +167,44 @@ priv fn flush(mut p: Page) {
     text.push_bytes(p.linking.waiting.view_of())
     p.linking.waiting.clear()
     let s = text.view_of()
-    let done: u64 = 0
     if p.linking.wiki.clone() is .Some(place) {
+        let done: u64 = 0
         while next_wiki_link(s, done) is .Some((from, to)) {
-            put_references(mut p, s[done..from])
+            put_references(mut p, s, done, from)
             // slice: bytes, between the two brackets at each end.
-            if !put_wiki_link(mut p, place, s[from + 2..to - 2]) { put_references(mut p, s[from..to]) }
+            if !put_wiki_link(mut p, place, s[from + 2..to - 2]) { put_references(mut p, s, from, to) }
             done = to
         }
+        put_references(mut p, s, done, s.len)
+        return
     }
-    put_references(mut p, s[done..s.len])
+    if p.linking.keeps { p.linking.pieces.push(std.text.from_utf8_lossy(s)) }
+    let which = p.linking.piece
+    p.linking.piece += 1
+    let from: u64 = 0
+    if which < p.linking.outer.len() {
+        for k in 0..p.linking.outer[which].len() {
+            let (start, end) = (p.linking.outer[which][k].from, p.linking.outer[which][k].to)
+            if start < from || end <= start || end > s.len { continue }
+            put_references(mut p, s, from, start)
+            p.out.push_str("<a class=\"reference\"")
+            put_attr(mut p.out, "href", p.linking.outer[which][k].href)
+            p.out.push_str(OUTSIDE)
+            p.out.push_byte('>')
+            put_escaped(s[start..end], mut p.out)
+            p.out.push_str("</a>")
+            from = end
+        }
+    }
+    put_references(mut p, s, from, s.len)
     p.linking.closing_at = if is_closing(s, s.len) { p.out.len() } else { 0 }
     if p.out.len() > p.most { p.full = true }
 }
 
-priv fn put_references(mut p: Page, s: [u8]) {
-    let done: u64 = 0
-    while p.linking.is_on && next_token(s, done) is .Some(t) {
+/// Writes `s` from `from` to `to`, with links for the references in it.
+priv fn put_references(mut p: Page, s: [u8], from: u64, to: u64) {
+    let done = from
+    while p.linking.is_on && next_token(s[0..to], done) is .Some(t) {
         put_escaped(s[done..t.from], mut p.out)
         let word = std.text.from_utf8_lossy(s[t.from..t.to])
         notice(mut p, t.kind, word, t.closes)
@@ -170,7 +213,7 @@ priv fn put_references(mut p: Page, s: [u8]) {
         } else { put_escaped(s[t.from..t.to], mut p.out) }
         done = t.to
     }
-    put_escaped(s[done..s.len], mut p.out)
+    put_escaped(s[done..to], mut p.out)
 }
 
 priv fn put_target(mut out: std.bytes.Bytes, kind: Kind, href: str, title: str, shown: str) {

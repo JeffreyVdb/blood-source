@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import World  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "12"))
@@ -126,7 +127,7 @@ class Tests(Case):
         self.answers.parent.write_text("not a directory")
         self.right(forced)
         # The one that was killed may have been counting commits.
-        self.assertEqual([line for line in self.w.server.problems() if not line["msg"].startswith("the last server ended during")], [])
+        self.w.check_restart()
 
     def test_a_stranger_cannot_fill_the_disk(self):
         """Thousands of directories, each with a name so long that the files are large, and old commits."""
@@ -193,6 +194,7 @@ class Tests(Case):
         with db:
             db.execute("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL")
         db.close()
+        trust_the_clock(self.w.data)
         self.make_clean_up_due()
 
     def make_clean_up_due(self):

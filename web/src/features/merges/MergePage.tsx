@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from 'solid-js';
+import { createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
 import * as d from '#texts/discussion';
 import * as one from '#texts/one-issue';
 import * as t from '#texts/one-merge';
@@ -15,9 +15,11 @@ import { TextShape } from '../../design/Shape';
 import { changeIn, forgejo, ours } from '../discussion/api';
 import { CommentForm, type Commenting } from '../discussion/CommentForm';
 import { lockReason } from '../discussion/EventLine';
+import { Dependencies } from '../discussion/Dependencies';
 import { Facts, type FactChange } from '../discussion/Facts';
 import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
+import { TimeSpent } from '../discussion/TimeSpent';
 import { peopleIn, Timeline } from '../discussion/Timeline';
 import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
@@ -30,6 +32,11 @@ import { MergeHead } from './MergeHead';
 import { Reviewers } from './Reviewers';
 import { ReviewEntry } from './ReviewEntry';
 import { askAgainIn, offerOf } from './standing';
+
+/** Hardly any merge request comes from outside, and waits for that. */
+const Approval = lazy(() =>
+  import('../actions/Approval').then(({ Approval }) => ({ default: Approval })),
+);
 
 /** `/{owner}/{repo}/pulls/{number}`: what people say about it, and what is missing for the merge. */
 export default function MergePage() {
@@ -136,6 +143,18 @@ function Merge(props: { data: MergeData }) {
             onChange={changeFact}
             list="pulls"
           />
+          <Dependencies
+            repo={repo()}
+            number={merge().number}
+            links={props.data.links}
+            may={may().manage}
+          />
+          <TimeSpent
+            repo={repo()}
+            number={merge().number}
+            time={props.data.time}
+            manage={may().manage}
+          />
         </aside>
         <div class="issue-main">
           <Show when={props.data.talks.pending_review}>
@@ -166,6 +185,22 @@ function Merge(props: { data: MergeData }) {
             people={people()}
             review={review}
           />
+          <Show when={props.data.held}>
+            {(held) => (
+              <Loading fallback={null}>
+                <Approval
+                  repo={props.data.repo}
+                  runs={held().runs}
+                  paths={held().paths}
+                  more={held().more}
+                  isUnknown={held().unknown}
+                  may
+                  changes={`${at()}/files`}
+                  quiet
+                />
+              </Loading>
+            )}
+          </Show>
           <MergeBox data={props.data} />
           <Show when={props.data.locked !== null}>
             <p class="issue-locked">

@@ -34,6 +34,8 @@ pub enum Failure {
     TooLarge { most: u64 },
     /// This person has uploaded as much as they may.
     Full { most: u64 },
+    /// The releases of this owner have as much as they may.
+    OwnerFull { most: u64 },
     /// One text has as many as it may.
     TooMany,
     /// This person has as many that no text uses.
@@ -44,7 +46,7 @@ pub enum Failure {
     File(bs.large.Failure),
 }
 
-@derive(sql.Row, Eq, Show)
+@derive(sql.Row, Eq, Show, std.Json)
 pub struct Attachment {
     pub id: i64,
     pub uuid: str,
@@ -185,8 +187,9 @@ priv fn select() -> sql.Query {
 }
 
 /// The condition that `who` may see the attachment `a`. One text that they may read is enough, and each needs what reading it needs:
-/// reviews the right for merge requests, issues and all comments the one for issues, and the text of a merge request either. All jobs share
-/// one account, so none of them has an upload of its own.
+/// reviews the right for merge requests, issues and all comments the one for issues, the text of a merge request either, and a release the one
+/// for releases. All jobs share one account, so none of them has an upload of its own. A release that waits for its tag shows nothing yet, so
+/// what is only planned counts for nobody. Files of drafts are not among them, so nothing but [[may_read]] asks this.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
     let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => (-1i64, -1i64) }
     let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
@@ -197,17 +200,39 @@ priv fn is_visible(who: bs.access.Subject) -> sql.Query {
             WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
                 AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
                 AND CASE WHEN u.review_id IS NOT NULL THEN $merges WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($merges OR $talk) ELSE $talk END)
-        OR ($mine AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
-            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any)))"
+        OR ($mine AND a.is_asset = 0 AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND NOT ${is_planned()})
+            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any))
+        OR EXISTS (SELECT 1 FROM attachment_uses u JOIN releases e ON e.id = u.release_id JOIN repositories r ON r.id = e.repository_id
+            WHERE u.attachment_id = a.id AND NOT ${is_planned()} AND e.is_draft = 0 AND ${has_release()} AND ${bs.access.visible_releases(who)}))"
+}
+
+/// The condition that the release `e` is there: it is not deleted, and its repository has releases.
+priv fn has_release() -> sql.Query {
+    sql"(e.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = e.repository_id AND s.has_releases = 0))"
+}
+
+/// The condition that the use `u` is one of [[plan_in_notes]]. The other texts have uses with the same word, of their earlier versions.
+priv fn is_planned() -> sql.Query { sql"(u.release_id IS NOT NULL AND u.place = 'earlier')" }
+
+/// The condition that `who` may read the attachment `a` of this repository. This is the one rule: whoever may read a file can use it in a text,
+/// and then the text keeps it, and nobody can use what they may not read. So [[find_one]], [[note]] and [[found_in_notes]] all ask this.
+priv fn may_read(who: bs.access.Subject, repository: i64) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    let sees_drafts = match try bs.work.allowed(who, repository, .ReadDrafts) {
+        .Ok(_) => true,
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(_) => false,
+    }
+    sql"(a.repository_id = $repository AND (${is_visible(who)} OR ($sees_drafts AND EXISTS (SELECT 1 FROM attachment_uses u JOIN releases e ON e.id = u.release_id
+        WHERE u.attachment_id = a.id AND NOT ${is_planned()} AND e.repository_id = $repository AND e.is_draft = 1 AND ${has_release()}))))"
 }
 
 /// Everything that cannot be seen is missing in the same way, also for a token without the right.
 priv fn find_one(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment needs { sql.Db } fails { Failure } {
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
-    let found = first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND ${is_visible(who)}")?
-    let .Some(a) = move found else { fail Failure.Work(.NotFound) }
-    if repository is .Some(id) && id != a.repository_id { fail Failure.Work(.NotFound) }
-    a
+    let .Some(Id { id }) = first<Id>(sql"SELECT repository_id AS id FROM attachments WHERE uuid = $name")? else { fail Failure.Work(.NotFound) }
+    if repository is .Some(here) && here != id { fail Failure.Work(.NotFound) }
+    let seen = may_read(who, id) catch { e => fail Failure.Work(e) }
+    first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND $seen")? ?? fail Failure.Work(.NotFound)
 }
 
 /// The condition that the use `u` is of this text itself.
@@ -243,9 +268,10 @@ priv fn used_by(column: sql.Query, ids: [i64]) -> Vec<Used> needs { sql.Db } fai
 
 // Uploading
 
-/// What one person has here, deleted ones too until they are gone.
+/// What one person has here, deleted ones too until they are gone. Assets of releases have a limit of their own.
 priv fn used_by_person(person: i64) -> u64 needs { sql.Db } fails { Failure } {
-    number(sql"SELECT COALESCE(sum(f.size), 0) FROM attachments a JOIN large_files f ON f.sha256 = a.sha256 WHERE a.person_id = $person")?.to_u64()
+    number(sql"SELECT COALESCE(sum(f.size), 0) FROM attachments a JOIN large_files f ON f.sha256 = a.sha256
+        WHERE a.person_id = $person AND a.is_asset = 0")?.to_u64()
 }
 
 /// The text of an upload, if `who` may add something to it. Without one, whether they may write anything.
@@ -253,7 +279,8 @@ priv fn check_place(who: bs.access.Subject, u: Upload) -> Option<(i64, Option<i6
     let .Some(on) = u.on else {
         let _ = bs.work.allowed(who, u.repository, .Discuss) catch { e => fail Failure.Work(e) }
         let person = person_of(who)?
-        let loose = number(sql"SELECT count(*) FROM attachments a WHERE a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?
+        let loose = number(sql"SELECT count(*) FROM attachments a WHERE a.person_id = $person AND a.is_asset = 0
+            AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?
         if loose.to_u64() >= MOST_LOOSE { fail Failure.TooManyLoose }
         return .None
     }
@@ -372,12 +399,16 @@ priv fn file_name(text: str) -> str fails { Failure } {
 
 // Changing
 
-/// The attachment `id` of a text that `who` may change, and whether they may change it itself: it is theirs, or they manage the issues.
+priv fn manages(who: bs.access.Subject, repository: i64, is_merge: bool) -> bool needs { sql.Db } fails { Failure } {
+    bs.work.may_on(who, repository, is_merge, .ManageIssues) catch { e => fail Failure.Work(e) }
+}
+
+/// The attachment `id` of a text that `who` may change, and whether they may change it itself: it is theirs, or they manage what it is at.
 priv fn own(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) -> (Attachment, i64, Option<i64>, bool) needs { sql.Db } fails { Failure } {
     let (issue, entry) = place(who, repository, on, true)?
     let .Some(a) = of_place(issue, entry)?.find({ a => a.id == id }) else { fail Failure.Work(.NotFound) }
     let is_mine = number(sql"SELECT count(*) FROM attachments WHERE id = $id AND person_id = ${person_of(who)?}")? == 1
-    (a.clone(), issue, entry, is_mine || (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    (a.clone(), issue, entry, is_mine || manages(who, repository, number(sql"SELECT is_merge FROM issues WHERE id = $issue")? == 1)?)
 }
 
 priv fn rename_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64, name: str) -> Attachment needs { sql.Db } fails { Failure } {
@@ -395,7 +426,8 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
         let (a, issue, entry, may) = own(who, repository, on, id)?
         let now = bs.db.now()
         if may {
-            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${now + DELETED_GRACE} WHERE id = $id")?
+            let from = bs.work.waits_from() catch { e => fail Failure.Work(e) }
+            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${from + DELETED_GRACE} WHERE id = $id")?
         } else {
             // Somebody else's file. If this was its only text, it would be lost to everybody.
             let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"
@@ -414,17 +446,20 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
 priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Attachment needs { sql.Db, std.sys.Clock } fails { Failure } {
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
     let _ = bs.work.allowed(who, repository, .Discuss) catch { e => fail Failure.Work(e) }
-    let (me, may_manage) = (doer(who)?, (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    let (me, issues, merges) = (doer(who)?, manages(who, repository, false)?, manages(who, repository, true)?)
+    let over = bs.work.aged(DELETED_GRACE) catch { e => fail Failure.Work(e) }
     // What was deleted by somebody else stays so, as with comments.
     write({ tx => provide { sql.InTx(tx) } {
         let changed = run(sql"UPDATE attachments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
-            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND ($may_manage OR deleted_by = $me)")?
+            WHERE uuid = $name AND repository_id = $repository AND is_asset = 0 AND purge_after > $over AND (deleted_by = $me OR EXISTS (
+                SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id WHERE u.attachment_id = attachments.id AND CASE i.is_merge WHEN 1 THEN $merges ELSE $issues END))")?
         if changed == 0 { fail Failure.Work(.NotFound) }
         let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)
         // Others may have come to its texts meanwhile.
         let fullest = number(sql"SELECT coalesce(max((SELECT count(*) FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id
             WHERE u.issue_id IS mine.issue_id AND u.timeline_id IS mine.timeline_id AND u.review_id IS mine.review_id AND u.line_id IS mine.line_id
-            AND u.place <> 'earlier' AND a.deleted_at IS NULL)), 0) FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
+            AND u.release_id IS mine.release_id AND u.place <> 'earlier' AND a.is_asset = 0 AND a.deleted_at IS NULL)), 0)
+            FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
         if fullest.to_u64() > MOST_ON_ONE { fail Failure.TooMany }
         a
     } })?

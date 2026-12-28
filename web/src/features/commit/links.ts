@@ -1,8 +1,4 @@
-export interface Part {
-  text: string;
-  /** Where it leads, if it is an address. */
-  href?: string;
-}
+import type { Piece } from '../../api/shapes-history';
 
 /** Only these, and never what a browser would run. */
 const ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/gi;
@@ -10,8 +6,8 @@ const ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/gi;
 const AFTER = /[.,;:!?)\]}*_]+$/;
 
 /** Finds the addresses in a text. All parts together are the text again. */
-export function linked(text: string): Part[] {
-  const parts: Part[] = [];
+export function linked(text: string): Piece[] {
+  const parts: Piece[] = [];
   let done = 0;
   for (const found of text.matchAll(ADDRESS)) {
     let address = found[0];
@@ -27,3 +23,7 @@ export function linked(text: string): Part[] {
   if (done < text.length) parts.push({ text: text.slice(done) });
   return parts;
 }
+
+/** The same for a text in pieces, of which some lead somewhere already. */
+export const linkedPieces = (pieces: Piece[]): Piece[] =>
+  pieces.flatMap((piece) => (piece.href ? [piece] : linked(piece.text)));

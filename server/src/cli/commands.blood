@@ -29,6 +29,7 @@ Work with issues and merge requests, from any machine:
   export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN=...
   blood-source waiting              shows what waits for you
   blood-source mr show 7            says what keeps !7 from being merged
+  blood-source run show 12          says how run 12 went, and what failed
 
 Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 done, but with problems found.
 When a server is asked, also: 4 not there, 5 not allowed, 6 not possible at the
@@ -120,6 +121,14 @@ The server is found as for "issue"."#)
 
 Like "secret", for values that are no secret: whoever sees the settings reads them."#)
     Variable(VariableArguments),
+    @cli.Command(help: r#"See what Actions do on a server, and start, stop and approve runs
+
+The number of a run is the one in its address. The server is found as for "issue"."#)
+    Run(RunArguments),
+    @cli.Command(help: r#"List the workflows of a repository, and switch them on and off
+
+The server is found as for "issue"."#)
+    Workflow(WorkflowArguments),
     @cli.Command(help: r#"Show what waits for you on a server
 
 Issues and merge requests assigned to you, reviews that others want from you, and
@@ -129,6 +138,10 @@ your merge requests with changes asked for or failed checks."#)
 
 It talks to a server over HTTP, with a token."#)
     File(FileArguments),
+    @cli.Command(help: r#"Make releases on a server, and get their files
+
+A release is a tag with notes and files. The server is found as for "issue"."#)
+    Release(ReleaseArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -165,10 +178,15 @@ pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
     bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More,
-    bs.hooks.Pace, bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress, bs.runner.Sys,
+    bs.hooks.Pace, bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress, bs.runner.Sys, bs.worker.Rights, bs.worker.Trade,
 }
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
+    match command {
+        .Serve(_) | .Migrate(_) | .Doctor(_) | .Backup(_) | .Restore(_) | .Admin(_) | .Maintenance(_) | .Activity(_) | .Tasks(_) => bs.worker.keep_private(),
+        .Worker(_) => bs.worker.keep_in_group(),
+        _ => (),
+    }
     match command {
         .Serve(a) => serve(globals, a)?,
         .Worker(a) => worker(globals, a)?,
@@ -184,8 +202,11 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Mr(a) => merge_request(a)?,
         .Secret(a) => secret_command(a)?,
         .Variable(a) => variable_command(a)?,
+        .Run(a) => run_command(a)?,
+        .Workflow(a) => workflow_command(a)?,
         .Waiting(a) => waiting(a)?,
         .File(a) => file(a)?,
+        .Release(a) => release(a)?,
         .Ssh(a) => ssh(a)?,
         .Preview(a) => preview(a)?,
         .LfsFilter(a) => lfs_filter(a)?,

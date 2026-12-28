@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git import world  # noqa: E402
 from programs import helper  # noqa: E402
 
@@ -143,9 +144,10 @@ class World(world.World):
         return {oid for (oid,) in self.query("SELECT sha256 FROM lfs_files WHERE repository_id = ?", repository)}
 
     def change(self, text, *values):
-        """Changes the database of a server that is not running."""
+        """Changes the database of a server that is not running. What is made old here goes: see `ages`."""
         import sqlite3
         assert self.server is None or self.server.process.poll() is not None
+        trust_the_clock(self.data)
         db = sqlite3.connect(self.data / "blood-source.db", timeout=20)
         try:
             with db:
@@ -158,7 +160,13 @@ class World(world.World):
         self.server.stop()
         return self.start()
 
+    def first_look(self):
+        """Waits for the look that a new server begins by itself. One that goes on while a test uploads says nothing about these files."""
+        until(lambda: self.query("SELECT runs FROM schedules WHERE kind = 'large-files'")[0][0] > 0, 60)
+
     def start_task(self, kind="large-files"):
+        if kind == "large-files":
+            self.first_look()
         self.ask_site("POST", f"api/blood-source/v1/admin/schedules/{kind}/run")
 
     def run_task(self, kind="large-files", result="done"):
@@ -166,6 +174,8 @@ class World(world.World):
         def runs():
             [(n, last, error)] = self.query("SELECT runs, last_result, last_error FROM schedules WHERE kind = ?", kind)
             return n, last, error
+        if kind == "large-files":
+            self.first_look()
         before = runs()[0]
         self.start_task(kind)
         until(lambda: runs()[0] > before, 60, runs)
@@ -195,7 +205,7 @@ class Clocked(Case):
 
     def world(self, **more):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        self.w = w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
         self.clock = w.top / "clock"
         self.ahead = 0
         w.start(BS_TEST_CLOCK=str(self.clock))
@@ -206,3 +216,5 @@ class Clocked(Case):
         temporary = self.clock.with_suffix(".new")
         temporary.write_text(str(self.ahead))
         temporary.rename(self.clock)
+        # They pass one after the other, and not as a jump.
+        trust_the_clock(self.w.data, self.ahead)

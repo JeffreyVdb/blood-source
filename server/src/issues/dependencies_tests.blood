@@ -1,0 +1,169 @@
+/// What waits for what, on the people and repositories of issues_tests.blood.
+namespace bs.issues
+
+priv fn at(repository: i64, number: i64) -> Spotted { Spotted { repository, number } }
+
+/// The titles of those at the other end.
+priv fn ends(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<str> needs { Issues } fails { bs.work.Failure } {
+    [i.title.clone() for i in Issues.linked(who, repository, number, way)?]
+}
+
+priv fn done() -> Change { Change { is_closed: .Some(true) } }
+
+test "an issue that waits for others is done after them" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["roof", "walls", "floor"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            assert Issues.link(bob(), 1, 1, .WaitsFor, at(1, 2), true)?.title == "roof"
+            assert Issues.link(bob(), 1, 3, .Blocks, at(1, 2), true)?.title == "floor"
+            assert (ends(ann(), 1, 1, .WaitsFor)?, ends(ann(), 1, 2, .Blocks)?, ends(ann(), 1, 2, .WaitsFor)?) == (["walls"], ["roof"], ["floor"])
+            assert (kinds_of(ann(), 1, 1)?, kinds_of(ann(), 1, 2)?) == (["dependency-added"], ["blocks-added", "dependency-added"])
+            assert Issues.timeline(ann(), 1, 1, .None, .None, bs.db.Page {})?.items[0].issue is .Some(i) && i.title == "walls"
+
+            // Twice, to itself, and around in a circle, in both directions.
+            assert refused(try Issues.link(bob(), 1, 2, .Blocks, at(1, 1), true)) == .Conflict(.DependencyThere)
+            for (from, way, to) in [(1i64, Link.WaitsFor, 1i64), (2, .WaitsFor, 1), (3, .WaitsFor, 1), (1, .Blocks, 3)] {
+                assert refused(try Issues.link(ann(), 1, from, way, at(1, to), true)) == .Bad(.DependencyCircle)
+            }
+            assert refused(try Issues.link(ann(), 1, 1, .WaitsFor, at(1, 3), false)) == .NotFound && refused(try Issues.link(ann(), 1, 1, .WaitsFor, at(1, 9), true)) == .NotFound
+
+            for change in [done(), Change { is_closed: .Some(true), reason: .Some(.Done) }] {
+                assert refused(try Issues.change(ann(), 1, 1, change)) == .Conflict(.DependenciesOpen { count: 1 })
+            }
+            assert Issues.get(ann(), 1, 1)?.closed_at is .None
+            // What nobody is going to do needs to wait for nothing.
+            for reason in [Reason.NotPlanned, .Duplicate] {
+                assert Issues.change(ann(), 1, 1, Change { is_closed: .Some(true), reason: .Some(reason) })?.closed_at is .Some(_)
+                let _ = Issues.change(ann(), 1, 1, Change { is_closed: .Some(false) })?
+            }
+            let _ = Issues.change(ann(), 1, 3, done())?
+            let _ = Issues.change(ann(), 1, 2, done())?
+            assert Issues.change(ann(), 1, 1, done())?.closed_at is .Some(_)
+
+            // One that is opened again counts again, a deleted one does not, and neither does anything while it is off.
+            for number in [1i64, 2] { let _ = Issues.change(ann(), 1, number, Change { is_closed: .Some(false) })? }
+            assert refused(try Issues.change(ann(), 1, 1, done())) == .Conflict(.DependenciesOpen { count: 1 })
+            let _ = bs.settings.change_in(ann(), 1, bs.settings.Change { has_dependencies: .Some(false) })?
+            assert refused(try Issues.linked(ann(), 1, 1, .WaitsFor)) == .NotFound && refused(try Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), false)) == .NotFound
+            assert Issues.change(ann(), 1, 1, done())?.closed_at is .Some(_)
+            let _ = Issues.change(ann(), 1, 1, Change { is_closed: .Some(false) })?
+            let _ = bs.settings.change_in(ann(), 1, bs.settings.Change { has_dependencies: .Some(true) })?
+            Issues.delete(ann(), 1, 2)?
+            assert ends(ann(), 1, 1, .WaitsFor)?.is_empty() && Issues.change(ann(), 1, 1, done())?.closed_at is .Some(_)
+            // It comes back with what it had.
+            let _ = Issues.undelete(ann(), 1, 2)?
+            assert ends(ann(), 1, 1, .WaitsFor)? == ["walls"]
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), false)?
+            assert ends(ann(), 1, 2, .Blocks)?.is_empty() && sql"SELECT count(*) FROM issue_dependencies".scalar<i64>()? == 1
+            // No webhook tells of any of it, because those of the other servers do not either.
+            assert !events()?.any({ e => !e.starts_with("settings.") && e.contains("depend") })
+        }
+    }
+}
+
+test "a dependency tells nobody of an issue that they may not read" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let _ = Issues.open(eve(), 2, New { title: "public" })?
+            let _ = Issues.open(ann(), 2, New { title: "other" })?
+            let _ = Issues.open(ann(), 1, New { title: "hidden" })?
+            // Eve is told the same about what is hidden and what is missing.
+            for other in [at(1, 1), at(1, 9), at(9, 1), at(2, 9)] {
+                for (way, is_there) in [(Link.WaitsFor, true), (Link.Blocks, true), (Link.WaitsFor, false)] { assert refused(try Issues.link(eve(), 2, 1, way, other, is_there)) == .NotFound }
+            }
+            // She wrote it, but does not manage it, and Bob only reads there.
+            for who in [eve(), bob()] { assert refused(try Issues.link(who, 2, 1, .WaitsFor, at(2, 2), true)) == .Refused(.Permission) }
+            assert refused(try Issues.link(.Stranger, 2, 1, .WaitsFor, at(2, 2), true)) == .Refused(.SignIn)
+            // Whoever may change what waits can let it wait for something that they only read.
+            assert refused(try Issues.link(bob(), 2, 1, .WaitsFor, at(1, 1), true)) == .Refused(.Permission)
+            assert Issues.link(bob(), 1, 1, .WaitsFor, at(2, 2), true)?.title == "hidden"
+            let _ = Issues.link(bob(), 2, 2, .Blocks, at(1, 1), false)?
+
+            let before = Issues.get(eve(), 2, 1)?
+            let _ = sql"UPDATE issues SET updated_at = 1".exec()?
+            let _ = Issues.link(ann(), 2, 1, .WaitsFor, at(1, 1), true)?
+            assert ends(ann(), 2, 1, .WaitsFor)? == ["hidden"] && kinds_of(ann(), 2, 1)? == ["dependency-added"]
+            for who in [eve(), bs.access.Subject.Stranger] {
+                assert ends(who, 2, 1, .WaitsFor)?.is_empty() && Issues.timeline(who, 2, 1, .None, .None, bs.db.Page {})?.total == 0
+            }
+            let after = Issues.get(eve(), 2, 1)?
+            assert (after.updated_at, after.version, after.comments) == (1, before.version, before.comments)
+            assert refused(try Issues.change(ann(), 2, 1, done())) == .Conflict(.DependenciesOpen { count: 1 })
+            // It does not hold back somebody who cannot find out why.
+            assert Issues.change(eve(), 2, 1, done())?.closed_at is .Some(_)
+
+            // A circle that goes through something hidden is not told of, and whoever sees it can open it.
+            let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) SELECT 90, kind, 'Mia', 'mia', 1, 1 FROM accounts WHERE id = 3".exec()?
+            let _ = sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (2, 90, 'write', 1)".exec()?
+            let mia = bs.repositories.person(90)
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(2, 2), true)?
+            assert refused(try Issues.link(ann(), 2, 2, .WaitsFor, at(2, 1), true)) == .Bad(.DependencyCircle)
+            assert Issues.link(mia, 2, 2, .WaitsFor, at(2, 1), true)?.title == "other"
+            let _ = Issues.link(ann(), 2, 2, .WaitsFor, at(2, 1), false)?
+        }
+    }
+}
+
+test "a circle through something deleted is refused, and one that is there holds nothing up for good" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["one", "two", "three", "four"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), true)?
+            let _ = Issues.link(ann(), 1, 2, .WaitsFor, at(1, 3), true)?
+            Issues.delete(ann(), 1, 2)?
+            for who in [ann(), bob()] { assert refused(try Issues.link(who, 1, 3, .WaitsFor, at(1, 1), true)) == .Bad(.DependencyCircle) }
+            let _ = Issues.undelete(ann(), 1, 2)?
+            assert ends(ann(), 1, 3, .WaitsFor)?.is_empty() && ends(ann(), 1, 2, .WaitsFor)? == ["three"]
+
+            // One can come about all the same, through what somebody may not read. Everything ends with it.
+            let _ = sql"INSERT INTO issue_dependencies (issue_id, blocker_id, created_by, created_at) SELECT a.id, b.id, 1, 1 FROM issues a, issues b
+                WHERE a.number = 3 AND b.number = 1".exec()?
+            assert refused(try Issues.link(ann(), 1, 4, .Blocks, at(1, 4), true)) == .Bad(.DependencyCircle)
+            assert Issues.link(ann(), 1, 4, .WaitsFor, at(1, 1), true)?.title == "four"
+            for number in [1i64, 2, 3] { assert refused(try Issues.change(ann(), 1, number, done())) == .Conflict(.DependenciesOpen { count: 1 }) }
+            // Whoever closes one by hand can say that nobody is going to do it, or take one link away.
+            assert Issues.change(ann(), 1, 1, Change { is_closed: .Some(true), reason: .Some(.NotPlanned) })?.closed_at is .Some(_)
+            for number in [3i64, 2, 4] { assert Issues.change(ann(), 1, number, done())?.closed_at is .Some(_) }
+            let _ = Issues.link(ann(), 1, 3, .WaitsFor, at(1, 1), false)?
+            assert refused(try Issues.link(ann(), 1, 3, .WaitsFor, at(1, 1), true)) == .Bad(.DependencyCircle)
+        }
+    }
+}
+
+test "a link to something of another kind changes no date that is seen" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["issue", "other issue", "merge request"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            // A team can have the right to read issues and not merge requests.
+            let _ = sql"UPDATE issues SET is_merge = 1 WHERE number = 3".exec()?
+            let _ = sql"UPDATE issues SET updated_at = 1".exec()?
+            for is_there in [true, false] {
+                let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 3), is_there)?
+                assert sql"SELECT count(*) FROM issues WHERE updated_at = 1".scalar<i64>()? == 3
+            }
+            let _ = Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), true)?
+            assert sql"SELECT count(*) FROM issues WHERE updated_at = 1".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "one issue waits for only so many" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for title in ["one", "last"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            let most = MOST_LINKS.to_i64()
+            let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $most)
+                INSERT INTO issues (id, repository_id, number, author_id, title, created_at, updated_at) SELECT 1000 + i, 1, 1000 + i, 1, 'many', 1, 1 FROM n".exec()?
+            let one = Issues.get(ann(), 1, 1)?.id
+            let _ = sql"INSERT INTO issue_dependencies (issue_id, blocker_id, created_by, created_at) SELECT $one, id, 1, 1 FROM issues WHERE number > 1000".exec()?
+            assert refused(try Issues.link(ann(), 1, 1, .WaitsFor, at(1, 2), true)) == .Forbidden(.TooMany { what: .Dependencies, most: MOST_LINKS })
+            let _ = sql"UPDATE issue_dependencies SET issue_id = blocker_id, blocker_id = issue_id".exec()?
+            assert refused(try Issues.link(ann(), 1, 2, .WaitsFor, at(1, 1), true)) == .Forbidden(.TooMany { what: .Dependencies, most: MOST_LINKS })
+        }
+    }
+}

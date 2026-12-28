@@ -1,118 +1,282 @@
+/// Orders, results, and a worker that lies.
 namespace bs.worker
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, bs.vcs.Sys }
+bundle TestMachine = { std.sys.Host, std.os.Libc, bs.vcs.Sys, Rights }
 
 priv const KEY: str = "0123456789abcdef0123456789abcdef"
+priv const OTHER_KEY: str = "fedcba9876543210fedcba9876543210"
 
-priv fn write_there(l: bs.store.Layout, name: str, file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(place_of(l, name))?
-    std.sys.Fs.write("${place_of(l, name)}/$file", std.bytes.of_str(text))?
+/// Nobody rings.
+priv layer Silent: bs.store.Bell needs { std.sys.Clock } {
+    fn ring(news: u32) {}
+    fn heard(news: u32) -> u64 { 0 }
+    fn wait(news: u32, seen: u64, ms: i64) { std.time.sleep(std.time.millis(20)) }
 }
 
-priv fn some_job(boot: str) -> Job {
-    Job {
-        format: FORMAT, kind: PACK.clone(), made_by: "x", boot: boot.clone(), made_at: 1, repository: 7, storage_key: KEY.clone(), pushes: 3,
-        pack: .Some(bs.vcs.Apart { full: false, since: 0, seen: [] }),
+/// Says what it was asked, or does as badly as it was asked to.
+layer Trial: Trade {
+    fn knows(kind: str) -> bool { kind == "trial" }
+    fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } {
+        if job.asked == "fail" { fail bs.vcs.Error.NotFound }
+        if job.asked == "stop" { fail bs.vcs.Error.Halted }
+        "did ${job.asked}"
     }
 }
 
-priv fn some_result() -> Outcome {
-    Outcome {
-        format: FORMAT, made_by: "x", failed: .None, again: false, milliseconds: 1,
-        packed: .Some(bs.vcs.Packed { old: [], new: ["pack-${"a".repeat(40)}"], stay: [], index: ["multi-pack-index"], graph: [] }),
+priv fn about(mark: str) -> About { About { kind: "trial", repository: 7, storage_key: KEY.clone(), limit_s: 60, mark: mark.clone() } }
+
+priv fn order(l: bs.store.Layout, asked: str, mark: str) -> str needs { TestMachine } fails { std.sys.IoError, bs.vcs.Error } { make(l, about(mark), { _ => .Ok(asked.clone()) })?.name }
+
+/// A data directory with two repositories that anybody could read.
+priv fn furnish(l: bs.store.Layout) needs { TestMachine } fails { std.sys.IoError } {
+    for key in [KEY, OTHER_KEY] {
+        let dir = l.repository(key)
+        std.sys.Fs.make_dir_all("$dir/refs/heads")?
+        std.sys.Fs.write("$dir/HEAD", b"ref: refs/heads/main\n")?
+        std.sys.Fs.write("$dir/refs/heads/main", b"x\n")?
+        std.sys.Fs.symlink("/etc/passwd", "$dir/link")?
+        set_mode("$dir/HEAD", 384)?
+        set_mode("$dir/refs/heads", 448)?
     }
 }
 
-test "only what somebody can use stays" {
+priv fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode.to_u32() & 511 }
+priv fn set_mode(path: str, mode: u32) needs { Rights, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(path)?.kind is .Dir { checked(Rights.open_directory(c_path(path), own_group(path), mode), path)?; return }
+    let bytes = std.sys.Fs.read(path)?
+    std.sys.Fs.remove(path)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// The group that new files get.
+priv fn own_group(near: str) -> u32 needs { Rights, std.sys.Fs } fails { std.sys.IoError } {
+    let probe = "$near.group"
+    std.sys.Fs.create_dir_mode(probe, 488)?
+    defer { std.sys.Fs.remove_tree(probe) ?? () }
+    std.num.max<i64>(Rights.group_of(c_path(probe)), 0).to_u32()
+}
+
+test "a job is ordered, done and taken back" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("worker")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, Trial } {
+            let l = bs.store.Layout.new(tmp.path())
+            furnish(l)?
+            prepare(l, .None)?
+            let name = order(l, "this", "m3")?
+            assert has_work(l) && names(l) == [name.clone()] && (read_job(l, name) ?? fail std.sys.io(.NotFound, "")).asked == "this"
+            assert do_job(l, name) == .Done && !has_work(l)
+            let out = read_outcome(l, name) ?? fail std.sys.io(.NotFound, "done")
+            assert out.made == "did this" && out.failed is .None
+            // Whoever comes later finds the result. What nobody knows is left alone.
+            assert do_job(l, name) == .Done && do_job(l, "1-7") == .Left
+            discard(l, name)
+            assert names(l).is_empty() && !std.sys.Fs.exists(place_of(l, name))?
+            let bad = order(l, "fail", "")?
+            assert do_job(l, bad) == .Done && (read_outcome(l, bad) ?? out).failed is .Some(_)
+            // Somebody else does it, or was cut short a moment ago, or too often. Being told to stop is no try.
+            let slow = order(l, "stop", "a1")?
+            assert do_job(l, slow) == .Stopping && tries_of(l, slow) == 0
+            {
+                let fd = std.sys.Fs.open("${place_of(l, slow)}/claim", .ReadWriteCreateNoFollow)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+                assert is_claimed(l, slow) && do_job(l, slow) == .Taken
+            }
+            assert !is_claimed(l, slow)
+            std.sys.Fs.write("${place_of(l, slow)}/begun", b"x\n")?
+            assert do_job(l, slow) is .Wait(_)
+            std.sys.Fs.write("${place_of(l, slow)}/begun", std.bytes.of_str("x\n".repeat(MOST_TRIES)))?
+            assert do_job(l, slow) == .Done && ((read_outcome(l, slow) ?? out).failed ?? "").contains("was ended 4 times")
+            // The worker deletes its part of what is over, and nothing else.
+            std.sys.Fs.make_dir_all(place_of(l, "1-7"))?
+            std.sys.Fs.make_dir_all(place_of(l, "lost+found"))?
+            tidy_results(l)
+            assert !std.sys.Fs.exists(place_of(l, "1-7"))? && std.sys.Fs.exists(place_of(l, "lost+found"))? && std.sys.Fs.exists(place_of(l, slow))?
+        }
+    }
+}
+
+test "only orders that somebody can use stay at a start, and nothing of an older version is read" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("worker")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
-        need_directory(l)?
-        need_directory(l)?
-        let now = some_job(this_boot())
-        write_there(l, "1-7", "job.json", std.json.encode(now))?
-        // Its power was cut before there was a result, so nobody knows what is in it.
-        write_there(l, "2-7", "job.json", std.json.encode(some_job("another start")))?
-        // This one has a result, which is written last and synced.
-        write_there(l, "3-7", "job.json", std.json.encode(some_job("another start")))?
-        write_there(l, "3-7", "done", std.json.encode(some_result()))?
-        write_there(l, "4-7", "job.json", "{\"format\":2,\"kind\":\"pack\"}")?
-        write_there(l, "5-7", "job.json", std.json.encode(Job { kind: "dance", ..now.clone() }))?
-        write_there(l, "6-7", "job.json", std.json.encode(now))?
-        write_there(l, "6-7", "done", "{\"format\":2}")?
-        write_there(l, "7-7.new", "job.json", std.json.encode(now))?
-        write_there(l, "8-7.gone", "job.json", std.json.encode(now))?
-        write_there(l, "9-7", "job.json", "{")?
-        std.sys.Fs.write("${l.work}/worker.lock", [])?
-        // None of these is a name that a job gets, so they belong to somebody else.
-        let others: Vec<str> = ["a-7", "lost+found", "backup", "7", "1-7-3", "1-", "-7", ".new", "1-7.old"]
-        for other in others { write_there(l, other, "tips", "")? }
-        assert names(l) == ["1-7", "2-7", "3-7", "4-7", "5-7", "6-7", "9-7"]
+        furnish(l)?
+        for old in ["1-7", "2-7.gone", "lost+found", "backup", "7", "1-", "1-7.old"] { std.sys.Fs.make_dir_all("${l.work}/$old/git")? }
+        for file in ["worker.lock", "git.lock"] { std.sys.Fs.write("${l.work}/$file", [])? }
+        std.sys.Fs.write("${l.work}/1-7/done", b"{\"format\":1}")?
+        prepare(l, .None)?
+        let there = [e.name.clone() for e in std.sys.Fs.list(l.work)?]
+        there.sort()
+        assert there == ["1-", "1-7.old", "7", "backup", "lost+found", "orders", "results"]
+        let good = order(l, "this", "")?
+        let write = "order.json"
+        let job = read_job(l, good) ?? fail std.sys.io(.NotFound, "")
+        for (name, text) in [
+            // Its power was cut before there was a result, so nobody knows what is in it.
+            ("2-7", std.json.encode(Job { boot: "another start", ..job.clone() })),
+            // This one has a result, which is written last and synced.
+            ("3-7", std.json.encode(Job { boot: "another start", ..job.clone() })),
+            ("4-7", "{\"format\":99}"), ("5-7", "{"), ("6-7", std.json.encode(Job { storage_key: "../../etc", ..job.clone() })), ("7-7.new", std.json.encode(job)),
+        ] {
+            std.sys.Fs.make_dir_all(order_of(l, name))?
+            std.sys.Fs.write("${order_of(l, name)}/$write", std.bytes.of_str(text))?
+        }
+        std.sys.Fs.make_dir_all(place_of(l, "3-7"))?
+        write_outcome(place_of(l, "3-7"), failed("x", false))?
         let gone = tidy(l)
         gone.sort()
-        assert gone == ["2-7", "4-7", "5-7", "6-7", "9-7"]
-        assert names(l) == ["1-7", "3-7"] && std.sys.Fs.exists("${l.work}/worker.lock")? && std.sys.Fs.list(l.work)?.len() == 3 + others.len()
-        assert has_work(l)
-        discard(l, "1-7")
-        assert !has_work(l) && [j.name.clone() for j in open_jobs(l)] == ["3-7"]
+        assert gone == ["2-7", "4-7", "5-7", "6-7"] && names(l) == [good.clone(), "3-7"]
     }
 }
 
 test "without the number of this start of the machine, no work is taken for one of now" {
     assert is_same_boot("a", "a") && !is_same_boot("a", "b") && !is_same_boot("", "") && !is_same_boot("a", "") && !is_same_boot("", "a")
+    assert is_name("1-2") && is_name("1-2-m3") && !is_name("1-2-3") && !is_name("1-2-") && !is_name("1-2-mm3") && !is_name("1") && !is_name("1-2-m3-4") && !is_name("1-é")
 }
 
-test "a result names nothing outside of its directory" {
+test "what a worker leaves is read as from a stranger" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("worker")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
-        need_directory(l)?
-        write_there(l, "1-7", "done", std.json.encode(some_result()))?
-        assert read_outcome(l, "1-7") == .Some(some_result())
-        let good = some_result().packed ?? fail std.sys.io(.Invalid, "")
-        let bad: Vec<bs.vcs.Packed> = [
-            bs.vcs.Packed { new: ["pack-/../../x"], ..good.clone() }, bs.vcs.Packed { old: ["../pack-a"], ..good.clone() }, bs.vcs.Packed { stay: [""], ..good.clone() },
-            bs.vcs.Packed { new: ["pack-a.keep"], ..good.clone() }, bs.vcs.Packed { index: ["multi-pack-index/../../HEAD"], ..good.clone() },
-            bs.vcs.Packed { graph: ["../packs"], ..good.clone() }, bs.vcs.Packed { graph: ["graph-\n"], ..good.clone() },
-        ]
-        for p in bad {
-            write_there(l, "1-7", "done", std.json.encode(Outcome { packed: .Some(p.clone()), ..some_result() }))?
-            assert read_outcome(l, "1-7") is .None && has_outcome(l, "1-7")
+        furnish(l)?
+        prepare(l, .None)?
+        let name = order(l, "this", "")?
+        let place = place_of(l, name)
+        let done = "$place/done"
+        std.sys.Fs.make_dir_all(place)?
+        let fine = std.json.encode(Outcome { made_by: "1\u{1b}[31m".repeat(100), failed: .Some("bad\u{202e}\nline\u{1b}]0;x\u{7}".repeat(10_000)), again: true, ..failed("", false) })
+        std.sys.Fs.write(done, std.bytes.of_str(fine))?
+        let out = read_outcome(l, name) ?? fail std.sys.io(.NotFound, "done")
+        let reason = out.failed ?? ""
+        assert reason.len() < 2100 && out.made_by.len() < 100
+        for bad in ["\u{1b}", "\u{202e}", "\u{7}"] { assert !reason.contains(bad) && !out.made_by.contains(bad) }
+        // Too much, no text, another version, numbers that are none.
+        for text in ["", "[", "{\"format\":3}", "{\"format\":99999999999999999999}", std.json.encode(failed("x", false)).replace("\"milliseconds\":0", "\"milliseconds\":-1"), " ".repeat(MOST_TEXT + 1)] {
+            std.sys.Fs.write(done, std.bytes.of_str(text))?
+            assert (bs.system.beginning(text, 200), read_outcome(l, name)) == (bs.system.beginning(text, 200), Option<Outcome>.None)
         }
-        // A key becomes a path as well.
-        write_there(l, "2-7", "job.json", std.json.encode(Job { storage_key: "../../etc", ..some_job("") }))?
-        assert read_job(l, "2-7") is .None
+        std.sys.Fs.write(done, b"\xff\xfe")?
+        assert read_outcome(l, name) is .None
+        // Something that is no file, or that a link leads to: at its place, or on the way.
+        let elsewhere = tmp.join("elsewhere")?
+        std.sys.Fs.make_dir_all(elsewhere)?
+        std.sys.Fs.write("$elsewhere/done", std.bytes.of_str(std.json.encode(failed("x", false))))?
+        std.sys.Fs.remove(done)?
+        std.sys.Fs.symlink("$elsewhere/done", done)?
+        assert read_outcome(l, name) is .None && !has_outcome(l, name)
+        std.sys.Fs.remove(done)?
+        std.sys.Fs.make_dir_all(done)?
+        assert read_outcome(l, name) is .None && !has_outcome(l, name)
+        std.sys.Fs.remove_tree(place)?
+        std.sys.Fs.symlink(elsewhere, place)?
+        assert read_outcome(l, name) is .None && !has_outcome(l, name) && !is_claimed(l, name)
+        std.sys.Fs.remove(place)?
+        // The server knows what a job is about, and times are within what can be.
+        std.sys.Fs.make_dir_all(place)?
+        std.sys.Fs.write("$place/begun", b"x\n")?
+        let far = std.sys.FileTime.At(std.time.Timestamp { ns: 9_000_000_000_000_000_000 })
+        std.sys.Fs.set_times("$place/begun", far, far)?
+        let job = open_jobs(l)[0].clone()
+        assert begun_at(l, job) <= wall_ms() && begun_at(l, job) >= job.job.made_at
+        let lock = std.sys.Fs.open("${results_in(l)}/worker.lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+        std.sys.Fs.write_all(lock, std.bytes.of_str(std.json.encode(Present { pid: std.u64.MAX, version: "\u{1b}".repeat(500), is_child: false, since: std.i64.MAX })))?
+        let who = present(l) ?? fail std.sys.io(.NotFound, "present")
+        assert who.since <= wall_ms() && !who.version.contains("\u{1b}") && who.version.len() < 100
+        assert look(l).whose == .Service && look(l).doing is .None && look(l).waiting == 1
     }
 }
 
-test "whoever holds the lock does a job, and too many tries end it" {
+test "a worker of another user reads a repository only while there is a job about it" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("worker")?
         defer { tmp.close()? }
-        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git } {
-            let l = bs.store.Layout.new(tmp.path())
-            need_directory(l)?
-            write_there(l, "1-7", "job.json", std.json.encode(some_job(this_boot())))?
-            {
-                let fd = std.sys.Fs.open("${place_of(l, "1-7")}/claim", .ReadWriteCreateNoFollow)?
-                defer std.sys.Fs.close_quiet(move fd)
-                std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
-                assert is_claimed(l, "1-7") && do_job(l, "1-7") == .Taken
-            }
-            assert !is_claimed(l, "1-7")
-            write_there(l, "1-7", "begun", "x\n")?
-            assert do_job(l, "1-7") is .Wait(_)
-            write_there(l, "1-7", "begun", "x\n".repeat(MOST_TRIES))?
-            assert do_job(l, "1-7") == .Done
-            let said = read_outcome(l, "1-7") ?? fail std.sys.io(.NotFound, "done")
-            assert (said.failed ?? "").contains("was ended 4 times") && !said.again
-            // Whoever comes later finds the result.
-            assert do_job(l, "1-7") == .Done && do_job(l, "2-7") == .Left
-            // There is no repository in it, which is a failure and not the end of the process.
-            write_there(l, "3-7", "job.json", std.json.encode(some_job(this_boot())))?
-            assert do_job(l, "3-7") == .Done && (read_outcome(l, "3-7") ?? fail std.sys.io(.NotFound, "done")).failed is .Some(_)
+        let l = bs.store.Layout.new(tmp.path())
+        furnish(l)?
+        let (dir, other) = (l.repository(KEY), l.repository(OTHER_KEY))
+        prepare(l, .Some(own_group(tmp.path())?))?
+        assert [mode_of(p)? for p in [l.work.clone(), orders_in(l), results_in(l)]] == [488, 488, 504]
+        let _ = tidy(l)
+        assert mode_of(dir)? == 448 && mode_of(other)? == 448
+        let (one, two) = (order(l, "a", "a1")?, order(l, "b", "a2")?)
+        assert mode_of(dir)? & 40 == 40 && mode_of("$dir/refs/heads")? == 488 && mode_of("$dir/HEAD")? == 416 && mode_of(l.repositories)? == 456
+        // `doctor` finds nothing wrong with what the server opened.
+        assert group_there(l, l.repositories) is .Some(_) && group_there(l, dir) is .Some(_) && group_there(l, other) is .None
+        assert mode_of("${order_of(l, one)}/order.json")? & 32 == 32 && mode_of(order_of(l, one))? & 40 == 40
+        assert mode_of(other)? == 448
+        // Git makes a file that only the server can read, and then the maintenance says that the repository changed.
+        std.sys.Fs.write("$dir/new", [])?
+        set_mode("$dir/new", 384)?
+        // Somebody else let everybody write into others.
+        std.sys.Fs.make_dir_all("$dir/loose")?
+        std.sys.Fs.write("$dir/loose/file", [])?
+        set_mode("$dir/loose/file", 438)?
+        set_mode("$dir/loose", 511)?
+        open_again(l, KEY)
+        assert mode_of("$dir/loose")? == 488 && mode_of("$dir/loose/file")? == 416
+        open_again(l, OTHER_KEY)
+        assert mode_of("$dir/new")? == 416 && mode_of(other)? == 448
+        // The server does not walk through files of another user.
+        std.sys.Fs.make_dir_all(place_of(l, one))?
+        discard(l, one)
+        assert mode_of(dir)? & 40 == 40 && std.sys.Fs.exists(place_of(l, one))?
+        discard(l, two)
+        assert mode_of(dir)? == 448
+        // The next server finds one that was left open.
+        set_mode(other, 493)?
+        let _ = tidy(l)
+        assert mode_of(other)? == 448
+        // Without a user for the worker, nobody else may enter anything.
+        prepare(l, .None)?
+        assert [mode_of(p)? for p in [l.work.clone(), orders_in(l), results_in(l)]] == [448, 448, 448]
+    }
+}
+
+test "a worker that never comes to an end keeps the server waiting for a while only" {
+    provide { TestMachine, std.Log.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("worker")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        furnish(l)?
+        prepare(l, .None)?
+        let job = make(l, About { limit_s: 1, ..about("") }, { _ => .Ok("") })?
+        std.sys.Fs.make_dir_all(place_of(l, job.name))?
+        let post = std.sys.Fs.open("${results_in(l)}/worker.lock", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move post)
+        std.sys.Fs.lock(post, .ExclusiveNonBlocking)?
+        let claim = std.sys.Fs.open("${place_of(l, job.name)}/claim", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move claim)
+        std.sys.Fs.lock(claim, .ExclusiveNonBlocking)?
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), Crew.Live, Silent, Builder.ByWorker(Starter { args: [] }) } {
+            let said = Builder.finish(l, job.name)
+            assert said is .Nobody { reason } && reason.contains("did not come to an end")
         }
+    }
+}
+
+priv fn started(mut o: Own, program: str) needs { bs.vcs.Sys, std.sys.Clock } {
+    o.pid = bs.vcs.start_beside(program, [], []).to_i32()
+    while bs.vcs.Sys.has_ended(o.pid) == 0 { std.time.sleep(std.time.millis(5)) }
+}
+
+test "a worker that ends with nothing to do is no failure" {
+    provide { TestMachine } {
+        let o = Own {}
+        for _ in 0..5 {
+            started(mut o, "/bin/true")
+            bury(mut o)
+            assert o.pid == 0 && !o.was_cut && o.idle_ends == 0 && o.next_at == 0
+        }
+        started(mut o, "/bin/false")
+        bury(mut o)
+        assert o.pid == 0 && o.was_cut
+        for v in environment() { assert PASSED_ON.any({ name => std.text.from_utf8_lossy(v).starts_with("$name=") }) }
     }
 }

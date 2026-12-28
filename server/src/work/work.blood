@@ -45,6 +45,38 @@ pub fn allowed(who: bs.access.Subject, repository: i64, action: bs.access.Action
     k.repository.clone()
 }
 
+/// The same where it is known whether it is about an issue or a merge request.
+pub fn allowed_on(who: bs.access.Subject, repository: i64, is_merge: bool, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail Failure.Database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    require(bs.access.decide(who, action, .Repository(bs.access.Repository { about: if is_merge { .Merge } else { .Issue }, ..k.facts })))?
+    k.repository.clone()
+}
+
+/// Whether `who` may do `action` to the repository. `false` only after a look that worked: a database that does not
+/// answer is a failure and no answer, because something may be deleted afterwards.
+pub fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bool needs { sql.Db } fails { Failure } {
+    let _ = allowed(who, repository, action) catch { Failure.NotFound | Failure.Refused(_) => return false, e => fail e }
+    true
+}
+
+/// The same where it is known whether it is about an issue or a merge request. Somebody may have the right for one and
+/// not the other, and what does not say which one it means is content with either.
+pub fn may_on(who: bs.access.Subject, repository: i64, is_merge: bool, action: bs.access.Action) -> bool needs { sql.Db } fails { Failure } {
+    let _ = allowed_on(who, repository, is_merge, action) catch { Failure.NotFound | Failure.Refused(_) => return false, e => fail e }
+    true
+}
+
+/// An account as if it asked in person, with the rights that it has at this moment. `None` if it may do
+/// nothing any more, and only then.
+pub fn in_person(account: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { Failure } {
+    bs.accounts.subject_of(account) catch {
+        bs.accounts.Problem.Database(e) => fail Failure.Database(e),
+        // Nothing else happens when a row is read.
+        _ => fail Failure.Git { reason: "the account $account cannot be read" },
+    }
+}
+
 /// Fails unless the verdict is to allow it.
 pub fn require(v: bs.access.Verdict) fails { Failure } {
     match v {
@@ -62,6 +94,10 @@ pub fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Fai
 pub fn changed<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { q.returning_opt<T>() catch { e => fail Failure.Database(e) } }
 pub fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.scalar<i64>() catch { e => fail Failure.Database(e) } }
 pub fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.exec() catch { e => fail Failure.Database(e) } }
+/// As `bs.db.aged`: the time to compare with when something is deleted for its age.
+pub fn aged(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } { bs.db.aged_or_error(grace) catch { e => fail Failure.Database(e) } }
+/// As `bs.db.waits_from`: when the wait of something begins that is deleted for its age.
+pub fn waits_from() -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } { bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) } }
 pub fn run_unique(q: sql.Query, taken: Failure) -> i64 needs { sql.Db } fails { Failure } {
     q.exec() catch {
         sql.Error.UniqueViolation => fail taken.clone(),

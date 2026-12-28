@@ -199,13 +199,13 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     let (settings, vars): (Vec<str>, Vec<str>) = (["tar.umask=0022", BIG_IN_PIECES], [])
     let is_with_files = large is .Some(f) && !f.files.is_empty()
     if large is .Some(f) && is_with_files {
-        // This very program, also right after an update has put another one in its place. With `required`, Git gives up if it
-        // does not start or fails for a file. Otherwise the archive would have pointers under the name of the files.
+        // With `required`, Git gives up if our program does not start or fails for a file.
+        // Otherwise the archive would have pointers under the name of the files.
         settings.push("filter.lfs.required=true")
-        settings.push("filter.lfs.process=/proc/${std.sys.Process.pid()}/exe lfs-filter")
+        settings.push("filter.lfs.process=$OWN_PROGRAM lfs-filter")
         vars = large_variables(f)
     }
-    open_stream(repo, Command { args, settings, vars, quota: .Some(archive_quota()), broken_by: if is_with_files { .Some(LOST_LARGE_FILE) } else { .None } }, .Stream)?
+    open_stream(repo, Command { args, settings, vars, starts_own: is_with_files, quota: .Some(archive_quota()), broken_by: if is_with_files { .Some(LOST_LARGE_FILE) } else { .None } }, .Stream)?
 }
 
 priv fn archive_quota() -> Quota needs { Engine } {

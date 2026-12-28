@@ -10,16 +10,28 @@ pub struct Repository {
     /// `GIT_QUARANTINE_PATH`. Reading then sees them too.
     pub incoming: Option<str> = .None,
     /// The directory of another repository whose objects can be read as if they were here: to compare
-    /// with a fork before anything of it was fetched. Nothing may be written with this set.
+    /// with a fork before anything of it was fetched. What is written with this set may need the other repository, so only
+    /// [[write_beginning]] does it, and brings everything afterwards.
     pub beside: Option<str> = .None,
     /// Questions about it may use much memory, because one that may not was not enough. Only
     /// [[in_room]] sets it.
     pub is_roomy: bool = false,
     /// An open file that every process inherits which works in it, with a number of 10 or more, or -1.
     pub claim: i32 = -1,
+    /// When every command of Git in it has to be over, however long each may take. [[Repository.within]] or [[Repository.during]] sets it.
+    pub until: Option<u64> = .None,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
+/// The same, for work that has to be over with `effort`.
+pub fn Repository.during(r: Repository, effort: Effort) -> Repository {
+    let out = r.clone()
+    out.until = .Some(effort.until)
+    out
+}
+
+/// The same repository, for work that may take so long in all. After that every command fails with [[Error.TooSlow]].
+pub fn Repository.within(r: Repository, ms: u64) -> Repository { Repository { until: .Some(std.u64.saturating_add(now_ns(), ns_of(ms))), ..r.clone() } }
 
 /// One call of Git. What it is asked never comes from a shell, and every argument from outside is
 /// a checked type or stands behind `--` or `--end-of-options`.
@@ -35,6 +47,8 @@ priv struct Command {
     priv limit_ms: u64 = QUICK_MS,
     /// The most seconds of the processor, for it and for each process that it starts. 0 for no limit.
     priv cpu_s: u64 = 0,
+    /// The most bytes of one file that it writes. 0 for no limit.
+    priv most_file: u64 = 0,
     /// When it has to be over, on the clock of `now_ns`, with the wait for a slot. For [[Effort]].
     priv until: Option<u64> = .None,
     priv slot: Slot = Slot.Short,
@@ -47,12 +61,16 @@ priv struct Command {
     priv only_new: bool = false,
     /// Nobody waits for it, so it leaves the processor and the disk to those that somebody waits for.
     priv steps_back: bool = false,
+    /// It starts this very program, as [[OWN_PROGRAM]].
+    priv starts_own: bool = false,
     /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
     priv is_fsck: bool = false,
     /// What it may take while somebody waits for its answer, if a repository decides how much that is.
     priv quota: Option<Quota> = .None,
     /// With these words among its errors a stream was not whole, also if Git was content.
     priv broken_by: Option<str> = .None,
+    /// With anything at all among its errors a stream was not whole. Git can leave out what it cannot read, say so, and end well.
+    priv is_strict: bool = false,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
@@ -100,8 +118,23 @@ priv const SETTINGS: [str; 29] = [
     "tar.tgz.command=git archive gzip",
 ]
 
+/// This very program for a Git with [[Command.starts_own]], also right after an update has put another one in its place. It
+/// is an open file that Git inherits: a server that hides from others of its user cannot be found by them in /proc.
+priv const OWN_PROGRAM: str = "/proc/self/fd/4"
+
+/// The open file of this program, with a number that a child can inherit. Whoever asks closes it.
+priv fn own_program() -> i32 needs { Machine } fails { Error } {
+    let path = "/proc/self/exe"
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail system("open this program", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let copy = Sys.keep(fd.borrow().raw_fd())
+    if copy < 0 { fail system("open this program", std.sys.io_of(0 - copy, path)) }
+    copy
+}
+
 /// Starts Git. The child holds a slot until it is ended.
-priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machine } fails { Error } {
+priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Machine } fails { Error } {
+    let cmd = if repo is .Some(r) && r.until is .Some(last) { Command { until: .Some(std.num.min(last, asked.until ?? last)), ..asked.clone() } } else { asked.clone() }
     let words = Words {}
     words.add(Engine.found().program)
     if repo is .Some(r) {
@@ -146,17 +179,20 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     let slot = slot_of(repo, cmd)
     let may = Engine.found().allowance(slot)
     may.seconds = cmd.cpu_s
+    may.file = cmd.most_file
+    let own = if cmd.starts_own { own_program()? } else { -1 }
+    defer { if own >= 0 { std.sys.close_raw(own) } }
     take_slot(cmd, slot)?
     let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
     if changed is .Some(dir) { Engine.begin_change(dir) }
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if repo is .Some(r) { r.claim } else { -1 }) catch {
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if own >= 0 { own } else if repo is .Some(r) { r.claim } else { -1 }) catch {
         e => {
             if changed is .Some(dir) { Engine.end_change(dir) }
             fail e
         },
     }
     child.quota = cmd.quota
-    if cmd.until is .Some(until) { child.until_ns = .Some(until) }
+    if cmd.until is .Some(end) { child.until_ns = .Some(end) }
     child.is_change = changed is .Some(_)
     if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.

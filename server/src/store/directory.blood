@@ -31,6 +31,9 @@ pub struct Layout {
     pub artifacts: str,
     /// Jobs for a process of its own, see `bs.worker`. All of it can be missing or go: then they are done again.
     pub work: str,
+    /// Where the server packs repositories, see `bs.maintenance`. No other process has anything to do there. All of it can be
+    /// missing or go: then it is done again.
+    pub packing: str,
 }
 
 pub fn Layout.new(dir: str) -> Layout {
@@ -50,6 +53,7 @@ pub fn Layout.new(dir: str) -> Layout {
         logs: std.path.join(dir, "logs"),
         artifacts: std.path.join(dir, "artifacts"),
         work: std.path.join(dir, "work"),
+        packing: std.path.join(dir, "packing"),
     }
 }
 
@@ -185,7 +189,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
         let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let owner = owner_of(fd, l.root)?
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.new_large_files()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.packing.clone(), l.new_large_files()] {
             if !std.sys.Fs.exists(path)? { continue }
             if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
             refuse_unsafe(path, .Some(owner))?
@@ -291,7 +295,7 @@ pub fn remove_new_repositories(l: Layout) -> u64 needs { std.sys.Fs } fails { st
 /// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.packing.clone()] {
             if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
         }
         let arriving = l.new_large_files()
@@ -358,7 +362,7 @@ priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Er
 }
 
 priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.database.clone()]
+    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone(), l.large_files.clone(), l.work.clone(), l.packing.clone(), l.database.clone()]
     for end in BESIDE { ours.push("${l.database}$end") }
     let lock = lock_file(l)?
     if !(lock is .Foreign) { ours.push(l.lock.clone()) }
@@ -380,6 +384,9 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
     if std.sys.Fs.exists(l.work)? {
         // A worker can already be waiting there, and it can be a disk of its own.
         if first_entry(l.work, { name => name != WORKER_LOCK && name != WORKER_LEASH && name != "lost+found" })? is .Some(name) { return .Some("work/$name") }
+    }
+    if std.sys.Fs.exists(l.packing)? {
+        if first_entry(l.packing, { name => name != "lost+found" })? is .Some(name) { return .Some("packing/$name") }
     }
     if std.sys.Fs.exists(l.large_files)? {
         if first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(name) { return .Some("large-files/$name") }

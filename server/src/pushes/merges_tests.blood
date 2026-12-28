@@ -71,12 +71,12 @@ test "whoever starts after a crash finishes the merge, or forgets it" {
                 let _ = Pushes.change_refs(bs.repositories.person(1), 1, [to(MAIN, "", "a"), to(DEV, "", "b")])?
                 let b = begun(2)?
                 let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
-                assert try_announce(running, b.path, .None, [change.clone()], .Some(wish("b")))? is .None
+                assert try_announce(running, b.path, .None, [change.clone()], .Merge(wish("b")))? is .None
                 assert standing()?.intents == 1
                 // A second one that comes now does not get in between.
                 let second = begun(1)?
                 let other = Underway.find(second.push) ?? fail Failure.NotUnderWay
-                assert try_announce(other, b.path, .None, [change.clone()], .Some(wish("b")))? == .Some(MAIN.clone())
+                assert try_announce(other, b.path, .None, [change.clone()], .Merge(wish("b")))? == .Some(MAIN.clone())
                 // Neither does a comparison take it for one that was cut short.
                 assert Pushes.reconcile(1)? == 0 && standing()?.intents == 1
                 if has_moved { assert Pretend.change(path, b.push, change) }

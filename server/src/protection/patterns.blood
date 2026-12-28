@@ -11,45 +11,60 @@ priv const MOST_FILES: u64 = 50
 /// Whether `text` is as `pattern` says. It takes at most as many steps as both lengths multiplied,
 /// whatever somebody writes into a pattern.
 pub fn fits(pattern: str, text: str) -> bool {
+    let steps: u64 = 0
+    fits_within(pattern, text, mut steps, 0xffff_ffff_ffff_ffff) ?? false
+}
+
+/// As [[fits]]. Adds to `steps` what it took, and answers nothing once that is more than `most`.
+priv fn fits_within(pattern: str, text: str, mut steps: u64, most: u64) -> Option<bool> {
     let p = std.bytes.of_str(pattern)
     let t = std.bytes.of_str(text)
     // Most patterns begin with letters, and most texts with other ones.
     let same: u64 = 0
     while same < p.len() && p[same] != '*' {
-        if same >= t.len() || t[same] != p[same] { return false }
+        if same >= t.len() || t[same] != p[same] { break }
         same += 1
     }
-    if same == p.len() { return t.len() == p.len() }
+    steps += same + 1
+    if steps > most { return .None }
+    if same == p.len() { return .Some(t.len() == p.len()) }
+    if p[same] != '*' { return .Some(false) }
     // The places in the pattern where the text read so far can end.
     let seen: Vec<u64> = Vec.filled<u64>(p.len() + 1, 0)
     let now: Vec<u64> = []
-    reach(p, same, 1, mut seen, mut now)
+    reach(p, same, 1, mut seen, mut now, mut steps)
     for i in same..t.len() {
         let round = i - same + 2
         let next: Vec<u64> = []
         for at in now {
+            steps += 1
+            if steps > most { return .None }
             if at == p.len() { continue }
             if p[at] == '*' {
                 let end = stars_end(p, at)
-                if end - at >= 2 || t[i] != '/' { reach(p, at, round, mut seen, mut next) }
+                steps += end - at
+                if end - at >= 2 || t[i] != '/' { reach(p, at, round, mut seen, mut next, mut steps) }
             } else if p[at] == t[i] {
-                reach(p, at + 1, round, mut seen, mut next)
+                reach(p, at + 1, round, mut seen, mut next, mut steps)
             }
         }
-        if next.is_empty() { return false }
+        if next.is_empty() { return .Some(false) }
         now = next
     }
-    now.contains(p.len())
+    if steps > most { .None } else { .Some(now.contains(p.len())) }
 }
 
 /// Adds the place `at`, and those behind stars, which can stand for nothing.
-priv fn reach(p: [u8], at: u64, round: u64, mut seen: Vec<u64>, mut into: Vec<u64>) {
+priv fn reach(p: [u8], at: u64, round: u64, mut seen: Vec<u64>, mut into: Vec<u64>, mut steps: u64) {
     let place = at
     while seen[place] != round {
+        steps += 1
         seen[place] = round
         into.push(place)
         if place == p.len() || p[place] != '*' { return }
-        place = stars_end(p, place)
+        let end = stars_end(p, place)
+        steps += end - place
+        place = end
     }
 }
 

@@ -68,7 +68,8 @@ priv fn insert_wiki(who: bs.access.Subject, id: i64, key: str) -> bool needs { s
 priv fn delete_wiki_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let _ = allowed(who, id, .AdminRepository)?
     let (at, by) = (now(), doer(who))
-    let until = at + GRACE_DAYS * DAY_MS
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    let until = from + GRACE_DAYS * DAY_MS
     let gone = run(sql"UPDATE repositories SET deleted_at = $at, deleted_by = $by, purge_after = $until, updated_at = $at WHERE wiki_of = $id AND deleted_at IS NULL")?
     if gone == 0 { fail Failure.NotFound }
     note("wiki_deleted", id, who, "{}")?
@@ -79,22 +80,26 @@ priv fn delete_wiki_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.
 pub struct DeletedWiki { pub id: i64, pub deleted_at: i64, pub purge_after: i64 }
 
 /// The latest first.
-priv fn list_deleted_wikis(who: bs.access.Subject, id: i64) -> Vec<DeletedWiki> needs { sql.Db } fails { Failure } {
+priv fn list_deleted_wikis(who: bs.access.Subject, id: i64) -> Vec<DeletedWiki> needs { sql.Db, std.sys.Clock } fails { Failure } {
     let _ = allowed(who, id, .AdminRepository) catch {
-        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
         e => fail e,
     }
-    sql"SELECT id, deleted_at, purge_after FROM repositories WHERE wiki_of = $id AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC"
+    let over = bs.db.aged_or_error(GRACE_DAYS * DAY_MS) catch { e => fail Failure.Database(e) }
+    sql"SELECT id, deleted_at, purge_after FROM repositories WHERE wiki_of = $id AND deleted_at IS NOT NULL AND purge_after > $over ORDER BY deleted_at DESC, id DESC"
         .query_as<DeletedWiki>() catch { e => fail Failure.Database(e) }
 }
 
 /// Brings a deleted wiki back. If there is a new one by now, that one takes its place among the deleted ones, so nothing is lost.
 priv fn restore_wiki_in(who: bs.access.Subject, id: i64, wiki: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let _ = allowed(who, id, .AdminRepository)?
-    let there = sql"SELECT count(*) FROM repositories WHERE id = $wiki AND wiki_of = $id AND deleted_at IS NOT NULL".scalar<i64>() catch { e => fail Failure.Database(e) }
+    let over = bs.db.aged_or_error(GRACE_DAYS * DAY_MS) catch { e => fail Failure.Database(e) }
+    let there = sql"SELECT count(*) FROM repositories WHERE id = $wiki AND wiki_of = $id AND deleted_at IS NOT NULL AND purge_after > $over"
+        .scalar<i64>() catch { e => fail Failure.Database(e) }
     if there == 0 { fail Failure.NotFound }
     let (at, by) = (now(), doer(who))
-    let until = at + GRACE_DAYS * DAY_MS
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    let until = from + GRACE_DAYS * DAY_MS
     let _ = run(sql"UPDATE repositories SET deleted_at = $at, deleted_by = $by, purge_after = $until WHERE wiki_of = $id AND deleted_at IS NULL")?
     let _ = run(sql"UPDATE repositories SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, updated_at = $at WHERE id = $wiki")?
     note("wiki_restored", id, who, "{}")?
@@ -109,7 +114,7 @@ priv fn prepare_wiki(who: bs.access.Subject, id: i64, c: Change) -> Option<str>
         e => fail e,
     }
     let before = bs.settings.of(id) catch { e => fail setting_failure(e) }
-    let after = bs.settings.merged(before, c.settings) catch { e => fail setting_failure(e) }
+    let (after, _) = bs.settings.merged(before, .None, c.settings) catch { e => fail setting_failure(e) }
     require_local(after)?
     if !is_branch_name(c.wiki_branch) { fail Failure.BadBranch }
     if wiki_in(who, r)? is .Some(w) { require_branch(w.id, c.wiki_branch)?; return .None }

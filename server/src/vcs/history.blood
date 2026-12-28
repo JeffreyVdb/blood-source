@@ -192,3 +192,12 @@ priv fn read_kinds(mut t: Talk, ids: [ObjectId]) -> Vec<Option<ObjectKind>> need
     for _ in ids { out.push(match read_head(mut t)? { .Some(head) => .Some(head.kind), .None => .None }) }
     out
 }
+
+/// Which commits are new, for whoever looks at each of them.
+priv fn list_only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> needs { Machine } fails { Error } {
+    let input = "${from.hex()}\n"
+    for id in without { input = "$input^${id.hex()}\n" }
+    let said = ask(repo, Command { args: ["rev-list", "--max-count=${most + 1}", "--stdin"] }, std.bytes.of_str(input))?
+    let ids = [id for line in split_bytes(said, '\n') if id_of_digits(line) is .Some(id)]
+    if ids.len() > most { .None } else { .Some(ids) }
+}

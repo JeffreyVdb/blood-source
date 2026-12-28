@@ -52,10 +52,10 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
     let at = bs.web.repository_at(call, match id {
         LIST | GET | REVISIONS | RAW => .ReadWiki,
         CREATE | CHANGE | DELETE | RENDERED => .WriteWiki,
-        // Whether a wiki that is off can be deleted is not asked here, and an archived repository can still say what was.
-        DELETED => .ReadRepository,
-        _ => .AdminRepository,
+        // Administrators can still recover a wiki that is switched off. The service checks administration.
+        _ => .SeeRepository,
     })?
+    if !at.it.rights.wiki.includes(.Read) { fail bs.web.missing() }
     match id {
         LIST => list(mut call, at)?,
         CREATE => create(mut call, at)?,

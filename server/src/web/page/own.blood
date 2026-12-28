@@ -26,10 +26,24 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
             let (section, view) = bs.web.page.hooks.look(call, me.subject, .Account(me.account))?
             bs.web.page.reply(mut call, Hooks { page: PAGE, section, hooks: view })?
         },
+        "secrets" => {
+            let shelf = bs.web.page.shelves.shelf(me.subject, .Account(me.account))?
+            bs.web.page.reply(mut call, Secrets { page: PAGE, section: "secrets", shelf })?
+        },
+        "runners" => {
+            let machines = bs.web.page.shelves.machines(call, me.subject, .Account(me.account))?
+            bs.web.page.reply(mut call, Runners { page: PAGE, section: "runners", machines })?
+        },
         "deleted" => deleted(mut call, me)?,
         _ => fail bs.web.missing(),
     }
 }
+
+@derive(std.Json)
+priv struct Secrets { page: str, section: str, shelf: bs.web.page.shelves.Shelf }
+
+@derive(std.Json)
+priv struct Runners { page: str, section: str, machines: bs.web.page.shelves.Machines }
 
 @derive(std.Json)
 priv struct Profile { page: str, section: str, name: str, full_name: str, description: str, website: str, location: str }
@@ -131,7 +145,7 @@ priv fn tokens_of(me: bs.identify.Caller, account: i64) -> Vec<TokenShape> needs
 priv fn names_of(me: bs.identify.Caller, ids: Vec<i64>) -> Vec<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
     let out: Vec<str> = []
     for id in ids {
-        match try bs.repositories.Repositories.get(me.subject, id, .ReadRepository) {
+        match try bs.repositories.Repositories.get(me.subject, id, .SeeRepository) {
             .Ok(r) => out.push("${r.owner}/${r.name}"),
             .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
             .Err(_) => (),

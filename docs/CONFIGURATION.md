@@ -57,6 +57,8 @@ Blood Source takes each setting from the first place that has it:
 | `large_files.uploads_per_person` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS_PER_PERSON` | none | `8` | How many of those one person may send, with all their agents, 1 to 1024. git-lfs sends 8 at once and gives up when it is refused too often, so fewer can make pushes fail |
 | `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
 | `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
+| `releases.file_mb` | `BLOOD_SOURCE_RELEASES_FILE_MB` | none | `2000` | How many MB one file of a [release](RELEASES-AND-TOPICS.md#files) may have, from 1 to 1000000 |
+| `releases.owner_mb` | `BLOOD_SOURCE_RELEASES_OWNER_MB` | none | `50000` | How many MB the releases in the repositories of one owner may have together, including deleted files for 30 days. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
@@ -67,6 +69,7 @@ Blood Source takes each setting from the first place that has it:
 | `actions.artifacts_mb` | `BLOOD_SOURCE_ACTIONS_ARTIFACTS_MB` | none | `10240` | How many MiB all artifacts of one repository may have together, up to 104857600. More are refused until old ones are deleted or their time is over. `0` takes none |
 | `runners.discovery` | `BLOOD_SOURCE_RUNNERS_DISCOVERY` | none | `off` | Where machines of your Tailscale network find this server when they become runners: `off`, `tailscale` for port 3417 of this machine's own address there, or an address and port of Tailscale. It answers only which server this is and a request to join, and only to machines that Tailscale knows. [RUNNERS.md](RUNNERS.md#finding-the-server-with-tailscale) |
 | `runners.tailscale` | `BLOOD_SOURCE_RUNNERS_TAILSCALE` | none | `tailscale` | The program of Tailscale: a name to look for in the directories of the system, or an absolute path |
+| `worker.user` | `BLOOD_SOURCE_WORKER_USER` | none | not set | The user of this machine that [the worker](INSTALL.md#the-worker) runs as, if it is a service of its own. `blood-source.service` sets it. The server then lets this user ask for work and read what a job needs, and starts no worker itself. The user of the server has to be in its group. Without it, the server starts a worker as its own user |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 

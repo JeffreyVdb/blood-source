@@ -6,7 +6,7 @@ Measured on 2026-12-27 on GitHub's standard machines, x86-64 and arm64, in [one 
 - **Raw results** are in [bench/results](../bench/results), this run in `2026-12-27-3`. No round was left out, and no visit had to be repeated. [bench/tables](../bench/tables) makes every table of this page from them, so no number in a table was typed by hand.
 - **How to read the tables:** the median of 5 rounds, in brackets the smallest and the largest. Two programs count as different only if these ranges do not overlap and the medians are at least 10% apart. A value whose middle half spreads over more than 25% of the median is "too noisy" and not printed. "–" means not measured or not possible.
 
-Forgejo and Gitea are mature projects that do far more than Blood Source. Blood Source has no CI, no packages, no wiki, no pages for large files (Git LFS), no mirrors and no releases with files yet, and nobody has run it for years. Please read [what this does not show](#what-this-does-not-show) before you quote a number.
+Forgejo and Gitea are mature projects that do far more than Blood Source. Blood Source has no CI, no packages, no wiki, no pages for large files (Git LFS), no mirrors, and had no releases with files when this was measured, and nobody has run it for years. Please read [what this does not show](#what-this-does-not-show) before you quote a number.
 
 ## In short
 

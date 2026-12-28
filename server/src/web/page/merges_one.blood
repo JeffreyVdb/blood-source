@@ -6,6 +6,9 @@ namespace bs.web.page.merges
 priv struct MergeShape {
     @std.Json(flatten)
     line: bs.web.page.issues.IssueLine,
+    /// The title in pieces, if some of them lead to an external tracker.
+    @std.Json(omit_empty)
+    title_parts: Option<Vec<bs.references.Piece>>,
     base: str,
     /// Null if the base branch is gone.
     base_tip: Option<str>,
@@ -39,10 +42,50 @@ priv struct MayWithMerge {
 }
 
 @derive(std.Json)
-priv struct CheckShape { context: str, state: str, description: str, url: str, at: str }
+pub struct CheckShape { context: str, state: str, description: str, url: str, at: str }
 /// `state` is empty without checks, or `success`, `warning`, `pending` or `failure`.
 @derive(std.Json)
-priv struct ChecksShape { state: str, items: Vec<CheckShape> }
+pub struct ChecksShape { state: str, items: Vec<CheckShape> }
+
+pub fn checks_shape(all: [bs.statuses.Status]) -> ChecksShape {
+    ChecksShape {
+        state: bs.statuses.together(all),
+        items: [CheckShape { context: c.context.clone(), state: c.state.clone(), description: c.description.clone(), url: c.target_url.clone(), at: bs.web.time_text(c.created_at) } for c in all],
+    }
+}
+
+/// The runs of this change that wait until somebody lets them begin, for whoever may do that.
+@derive(std.Json)
+priv struct HeldShape {
+    runs: Vec<bs.web.page.actions.RunLine>,
+    /// The workflows and actions that it changes, as far as Git could say. Null if it could not for any of the runs.
+    paths: Option<Vec<str>>,
+    /// So many more have no place in `paths`.
+    more: u64,
+    /// Git could not say it for at least one run from outside, whatever it said for the others.
+    unknown: bool,
+}
+
+priv fn held_of(s: bs.web.page.Shown, number: i64, head: str) -> Option<HeldShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    if !s.at.may(.ApproveRuns) || !bs.web.from_work(try bs.actions.Actions.is_on(who, id))? { return .None }
+    let filter = bs.actions.Filter { state: "approval", issue: .Some(number), commit: head.clone() }
+    let found = bs.web.from_work(try bs.actions.Actions.runs(who, id, filter, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
+    if found.items.is_empty() { return .None }
+    // Those of the base branch change nothing. The others are mostly about one change, but their base can be another one.
+    let touched = bs.web.from_work(try bs.actions.Actions.touched_by_each(who, id, [r.number for r in found.items]))?
+    let (paths, seen): (Vec<str>, std.Set<str>) = ([], std.Set.new())
+    let (is_known, is_unknown) = (false, false)
+    for i in 0..touched.len() {
+        if touched[i] is .Some(t) {
+            is_known = true
+            for path in t.paths { if seen.insert(path.clone()) { paths.push(path.clone()) } }
+        } else if found.items[i].is_outside { is_unknown = true }
+    }
+    let (names, more) = bs.web.page.actions.named(paths)
+    let changed: Option<Vec<str>> = if is_known { .Some(names) } else { .None }
+    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed, more, unknown: is_unknown })
+}
 
 /// `state` is `waiting`, `approved` or `changes`.
 @derive(std.Json)
@@ -92,7 +135,8 @@ priv struct ConversationPage {
     may: MayWithMerge, timeline: bs.web.page.issues.TimelineShape, talks: bs.web.reviews.TalksShape,
     /// Everybody whom `talks` names.
     people: Vec<bs.web.page.PersonShape>,
-    reviewers: Vec<ReviewerShape>, checks: ChecksShape, merging: MergingShape,
+    reviewers: Vec<ReviewerShape>, checks: ChecksShape, held: Option<HeldShape>, merging: MergingShape, links: Option<bs.web.page.issues.LinksShape>,
+    time: Option<bs.web.page.issues.SpentShape>,
 }
 
 /// The merge request of the address, as it is now.
@@ -111,7 +155,8 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
     let head = commit_in(m.it.head_commit)?
     let behind: u64 = if m.it.is_open() && m.base_tip is .Some(tip) { bs.web.from_git(try bs.browse.relation(s.place, commit_in(tip)?, head))?.behind } else { 0 }
     MergeShape {
-        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(), base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
+        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(),
+        title_parts: bs.web.page.pieces_of(s, [i.title.clone()])?[0].clone(), base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
         merged: if m.it.merged_at is .Some(at) {
             let people = bs.web.page.issues.crew([m.it.merged_by ?? -1])?
             .Some(MergedShape { at: bs.web.time_text(at), by: people.person(m.it.merged_by), method: m.it.merge_method.clone() ?? "", commit: m.it.merge_commit.clone() })
@@ -122,11 +167,11 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
 
 priv fn may_with(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown) -> MayWithMerge needs { bs.web.Services } {
     let me = s.at.who.account_id()
-    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may(.Discuss), s.at.may(.ManageIssues), s.at.may(.WriteRepository), s.at.may(.Propose))
+    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may_on(true, .Discuss), s.at.may(.ManageMerges), s.at.may(.WriteRepository), s.at.may(.Propose))
     let is_author = me == .Some(i.author)
     let is_quiet = i.locked_at is .None || may_manage
     MayWithMerge {
-        comment: may_discuss && is_quiet, react: may_discuss, change: may_write || (may_propose && is_author), manage: may_write, review: may_propose && is_quiet,
+        comment: may_discuss && is_quiet, react: may_discuss, change: may_manage || (may_propose && is_author), manage: may_manage, review: may_propose && is_quiet,
         judge: may_propose && is_quiet && !is_author && m.it.is_open(), merge: may_write && m.it.is_open(),
         cancel: may_write || (m.asked is .Some(a) && me == .Some(a.account_id)),
     }
@@ -140,6 +185,9 @@ priv fn obstacle_shape(o: bs.protection.Obstacle) -> ObstacleShape {
         .ReviewsOpen => plain("reviews"),
         .Behind => plain("behind"),
         .Checks { missing } => ObstacleShape { kind: "checks", has: 0, needs: 0, names: missing.clone() },
+        .Signatures { commit, count } => ObstacleShape { kind: "signatures", has: 0, needs: count, names: [commit.clone()] },
+        .TooManyCommits => ObstacleShape { kind: "too-many-commits", has: 0, needs: bs.signing.MOST_CHECKED.to_i64(), names: [] },
+        .Dependencies { count } => ObstacleShape { kind: "dependencies", has: 0, needs: count, names: [] },
         .ProtectedFiles { paths } => ObstacleShape { kind: "files", has: 0, needs: 0, names: paths.clone() },
     }
 }
@@ -177,14 +225,13 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
     let closed: Option<bs.web.page.issues.ClosedShape> = if i.closed_at is .Some(at) {
         .Some(bs.web.page.issues.ClosedShape { at: bs.web.time_text(at), by: crew.person(i.closed_by), reason: .None })
     } else { .None }
-    let checks = ChecksShape {
-        state: bs.statuses.together(o.checks),
-        items: [CheckShape { context: c.context.clone(), state: c.state.clone(), description: c.description.clone(), url: c.target_url.clone(), at: bs.web.time_text(c.created_at) } for c in o.checks],
-    }
+    let checks = checks_shape(o.checks)
+    let held = held_of(s, i.number, m.it.head_commit)?
     let (merge, may) = (merge_shape(s, i, m)?, may_with(s, i, m))
     bs.web.page.reply(mut call, ConversationPage {
         page: "merge-request", repo: s.repo, merge, text, closed, locked: if i.locked_at is .Some(_) { .Some(i.lock_reason.clone()) } else { .None }, may, timeline, talks,
-        people: crew.persons(names), reviewers, checks, merging,
+        people: crew.persons(names), reviewers, checks, held, merging, links: bs.web.page.issues.links_of(s.at, i)?,
+        time: bs.web.page.issues.time_of(s.at, i)?,
     })?
 }
 

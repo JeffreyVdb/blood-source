@@ -80,7 +80,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
    **3b. First impression.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3b). The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Done on 2026-12-27; see [what it decided](#decided-in-phase-4). Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source. **Phases 4b and 5 then run side by side**, so that the project can soon run its own CI (asked for by the user on 2026-12-27).
-   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
+   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates (done), topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors. Also the first part of easy runners: adding one with one command, and finding machines through Tailscale. **It ends with a live test:** a real machine beside the deployed server is found through Tailscale, becomes a runner, and runs this project's own workflow for x86-64.
    **5b. Speed and memory.** After 4b and 5, before 6 (asked for by the user on 2026-12-28). Everything in [BENCHMARK.md](BENCHMARK.md) where Blood Source is behind: the first visit in a browser, pages that nothing was kept for, memory under load and idle, pushes, and what travels. Goal: ahead of both others wherever that is possible without weakening durability, security or what a page shows; where it is not, say why with a measurement.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI moves over for good: a job leaves GitHub once it has passed on both for a while, and arm64 stays there until a runner with that architecture exists. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
@@ -108,7 +108,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`, as `bs.activity` does.
 - **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
 - **New repositories are private** unless the request says `private: false`.
-- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
+- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams. Since phase 4b there are teams of one's own beside them.
 - **Agents** are accounts that belong to a person and never may do more than that person.
 - **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
 - **Git LFS is not included in phase 2.** It came in [phase 4b](#decided-in-phase-4b), with a store, backups and checks of its own.
@@ -175,19 +175,63 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 
 ### Decided in phase 4b
 
-*The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
+*Dependencies*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
 
-- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
-- **Symbolic links, not copies and not hard links.** Through a hard link the worker could write to a pack, although its unit shows it the repositories read-only. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
-- **The server believes nothing that lies in `work/`.** It takes the new packs out of there, checks their hashes and walks through all that has to stay, before an old pack goes. That costs about half as much as packing does, and it is the only thing that protects the repositories from a damaged or false result.
+- **What somebody may not read neither shows nor holds them back.** Forgejo and Gitea show a placeholder and refuse to close. That tells that something hidden is there. The price is that somebody can close what waits for something they do not know of.
+- **On for every repository, also for those that were there before,** as with both servers. Without a dependency it changes nothing.
+
+*Time tracking*
+
+- **On for every repository, and only for those who may write,** as with both servers.
+- **Everybody who may read an issue sees who spent how much time on it.** Forgejo and Gitea show readers only their own entries in the lists, but tell of all in the timeline. One rule is easier to understand.
+- **Nobody writes down time for somebody else, unless they administer the repository.** Both servers quietly take the caller instead. Here it is refused.
+
+*Another tracker for the issues*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
+
+- **Patterns run on the engine of Blood's package `regex`,** which reads a text once, whatever the pattern is. So it has no lookaround and no backreferences, and patterns that need them are refused. On top of that come limits on length, and 0.1 seconds for all texts of a page.
+- **The address of an issue has to have `{index}`, and nobody can put a placeholder into the name of the host.** Forgejo and Gitea take an address without it, and then every link leads to the same place.
+- **Only plain addresses are links outside.** They carry `nofollow noopener noreferrer`, so the other site does not learn from which private page somebody comes.
+
+*Signed commits*, see [Git and accounts](GIT-AND-ACCOUNTS.md#signed-commits)
+
+- **SSH signatures only.** OpenPGP would need another library, or GnuPG on every server, and a place for people's keys. A branch that asks for signatures refuses it, because it cannot be checked.
+- **Checked in the server, not by `ssh-keygen`.** OpenSSL is loaded anyway, a page with 100 commits would start 100 programs, and nobody has to install OpenSSH for it. The tests compare the result with Git's own.
+- **A signature counts for the committer's address, and only as long as the key and the address are there.** "At that time" cannot be proven: the dates are written by whoever signs.
+- **The server signs with a key of its own what it makes,** instead of refusing merges. It vouches only for the committer that it knows, so not for a name that a client sends.
+- **One rule for all ways to merge.** With a squash the commits do not get into the branch, but who made them is what the rule asks for.
+- **The noreply address counts by its beginning.** A push does not know under which name people see the server. A key of the account of that name is needed all the same.
+
+*Teams*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **Teams beside the roles, not in their place.** Roles stay the simple way for a small organisation, and nothing changes for those that are there. A team is for what a role cannot say: some repositories, or some parts.
+- **Merge requests need the right to read code.** A merge request is code with a talk beside it. With a right of its own it would have shown the code to people who were not given it. Forgejo lets one choose that combination; here it gives nothing, and the page says so.
+- **A team never administers and creates no repositories.** Both would give the owner of a team a way to more rights than somebody meant to give.
+- **Parts that do not exist yet can be chosen already,** so that nobody has to go through all teams again when they come. The page says that they do nothing until then.
+
+*Transfers*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **An offer changes nothing,** also not who may read. Forgejo and Gitea give the receiver the right to read while they decide. Here somebody who types a wrong name has shown nothing but the name of the repository.
+- **It ends after 14 days by a reliable clock.** An offer that nobody answers must not give the repository away a year later, when nobody thinks of it.
+- **Accepting asks again** whether the sender may still give it away, and whether the receiver may have one more. Between the two everything can have changed.
+- **Two answers of the API, as in Forgejo:** 202 if it happened, 201 if it waits.
+
+*Packing and the worker.* [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how both work.
+
+- **Packing is done by the server, not by the worker.** It was in the worker first, and the server checked the result. But old packs are deleted afterwards, and checks that find damage do not find an index that was written on purpose to name objects that are not there. To be sure, the server has to make the index of each new pack itself. Measured with rust-lang/rust, 3.7 million objects, Git 2.56.1, four cores of a busy PC, on 2026-12-28: packing everything took 43 s and 2.1 GB of memory, and making an index of that pack 145 s and 1.7 GB with two threads, before any index over all packs. So a worker that packs costs more than it saves. The price is that a restart in the middle of packing repeats it.
+- **The worker is for what comes from other servers,** and the server does not trust it: a Linux user of its own, orders that only the server writes, results that are read like a request from the internet.
+- **One way in for objects that a worker made:** copied, read from beginning to end by Git, with an index made here. They are only added, and nothing is deleted for them.
+- **Rights of files, and the sandbox of systemd on top.** A repository is opened to the worker's group for as long as a job is about it. The alternative was to have all of them open to the group all the time, which would have meant going through every file at the upgrade and after each push. Users for each job (`DynamicUser=`) would need root when a job begins.
+- **The server is in the group of the worker,** not the other way round. So it needs no capability to give files to that group, and the worker has no group that it could use elsewhere.
+- **With `worker.user`, the server never starts a worker itself.** That one would have every right that the user of its own takes away. Jobs fail then, and the log says why.
+- **An upgrade stops both services.** Nothing of value runs in the worker that could not begin again.
+- **65% of the memory for the server, 25% for the worker,** so that both together leave something for the rest of the machine.
+- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order.
+- **Packing happens beside the repository,** with symbolic links to its packs. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
 - **What the database names of merge requests and of runs that are not done counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
-- **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
-- **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
-- **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
-- **The worker sees less than the server:** its unit shows it `work/`, and the repositories read-only. In the place of everything else in the data directory it has an empty one, so a file that appears later is out of its reach as well. A list of what to hide could only name files that are there when it starts. The server makes the two directories, and a socket in `work/` that answers nothing but workers.
-- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it. Full packs could stay in the worker, because every condition is checked again in the step that deletes.
-- **An ordinary upgrade leaves the worker running.** It ends after its job. Going back, removing, changed settings and a program of the same version stop both.
-- **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
+- **The old packs go only if they were read,** and new ones that would lose something that is needed now are not brought in at all.
+- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it.
+- **Owners take turns with packing,** so that somebody with a thousand repositories does not hold up everybody else.
+- **One rule for everything that is deleted for its age** ([the list](BACKGROUND-WORK.md#what-is-deleted-for-its-age)): after a jump of the clock by more than a day, nothing is old until the whole wait has passed. A clock that counts only while the machine runs was considered, but it begins again with each start. So the server writes down now and then what the clock says, and while it runs it adds up small steps, too. A step of less than a day across a restart cannot be told from a server that was off, so many of those still add up.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 
 - **A deploy key is a subject of its own** in `bs.access.decide`, not an account with few rights. So nothing that asks for a person can take it for one, and what it may do is one line there: read, and write if somebody said so. [SSH.md](SSH.md#deploy-keys) has the rest.
@@ -220,10 +264,18 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
+*Templates*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#templates)
+
+- **What is documented counts, where the two servers do something else:** `$$NAME` keeps the text. [COMPATIBILITY.md](COMPATIBILITY.md#repositories-where-blood-source-differs-from-forgejo) lists what else is different.
+- **Copying asks for the right to see each part.** Readers do not see the webhooks and rules of a repository, so a template does not give them away.
+- **A webhook without its secret is switched off** and not sent unsigned.
+- **A mistake in the file refuses,** instead of making a repository in which variables are left over.
+- **It is not a fork.** Nobody is told later where it came from, so a private template tells nobody about itself.
+
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
 - **Earlier versions of a text keep their files.** Everybody can read those versions, and a file that went with an edit would be lost without a warning.
-- **One table says what uses an attachment.** Releases will get a column there and nothing else of their own.
+- **One table says what uses an attachment.** The files of releases have a column there.
 - **The setup is a commit like any other**, made by whoever asked and with the rules for pushes. So it can be read, changed and taken back, and nothing is hidden in the database.
 - **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
 - **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
@@ -236,6 +288,18 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **An archive that cannot be whole breaks off.** It never has the `ETag` of a whole one, and never ends as if nothing were missing.
 - **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
+*Releases and topics.* How they work is in [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md).
+- **A release is public only once its tag exists.** The transaction that records the push of the tag publishes it, with everything that was changed at the same time, so there is no state in between, also after a crash. If the tag cannot be made, nothing has changed.
+- **Making a tag is a push**, with its checks, its record and the hold of the repository. Rules for tags need no second place.
+- **A push never hides a release.** If its tag is moved or deleted, it says so and stays. A release that disappears because of `git push --delete` would be a loss that nobody asked for.
+- **Deleting a release leaves the tag.** The dialog says so, and where the tag can be deleted.
+- **A file in the list of a release belongs to that release alone.** A text that names its address elsewhere is a link and no use. Otherwise an issue could open the file of a draft to everybody, or keep somebody from deleting it. The notes have ordinary attachments.
+- **A transfer may bring an owner over the limit for files of releases.** Refusing it would be an error that whoever transfers cannot mend. New uploads are refused until there is room.
+- **A name is there once in a release.** Two files with the same name have the same address, and nobody could tell which one they get. That is why `gt release upload --clobber` does not work.
+- **The owner of the repository pays for the files**, with a limit of its own. Jobs upload most of them, and a job has no account to pay with.
+- **No history of the notes.** A change says what it began with, so nobody overwrites another by accident.
+- **Topics of a private repository are nowhere for others**, also not in the number beside a suggestion.
 
 *Wikis.* [WIKI.md](WIKI.md) has all of it.
 - **A wiki is a row among the repositories**, with the number of the one that it belongs to. So backups, packing, checks, limits and deleting need not know of wikis, and the layout on the disk stays as it is.
@@ -288,7 +352,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 
 - **`serve` alone opens the database.** Two writing processes lost 37% of the writes in one probe, and in the other a paced writer failed with `Busy` after 5 s beside one that never paused. Threads on our pool waited 50 ms at most in that test.
 - **What takes seconds or less stays in `serve`:** expiry, schedules, deadlines, webhooks. Separate threads for network, database and heavy work, so that a slow webhook holds up nothing else. A restart delays these by seconds and loses none.
-- **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded.
+- **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded. *Changed in [phase 4b](#decided-in-phase-4b): packing is back in `serve`, and the worker is for what comes from other servers.*
   - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with links to the packs. It writes there, syncs, and renames the result to `done`. `serve` checks the result, then takes the repository's lock, checks again what today's maintenance checks, and installs it.
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
   - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
@@ -305,12 +369,12 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Done: packing in `work/`, the worker with its unit, and before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
+| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. Mirrors come next |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
 
-**Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It is built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's.
+**Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It was built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's. For packing, the argument against it won in the end.
 
 ### Moving from Forgejo or Gitea
 
@@ -463,8 +527,7 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Transfers happen at once, and only to oneself or to an organisation.
-- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
+- Stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -488,7 +551,6 @@ From phase 3:
 *People and settings*
 - The heat map of an organisation with very many repositories took 41 to 74 ms.
 - The lists in the administration were not timed with thousands of accounts.
-- A repository cannot be transferred to another person, because that person would have to accept it first.
 - If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
 
 *Everywhere*
@@ -530,7 +592,6 @@ From phase 4:
 - Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
 - Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
 - A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
-- Dependencies between issues, time tracking and an external tracker are for phase 4b.
 
 *Merge requests*
 - With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
@@ -553,12 +614,46 @@ From phase 4:
 
 From phase 4b:
 
-*The worker*
-- After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.
-- A repository that is purged while it is packed: the packing fails or runs to its end, and what it made is thrown away.
-- An index of a new pack that somebody wrote on purpose, with all hashes right and the wrong objects in it, is not found. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) says what else is not.
-- The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
-- The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.
+*Signed commits*
+- Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.
+- OpenPGP and X.509 are not checked, and nobody can add such a key.
+- An SSH key is for both, logging in and signing. There is no key that may only sign.
+- The key with which the server signs cannot be replaced by hand.
+- Security keys were tested with signatures that a script put together and `ssh-keygen` took, not with a real one.
+
+*Time tracking*
+- There is no page with the times of a whole repository or person. The API has them.
+
+*Teams*
+- Rules for branches name people and the three roles, not teams.
+- The settings of a repository do not show which teams have it. The API does (`repos/{owner}/{repo}/teams`), and so does the page of the team.
+- Labels for a repository and milestones belong to issues and merge requests alike, so whoever may write to one of the two changes them for both.
+
+*Templates*
+- Making a repository from a template runs in the request, as forking does. A client that gives up does not stop it, and then finds the repository when it looks.
+- Topics and an avatar will be copied when repositories have them.
+
+*Transfers*
+- Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
+
+*Packing and the worker*
+- A packing that was not finished when the server ends begins again from the start.
+- The checks before old packs go find damage, not an index that somebody wrote on purpose. Whoever can write into `packing/` can write into the repositories, too.
+- **A worker without a user of its own is not isolated**: in a container, with a unit of your own, or as a child of the server.
+- The worker as a service can send away what it reads, and fill the disk of `work/`. There is no quota.
+- There is no way to stop one job or one packing from the page of administrators.
+- A server that is off for more than a day in every month never deletes anything for its age, and neither does a machine whose clock begins in 1970 at every start.
+- The two users were not tested where SELinux enforces its rules: the containers with AlmaLinux 9 have it switched off.
+- The two services were tested in containers, not on a small machine that is short of memory for both.
+- The system writes no core dump of the server, which makes a crash harder to look into.
+
+*Releases*
+- There are no feeds of releases.
+- The notes have no earlier versions.
+- `gt release upload --clobber` is refused, because the new file comes before the old one is gone.
+- `blood-source release upload` and `download` hold a file in memory, up to 256 MiB. The API and the pages take larger ones.
+- How often a source archive was fetched is not counted.
+- Rows in lists of repositories do not show topics.
 
 *Large files*
 - Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
@@ -568,7 +663,7 @@ From phase 4b:
 - The limit for files in ordinary commits looks at pushes and at files changed through the API. A merge request from a fork can bring a larger one.
 - The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
-- The clean-up runs in the server itself, in the lane for reading. It is meant to move to `blood-source worker`.
+- The clean-up runs in the server itself, in the lane for reading.
 - Files that change through `contents/`, what a runner says at the end of a job, and the lines of its log, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
 - Landlock is not used for the process that makes small pictures, because the filter already refuses to open anything.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
@@ -580,14 +675,14 @@ From phase 4b:
 From phase 5 (still being built):
 
 *Workflows*
-- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- The event `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
-- Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.
 - Two jobs that wait for each other's `concurrency` group wait until somebody cancels one.
 
 *The runner*
 - `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
 - **Open:** artifacts have a limit for each repository, and logs one for each job, but there is none for each owner. Somebody with many repositories can use the disk up to the 200 MB that stay free. What a good limit is, and where an owner sees it, is to be decided before people sign up by themselves.
+- **Open:** a job whose runner was killed before the job began fails as `lost`, like every other. Nothing of it ran, so it could wait for a runner again.
 - There are no groups of runners. A runner is for the whole server, for an account or for one repository.
 - Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
 - Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.

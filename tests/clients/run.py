@@ -105,7 +105,7 @@ def official():
 FIELDS = [
     r"\.errors is missing",
     # Parts of a repository that we do not have.
-    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages|releases|wiki) is missing",
+    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages) is missing",
 ]
 # Requests that the clients make on the official servers only, because of an earlier answer.
 ONLY_THERE = [
@@ -114,11 +114,17 @@ ONLY_THERE = [
     r"(GET|DELETE) user/starred/carol/gear 204", r"(GET|DELETE) repos/carol/gear/subscription 20[04]",
     r"DELETE repos/bob/tool/issues/comments/\{n\}/reactions 204",
     r"GET repos/bob/lathe 301",
+    # The name of an asset is unique in its release here. gt adds the new one before it deletes the old one.
+    r"POST repos/bob/tool/releases/\{n\}/assets 201",
+    r"DELETE repos/bob/tool/releases/\{n\}/assets/\{n\} 204",
     # We answer 201, as Gitea does.
     r"POST repos/bob/tool/actions/variables/stage 204",
 ]
 # Steps that need something only we have.
 ONLY_OURS = [r"project view", r"--add-project"]
+
+# Steps that end in another way.
+OTHER_EXIT = [r"release upload CLOBBER"]
 
 
 def allowed(text, patterns):
@@ -162,7 +168,7 @@ class Clients(unittest.TestCase):
             return [] if allowed(step.name, ONLY_OURS) else [f"shapes.json does not have it for {kind}. Run compare.py --write"]
         out = []
         if not step.is_missing:
-            if step.code != there["exit"]:
+            if step.code != there["exit"] and not allowed(step.name, OTHER_EXIT):
                 out.append(f"exit {step.code}, and {there['exit']} at {kind}")
             out += [f"{a} is missing, {kind} answers it" for a in there["asks"] if a not in step.asks and not allowed(a, ONLY_THERE)]
         for call in step.calls:

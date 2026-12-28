@@ -43,6 +43,7 @@ export type IconName =
   | 'unfold'
   | 'unfold-up'
   | 'unfold-down'
+  | 'key'
   | 'licence'
   | 'download'
   | 'history'

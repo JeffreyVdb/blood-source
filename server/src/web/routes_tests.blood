@@ -90,10 +90,13 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/status", 200, 200),
         ("GET /api/v1/version", 200, 200),
         ("GET /api/v1/settings/api", 200, 200),
+        // Nothing has signed yet in this test.
+        ("GET /api/v1/signing-key.ssh", 404, 404),
         ("GET /api/v1/users/search", 200, 200),
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
         ("GET /api/v1/repos/search", 200, 200),
+        ("GET /api/v1/topics/search", 200, 200),
         ("GET /api/v1/repos/issues/search", 200, 200),
         ("GET /api/v1/users/{username}/repos", 200, 200),
         ("GET /api/v1/repositories/{id}", 404, 404),
@@ -122,6 +125,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/page/admin/hooks/{id}/deliveries/{uuid}", 404, 404),
         ("GET /api/blood-source/v1/page/user/settings/hooks/{id}", 401, 404),
         ("GET /api/blood-source/v1/page/user/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
+        ("GET /api/blood-source/v1/page/org/{org}/settings/teams/{id}", 401, 404),
         ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}", 401, 404),
         ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
         // Bob is no agent of hers.
@@ -132,6 +136,8 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Gitea's projects of organisations and accounts. There are none.
         ("GET /api/v1/orgs/{org}/projects", 404, 404),
         ("GET /api/v1/user/projects", 401, 200),
+        ("GET /api/v1/user/times", 401, 200),
+        ("GET /api/v1/user/stopwatches", 401, 200),
         ("GET /api/v1/users/{username}/projects", 200, 200),
         // Webhooks. There is none.
         ("GET /api/v1/orgs/{org}/hooks", 404, 404),
@@ -220,6 +226,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/user/repos", 401, 200),
         ("POST /api/v1/user/repos", 401, 201),
         ("GET /api/blood-source/v1/waiting", 401, 200),
+        ("GET /api/blood-source/v1/transfers", 401, 200),
+        ("POST /api/blood-source/v1/transfers/{id}/accept", 404, 404),
+        ("POST /api/blood-source/v1/transfers/{id}/refuse", 404, 404),
         ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
         ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
         ("GET /api/blood-source/v1/agents", 401, 200),
@@ -294,12 +303,20 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("PUT /api/v1/orgs/{org}/public_members/{username}", 404, 404),
         ("DELETE /api/v1/orgs/{org}/public_members/{username}", 404, 404),
         ("GET /api/v1/orgs/{org}/teams", 401, 404),
+        ("POST /api/v1/orgs/{org}/teams", 401, 404),
+        ("GET /api/v1/orgs/{org}/teams/search", 401, 404),
         ("GET /api/v1/orgs/{org}/labels", 404, 404),
         ("POST /api/v1/orgs/{org}/labels", 404, 404),
         ("GET /api/v1/orgs/{org}/labels/{id}", 404, 404),
         ("PATCH /api/v1/orgs/{org}/labels/{id}", 404, 404),
         ("DELETE /api/v1/orgs/{org}/labels/{id}", 404, 404),
         ("GET /api/v1/teams/{id}", 401, 404),
+        ("PATCH /api/v1/teams/{id}", 401, 404),
+        ("DELETE /api/v1/teams/{id}", 401, 404),
+        ("GET /api/v1/teams/{id}/repos/{owner}/{repo}", 401, 404),
+        ("PUT /api/v1/teams/{id}/repos/{owner}/{repo}", 401, 404),
+        ("DELETE /api/v1/teams/{id}/repos/{owner}/{repo}", 401, 404),
+        ("GET /api/v1/user/teams", 401, 200),
         ("GET /api/v1/teams/{id}/members", 401, 404),
         ("GET /api/v1/teams/{id}/repos", 401, 404),
         ("GET /api/v1/teams/{id}/members/{username}", 401, 404),
@@ -404,6 +421,11 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Nobody has uploaded this one. Those that exist are in attachments_tests.blood.
         ("GET /attachments/{uuid}", 404, 404),
         ("GET /{owner}/{repo}/attachments/{uuid}", 404, 404),
+        // Files of releases. There is no such repository. What each person gets of those that exist is in tests/releases.
+        ("GET /{owner}/{repo}/releases/latest", 404, 404),
+        ("GET /{owner}/{repo}/releases/latest/download/{name}", 404, 404),
+        ("GET /{owner}/{repo}/releases/download/{tag}/{name}", 404, 404),
+        ("GET /{owner}/{repo}/releases/download/*rest", 404, 404),
         ("GET /api/blood-source/v1/admin/tasks", 401, 403),
         ("GET /api/blood-source/v1/admin/tasks/{id}", 401, 403),
         ("POST /api/blood-source/v1/admin/tasks/{id}/run", 401, 403),
@@ -490,7 +512,7 @@ test "every address has a decision about strangers and unrelated people" {
             // The numbers belong to nobody, or to a team of `hidden`.
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
             let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999")
-                .replace("{oid}", "0".repeat(64)).replace("{size}", "3").replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+                .replace("{oid}", "0".repeat(64)).replace("{tag}", "v1").replace("*rest", "side/v1/a.zip").replace("{size}", "3").replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }

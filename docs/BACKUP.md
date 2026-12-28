@@ -20,7 +20,7 @@ This makes a new directory, named after the time in UTC:
   manifest.json              what is in the backup, with the size and hash of every file
   manifest.sha256            the hash of manifest.json
   database/blood-source.db   the database
-  secrets/secret-key         the key for secrets of webhooks and Actions in the database
+  secrets/secret-key         the key for what is encrypted in the database: secrets of webhooks and Actions, and the key that signs commits
   repositories/ab/ab….git/   every repository and wiki, also deleted ones that can still be brought back
   logs/0/12.log              what job 12 printed
   artifacts/0/34             artifact 34 of a job
@@ -53,7 +53,7 @@ Logs and artifacts do not change either once they are complete. They are linked 
 
 One damaged repository does not stop the backup of all others. The backup is made with what can still be read. The command names the repository and what is wrong, and the exit code is 3. As long as that is so, `--keep` deletes nothing: an older backup may have the repository whole. Such a backup does not count for `--keep` later either.
 
-The same goes for a log or an artifact that is damaged or missing, and for the file `secret-key`, if it is missing or damaged and something in the database needs it. A backup without that key can be restored: all is there except the secrets of webhooks and Actions.
+The same goes for a log or an artifact that is damaged or missing, and for the file `secret-key`, if it is missing or damaged and something in the database needs it. A backup without that key can be restored: all is there except the secrets of webhooks and Actions. As long as they are in the database without their key, the server signs no commits. What it signed before still counts.
 
 **A backup holds all of the server's data**, and the key for the secrets in it. Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
@@ -176,6 +176,7 @@ Good to know:
 - The restored files are copies. They share nothing with the backup.
 - **Only restore a backup from a place that you trust.** Whoever can change a backup can change everything in it: accounts, rights, keys and code. The hashes in the manifest find damage, not intent, because whoever changes a file can change its hash as well. Backups are not signed.
 - Git's settings in each repository are the one thing that is not taken over, because they can start programs. `restore` writes the server's own. Files that change how Git works, such as hooks, are refused. `doctor` says so if any of these appear later.
+- What waits for its deletion [waits for its whole time again](BACKGROUND-WORK.md#what-is-deleted-for-its-age), because the server cannot tell how old the backup is from a clock that may be wrong.
 - After the first start, the server writes the indexes that make repositories fast. Large repositories are slower until then.
 - A directory with anything in it is refused, so nothing is overwritten. The only exception is a file `lock` that Blood Source left there and no process uses.
 - A directory inside the backup is refused too.
@@ -199,7 +200,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
 - `artifacts/unfinished/`, artifacts that jobs were still sending.
-- `work/`, where repositories are packed. A backup can run during packing and is still complete without `work/`. The work begins again after a restore.
+- `packing/`, where repositories are packed, and `work/`, where the [worker](BACKGROUND-WORK.md#the-worker) has its jobs. A backup can run during both and is still complete without them. The work begins again after a restore.
 - `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.

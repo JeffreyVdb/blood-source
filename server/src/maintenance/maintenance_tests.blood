@@ -1,7 +1,7 @@
 /// When maintenance is due, what it keeps, and what goes.
 namespace bs.maintenance
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, bs.ops.Disk, std.Log.Null }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, bs.ops.Disk, std.Log.Null, bs.worker.Rights }
 
 priv const DAY: i64 = bs.db.DAY
 
@@ -52,7 +52,40 @@ test "what is due follows the pushes and the days" {
     c.failures = 1
     c.last_error_at = .Some(14 * DAY)
     assert due(c, 14 * DAY + RETRY_MS - 1) == .Nothing && due(c, 14 * DAY + RETRY_MS) == .Work(.Full)
+    // What a clock wrote down that was years ahead says nothing.
+    let later: Option<i64> = .Some(5000 * DAY)
+    let ahead = Candidate { pushed_at: .Some(DAY), pushes_since: 1, last_repack_at: .Some(DAY), last_full_at: .Some(DAY), ..row() }
+    assert due(ahead, DAY + 1) == .Nothing && due(Candidate { last_repack_at: later, ..ahead.clone() }, DAY + 1) == .Work(.Quick)
+    assert due(Candidate { last_full_at: later, ..ahead.clone() }, 7 * DAY) == .Work(.Full)
+    assert due(Candidate { failures: 9, last_error_at: later, ..ahead.clone() }, 2 * DAY) == .Work(.Quick)
+    assert due(Candidate { created_at: 5000 * DAY, last_full_at: .None, ..ahead }, 7 * DAY) == .Work(.Full)
+    // Any number that a database can hold.
+    for x in [std.i64.MIN, -1, 0, std.i64.MAX] {
+        for now in [std.i64.MIN, 0, 7 * DAY, std.i64.MAX] {
+            let _ = due(Candidate { created_at: x, pushed_at: .Some(x), pushes_since: x, last_repack_at: .Some(x), last_full_at: .Some(x), last_error_at: .Some(x), failures: x, ..row() }, now)
+            let _ = due(Candidate { created_at: x, pushed_at: .Some(x), pushes_since: 1, last_repack_at: .Some(x), ..row() }, now)
+        }
+    }
     assert distance(2) == 2 * RETRY_MS && distance(5) == 16 * RETRY_MS && distance(6) == DAY && distance(99) == DAY
+}
+
+test "a copy of new packs needs room for each of their files" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let place = tmp.path()
+        for d in ["pack", "info/commit-graphs"] { std.sys.Fs.make_dir_all("$place/git/objects/$d")? }
+        let made = bs.vcs.Packed { old: ["pack-o"], new: ["pack-n"], stay: ["pack-s"], index: ["multi-pack-index-1.bitmap", "multi-pack-index"], graph: ["graph-1.graph", "commit-graph-chain"] }
+        let n: u64 = 1
+        for name in ["pack/pack-n.pack", "pack/pack-n.idx", "pack/pack-n.rev", "pack/pack-n.mtimes", "pack/multi-pack-index-1.bitmap", "pack/multi-pack-index",
+            "info/commit-graphs/graph-1.graph", "info/commit-graphs/commit-graph-chain", "pack/pack-o.pack", "pack/pack-s.pack"] {
+            std.sys.Fs.write("$place/git/objects/$name", std.bytes.of_str("x".repeat(n)))?
+            n *= 2
+        }
+        assert bytes_of(place, made)? == 255
+        // The room for pushes is never part of it.
+        assert (try require_left(SPARE + 254, 255)) is .Err(.Broken { .. }) && require_left(SPARE + 255, 255)? == 255
+    }
 }
 
 test "the name of a kept ref says when it was made" {
@@ -125,7 +158,7 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
         provide { Ahead(days) } {
             provide {
                 bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here,
+                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }),
                 NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
             } {
                 let _ = sql.migrate(bs.store.migrations())?
@@ -148,7 +181,15 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 let full = must_have(maintain(l, c, .Full, false))?
                 assert full.result == .Done && has(repo, gone) && has(repo, never)
 
-                days.with({ d => d.store(31, .Release) })
+                // A clock that is suddenly 31 days ahead ends nothing. Once the 30 days have really passed, they are over.
+                bs.fixtures.running()?
+                days.with({ d => d.store(60, .Release) })
+                assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
+                bs.tasks.look_at_clock(0)?
+                days.with({ d => d.store(61, .Release) })
+                bs.tasks.look_at_clock(0)?
+                assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
+                bs.fixtures.running()?
                 // Another repository could need what nothing here leads to.
                 std.sys.Fs.make_dir_all("${l.repositories}/zz/zz.git/objects/info")?
                 std.sys.Fs.write("${l.repositories}/zz/zz.git/objects/info/alternates", b"/elsewhere\n")?
@@ -171,18 +212,20 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 // What is kept beside repositories goes with them. That of the one that is there stays.
                 assert [e.name.clone() for e in std.sys.Fs.list(l.answers())?] == [c.storage_key.clone()].to_vec()
                 // A push is under way, and then it makes a ref for what was about to go.
-                let job = prepare(l, repo, c, .Full)?
-                assert bs.worker.open_jobs(l) == [job.clone()].to_vec() && bs.worker.has_work(l)
-                assert bs.worker.Builder.finish(l, job.name) == .Done && !bs.worker.has_work(l)
-                let (place, made) = (bs.worker.place_of(l, job.name), must_have(must_have(bs.worker.read_outcome(l, job.name))?.packed)?)
+                let ready = prepare(l, repo, c, .Full)?
+                assert ready_for(l, c) == .Some(ready.clone()) && ready.full
+                let (place, made) = (place_of(l, c.storage_key), ready.packed.clone())
                 let known = match bs.vcs.VersionControl.bring_packs(repo, place, made, true, [])? { .Sound { known } => known.clone(), _ => fail Absent {} }
                 bs.pushes.Underway.add(bs.pushes.Running { push: 5, repository: 1, who: .Stranger, secret: "" })
                 assert !try_finish(l, repo, 1, made, true, known)? && has(repo, never)
                 let _ = bs.pushes.Underway.remove(5)
                 point(repo, "refs/heads/found", .Some(never))?
-                // Maintenance finds that job, and gives it up.
+                // Maintenance finds these packs, and gives them up.
                 let kept = must_have(maintain(l, c, .Full, false))?
-                assert kept.result == .Postponed && has(repo, never) && has(repo, gone) && bs.worker.names(l).is_empty()
+                assert kept.result == .Postponed
+                assert has(repo, never)
+                assert has(repo, gone)
+                assert !std.sys.Fs.exists(place)?
                 // The next time sees that ref.
                 assert must_have(maintain(l, c, .Full, false))?.result == .Done
                 assert has(repo, never) && !has(repo, gone) && !has_old(repo.dir)
@@ -203,14 +246,15 @@ test "kept pages follow a push, without a whole maintenance" {
         let l = bs.store.Layout.new(tmp.path())
         provide {
             bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here, NoSecrets,
+            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), NoSecrets,
             bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
         } {
             let _ = sql.migrate(bs.store.migrations())?
             let repo = set_up(l)?
             let resting: std.Map<i64, u64> = std.Map.new()
             let ready: std.Map<i64, i64> = std.Map.new()
-            let _ = look(l, mut resting, mut ready, false)
+            let turns: std.Map<str, u64> = std.Map.new()
+            let _ = look(l, mut resting, mut ready, mut turns, false)
             let names = bs.browse.Answers.names(KEY)
             assert names.len() == 1 && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
             let first = bs.browse.Answers.read(KEY, names[0])
@@ -220,7 +264,7 @@ test "kept pages follow a push, without a whole maintenance" {
             point(repo, "refs/heads/main", .Some(two))?
             let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
             let _ = sql"UPDATE maintenance SET pushes_since = 1".exec()?
-            let _ = look(l, mut resting, mut ready, false)
+            let _ = look(l, mut resting, mut ready, mut turns, false)
             let second = bs.browse.Answers.read(KEY, names[0])
             assert second is .Some(_) && second != first && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 1
             assert std.text.from_utf8_lossy(second ?? []).contains(two.hex())
@@ -236,7 +280,7 @@ test "kept pages follow a push, without a whole maintenance" {
             point(repo, "refs/heads/main", .Some(three))?
             let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
             for _ in 0..2 {
-                let _ = look(l, mut resting, mut ready, false)
+                let _ = look(l, mut resting, mut ready, mut turns, false)
                 assert bs.browse.Answers.read(KEY, names[0]) == second && bs.tasks.is_marked("pages", 1)?
             }
         }
@@ -250,7 +294,7 @@ test "a failure is written down once more each time, and forgotten when it works
         let l = bs.store.Layout.new(tmp.path())
         provide {
             bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-            bs.browse.Answers.Nowhere, bs.worker.Builder.Here,
+            bs.browse.Answers.Nowhere,
             NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
         } {
             let _ = sql.migrate(bs.store.migrations())?
@@ -279,6 +323,7 @@ test "a failure is written down once more each time, and forgotten when it works
 test "only what is over is deleted" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let _ = sql.migrate(bs.store.migrations())?
+        bs.fixtures.running()?
         let now = bs.db.now()
         let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'ann', 'ann', 1, 1)".exec()?
         let (soon, before, idle, old) = (now + DAY, now - 1, now - bs.sessions.IDLE, now - 31 * DAY)
@@ -305,5 +350,130 @@ test "only what is over is deleted" {
         assert bs.db.ids(sql"SELECT id FROM sessions")? == [1] && bs.db.ids(sql"SELECT id FROM invitations ORDER BY id")? == [1, 2, 5, 6]
         assert sql"SELECT count(*) FROM sign_ins".scalar<i64>()? == 1 && sql"SELECT last_at FROM sign_in_failures".scalar<i64>()? == now
         assert clear_rows()? == 0
+    }
+}
+
+test "owners take turns, however many repositories one of them has" {
+    let turns: std.Map<str, u64> = std.Map.new()
+    let owners: Vec<str> = ["ann", "ann", "ann", "ann", "bob", "cyd", "bob"]
+    let order: Vec<str> = []
+    let turn: u64 = 0
+    while !owners.is_empty() {
+        let owner = owners.remove(next_of(owners, turns))?
+        turn += 1
+        turns.insert(owner.clone(), turn)
+        order.push(owner)
+        // An order from a person cut the round short, and a new one begins with more of hers.
+        if turn == 2 { owners.insert(0, "ann")? }
+    }
+    assert order == ["ann", "bob", "cyd", "ann", "bob", "ann", "ann", "ann"]
+}
+
+test "nothing is packed that could fill the disk, and all files of the repository count" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("room")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let repo = bs.vcs.Repository.at(l.repository("a".repeat(32)))
+        let objects = "${repo.dir}/objects"
+        for name in ["pack", "aa"] { std.sys.Fs.make_dir_all("$objects/$name")? }
+        // A file with a hole takes no space, and has a length that the disk could not hold.
+        let large = "${tmp.path()}/large"
+        let fd = std.sys.Fs.open(large, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, bs.ops.free_space(tmp.path())? + 1_000_000_000, b"x")?
+        // It is only a link that is in the repository.
+        std.sys.Fs.symlink(large, "$objects/aa/link")?
+        assert require_space(l, repo, .Full)? > 0
+        std.sys.Fs.rename(large, "$objects/aa/loose")?
+        for kind in [Kind.Full, .Quick] {
+            let said = try require_space(l, repo, kind)
+            assert said is .Err(.Broken { reason }) && reason.contains("not enough space")
+        }
+    }
+}
+
+/// A clock on which some minutes pass whenever somebody asks for the date, as when each repository takes long to look at.
+priv layer Slow(minutes: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        let _ = minutes.with({ m => m.fetch_add(2, .AcqRel) })
+        std.sys.Clock.wall()
+    }
+    fn now() -> u64 { std.sys.Clock.now() + minutes.with({ m => m.load(.Acquire) }) * 60_000_000_000 }
+    ..
+}
+
+test "a round packs something, however long it takes to look at all repositories" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let minutes = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move minutes)
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.Nowhere, NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let _ = set_up(l)?
+            let resting: std.Map<i64, u64> = std.Map.new()
+            let ready: std.Map<i64, i64> = std.Map.new()
+            let turns: std.Map<str, u64> = std.Map.new()
+            provide { Slow(minutes) } { let _ = look(l, mut resting, mut ready, mut turns, false) }
+            assert sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
+        }
+    }
+}
+
+priv fn room_in(repo: bs.vcs.Repository, kind: Kind, free: u64) -> u64 needs { std.sys.Fs } fails { bs.vcs.Error, std.sys.IoError, Trouble } {
+    room_of(bs.vcs.look_ahead(repo, kind == .Full)?, bytes_below("${repo.dir}/objects")?, free)?
+}
+
+test "the room for packing is that of the packs that it really takes, and all new files share it" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.Nowhere, NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let repo = set_up(l)?
+            // Nothing makes it smaller.
+            let noise: Vec<u8> = []
+            let x: u32 = 1
+            for _ in 0..3_000_000 {
+                x = x ^ (x << 13)
+                x = x ^ (x >> 17)
+                x = x ^ (x << 5)
+                noise.push((x & 255).to_u8())
+            }
+            let tip = commit(repo, .None, "first")?
+            let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+            let edit = bs.vcs.Edit.Create { path: must_have(bs.vcs.TreePath.of("large"))?, content: noise, kind: .File }
+            bs.vcs.VersionControl.hold(repo)
+            let large: Option<bs.vcs.Written> = try bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent: .Some(tip), edits: [edit], author: ada.clone(), committer: ada, message: "large" })
+            bs.vcs.VersionControl.release(repo)
+            let .Some(made) = large else { fail Absent {} }
+            point(repo, "refs/heads/main", .Some(made.commit))?
+            assert must_have(maintain(l, candidates(.None)?[0], .Quick, false))?.result == .Done
+            // As much as a small pack takes, and not the large one.
+            let little = SPARE + 17_500_000
+            point(repo, "refs/heads/side", .Some(commit(repo, .None, "second")?))?
+            assert room_in(repo, .Quick, little)? == little - SPARE
+            // More packs of about as many objects: then the large one is among them.
+            let n: u64 = 0
+            while bs.vcs.look_ahead(repo, false)?.stays > 0 {
+                assert n < 9
+                n += 1
+                point(repo, "refs/heads/side$n", .Some(commit(repo, .None, "more $n")?))?
+                assert must_have(maintain(l, candidates(.None)?[0], .Quick, false))?.result == .Done
+            }
+            for kind in [Kind.Quick, .Full] {
+                let refused: Option<u64> = try room_in(repo, kind, little)
+                assert refused is .None && room_in(repo, kind, little + 3_000_000)? == little + 3_000_000 - SPARE
+            }
+        }
     }
 }

@@ -35,17 +35,21 @@ priv const MOST_COUNTED: u64 = 100_000
 /// `site` is the address of this server, for the links.
 pub layer Payloads.On(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup): Payloads needs { csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl } {
     fn of_event(e: bs.events.Event) -> Vec<Parcel> fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.web.FrontOf(setup) } { parcels(site_of(setup), l, e)? }
+        provide {
+            bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup),
+        } { parcels(site_of(setup), l, e)? }
     }
     fn of_test(repository: i64, by: Option<i64>, ref: str) -> Parcel fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.web.FrontOf(setup) } { test_push(site_of(setup), l, repository, by, ref)? }
+        provide {
+            bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup),
+        } { test_push(site_of(setup), l, repository, by, ref)? }
     }
 }
 
 /// There is no request here whose `Host` could say it.
 priv fn site_of(setup: bs.web.Setup) -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
 
-priv bundle Sources = { bs.attachments.Lists, sql.Db, std.Log, bs.accounts.Accounts, bs.issues.Issues, bs.vcs.VersionControl, bs.web.Front }
+priv bundle Sources = { bs.attachments.Lists, sql.Db, std.sys.Clock, std.Log, bs.accounts.Accounts, bs.issues.Issues, bs.signing.Signatures, bs.vcs.VersionControl, bs.web.Front }
 
 // JSON, put together from shapes.
 
@@ -84,6 +88,7 @@ priv struct Detail {
     commit: Option<str> = .None,
     context: Option<str> = .None,
     state: Option<str> = .None,
+    release: Option<i64> = .None,
 }
 
 priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
@@ -117,6 +122,7 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
     if e.kind == "repository.undeleted" { return [of_repository(c, "restored", [])?] }
     if e.kind == "repository.forked" { return fork_of(c)? }
     if e.kind == "status.created" { return status_of(c, dir)? }
+    if e.kind.starts_with("release.") { return release_of(c)? }
     if e.kind.starts_with("issue.") || e.kind.starts_with("merge.") { return of_issue(c, dir)? }
     []
 }
@@ -177,7 +183,7 @@ priv fn person_json(site: str, id: Option<i64>) -> str needs { sql.Db, bs.accoun
 priv struct FamilyRow { is_fork: bool, forks: i64 }
 
 /// The repository for everybody, with nothing in it of forks and originals that not everybody may read.
-priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.RepositoryShape needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
+priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.RepositoryShape needs { sql.Db, std.sys.Clock, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
     let shape = bs.web.repository_shape(r, bs.settings.summary(r.id)?, person(site, .Some(r.owner_id))?, site)
     let id = r.id
     let row = bs.work.first<FamilyRow>(sql"SELECT
@@ -193,7 +199,7 @@ priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.Rep
 
 /// Another repository than the one of the event, or `null` if not everybody may read it. The receiver may
 /// be somebody who cannot.
-priv fn repository_of_others(site: str, id: i64) -> Option<str> needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
+priv fn repository_of_others(site: str, id: i64) -> Option<str> needs { sql.Db, std.sys.Clock, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
     let known = bs.repositories.look_up(.Stranger, id) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { return .None }
     if bs.access.decide(.Stranger, .ReadRepository, .Repository(k.facts)) != .Allow { return .None }
@@ -356,6 +362,7 @@ priv fn beside(c: Context, name: str) -> Option<bs.vcs.ObjectId> needs { sql.Db 
 }
 
 priv fn commit_json(c: Context, git: bs.vcs.Repository, commit: bs.vcs.Commit, mut authors: bs.web.Authors) -> str needs { Sources } fails { bs.work.Failure } {
+    authors.check(git, [commit.clone()])?
     let shape = from_accounts(try bs.web.payload_commit(c.repository, commit, mut authors))?
     let (added, removed, modified): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
@@ -414,6 +421,18 @@ priv fn test_push(site: str, l: bs.store.Layout, repository: i64, by: Option<i64
         ("ref", json(name)), ("before", json(commit)), ("after", json(commit)), ("compare_url", json("")), ("commits", "[${std.text.join(commits, ",")}]"),
         ("total_commits", "${commits.len()}"), ("head_commit", if commits.is_empty() { "null" } else { commits[0].clone() }), ("pusher", c.sender.clone()),
     ])
+}
+
+// Releases.
+
+/// A release that somebody published, changed or deleted. One that was taken back since is a draft, and nobody hears what is in it.
+/// Forgejo and Gitea say nothing either when one is taken back.
+priv fn release_of(c: Context) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let action = match c.event.kind { "release.published" | "release.restored" => "published", "release.edited" => "updated", "release.deleted" => "deleted", _ => return [] }
+    let .Some(r) = bs.releases.look_up(c.detail.release ?? 0)? else { return [] }
+    if r.is_draft { return [] }
+    let shape = bs.web.releases.release_shape(c.repository, r, person(c.site, r.author_id)?, c.site)
+    [parcel_of(c, "release", .None, [("action", json(action)), ("release", std.json.encode(shape))])]
 }
 
 // Checks of commits.

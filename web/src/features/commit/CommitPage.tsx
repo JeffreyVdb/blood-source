@@ -1,11 +1,18 @@
 import * as t from '#texts/commit';
 import * as commits from '#texts/commits';
 import * as changes from '#texts/diff';
-import { createMemo, For, Show } from 'solid-js';
+import { useLocation } from '@solidjs/router';
+import { createMemo, For, lazy, Loading, Show } from 'solid-js';
 import { usePatience, type Later } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
-import type { CommitData, Names, Signer } from '../../api/shapes-history';
-import { commitAddress, pointAddress, repoAddress, shortId } from '../../app/addresses';
+import type { CommitData, Names, Signed, Signer } from '../../api/shapes-history';
+import {
+  accountAddress,
+  commitAddress,
+  pointAddress,
+  repoAddress,
+  shortId,
+} from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { Awaited } from '../../app/Awaited';
@@ -15,14 +22,19 @@ import { Author } from '../../design/Avatar';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
+import { Pieces } from '../../design/Pieces';
 import { CodeShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
+import { useLookingAgain } from '../actions/look-again';
 import { named, RefLabel } from '../commits/CommitRow';
 import { Diff } from '../diff/Diff';
 import { whyEmpty } from '../diff/empty';
-import { linked } from './links';
+import { isChecking } from '../merges/standing';
+import { linkedPieces } from './links';
 import '../commits/history.css';
 import './commit.css';
+
+const Checks = lazy(() => import('../merges/Checks'));
 
 /** `/{owner}/{repo}/commit/{id}` */
 export default function CommitPage() {
@@ -39,6 +51,11 @@ function Commit(props: { data: CommitData }) {
   const later = usePatience(
     () => props.data,
     ({ diff, branches, tags }) => !diff || !branches || !tags,
+  );
+  const location = useLocation();
+  useLookingAgain(
+    () => location.pathname,
+    () => (isChecking(props.data.checks) ? 8000 : undefined),
   );
   const files = () => pointAddress(props.data.repo, { kind: 'commit', name: commit().id });
   const plain = (end: string) => `${commitAddress(props.data.repo, commit().id)}${end}`;
@@ -60,7 +77,11 @@ function Commit(props: { data: CommitData }) {
         <div class="commit-words">
           <div class="commit-top">
             <Heading class="commit-title">
-              <span dir="auto">{commit().subject || commits.noMessage}</span>
+              <span dir="auto">
+                <Pieces
+                  of={commit().subject_parts ?? [{ text: commit().subject || commits.noMessage }]}
+                />
+              </span>
             </Heading>
             <div class="commit-do">
               <a class="button quiet" href={files()}>
@@ -86,17 +107,7 @@ function Commit(props: { data: CommitData }) {
           </div>
           <Show when={commit().body}>
             <p class="commit-body" dir="auto">
-              <For each={linked(commit().body)}>
-                {(part) =>
-                  part.href ? (
-                    <a href={part.href} rel="nofollow noopener noreferrer external">
-                      {part.text}
-                    </a>
-                  ) : (
-                    part.text
-                  )
-                }
-              </For>
+              <Pieces of={linkedPieces(commit().body_parts ?? [{ text: commit().body }])} />
             </p>
           </Show>
           <Show when={commit().cut}>
@@ -161,15 +172,24 @@ function Commit(props: { data: CommitData }) {
               </For>
             </dd>
           </div>
+          <Show when={props.data.checks.state}>
+            <div>
+              <dt>{t.checks}</dt>
+              <dd>
+                <Loading fallback={null}>
+                  <Checks of={props.data.checks} />
+                </Loading>
+              </dd>
+            </div>
+          </Show>
           <Holders repo={props.data.repo} kind="branch" of={props.data.branches} later={later} />
           <Holders repo={props.data.repo} kind="tag" of={props.data.tags} later={later} />
-          <Show when={commit().signature}>
-            {(kind) => (
+          <Show when={commit().signed}>
+            {(signed) => (
               <div>
                 <dt>{t.signature}</dt>
                 <dd>
-                  {kind() === 'unknown' ? t.unknownSignature : kind()}{' '}
-                  <span class="muted">{commits.notChecked}</span>
+                  <Signature kind={commit().signature} of={signed()} />
                 </dd>
               </div>
             )}
@@ -224,6 +244,33 @@ function Person(props: { of: Signer }) {
         <bdi class="muted small email">{props.of.email}</bdi>
       </Show>
     </span>
+  );
+}
+
+/** Who signed a commit, or why that is not certain. Never only that it is "verified". */
+function Signature(props: { kind: string; of: Signed }) {
+  const kind = () => (props.kind === 'unknown' ? t.unknownSignature : props.kind);
+  const doubt = () =>
+    ({
+      wrong: t.signedWrong,
+      'unknown-key': t.signedUnknownKey,
+      'other-address': t.signedOtherAddress,
+      unchecked: t.signedUnchecked,
+    })[props.of.state as Exclude<Signed['state'], 'account' | 'server'>];
+  return (
+    <Show
+      when={props.of.account}
+      fallback={props.of.state === 'server' ? t.signedByServer : doubt()({ kind: kind() })}
+    >
+      {(name) => (
+        <span>
+          {t.signedBy({
+            kind: kind(),
+            name: () => <a href={accountAddress(name())}>{name()}</a>,
+          })}
+        </span>
+      )}
+    </Show>
   );
 }
 

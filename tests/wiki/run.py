@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 from hooks.run import Receiver  # noqa: E402
 from lfs.world import World as LargeWorld, until  # noqa: E402
@@ -275,6 +276,26 @@ class Pages(Case):
         self.assertEqual(text_of(w.ask("carol", "GET", f"{PAGES}/page/Home")), "secret words")
         w.ask("carol", "DELETE", f"{PAGES}/page/Home", want=403)
 
+    def test_a_team_can_have_the_wiki_alone(self):
+        w = self.world(people=("ada", "bob", "carol", "eve"))
+        w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "tool", "private": True}, 201)
+        for who, part in (("carol", "wiki"), ("eve", "code")):
+            team = w.ask("bob", "POST", "orgs/acme/teams", {"name": who, "units_map": {f"repo.{part}": "write"}}, 201)
+            self.assertEqual(team["units_map"][f"repo.{part}"], "write")
+            w.ask("bob", "PUT", f"teams/{team['id']}/members/{who}", None, 204)
+            w.ask("bob", "PUT", f"teams/{team['id']}/repos/acme/tool", None, 204)
+        w.ask("carol", "POST", "repos/acme/tool/wiki/new", {"title": "Home", "content_base64": packed("Words")}, 201)
+        for who, sees in (("carol", True), ("eve", False)):
+            [repo] = w.ask(who, "GET", "repos/search?q=tool")["data"]
+            self.assertEqual((repo["has_wiki"], repo["has_wiki_contents"], repo["has_code"]), (sees, sees, not sees))
+            w.ask(who, "GET", "repos/acme/tool/wiki/pages", want=200 if sees else 404)
+            status, _, _ = w.raw("GET", "/api/blood-source/v1/page/acme/tool/wiki", Authorization="token " + w.tokens[who])
+            self.assertEqual(status, 200 if sees else 404)
+            for way in WAYS:
+                w.git(who, "ls-remote", w.url("acme/tool.wiki.git", who, way), ok=sees)
+                w.git(who, "ls-remote", w.url("acme/tool.git", who, way), ok=not sees)
+
     def test_webhooks(self):
         """`wiki` for each page that is saved, renamed or deleted here, with what the servers say. Not for a push."""
         w, got = self.world(config='[webhooks]\nallowed_hosts = "127.0.0.1"\n'), Receiver()
@@ -496,6 +517,7 @@ class Git(Case):
         key = w.directory(wiki)
         w.ask("bob", "DELETE", "repos/acme/after", want=204)
         w.server.stop()
+        trust_the_clock(w.data)
         self.change(w, "UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL")
         self.change(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
         w.start()

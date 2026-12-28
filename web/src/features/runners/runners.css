@@ -1,0 +1,13 @@
+/* Runners: how each stands, and what it takes. */
+.runner-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.runner-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  margin-block-start: var(--s1);
+}

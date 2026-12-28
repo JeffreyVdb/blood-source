@@ -237,6 +237,8 @@ pub service Merges {
     fn get(who: bs.access.Subject, repository: i64, number: i64) -> Shown fails { bs.work.Failure };
     /// The one for these branches, an open one if there is one, else the newest.
     fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure };
+    /// Looks at its branches now, for the server itself, and fails if that cannot be done. [[Merges.get]] shows what was known before then.
+    fn look(repository: i64, number: i64) fails { bs.work.Failure };
     fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure };
     /// What stands in its way and what `who` may do about it. Ask [[Merges.get]] first, which looks at the branches.
     fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure };
@@ -278,6 +280,7 @@ pub layer Merges.Live: Merges needs { Parts } {
     fn open(who: bs.access.Subject, repository: i64, new: New) -> i64 fails { bs.work.Failure } { open_new(who, repository, new)? }
     fn get(who: bs.access.Subject, repository: i64, number: i64) -> Shown fails { bs.work.Failure } { show_one(who, repository, number)? }
     fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure } { find_one(who, repository, base, head)? }
+    fn look(repository: i64, number: i64) fails { bs.work.Failure } { catch_up(numbered(repository, number)?.id)? }
     fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure } { list_some(who, repository, filter)? }
     fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure } { look_ahead(who, repository, number)? }
     fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> fails { bs.work.Failure } { glances(who, repository, numbers)? }

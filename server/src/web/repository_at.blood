@@ -48,6 +48,11 @@ pub fn At.signed_in(at: At) -> bs.identify.Caller fails { bs.accounts.Problem } 
 /// Whether they may do `action` here. For showing it only: each change is decided by itself.
 pub fn At.may(at: At, action: bs.access.Action) -> bool needs { bs.repositories.Repositories } { (try bs.repositories.Repositories.get(at.who, at.it.id, action)).is_ok() }
 
+/// The same where it is known whether it is about an issue or a merge request.
+pub fn At.may_on(at: At, is_merge: bool, action: bs.access.Action) -> bool needs { bs.repositories.Repositories } {
+    (try bs.repositories.Repositories.may(at.who, at.it.id, action, if is_merge { .Merge } else { .Issue })) == .Ok(true)
+}
+
 /// The routes for an address that ends with something in which `/` can stand, such as the name of a
 /// branch: written as it is, or as `%2F`. The router needs a pattern for each. Both have `id`, the
 /// second one [[AS_WRITTEN]] higher: [[plain_id]] takes it away again.

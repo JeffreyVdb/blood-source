@@ -1,0 +1,107 @@
+/// Signatures by `ssh-keygen` of OpenSSH for one commit, one for each kind of key. Their private halves were thrown away.
+/// Those of security keys were put together by a script, and `ssh-keygen -Y verify` was asked about them.
+namespace bs.vcs
+
+priv const SIGNED: str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Ada <ada@example.org> 1700000000 +0000\ncommitter Ada <ada@example.org> 1700000000 +0000\n\nSigned\n"
+
+priv const ED25519: str = "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAghzuyOGqx1pFVzwVu2MNavRdl49kyG8l70kBiaA5DjOoAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5AAAAQAyKmhAs4zlPNzkGvdXYfrZK6T8ySjXw9NLaVLBvaxft4eeRs7f68g7yFGk1F8c4/WK/mUAGUhAnC56LlbZBMg0="
+priv const ED25519_KEY: str = "SHA256:3y3d2/mFFnZtmZt+OXdnGYaGklyeAL2M8t/h6cJa7Kg"
+
+priv const RSA: str = "U1NIU0lHAAAAAQAAARcAAAAHc3NoLXJzYQAAAAMBAAEAAAEBAIgauqC/OFhXlxOdHcUPYxgnpYqQN7ePuAIDCoDjyc7jWMU8r6LDPtSzdIo0pRQsGOkhjKkXAtqp+olrLyP1dKRiX3ccStrhP6TcPPEXYD8N3SRSGuI2vTQ8XGRsC8u3Z4c65tqbADmNtRTbeLmSr7QI4Zbj9t0Xwrk973opcxWZLverL1Z7j4c3e5wYe23bC9V3oauFda3EeTawa1RXSDjcXyKqI9LjOkqfqWe5cuqJC8on+vGa9BVIvBd1n8pqch94XXKeLmIX7LOdTXCFdxsqa/rwynzR9CWnJhOmCvWIrVFneAJlVcBoWAajfwO2+CcIn4M+94LzhQKQWV0IJBsAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAAEUAAAADHJzYS1zaGEyLTUxMgAAAQBiPAJ8r+HDO+wi/TlsN5fvIAolQHDwI45V9jYK+N5IOLFUw4j4LtvpSaf7+NNOQoWiv+u8NjyU8hpINLtKlS59eg4wMHUwyGagTVlJRKTy5UcOUm3QSbEyYfE39TxM/Do+PE9+J05acXd8bmRAdynwr1Ao8CwFFid1rOdgL8lMtV0cwamJqY88CBbFQIF+ajKggavJDRw8Pi4l6jVhyUE8VFKOKroxGKhtPrrMgyKAR1MzzN1C0RCizuJhBraqKJ81byC6l/NMDs8LSdSrc8lY8NiPJwC5UL7N2tUhpH1pgf/h/Z6rhpRg+W9B8pyidMs4XgX7GacXZEd/07V0US3L"
+priv const RSA_KEY: str = "SHA256:7SAi1RtBLjyqmxw2x50A4QQ7UAFzqMNBxeIGx8WwVuQ"
+
+priv const P256: str = "U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEE+XU8KO4ZEW2kUnBn/kSibd0HyO4dHMJ7PEJtDx9H6I5nA/vze2PP4hbE8uw5R24UjcVwQrqOoSivEnbplPnSTgAAAANnaXQAAAAAAAAABnNoYTUxMgAAAGUAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAEoAAAAhAMppq7WrGPGuaAbft/x1NUJbMrhqc7JCinRzWiBpjnXdAAAAIQDtZ3riaOHGsuQr1vDqcH49wNrDc73yuQO2CeI4YdEi6w=="
+priv const P256_KEY: str = "SHA256:8ltGglap+ra7X6Jr0kk+lw2bacavmPHFZWgeOHiTNCc"
+
+priv const P384: str = "U1NIU0lHAAAAAQAAAIgAAAATZWNkc2Etc2hhMi1uaXN0cDM4NAAAAAhuaXN0cDM4NAAAAGEEgrQ+Vx+hkgqxNV7z6j+/AdzkdXXyOcX2SZPSq5LEGWMp3C3jvqP+9pIIq4qrA9CktCUmvzoY2HexQhEn/4NyXqULRfyDNiYfkRggCMAyRIS5Ai+6Yj9xOvjcIegigTgmAAAAA2dpdAAAAAAAAAAGc2hhNTEyAAAAhAAAABNlY2RzYS1zaGEyLW5pc3RwMzg0AAAAaQAAADEA5/cuIf7pUwFf37hHlJInqmhIdVe/0jhOPZY+cW1a5f+w3JbyuHsAYJfdgpEFnTt9AAAAMCc3fzgf12nSW9vdHgAOwOA3sNaQRWBqs2iFy3Z8rw//4WdOhGLN9JF3AuivYFbnfw=="
+priv const P384_KEY: str = "SHA256:ODvlANd82nV34yEOd/3mFto9/D0M/dt0ty8S+k5onVw"
+
+priv const P521: str = "U1NIU0lHAAAAAQAAAKwAAAATZWNkc2Etc2hhMi1uaXN0cDUyMQAAAAhuaXN0cDUyMQAAAIUEAGv5tmlfw3fRZgrPGLcWiYxth/Tml+MD5oloL3mm5SAYBBqj2gA4xhbNsT8mXYQyKQO8elxZLJRe09gTdNxttJNAAK/qCXCLvBmO3wiF7FojXRSqZKjk7DvEJDB09ED5y1icdXBHxY00ZxS3xi3Isd8wrn65A8G5XnoBPdOglqLifhM6AAAAA2dpdAAAAAAAAAAGc2hhNTEyAAAApwAAABNlY2RzYS1zaGEyLW5pc3RwNTIxAAAAjAAAAEIBcwX6iB+HB5Z1suHNjl+l319TuuhhwVa0d261/t1sAGXQWjfb4RVzhfJW4DeqpywR3Q01e3sdjsFiCJII8EjyTeIAAABCAKqCBEHJBqZeHJvkfEbLrnc0n64nYt4uiJOAvTDxuEnHiHBy4oRzHdvTlqxr5W/U9jVVNv6KAB+sv/JSUcTpgIL8"
+priv const P521_KEY: str = "SHA256:BX7Tk6WU/AgTwbXy/sfss4hT+C1tNarQTP/UguA0+3c"
+
+priv const RSA_SHORT: str = "U1NIU0lHAAAAAQAAAJcAAAAHc3NoLXJzYQAAAAMBAAEAAACBANEf8KW3bvBcC2Gl69Tzp2CgBUGdKNkuncADfgeegIGh62ZR2iNrzf95XyQno7/6vjhcvaOWnsvq6MPssJ2YsBxyJ5EC1JB5ZiWBq2Tj/Hnb/sFEEF1WI6/MEbuxSQWHJ/vT62LljSMpcnbcgcBatv+Pv8RYMDBEmK2dxwwAgnQRAAAAA2dpdAAAAAAAAAAGc2hhNTEyAAAAlAAAAAxyc2Etc2hhMi01MTIAAACAQ+/00DiKlKnn+bmZ0PM73cHJp8i0YlehTrELmBLz5T8Oopa92LKoaS2tFwdDLqz5OXZROtX1GJte/Be07/RxLRiKusZaDiP1b02uz3HHPICNO4Zr3r6xvQOWrO+iD98dk226JEgi73ISLXX1LAp0fyBM73Bhg7CunkHJWNUuGSM="
+
+priv const FOR_FILES: str = "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAghzuyOGqx1pFVzwVu2MNavRdl49kyG8l70kBiaA5DjOoAAAAEZmlsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUxOQAAAECwckuNfPdtlTyWrMpCjktvivpcE6dv/Gm76EHEdZACHcnwEVLaxE3ldtDr660P1mpN02/ME20JlSZwgR1r/4sB"
+
+priv const ED25519_SHA256: str = "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAghzuyOGqx1pFVzwVu2MNavRdl49kyG8l70kBiaA5DjOoAAAADZ2l0AAAAAAAAAAZzaGEyNTYAAABTAAAAC3NzaC1lZDI1NTE5AAAAQBAIYORanaofa7GDq+3DjSbtHHSxi58uS4bJl6Q2uNyDf9cGw60Ls28UTan/l/9BrTyRfrqOUtrxK/K0eoXoXQU="
+
+priv const TOKEN_ED25519: str = "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgjjuGwBFIjQCBb6te1BuxBElMqpBq6sBBeICxqy8VxgEAAAAEc3NoOgAAAANnaXQAAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAUwYbql9w+w3ik/9a2pTJQsD2yr2BpZbQ1kyRtC9s/j5ChFWvY1Ltbsy9Z+MFbJe2Ggtydo5yfbL/gszR/yEOBAEAAAAH"
+priv const TOKEN_ED25519_KEY: str = "SHA256:Vt061yEpNC/fdyFmlj5dB4ezRbuiJ3aC2eU/h/8eFfQ"
+
+priv const TOKEN_P256: str = "U1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQAAAAhuaXN0cDI1NgAAAEEEuypkr4/yMWXPLTwZRwQOErmD/dPM/8oh3KRUkMWuAuqf8Lut/JPaUc+PRKtDEPRBeH0EPJWtPDxEfhGoPZpcBwAAAARzc2g6AAAAA2dpdAAAAAAAAAAGc2hhNTEyAAAAeQAAACJzay1lY2RzYS1zaGEyLW5pc3RwMjU2QG9wZW5zc2guY29tAAAASgAAACEA/H/Dnt0Eo3d9ds4t0qIB2aLWC+wJiJIoQa7Puu4IxqkAAAAhAJDzp9r/IFGvdl3Fp1L85x3JY+v/o1moi7GWcRACDUqNBQAAAAc="
+priv const TOKEN_P256_KEY: str = "SHA256:MMXyLmuW3OQCSZ8v0M7HicN2uqLvU5xXq2UnyaIkmGU"
+
+priv const TOKEN_UNTOUCHED: str = "U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAg7tfn/5sP7vhNQwQG21vVCk2Q0nFGlzRWyBgMnZYvq/4AAAAEc3NoOgAAAANnaXQAAAAAAAAABnNoYTUxMgAAAGcAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAABAX9XJWF9TImQfyZvZb/DSHko2w7W7Udi3M2I2gPGaYu4aOT/tjfTF1tBElzndc8+C/QmYxK0FyEklO3hvlK+oCAAAAAAH"
+
+/// [[SIGNED]] with these lines in front of the empty one.
+priv fn commit_with(headers: str) -> Vec<u8> { bytes_of(SIGNED.replace("\n\n", "\n$headers\n")) }
+
+priv fn armor_of(digits: str) -> str { "$BEGIN\n$digits\n$END" }
+
+priv fn header_of(digits: str) -> str { "gpgsig ${armor_of(digits).replace("\n", "\n ")}\n" }
+
+/// What is said of a commit with these headers.
+priv fn said_of(headers: str) -> (str, ProofState) needs { Engine } {
+    let p = proof_of(commit_with(headers), .Sha1)
+    (p.key, p.state)
+}
+
+test "a signature by every kind of key" {
+    provide { TestMachine, copenssl.Sys } {
+        provide { Engine.Of(test_git()?), Engine.Signing(.None) } {
+            for (digits, key) in [
+                (ED25519, ED25519_KEY), (ED25519_SHA256, ED25519_KEY), (RSA, RSA_KEY), (P256, P256_KEY), (P384, P384_KEY), (P521, P521_KEY),
+                (TOKEN_ED25519, TOKEN_ED25519_KEY), (TOKEN_P256, TOKEN_P256_KEY),
+            ] {
+                let p = proof_of(commit_with(header_of(digits)), .Sha1)
+                assert p == Proof { kind: "SSH", state: .Good, key: key.clone(), email: "ada@example.org" }
+                // One other letter in the message, and it is wrong.
+                let other = bytes_of(std.text.from_utf8_lossy(commit_with(header_of(digits))).replace("Signed", "signed"))
+                assert proof_of(other, .Sha1) == Proof { kind: "SSH", state: .Wrong, key: "", email: "ada@example.org" }
+            }
+        }
+    }
+}
+
+test "never good when in doubt" {
+    provide { TestMachine, copenssl.Sys } {
+        provide { Engine.Of(test_git()?), Engine.Signing(.None) } {
+            let good = header_of(ED25519)
+            assert said_of(good) == (ED25519_KEY.clone(), ProofState.Good)
+            assert said_of("") == ("", ProofState.Unsigned)
+            // For something else than Git, too short a key, and a security key nobody touched.
+            assert said_of(header_of(FOR_FILES)) == ("", ProofState.Wrong)
+            assert said_of(header_of(RSA_SHORT)) == ("", ProofState.Unchecked)
+            assert said_of(header_of(TOKEN_UNTOUCHED)) == ("", ProofState.Unchecked)
+            // Two signatures, two committers, and one for the other kind of repository.
+            assert said_of("$good$good") == ("", ProofState.Unchecked)
+            assert said_of("${good}gpgsig-sha256 x\n") == ("", ProofState.Unchecked)
+            assert said_of("committer Eve <eve@example.org> 1700000000 +0000\n$good") == ("", ProofState.Unchecked)
+            assert proof_of(commit_with(good), .Sha256).state == .Unchecked
+            assert proof_of(commit_with(good.replace("gpgsig ", "gpgsig-sha256 ")), .Sha256).state == .Good
+            // One more header is one more thing that was not signed.
+            assert said_of("${good}encoding latin1\n") == ("", ProofState.Wrong)
+            // Nonsense.
+            assert said_of("gpgsig $BEGIN\n $END\n") == ("", ProofState.Wrong)
+            assert said_of("gpgsig \n") == ("", ProofState.Unchecked)
+            assert said_of(header_of("AAAA")) == ("", ProofState.Wrong)
+            assert said_of(header_of(ED25519[0..80].clone())) == ("", ProofState.Wrong)
+            assert said_of(header_of("${ED25519}AAAA")) == ("", ProofState.Wrong)
+            assert said_of("gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n") == ("", ProofState.Unchecked)
+            assert proof_of(bytes_of("tree x\n$good"), .Sha1).state == .Unchecked
+        }
+    }
+}
+
+test "what the server signs" {
+    provide { TestMachine, copenssl.Sys } {
+        let key = SigningKey { seed: Vec.filled<u8>(32, 7) }
+        let (line, name) = public_line(key)?
+        assert line.starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI") && name.len() == 50
+        provide { Engine.Of(test_git()?), Engine.Signing(.Some(key)) } {
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                assert proof_of(signed(bytes_of(SIGNED), hash), hash) == Proof { kind: "SSH", state: .Good, key: name.clone(), email: "ada@example.org" }
+            }
+        }
+    }
+}

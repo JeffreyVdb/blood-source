@@ -128,12 +128,14 @@ priv struct Facts {
     owns: bool,
     role: Option<bs.access.Role>,
     given: Option<str>,
+    teams: Option<str>,
 }
 
 /// Whether the person `person` may read the repository `id`. They own what their agents own. Missing and hidden ones are the same.
 priv fn can_read(person: i64, id: i64) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
     let .Some(a) = bs.accounts.load_actor(person)? else { return false }
-    let found = bs.db.first<Facts>(sql"SELECT r.is_private, (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS owns, m.role AS role, c.permission AS given
+    let found = bs.db.first<Facts>(sql"SELECT r.is_private, (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS owns, m.role AS role,
+            c.permission AS given, ${bs.access.team_rights_column(person)} AS teams
         FROM repositories r JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $person
         LEFT JOIN collaborators c ON c.repository_id = r.id AND c.account_id = $person
@@ -141,9 +143,9 @@ priv fn can_read(person: i64, id: i64) -> bool needs { sql.Db } fails { bs.accou
     let .Some(f) = found else { return false }
     // Every kind of collaborator may read.
     let given: bs.access.Permission = if f.given.is_some() { .Read } else { .None }
-    let ties = bs.access.Ties { is_admin: a.is_admin, owns: f.owns, role: f.role, given }
+    let ties = bs.access.Ties { is_admin: a.is_admin, owns: f.owns, role: f.role, given, teams: bs.access.team_rights(f.teams) }
     let who = bs.access.Subject.Known { account: bs.access.Account { id: person, is_admin: a.is_admin, belongs_to: .None }, credential: .Person }
-    bs.accounts.may(who, .ReadRepository, .Repository(bs.access.Repository { is_private: f.is_private, ties }))
+    bs.accounts.may(who, .SeeRepository, .Repository(bs.access.Repository { is_private: f.is_private, ties }))
 }
 
 /// A token as [[bs.identify]] needs it.

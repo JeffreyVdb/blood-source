@@ -83,7 +83,7 @@ def fj_accounts(s):
     do("org", "team", "list", "guild", says="Owners")
     do("org", "team", "view", "guild", "Owners")
     do("org", "team", "member", "list", "guild", "Owners", says="bob")
-    do("org", "team", "create", "guild", "Readers2", "--read-permissions", "repo.code", no=True)
+    do("org", "team", "create", "guild", "Readers2", "--read-permissions", "code")
     do("org", "team", "member", "add", "guild", "Owners", "carol")
     do("org", "team", "member", "rm", "guild", "Owners", "carol")
     do("org", "team", "repo", "list", "guild", "Owners")
@@ -108,7 +108,7 @@ def fj_repositories(s):
     do("repo", "edit", "bob/lathe", "--description", "It turns round")
     do("repo", "edit", "bob/lathe", "--archived", "true")
     do("repo", "edit", "bob/lathe", "--archived", "false")
-    do("repo", "edit", "bob/lathe", "--template", "true", no=True)
+    do("repo", "edit", "bob/lathe", "--template", "true")
     do("repo", "edit", "bob/lathe", "--name", "drill")
     do("repo", "view", "bob/lathe")
     do("repo", "delete", "bob/drill", stdin="bob/drill\n")
@@ -127,7 +127,7 @@ def fj_repositories(s):
     do("repo", "units", "bob/tool", "issues", "--enable", "true")
     do("repo", "units", "bob/tool", "projects", "--enable", "true")
     do("repo", "units", "bob/tool", "wiki", "--enable", "true")
-    do("repo", "units", "bob/tool", "releases", "--enable", "true", no=True)
+    do("repo", "units", "bob/tool", "releases", "--enable", "true")
     do("repo", "units", "bob/tool", "actions", "--enable", "true")
     do("repo", "units", "bob/tool", "packages", "--enable", "true", no=True)
     do("tag", "create", "v0.2", "--body", "Second")
@@ -139,8 +139,6 @@ def fj_repositories(s):
     do("milestone", "view", "2.0")
     do("milestone", "edit", "2.0", "--new-title", "2.1", "--state", "closed")
     do("milestone", "delete", "2.1")
-    do("release", "list", no=True)
-    do("release", "create", "v0.1", "--tag", "v0.1", no=True)
     fj_wiki(s)
 
 
@@ -160,6 +158,35 @@ def fj_wiki(s):
     do("wiki", "view", "Nothing", code=1)
     do("wiki", "browse", "Home")
     do("wiki", "clone", "--repo", "bob/tool", "--path", "wiki", where=w.dir)
+
+
+def fj_releases(s):
+    w, do = s.world, s.do
+    do("auth", "add-token", w.tokens["bob"], name="auth add-token")
+    file = w.dir / "tool.bin"
+    file.write_bytes(bytes(range(256)) * 40)
+    do("release", "list")
+    do("release", "create", "One", "--create-tag", "r1", "--body", BODY, "--attach", f"{file}:tool one.bin", name="release create WITH A NEW TAG")
+    do("release", "create", "Again", "--tag", "r1", "--body", "x", code=1, name="release create TWICE")
+    do("release", "create", "Next", "--create-tag", "r2-rc", "--body", "Soon", "--prerelease", "--branch", "main", name="release create A PRE-RELEASE")
+    do("release", "create", "Later", "--create-tag", "r3", "--body", "Not yet", "--draft", name="release create A DRAFT")
+    do("release", "list", says="One")
+    do("release", "list", "--include-prerelease", "--include-draft")
+    do("release", "view", "One", says="The first line")
+    do("release", "view", "r2-rc", "--by-tag", says="Next")
+    do("release", "view", "Nothing", code=1)
+    do("release", "asset", "create", "One", file, name="release asset create")
+    do("release", "asset", "create", "One", file, "sums.txt", name="release asset create WITH A NAME")
+    do("release", "asset", "download", "One", "sums.txt", "--output", w.dir / "got.bin", name="release asset download")
+    do("release", "asset", "delete", "One", "sums.txt")
+    do("release", "edit", "One", "--rename", "Uno", "--body", "Changed")
+    do("release", "edit", "Later", "--draft", "false", name="release edit PUBLISHING")
+    do("release", "view", "r3", "--by-tag", says="Later")
+    do("release", "browse", "Uno")
+    do("release", "delete", "Uno")
+    do("release", "delete", "r3", "--by-tag")
+    do("release", "view", "r3", "--by-tag", code=1, name="release view DELETED")
+    do("tag", "list", says="r1")
 
 
 def fj_issues(s):
@@ -189,12 +216,13 @@ def fj_issues(s):
     do("issue", "view", one, "assignees", says="bob")
     do("issue", "unassign", one, "bob")
     do("issue", "browse", one)
-    do("issue", "depend", "add", one, other, no=True)
-    do("issue", "depend", "list", one)
-    do("issue", "depend", "remove", one, other, no=True)
-    do("issue", "block", "add", one, other, no=True)
-    do("issue", "block", "list", one)
-    do("issue", "block", "remove", one, other, no=True)
+    # Taking one away works, but both servers answer it with 201 and describe 200, and fj goes by what they describe.
+    do("issue", "depend", "add", one, other)
+    do("issue", "depend", "list", one, says="Another")
+    do("issue", "depend", "remove", one, other, code=1)
+    do("issue", "block", "add", one, other)
+    do("issue", "block", "list", one, says="Another")
+    do("issue", "block", "remove", one, other, code=1)
     do("issue", "close", one, "--with-msg", "Done")
     do("issue", "search", "--state", "closed", says="still breaks")
     do("issue", "view", 99, "body", code=1)
@@ -286,7 +314,7 @@ def gt_accounts(s):
     do("team", "member", "add", team, "carol")
     do("team", "member", "remove", team, "carol", "--yes")
     do("team", "repo", "list", team)
-    do("team", "create", "guild", "helpers", "--unit", "repo.code=read", no=True)
+    do("team", "create", "guild", "helpers", "--unit", "repo.code=read")
     w.api("bob", "PUT", f"teams/{team}/members/carol")
     do("org", "member", "remove", "guild", "carol", "--yes")
     do("org", "delete", "guild", "--yes")
@@ -323,7 +351,7 @@ def gt_repositories(s):
     do("repo", "edit", "--allow-squash=true", "--delete-branch-on-merge", "--default-merge-style", "squash")
     do("repo", "edit", "--enable-projects", "--enable-issues", "--enable-pull-requests")
     do("repo", "edit", "--enable-wiki")
-    do("repo", "edit", "--add-topic", "tools", no=True)
+    do("repo", "edit", "--add-topic", "tools")
     do("repo", "edit", "bob/lathe", "--visibility", "private", "--yes")
     do("repo", "archive", "bob/lathe", "--yes")
     do("repo", "unarchive", "bob/lathe", "--yes")
@@ -383,7 +411,6 @@ def gt_repositories(s):
     do("project", "list", says="Board")
     do("search", "repo", "gear", says="carol/gear")
     do("search", "code", "line", no=True)
-    do("release", "list", no=True)
     do("wiki", "list", name="wiki list WITHOUT ONE")
     do("wiki", "create", "Home", "--body", "# A title\n\nWords", "--message", "Begin")
     do("wiki", "create", "First steps", "--body-file", "-", stdin="Begin here\n")
@@ -397,6 +424,46 @@ def gt_repositories(s):
     do("wiki", "delete", "Later steps", "--yes")
     do("wiki", "view", "Later steps", code=1, name="wiki view DELETED")
     do("package", "list", no=True)
+
+
+def gt_releases(s):
+    w, do = s.world, s.do
+    file, other = w.dir / "tool.bin", w.dir / "sums.txt"
+    file.write_bytes(bytes(range(256)) * 40)
+    other.write_text("abc  tool.bin\n")
+    into = w.dir / "into"
+    into.mkdir()
+    do("release", "list")
+    do("release", "create", "g1", file, "--title", "One", "--notes", BODY, "--target", "main", name="release create")
+    do("release", "create", "g1", "--title", "Again", "--notes", "x", code=1, name="release create TWICE")
+    do("release", "create", "g2-rc", "--title", "Next", "--notes", "Soon", "--prerelease")
+    do("release", "create", "g3", "--title", "Later", "--notes", "Not yet", "--draft")
+    do("release", "list", says="Later")
+    do("release", "list", "--exclude-drafts", "--exclude-pre-releases", says="One")
+    do("release", "list", "--json", "id,tag,title,body,draft,prerelease,assets,author,created_at,published_at,target,url", name="release list --json")
+    do("release", "list", "--limit", 1, "--page", 2)
+    do("release", "view", says="One")
+    do("release", "view", "g1", says="The first line")
+    do("release", "view", "g9", code=1)
+    do("release", "upload", "g1", other, name="release upload")
+    do("release", "upload", "g1", other, code=1, name="release upload TWICE")
+    do("release", "upload", "g1", other, "--clobber", code=1, name="release upload CLOBBER")
+    do("release", "asset", "edit", "g1", "sums.txt", "--name", "SHA256SUMS")
+    do("release", "asset", "list", "g1", says="SHA256SUMS")
+    do("release", "download", "g1", "--dir", into, name="release download")
+    do("release", "download", "g1", "--archive", "zip", "--dir", into, name="release download --archive")
+    do("release", "delete-asset", "g1", "SHA256SUMS", "--yes")
+    do("release", "asset", "delete", "g1", "tool.bin", "--yes")
+    do("release", "edit", "g1", "--title", "Uno", "--notes", "Changed", "--prerelease")
+    do("release", "edit", "g1", "--prerelease=false")
+    do("release", "publish", "g3")
+    do("release", "delete", "g1", "--yes")
+    do("release", "delete", "g3", "--yes", "--delete-tag")
+    do("release", "view", "g3", code=1, name="release view DELETED")
+    do("tag", "list", says="g1")
+    do("repo", "edit", "bob/tool", "--add-topic", "tools,embedded")
+    do("repo", "view", "bob/tool", "--json", "topics", says="embedded")
+    do("repo", "edit", "bob/tool", "--remove-topic", "tools")
 
 
 def gt_issues(s):
@@ -423,8 +490,22 @@ def gt_issues(s):
     do("issue", "edit", one, "--set-labels", "bug")
     do("issue", "edit", one, "--add-assignee", "bob", "--remove-assignee", "carol")
     do("issue", "edit", one, "--remove-milestone", "--deadline", "2030-01-02")
-    do("issue", "edit", one, "--add-blocked-by", 2, no=True)
-    do("issue", "edit", one, "--remove-blocked-by", 2, no=True)
+    do("issue", "edit", one, "--add-blocked-by", 2)
+    do("issue", "edit", one, "--remove-blocked-by", 2)
+    do("time", "create", one, "1h30m")
+    do("time", "start", one)
+    do("time", "status", says="It still breaks")
+    do("time", "start", 2)
+    do("time", "cancel", 2, "--yes")
+    do("time", "start", 2)
+    do("time", "stop", 2)
+    do("time", "stop", 2, code=1)
+    do("time", "list", "--total", says="1h30m")
+    do("time", "list", "--issue", one, "--username", "@me")
+    do("time", "list", "--mine", "--json", "id,seconds,issue_number")
+    do("time", "delete", one, w.api("bob", "GET", "repos/bob/tool/issues/1/times")[0]["id"], "--yes")
+    do("time", "create", one, "5m")
+    do("time", "reset", one, "--yes")
     do("issue", "timeline", one)
     do("issue", "lock", one)
     do("issue", "unlock", one)
@@ -562,10 +643,10 @@ def gt_webhooks(s):
     do("webhook", "delivery", "list", one, no=True)
     do("webhook", "create", "http://hooks.example/all", "--events", "create,delete,fork,push,issues_only,issue_assign,issue_label,issue_milestone,issue_comment,"
        "pull_request_only,pull_request_assign,pull_request_label,pull_request_milestone,pull_request_comment,pull_request_review,pull_request_sync,"
-       "pull_request_review_request,repository,status", name="webhook create EVERYTHING")
+       "pull_request_review_request,repository,status,release", name="webhook create EVERYTHING")
     do("webhook", "create", "http://hooks.example/groups", "--events", "issues_only,pull_request", name="webhook create GROUPS")
     do("webhook", "create", "http://hooks.example/wiki", "--events", "wiki", name="webhook create wiki")
-    for event in ["release", "package", "workflow_run", "workflow_job"]:
+    for event in ["package", "workflow_run", "workflow_job"]:
         do("webhook", "create", "http://hooks.example/later", "--events", event, name=f"webhook create {event}", no=True)
     for kind, more in [("slack", ["--config", "channel=#builds"]), ("discord", []), ("dingtalk", []), ("msteams", []), ("feishu", []), ("wechatwork", [])]:
         do("webhook", "create", f"http://hooks.example/{kind}", "--type", kind, *more, name=f"webhook create {kind}")
@@ -697,6 +778,6 @@ def gt_actions(s):
     do("workflow", "run", "none.yml", code=1)
 
 
-FJ = [fj_accounts, fj_repositories, fj_issues, fj_pulls, fj_actions]
-GT = [gt_accounts, gt_repositories, gt_issues, gt_pulls, gt_webhooks, gt_actions]
+FJ = [fj_accounts, fj_repositories, fj_releases, fj_issues, fj_pulls, fj_actions]
+GT = [gt_accounts, gt_repositories, gt_releases, gt_issues, gt_pulls, gt_webhooks, gt_actions]
 T3 = [t3_code]

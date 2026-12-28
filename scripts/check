@@ -202,9 +202,17 @@ run_tests() { # name, options of blood test...
             export TMPDIR=$tmp
         fi
         # Always execute every test in CI instead of reusing cached test verdicts.
-        if [ -n "${CI:-}" ]; then export BLOOD_NO_VERDICT_CACHE=1; fi
+        local profile=()
+        if [ -n "${CI:-}" ]; then
+            export BLOOD_NO_VERDICT_CACHE=1
+            # Keep compilation, linking and test execution visible separately in the log.
+            profile=(--self-profile)
+        fi
+        # This limit catches hangs. With two sanitizers sharing four processors, the tests
+        # that visit every repository address can take over a minute under tsan.
+        if [ "$name" != test ]; then set -- "$@" --timeout 180; fi
         # A store of its own, so that these steps can run at the same time.
-        blood --frozen --db "$build_dir/db/$name" test "$@"
+        blood --frozen --db "$build_dir/db/$name" "${profile[@]}" test "$@"
     )
 }
 step_test() { run_tests test; }

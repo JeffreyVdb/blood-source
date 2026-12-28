@@ -28,6 +28,7 @@ from web import example_issues  # noqa: E402
 from web import example_wiki  # noqa: E402
 from web import source_example  # noqa: E402
 from web import example_people  # noqa: E402
+from web import example_releases  # noqa: E402
 from web import example_settings  # noqa: E402
 
 PEOPLE = {
@@ -218,6 +219,7 @@ class Example(World):
             example_settings.add(self)
             example_issues.add(self, sys.modules[__name__])
             example_wiki.add(self)
+            example_releases.add(self, sys.modules[__name__])
 
         with ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(lambda o=o, n=n, a=a, p=p, c=c: self.add(o, n, a, p, c and c())) for o, n, a, p, c in REPOSITORIES]
@@ -245,8 +247,8 @@ class Example(World):
         assert status < 400, (path, status, text)
 
     def add(self, owner, name, about, private, commits):
-        who = owner if owner in PEOPLE else "ada"
-        where = "user/repos" if owner in PEOPLE else f"orgs/{owner}/repos"
+        who = owner if owner in self.tokens else "ada"
+        where = "user/repos" if owner in self.tokens else f"orgs/{owner}/repos"
         self.ask(who, "POST", where, {"name": name, "description": about, "private": private}, 201)
         if not commits:
             return

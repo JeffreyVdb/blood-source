@@ -13,6 +13,7 @@ import * as t from '#texts/common';
 import mark from '../../../ui/brand/mark-on-scarlet.svg?no-inline';
 import { askAgain } from '../api/page';
 import { Icon } from '../design/Icon';
+import { ahead } from '../design/ahead';
 import { Toasts } from '../design/toast';
 import { AccountMenu, CreateMenu } from './AccountMenu';
 import { keyCaps, listenForKeys, useActions, type Action } from './actions';
@@ -58,7 +59,7 @@ export function Frame(props: ParentProps) {
     const stop = listenForKeys(perform);
     window.addEventListener('online', askAgain);
     // The palette is there when somebody presses its keys, and what they type goes into it.
-    const idle = window.requestIdleCallback?.(() => void loadPalette());
+    const idle = window.requestIdleCallback?.(() => ahead(loadPalette));
     return () => {
       stop();
       window.removeEventListener('online', askAgain);

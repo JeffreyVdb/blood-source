@@ -8,6 +8,8 @@ priv layer Untiring: bs.vcs.Engine {
     fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
     fn try_square() -> bool { true }
     fn give_back(_: bs.vcs.Slot) { () }
+    fn sign(_: [u8]) -> Option<str> { .None }
+    fn is_signed(_: bs.vcs.SshSignature, _: [u8]) -> bs.vcs.Checked { .Unable }
     fn halt() { () }
     fn is_halted() -> bool { false }
     fn begin_change(_: str) { () }

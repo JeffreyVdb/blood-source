@@ -13,12 +13,14 @@ pub fn check_push(who: bs.access.Subject, r: bs.repositories.Repository, git: bs
     if !changes.any({ c => c.name.starts_with(BRANCHES) }) { return }
     let rules = for_push(try rules_of(r.id))?
     if rules.is_empty() { return }
+    let allowance = bs.signing.allowance()
     for c in changes {
         if !c.name.starts_with(BRANCHES) { continue }
         let branch = c.name[BRANCHES.len()..c.name.len()].clone()
         let .Some(rule) = rule_for(rules, branch) else { continue }
         let refused = for_push(try refusal(who, r, git, rule, c))?
         if refused is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
+        if rule.require_signed && c.new is .Some(new) && for_push(try signatures(mut allowance, r, git, c, new))? is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
     }
 }
 
@@ -50,6 +52,19 @@ needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
     // Nothing at all changed: then it is a push like any other.
     if !can_push && (paths.is_empty() || fitting(free, paths).len() < paths.len()) { return .Some(.Push) }
     .None
+}
+
+/// What is wrong with the signatures of the commits that a branch gets. For a new branch those are the ones that the default
+/// branch does not have, and in an empty repository all of them.
+priv fn signatures(mut allowance: bs.signing.Allowance, r: bs.repositories.Repository, git: bs.vcs.Repository, c: bs.pushes.Change, new: str)
+    -> Option<bs.pushes.Guard> needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
+    let without: Vec<str> = []
+    if c.old is .Some(old) { without.push(old.clone()) } else if target_of(r.id, r.default_branch)? is .Some(tip) { without.push(tip.clone()) }
+    let found = bs.pushes.Git.signed_in(mut allowance, git.dir, git.incoming, new, without) catch { bs.pushes.GitFailed { reason } => fail bs.work.Failure.Git { reason } }
+    let .Some(commits) = found else { return .Some(.Commits) }
+    let doubt = bs.signing.doubt_in(commits)?
+    if allowance.effort.is_over() { return .Some(.Commits) }
+    match doubt { .Some(d) => .Some(.Unsigned { commit: d.commit.clone(), why: d.why.clone() }), .None => .None }
 }
 
 /// The files that differ between what a branch was and what it becomes. What was changed and changed
@@ -92,6 +107,12 @@ pub enum Obstacle {
     /// Checks that have not passed. Empty: there are none at all, and some are needed.
     Checks { missing: Vec<str> },
     ProtectedFiles { paths: Vec<str> },
+    /// It waits for issues or merge requests that are open. Only those that `who` may read count.
+    Dependencies { count: i64 },
+    /// Commits whose signature does not count. One of them is `commit`.
+    Signatures { commit: str, count: i64 },
+    /// Too many commits to check their signatures.
+    TooManyCommits,
 }
 
 /// What stands in the way of merging the merge request `issue`. `is_override` is whether `who` could merge
@@ -135,14 +156,18 @@ priv fn ask_rows(who: bs.access.Subject, r: bs.repositories.Repository, issue: i
         WHERE m.issue_id = $issue AND i.repository_id = ${r.id}")?
     let .Some(wanted) = row else { fail bs.work.Failure.NotFound }
     let can_write = r.permission.includes(.Write)
+    let waits_for = bs.issues.open_blockers(who, issue)?.len().to_i64()
     let .Some(rule) = rule_for(rules_of(r.id)?, wanted.base_branch) else {
-        return (Ruling { obstacles: if can_write { [] } else { [.NotAllowed] }, is_override: false }, wanted)
+        let out: Vec<Obstacle> = if can_write { [] } else { [.NotAllowed] }
+        if waits_for > 0 { out.push(.Dependencies { count: waits_for }) }
+        return (Ruling { obstacles: out, is_override: false }, wanted)
     }
     let out: Vec<Obstacle> = []
     if !has_right(rule, .Merge, who, can_write)? { out.push(.NotAllowed) }
     let pusher: Option<i64> = if rule.ignore_pusher { pusher_of(issue, wanted)? } else { .None }
     add_reviews(mut out, r, rule, issue, wanted.author_id, pusher, bs.reviews.verdicts(issue)?)?
     if rule.needs_checks { if missing_checks(rule, bs.statuses.latest(r.id, wanted.head_commit)?)? is .Some(missing) { out.push(.Checks { missing }) } }
+    if waits_for > 0 { out.push(.Dependencies { count: waits_for }) }
     let is_override = can_write && ((!rule.applies_to_admins && r.permission.includes(.Admin)) || has_right(rule, .Bypass, who, can_write)?)
     (Ruling { obstacles: out, is_override, rule: .Some(rule) }, wanted)
 }
@@ -247,11 +272,19 @@ priv fn missing_checks(rule: Rule, now: [bs.statuses.Status]) -> Option<Vec<str>
 
 priv fn add_history(mut out: Vec<Obstacle>, r: bs.repositories.Repository, git: bs.vcs.Repository, rule: Rule, wanted: Wanted) needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
     let shut = file_patterns(rule.protected_files) ?? []
-    if !rule.block_on_outdated && shut.is_empty() { return }
+    if !rule.block_on_outdated && !rule.require_signed && shut.is_empty() { return }
     let head = object_of(wanted.head_commit)?
     // Without the base branch, `bs.merges` has nothing to merge into.
     let .Some(tip) = target_of(r.id, wanted.base_branch)? else { return }
     let base = object_of(tip)?
+    if rule.require_signed {
+        // Also for a squash: whoever merges says that they looked at these, and at who made them.
+        match bs.signing.signed_in(git, head, [base]) catch { e => fail git_failed(e) } {
+            .Some(commits) => if bs.signing.doubt_in(commits)? is .Some(d) { out.push(.Signatures { commit: d.commit.clone(), count: d.count }) },
+            .None => out.push(.TooManyCommits),
+        }
+        if !rule.block_on_outdated && shut.is_empty() { return }
+    }
     let parting = bs.vcs.VersionControl.merge_base(git, base, head) catch { e => fail git_failed(e) }
     if rule.block_on_outdated && parting != .Some(base) { out.push(.Behind) }
     if shut.is_empty() { return }

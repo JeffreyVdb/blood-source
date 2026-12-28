@@ -1,0 +1,39 @@
+/// Changing what a push may do, at a moment in which no ref changes.
+namespace bs.pushes
+
+/// How long to wait for the pushes that were allowed before. A push of very many refs can take this long.
+priv const MOST_BETWEEN_MS: u64 = 60_000
+priv const BETWEEN_PAUSE_MS: i64 = 5
+
+/// Runs `body`, which changes the rules of a repository. When it is over, no ref changes any more that was allowed by what
+/// held before:
+///
+/// - A push asks the rules and is noted as allowed while it holds the lock of the repository, and `body` runs with that
+///   lock. So each push asked either before, and then it is known here, or after, and then it hears the new rules.
+/// - `body` only runs when no push that was allowed is left. None is allowed meanwhile, so they come to an end.
+///
+/// No client can make this longer. From the moment a push asks, everything of it has arrived, and nothing that Git says
+/// is sent before it has ended. What is waited for is only Git, writing refs.
+///
+/// `body` checks who asks. Whoever calls this has done that too, so that nobody else holds up pushes.
+@inline
+pub fn between_changes<T>(repository: i64, body: || -> Result<T, bs.work.Failure> from { body }) -> T
+needs { Underway, bs.repositories.Locks, std.sys.Clock } fails { bs.work.Failure } {
+    Underway.hold_off(repository)
+    defer Underway.let_on(repository)
+    let until = std.sys.Clock.now() + MOST_BETWEEN_MS * 1_000_000
+    while !enter_between(repository) {
+        if std.sys.Clock.now() >= until { fail bs.work.Failure.Busy }
+        std.time.sleep(std.time.millis(BETWEEN_PAUSE_MS))
+    }
+    defer bs.repositories.Locks.leave(repository)
+    body()?
+}
+
+/// Takes the lock of a repository if no ref of it can be changing.
+priv fn enter_between(repository: i64) -> bool needs { Underway, bs.repositories.Locks } {
+    bs.repositories.Locks.enter(repository)
+    if !Underway.is_changing(repository) { return true }
+    bs.repositories.Locks.leave(repository)
+    false
+}

@@ -28,22 +28,26 @@ A change of `wiki_branch` requires the wiki to be on and hosted here after the c
 
 `https://<server>/<owner>/<repo>.wiki.git`, and the same over SSH. Earlier names of the repository lead there too. It works as every repository does, with one difference: **a push to a wiki does nothing else.** It starts no workflow, closes no issue, links to none, calls no webhook, as at Forgejo and Gitea, and does not count as work of the person. In the record of events, everything about a wiki has `wiki.` before its kind, so whoever looks for `push` finds only those to repositories.
 
+The server makes a page change through the same file editor as a code change. It signs the commit with its signing key when it has one. Pushes check rights again before changing refs. Branch and tag protection rules belong to the code repository and do not apply to the wiki.
+
 ## Who may do what
 
 `bs.access.decide` turns reading and writing the wiki's repository into two actions on the repository that it belongs to:
 
 | Who | May read | May write |
 |---|---|---|
-| May read the repository | Yes | Only if the wiki is editable by everyone, and only signed in |
-| May write to the repository | Yes | Yes |
+| May read the whole repository or its wiki | Yes | Only if the wiki is editable by everyone, and only signed in |
+| May write to the whole repository or its wiki | Yes | Yes |
 | Token | With the right to read repositories, and for this repository | With the right to write them |
 | Job of a workflow | As its rights for `contents` say, for its own repository | The same. Never because the wiki is editable by everyone |
+
+The wiki is a separate part for teams (`repo.wiki`). A team can write the wiki without reading the code, or read the code without seeing the wiki. A private repository looks as if it has no wiki to a reader of the code alone.
 
 A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. A private repository's wiki answers exactly as a missing one does.
 
 ## Deleting
 
-Whoever administers the repository can delete the wiki alone. It can come back for 30 days, as a repository can. If there is a new one by then, the two change places, so nothing gets lost.
+Whoever administers the repository can delete the wiki alone. It can come back for 30 days, as a repository can. The list, restore and final deletion all use the shared clock, so a jump forward cannot end the wait early. If there is a new one by then, the two change places, so nothing gets lost.
 
 ## Pages
 

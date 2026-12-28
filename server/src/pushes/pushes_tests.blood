@@ -102,6 +102,7 @@ priv layer PretendGit: Git needs { Pretend } {
         s.targets.len() > 0 || !Pretend.kept(path).is_empty()
     }
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } { [] }
+    fn signed_in(mut allowance: bs.signing.Allowance, path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { GitFailed } { .Some([]) }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } { .None }
     fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed } { [] }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
@@ -201,6 +202,33 @@ test "a push is recorded with everything that belongs to it" {
     }
 }
 
+test "rules change while no ref does" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            // One that has only begun has not asked, so nobody waits for it.
+            let idle = begun(1)?
+            assert !Underway.is_changing(1)
+            let b = announced(1, to(MAIN, "", "a"))?
+            assert Underway.is_changing(1) && !Underway.is_changing(2) && !enter_between(1)
+            let _ = Pushes.finish(b.push)?
+            assert !Underway.is_changing(1)
+            // While the rules change no push is allowed, and afterwards they are again, however it went.
+            assert between_changes(1, || Result<bool, bs.work.Failure>.Ok(Underway.is_held_off(1) && !Underway.is_held_off(2)))?
+            assert !Underway.is_held_off(1) && (try between_changes(1, || Result<bool, bs.work.Failure>.Err(.NotFound))) is .Err(.NotFound) && !Underway.is_held_off(1)
+            // Two at once: the first that is over does not let pushes on for the other.
+            Underway.hold_off(1)
+            Underway.hold_off(1)
+            Underway.let_on(1)
+            assert Underway.is_held_off(1)
+            Underway.let_on(1)
+            assert !Underway.is_held_off(1)
+            let _ = Pushes.finish(idle.push)?
+        }
+    }
+}
+
 test "a push says which job it came from" {
     provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live, bs.secrets.Secrets.Testing } {
         let _ = sql.migrate(bs.store.migrations())?
@@ -286,9 +314,9 @@ test "two pushes at the same time" {
             let three = begun(2)?
             let running = Underway.find(three.push) ?? fail Failure.NotUnderWay
             let back = to(MAIN, "a", "")
-            assert try_announce(running, three.path, .None, [back.clone()], .None)? == .Some(MAIN.clone())
+            assert try_announce(running, three.path, .None, [back.clone()], .Refs)? == .Some(MAIN.clone())
             assert Pushes.finish(one.push)?.changes == [to(MAIN, "", "a")]
-            assert try_announce(running, three.path, .None, [back.clone()], .None)? is .None
+            assert try_announce(running, three.path, .None, [back.clone()], .Refs)? is .None
             assert Pretend.change(three.path, three.push, back)
             assert Pushes.finish(three.push)?.changes.len() == 1
             assert recorded(1)?[2] == line(three.push, .Some(2), to(MAIN, "a", ""))

@@ -35,7 +35,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     match id {
         OF_ACCOUNT => send_account(mut call)?,
         OF_REPOSITORY => {
-            let at = bs.web.repository_at(call, .ReadRepository)?
+            let at = bs.web.repository_at(call, .SeeRepository)?
             send(mut call, .Repository(at.it.id), at.it.is_private, .None)?
         },
         VERSIONS => {

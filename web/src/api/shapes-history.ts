@@ -1,3 +1,4 @@
+import type { Check, CheckState } from './shapes-merges';
 import type { Code, CommitLine, OfRepo, Point, PointKind, Someone } from './shapes';
 
 /** The answers about commits, comparisons, branches and tags. docs/WEB.md has the promise. */
@@ -16,6 +17,15 @@ export interface CommitRow extends CommitLine {
   /** In the history of a file: what it was called then. */
   path?: string;
   link?: string;
+  /** Only if it is certain who signed it. */
+  signed?: Signed;
+}
+
+/** Whose signature is on a commit, or why nobody can say. */
+export interface Signed {
+  state: 'account' | 'server' | 'wrong' | 'unknown-key' | 'other-address' | 'unchecked';
+  /** For `account`. */
+  account?: string;
 }
 
 /** Where the default branch is in a list of commits: its first commit there. */
@@ -58,10 +68,19 @@ export interface Trailer {
   person?: Signer;
 }
 
+/** A stretch of a text, and where it leads if it is an issue in another tracker. */
+export interface Piece {
+  text: string;
+  href?: string;
+}
+
 export interface CommitText {
   id: string;
   subject: string;
   body: string;
+  /** Both in pieces, if some of them lead to another tracker. */
+  subject_parts?: Piece[];
+  body_parts?: Piece[];
   /** The message is longer than what is shown. */
   cut: boolean;
   trailers: Trailer[];
@@ -70,8 +89,10 @@ export interface CommitText {
   committer: Signer;
   committed_at: string;
   parents: { id: string; subject: string }[];
-  /** The kind of signature. Nobody has checked it. */
+  /** The kind of signature. */
   signature: '' | 'OpenPGP' | 'SSH' | 'X.509' | 'unknown';
+  /** What it is worth. Not there without a signature. */
+  signed?: Signed;
 }
 
 export interface Names {
@@ -89,6 +110,8 @@ export interface CommitData extends OfRepo {
   ignores_space: boolean;
   /** Null when finding it took too long for the page. */
   diff: Diff | null;
+  /** What machines said about it. `state` is empty without any. */
+  checks: { state: CheckState | ''; items: Check[] };
 }
 
 export interface Diff {
@@ -227,6 +250,8 @@ export interface TagLine {
     tagger: Someone | null;
     tagged_at: string | null;
   } | null;
+  /** The release on it, if there is one that whoever asks may see. */
+  release: { name: string; draft: boolean; prerelease: boolean } | null;
 }
 
 export interface TagsData extends OfRepo {

@@ -58,7 +58,7 @@ test "a wiki follows its repository, and comes and goes with it" {
             let led = Repositories.for_git(ann, "ann", "site.wiki", false)?
             assert (led.moved, led.repository.name.clone(), led.repository.id) == (true, "$long.wiki", w.id)
             let _ = Repositories.rename(ann, r.id, "Pages")?
-            let _ = Repositories.transfer(ann, r.id, "acme")?
+            let _ = Repositories.transfer(ann, r.id, "acme", [])?
             let _ = Repositories.archive(ann, r.id, true)?
             assert row_of(w.id)? == .Some(WikiRow { owner_id: 5, name: "Pages.wiki", name_key: "pages.wiki", is_private: false, archived: true, deleted: false })
             assert (try Repositories.for_git(ann, "acme", "pages.wiki", true)).err() == .Some(Failure.Refused(.Archived))
@@ -85,6 +85,10 @@ test "a wiki follows its repository, and comes and goes with it" {
 
             // What is over goes for good, the wiki alone too.
             let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = ${second.id}".exec()?
+            assert Repositories.purge()?.gone == 0 && Repositories.deleted_wikis(ann, r.id)?.len() == 1
+            bs.fixtures.running()?
+            assert Repositories.deleted_wikis(ann, r.id)?.is_empty()
+            assert (try Repositories.restore_wiki(ann, r.id, second.id)).err() == .Some(Failure.NotFound)
             assert Repositories.purge()?.gone == 1 && !std.sys.Fs.exists(l.repository(second.storage_key))? && std.sys.Fs.exists(l.repository(w.storage_key))?
             Repositories.delete(ann, r.id)?
             let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = ${r.id}".exec()?

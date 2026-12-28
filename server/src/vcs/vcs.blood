@@ -14,6 +14,8 @@ pub shareable service VersionControl {
 
     /// Makes an empty repository in `dir`, which has to be missing or empty.
     fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error };
+    /// As `create`, for a part of a longer piece of work.
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error };
     /// The branch that a clone checks out. It does not need to exist. `None` if there is none.
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error };
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error };
@@ -71,6 +73,12 @@ pub shareable service VersionControl {
 
     /// These commits in this order, at most [[MAX_COMMITS]].
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    /// Whether and by which key these commits are signed, in this order, at most [[MAX_COMMITS]].
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error };
+    /// Checks every commit or fails, returning the proofs and the bytes left for the next batch.
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error };
+    /// The commits that led to `from`, itself included, and not to any of `without`. `None` if there are more than `most`.
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error };
     /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
     /// fits more than one object. For references in texts.
     fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error };
@@ -131,7 +139,7 @@ pub shareable service VersionControl {
     /// How many bytes the new objects of a push take, with [[Repository.incoming]].
     fn incoming_bytes(repo: Repository) -> u64 fails { Error };
     /// Those of `hashes` that no file has anywhere in it, of all files that Git keeps, whatever their size. It reads every
-    /// byte, and fails if it cannot read one. A hash has 64 hexadecimal digits in lower case. [[Engine.halt]] ends it.
+    /// byte, and fails if it cannot read one or can have missed one. A hash has 64 hexadecimal digits in lower case. [[Engine.halt]] ends it.
     fn look_through(repo: Repository, hashes: Vec<str>) -> Vec<str> fails { Error };
     /// Fails with `Damaged` if [[fsck]] finds that something is lost or cannot be trusted. [[Engine.halt]] ends it.
     fn refuse_damage(repo: Repository, kind: FsckKind) fails { Error };
@@ -150,6 +158,9 @@ pub shareable service VersionControl {
     /// Copies all branches and tags into the empty repository `into`, which nobody uses yet, and answers
     /// them. The caller syncs all of it.
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error };
+    /// Makes the first commit of the empty repository `into`, which nobody uses yet: the files of `commit` in `from` with these
+    /// edits, and nothing of its history. `branch` leads to it. The caller syncs all of `into`.
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem };
     /// Copies what `branch` leads to. Durable, but no ref leads to it. `NotFound` if `commit` is not in it.
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error };
     /// How many commits only `mine` has, and how many only `theirs`, which is in another repository.
@@ -192,6 +203,10 @@ pub shareable service VersionControl {
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error };
     /// Makes the commits that `head` has and `onto` lacks again, one after the other, on top of `onto`.
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error };
+    /// Brings packs in that another process made, for refs that are about to lead to `tips`. Whatever lies there, the
+    /// repository stays as it was unless all of it is right. Whoever calls it holds the repository until it has made the refs.
+    /// Takes as long as a push of the same size. It is the only way in for objects from a worker.
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error };
     /// Brings the commit `id` and everything that led to it here from another repository of this server.
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
@@ -225,26 +240,24 @@ pub shareable service VersionControl {
     /// it. Not durable. Only one at a time may maintain a repository, and [[VersionControl.drop_taken]] comes first.
     fn set_apart(repo: Repository, place: str, full: bool, since: i64, needed: Vec<str>) -> Apart fails { Error };
     /// Packs what is in a place, which takes as long as the repository is large. It is on disk when this returns.
-    /// Needs nothing else, and can be done again after it was cut short.
-    /// Every process that does it inherits the open file `claim`, unless that is -1: a lock on it stays until the last one
-    /// has ended, also if this process is killed.
-    fn pack_apart(place: str, what: Apart, claim: i32) -> Packed fails { Error };
-    /// Removes what [[VersionControl.pack_apart]] made so far.
-    fn empty_place(place: str, what: Apart);
+    /// All new files together may have no more than `most` bytes, unless that is 0.
+    fn pack_apart(place: str, what: Apart, most: u64, until: Option<u64>) -> Packed fails { Error };
     /// Takes the new packs out of the place, looks whether they are sound and have what they have to have, and puts them
-    /// beside the old ones. Nothing that lies in the place is believed. Takes long for a large repository, and harms
+    /// beside the old ones. A damaged one is found. Takes long for a large repository, and harms
     /// nobody at any time. Can be done again after it was cut short.
     fn bring_packs(repo: Repository, place: str, made: Packed, full: bool, needed: Vec<str>) -> Taken fails { Error };
     /// Whether these packs, which [[VersionControl.bring_packs]] brought and found to have all that `known` leads to, still
     /// fit. After a full one a ref can lead to what was left out: ask while nobody can change a ref, and do the rest before
-    /// anybody can.
+    /// anybody can. Others wait meanwhile, so it fails with `TooSlow` after some seconds.
     fn can_bring_in(repo: Repository, made: Packed, full: bool, known: Vec<str>, needed: Vec<str>) -> Fit fails { Error };
     /// The right to delete objects that nothing leads to: `false` while somebody holds the repository. Until
     /// `end_deleting`, whoever wants to hold it waits.
     fn begin_deleting(repo: Repository) -> bool;
     fn end_deleting(repo: Repository);
     /// Puts the index and the graph in place, and deletes the old packs and what is in packs as well. Not while a
-    /// backup reads them. `full` says whether something was left out.
+    /// backup reads them. `full` says whether something was left out. Changes nothing and fails with `Watched` while
+    /// somebody looks at all objects, see [[is_watched]]. The time from [[Repository.within]] does not end it: what takes long
+    /// is over, and each command here has a short limit of its own.
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error };
     /// Removes what [[VersionControl.bring_packs]] took out of any place and did not use.
     fn drop_taken(repo: Repository) fails { Error };
@@ -270,7 +283,10 @@ priv fn require_held(repo: Repository) needs { Engine } fails { Error } {
 
 /// Does it with the program `git`.
 pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
-    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash)? }
+    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash, .None)? }
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error } {
+        make_repository(dir, default_branch, hash, .Some(effort.until))?
+    }
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error } { read_default_branch(repo)? }
     fn tip(repo: Repository, effort: Effort) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try tip_of_head(r, effort) })? }
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }
@@ -317,6 +333,16 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
 
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { in_room(repo, { r => try read_annotated_tag(r, id) })? }
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error } {
+        let (proofs, _) = in_room(repo, { r => try read_proofs(r, ids, .None) })?
+        proofs
+    }
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error } {
+        in_room(repo, { r => try read_proofs(r, ids, .Some(left)) })?
+    }
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error } {
+        in_room(repo, { r => try list_only_in(r, from, without, most) })?
+    }
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { in_room(repo, { r => try read_history(r, query) })? }
     fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { in_room(repo, { r => try walk_nodes(r, query) })? }
     fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_entry_of(r, trunk, tip, limit_ms) })? }
@@ -364,6 +390,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem } {
+        write_beginning(from, commit, into, branch, new)?
+    }
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { require_held(into)?; copy_branch(from, into, branch, commit)? }
     fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { in_room(repo, { r => try distance_between(r, mine, other, theirs) })? }
     fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { in_room(repo, { r => try paths_between(r, old, new) })? }
@@ -384,6 +413,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { in_room(repo, { r => try see_merge(r, query) })? }
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { require_held(repo)?; in_room(repo, { r => try make_merge(r, new) })? }
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { require_held(repo)?; in_room(repo, { r => try make_rebase(r, new) })? }
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error } { bring_foreign(repo, from, tips, limits)? }
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { require_held(repo)?; fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
@@ -405,14 +435,13 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     }
 
     fn set_apart(repo: Repository, place: str, full: bool, since: i64, needed: Vec<str>) -> Apart fails { Error } { link_apart(repo, place, full, since, needed)? }
-    fn pack_apart(place: str, what: Apart, claim: i32) -> Packed fails { Error } { work_apart(place, what, claim)? }
-    fn empty_place(place: str, what: Apart) { empty_apart(place, what) }
+    fn pack_apart(place: str, what: Apart, most: u64, until: Option<u64>) -> Packed fails { Error } { work_apart(place, what, most, until)? }
     fn bring_packs(repo: Repository, place: str, made: Packed, full: bool, needed: Vec<str>) -> Taken fails { Error } { take_packs(repo, place, made, full, needed)? }
     fn can_bring_in(repo: Repository, made: Packed, full: bool, known: Vec<str>, needed: Vec<str>) -> Fit fails { Error } { fits(repo, made, full, known, needed)? }
     fn drop_taken(repo: Repository) fails { Error } { drop_taken(repo)? }
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error } {
         if full && Engine.is_held(repo.dir) { fail invalid("Objects can only be deleted while nobody holds the repository.") }
-        bring_rest(repo, made)?
+        bring_rest(Repository { until: .None, ..repo.clone() }, made)?
     }
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
@@ -423,6 +452,6 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn end_deleting(repo: Repository) { Engine.end_deleting(repo.dir) }
     fn is_whole(repo: Repository, ids: Vec<ObjectId>) -> bool fails { Error } { leads_to_all(repo, ids)? }
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
-    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo, .None)? }
     fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }
 }

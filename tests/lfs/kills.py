@@ -344,7 +344,7 @@ def unused(k):
     k.w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(second))
     k.w.change("UPDATE large_files SET unused_since = ? WHERE sha256 = ?", OLD, sha(second))
     # So that the repository is looked at, whatever happened in it.
-    k.w.change("DELETE FROM lfs_looks")
+    k.w.change("UPDATE lfs_looks SET ended_at = NULL")
     k.start()
     return first, second
 
@@ -406,10 +406,13 @@ def asked_for(k):
 
     def again(gone, ended, name):
         assert ended or name, "the server refused it without a reason"
-        there, told = sha(gone) in k.w.has(k.ids["bob"]), k.w.query("SELECT files, bytes FROM lfs_removals WHERE ended_at IS NOT NULL")
-        assert told == ([] if there else [(1, len(gone))]), (there, told)
+        # In one question: a server that started again may be doing it right now.
+        [(there, told, waits)] = k.w.query("""SELECT EXISTS (SELECT 1 FROM lfs_files WHERE repository_id = ? AND sha256 = ?),
+            (SELECT files || ' ' || bytes FROM lfs_removals WHERE ended_at IS NOT NULL),
+            EXISTS (SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running'))""", k.ids["bob"], sha(gone))
+        assert told == (None if there else f"1 {len(gone)}"), (there, told)
         # What was asked for and answered is not forgotten.
-        assert not ended or not there or k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+        assert not ended or not there or waits
         if there:
             # What was cut short goes on after a minute. Here somebody asks again.
             k.w.server.stop()

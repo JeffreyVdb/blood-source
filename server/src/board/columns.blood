@@ -61,15 +61,15 @@ priv fn found_column(repository: i64, id: i64) -> Option<Found> needs { sql.Db }
     bs.work.first<Found>(sql"SELECT id, is_done FROM board_columns WHERE repository_id = $repository AND id = $id")?
 }
 
-priv fn one_column(repository: i64, id: i64) -> Column needs { sql.Db } fails { bs.work.Failure } {
-    stored_columns(repository, parts_of(repository)?)?.find({ c => c.id == id }) ?? fail bs.work.Failure.NotFound
+priv fn one_column(repository: i64, id: i64, has: Has) -> Column needs { sql.Db } fails { bs.work.Failure } {
+    stored_columns(repository, has)?.find({ c => c.id == id }) ?? fail bs.work.Failure.NotFound
 }
 
 /// For a change: checks the rights, and makes sure that there are columns.
-priv fn begin_change(who: bs.access.Subject, repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ManageIssues)?
-    let _ = parts_of(repository)?
+priv fn begin_change(who: bs.access.Subject, repository: i64) -> Has needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let has = parts_for(who, repository, .WriteProjects)?
     store_columns(repository)?
+    has
 }
 
 priv fn checked_name(name: str) -> str fails { bs.work.Failure } {
@@ -100,7 +100,7 @@ priv fn clear_done(repository: i64) needs { sql.Db } fails { bs.work.Failure } {
 
 /// A new column stands at the right.
 priv fn insert_column(who: bs.access.Subject, repository: i64, new: NewColumn) -> Column needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    begin_change(who, repository)?
+    let has = begin_change(who, repository)?
     let (name, color, most) = (checked_name(new.name)?, checked_color(new.color)?, checked_limit(new.most)?)
     if bs.work.number(sql"SELECT COUNT(*) FROM board_columns WHERE repository_id = $repository")? >= MOST_COLUMNS.to_i64() {
         fail bs.work.Failure.Conflict(.TooMany { what: .BoardColumns, most: MOST_COLUMNS })
@@ -110,13 +110,13 @@ priv fn insert_column(who: bs.access.Subject, repository: i64, new: NewColumn) -
     let id = bs.work.insert(sql"INSERT INTO board_columns (repository_id, name, color, place, is_done, most, created_at)
         SELECT $repository, $name, $color, COALESCE(MAX(place), 0) + 1, ${new.is_done}, $most, $now FROM board_columns WHERE repository_id = $repository
         RETURNING id")?
-    one_column(repository, id)?
+    one_column(repository, id, has)?
 }
 
 /// Making a column the one for what is done closes nothing, and the other way round opens nothing: only
 /// moving a card does.
 priv fn update_column(who: bs.access.Subject, repository: i64, column: i64, change: ColumnChange) -> Column needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    begin_change(who, repository)?
+    let has = begin_change(who, repository)?
     let id = (found_column(repository, column)? ?? fail bs.work.Failure.NotFound).id
     if change.name is .Some(text) {
         let name = checked_name(text)?
@@ -144,7 +144,7 @@ priv fn update_column(who: bs.access.Subject, repository: i64, column: i64, chan
         if order.len() == others.len() { order.push(id) }
         number_columns(order)?
     }
-    one_column(repository, id)?
+    one_column(repository, id, has)?
 }
 
 /// Writes the order down.
@@ -157,7 +157,7 @@ priv fn number_columns(ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure }
 }
 
 priv fn sort_columns(who: bs.access.Subject, repository: i64, order: Vec<i64>) -> Vec<Column> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    begin_change(who, repository)?
+    let has = begin_change(who, repository)?
     let wanted: std.Set<i64> = std.Set.new()
     // More than there can be would only take time.
     if order.len() > MOST_COLUMNS { fail bs.work.Failure.Conflict(.Outdated { what: .Board }) }
@@ -170,11 +170,11 @@ priv fn sort_columns(who: bs.access.Subject, repository: i64, order: Vec<i64>) -
         fail bs.work.Failure.Conflict(.Outdated { what: .Board })
     }
     number_columns([id for id in wanted.items_view()])?
-    stored_columns(repository, parts_of(repository)?)?
+    stored_columns(repository, has)?
 }
 
 priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiver: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    begin_change(who, repository)?
+    let has = begin_change(who, repository)?
     let id = (found_column(repository, column)? ?? fail bs.work.Failure.NotFound).id
     let others = bs.work.all<Found>(sql"SELECT id, is_done FROM board_columns WHERE repository_id = $repository AND id <> $id ORDER BY is_done, place, id")?
     // Without any column the board would look as if nobody had ever changed it.
@@ -185,7 +185,7 @@ priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiv
         if chosen.id == id { fail bs.work.Failure.Bad(.CardsNeedColumn) }
         to = chosen
     } else if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM board_cards c JOIN issues i ON i.id = c.issue_id
-            WHERE c.column_id = $id AND ${is_shown(parts_of(repository)?)})")? == 1 {
+            WHERE c.column_id = $id AND ${is_shown(has)})")? == 1 {
         fail bs.work.Failure.Conflict(.CardsNeedColumn)
     }
     // Those that nobody sees move too, because deleting the column would delete them: cards of deleted issues,
@@ -204,6 +204,11 @@ priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiv
     let _ = bs.work.run(sql"DELETE FROM board_columns WHERE id = $id")?
     if !closing.is_empty() {
         let by = bs.work.doer(who)?
-        for issue in closing { let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)? }
+        for issue in closing {
+            // The card says that it is done, and closing says it for everybody.
+        bs.work.require(bs.access.decide(who, .ManageIssues, target_of(who, repository, .Issue)?))?
+        bs.issues.check_ready(who, issue)?
+            let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)?
+        }
     }
 }

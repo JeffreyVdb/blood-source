@@ -206,7 +206,7 @@ test "organisations" {
         assert org_row(person(.Person), Organisation { is_private }) == none
         assert org_row(.Stranger, Organisation { is_private }) == if is_private { "HHHH" } else { "+SSS" }
         assert org_row(admin(.Person), Organisation { is_private }) == "++++"
-        let wanted: Vec<(Role, str)> = [(.Reader, "++--"), (.Writer, "+++-"), (.Owner, "++++")]
+        let wanted: Vec<(Role, str)> = [(.Member, "++--"), (.Reader, "++--"), (.Writer, "+++-"), (.Owner, "++++")]
         for (role, letters) in wanted {
             let o = Organisation { is_private, role: .Some(role) }
             assert org_row(person(.Person), o) == letters
@@ -286,7 +286,8 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
-        .ReadActions, .WriteActions, .ApproveRuns, .ReadWiki, .WriteWiki,
+        .ReadDrafts, .ReadActions, .WriteActions, .ApproveRuns, .SeeRepository, .ReadProjects, .WriteProjects,
+        .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
         .CreateOrganisation, .ReadSite, .AdminSite,
@@ -300,7 +301,7 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [18, 4, 5, 2]
+    assert allowed == [26, 4, 5, 2]
 }
 
 test "the wiki is a part of the repository, and its Git shows nothing else" {
@@ -338,6 +339,17 @@ test "a deploy key reads and writes one repository, and is nobody elsewhere" {
         }
     }
     assert row(key, Repository { is_private: false, given_to_key: .Write, is_archived: true }) == "+APPPP"
+    // It knows the repository, also by an earlier name, and its code. Of all other parts it has nothing, whatever is public.
+    for (given, level) in [(Permission.None, Level.None), (.Read, .Read), (.Write, .Write), (.Owner, .Write)] {
+        for is_private in [false, true] {
+            let r = Repository { is_private, given_to_key: given }
+            assert (decide(key, .SeeRepository, .Repository(r)) == .Allow) == (given != .None)
+            for part in all_parts() { assert (part, right(key, r, part)) == (part, if part == .Code { level } else { .None }) }
+            for a in [Action.ReadProjects, .WriteProjects, .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages, .ReadActions, .WriteActions] {
+                assert decide(key, a, .Repository(r)) == if given is .None { .Hide } else { .Refuse(.InPerson) }
+            }
+        }
+    }
     // What people were given does not count for a key, and what a key was given not for people.
     assert row(key, Repository { is_private: true, ties: ties(.Owner), person_ties: ties(.Owner), in_token: true }) == "HHHHHH"
     assert row(person(.Person), Repository { is_private: true, given_to_key: .Write }) == "HHHHHH"

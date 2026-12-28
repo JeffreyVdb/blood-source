@@ -71,7 +71,7 @@ priv struct Same { id: i64, is_ready: bool, is_mine: bool, is_over: bool, is_new
 
 priv fn create_one(rules: Rules, job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
     check_name(name)?
-    let now = bs.db.now()
+    let now = bs.work.waits_from() catch { e => fail Failure.Work(e) }
     let last = now + std.num.clamp(rules.artifact_days, 1, 36_500) * bs.db.DAY
     let expires = std.num.clamp(expires_at ?? last, std.num.min(now + bs.db.DAY, last), last)
     let secret = bs.secrets.new_text()
@@ -196,6 +196,8 @@ priv fn is_seen() -> sql.Query { sql"(a.state = 'ready' OR (a.state = 'gone' AND
 
 priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) needs { sql.Db } fails { Failure } {
     let _ = from_work(try bs.work.allowed(who, repository, action))?
+    // Where Actions are off, there is nothing.
+    if !from_work(try bs.actions.is_switched_on(repository))? { fail Failure.NotFound }
 }
 
 priv fn list_for(who: bs.access.Subject, repository: i64, run_id: Option<i64>, name: Option<str>, page: bs.db.Page) -> bs.db.Listed<Artifact> needs { sql.Db } fails { Failure } {
