@@ -314,7 +314,41 @@ COLUMNS = {
     "protected_branch": "repo_id require_signed_commits",
     "secret": "name",
 }
-COUNTS = ["team", "team_user", "team_repo", "org_user", "collaboration", "repo_unit", "star", "watch", "repo_topic", "deploy_key", "public_key", "mirror", "push_mirror", "webhook", "protected_tag", "project", "project_issue", "label", "milestone", "review", "reaction", "issue_label", "issue_content_history", "issue_dependency", "issue_assignees", "tracked_time", "commit_status", "lfs_lock", "action_run", "action_schedule", "action_variable", "package", "package_version"]
+COUNTS = [
+    "team",
+    "team_user",
+    "team_repo",
+    "org_user",
+    "collaboration",
+    "repo_unit",
+    "star",
+    "watch",
+    "repo_topic",
+    "deploy_key",
+    "public_key",
+    "mirror",
+    "push_mirror",
+    "webhook",
+    "protected_tag",
+    "project",
+    "project_issue",
+    "label",
+    "milestone",
+    "review",
+    "reaction",
+    "issue_label",
+    "issue_content_history",
+    "issue_dependency",
+    "issue_assignees",
+    "tracked_time",
+    "commit_status",
+    "lfs_lock",
+    "action_run",
+    "action_schedule",
+    "action_variable",
+    "package",
+    "package_version",
+]
 
 
 def facts(server):

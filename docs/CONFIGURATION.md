@@ -12,6 +12,8 @@ Everything lands in that one directory. Stop the server and delete the directory
 
 Without `--data`, everything goes to `/var/lib/blood-source`, for everybody and always. The default does not depend on who runs the command or on which directories exist. Otherwise `backup` and `doctor`, run by you, could look at another directory than the server does. An ordinary user cannot write there, so name a directory of your own when you try it out.
 
+For [`import plan`](IMPORT.md), `--config` names the old app.ini. This command reads no Blood Source configuration file. Give it the destination with `--data` or `BLOOD_SOURCE_DATA` if it differs from the default.
+
 ## Where settings come from
 
 Blood Source takes each setting from the first place that has it:
@@ -184,7 +186,7 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
+| 3 | `import plan`, `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
 | 4 | The server does not have it, or your token may not see it |
 | 5 | The server wants a token, or one with more rights |
 | 6 | Not possible at the moment, such as merging something that lacks an approval |
@@ -193,4 +195,4 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 
 Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `import plan`, `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

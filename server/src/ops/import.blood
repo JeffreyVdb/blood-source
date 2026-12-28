@@ -1,0 +1,157 @@
+/// A local inventory. Only the private staging files are ever named to SQLite.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct ImportPlan {
+    pub source: str = "",
+    pub checked_destination: bool = false,
+    pub visibility: str = "",
+    pub snapshot_bytes: u64 = 0,
+    pub temporary_bytes: u64 = 0,
+    pub file_bytes: u64 = 0,
+    pub accounts: Vec<OldAccount> = [],
+    pub repositories: Vec<OldRepository> = [],
+    pub counts: Vec<ImportCount> = [],
+    pub problems: Vec<str> = [],
+    pub limits: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct ImportCount { pub kind: str, pub count: i64 }
+
+@derive(std.Json)
+pub struct OldAccount { pub id: i64, pub name: str, pub kind: str, pub decision: str }
+
+@derive(std.Json)
+pub struct OldRepository {
+    pub id: i64,
+    pub name: str,
+    pub format: str,
+    pub private: bool,
+    pub bytes: u64 = 0,
+    pub wiki: bool = false,
+    pub decision: str = "Copy",
+}
+
+priv fn import_error(what: str) -> Error {
+    Error { what: what.clone(), next: "Check the paths, permissions and free space in /tmp. If the server is busy, try a consistent backup." }
+}
+
+priv fn leave_import(work: i32) needs { Disk } {
+    let _ = Disk.import_clean(work)
+    Disk.import_close(work)
+}
+
+pub fn import_plan(from: str, config: Option<str>, data: str) -> ImportPlan needs { Machine } fails { Error } {
+    let old = Disk.import_root(from)
+    if old < 0 { fail import_error("Cannot open the old data directory without following links.") }
+    defer Disk.import_close(old)
+    let target = Disk.import_root(data)
+    if target == -1 { fail import_error("Cannot inspect the Blood Source directory.") }
+    defer Disk.import_close(target)
+    let work = Disk.import_work(old, target)
+    if work < 0 { fail import_error("Cannot reserve a private directory for the snapshot. Another plan may be running.") }
+    defer leave_import(work)
+    let uid = std.os.current_euid() ?? fail import_error("Cannot determine the owner of the snapshot.")
+    let dir = "/tmp/blood-source-import-$uid"
+    if !csqlite.bound_heap(134217728) { fail import_error("Cannot limit SQLite memory for this inspection.") }
+    let plan = stable_source(old, work, dir, config)?
+    if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+    if target >= 0 {
+        let file = "blood-source.db"
+        let empty = std.bytes.Bytes.new()
+        let n = Disk.import_read(target, file, mut empty.slice_mut(0, 0))
+        if n != -2 {
+            let stamps: [u64; 14] = [0; 14]
+            if !snapshot(target, work, dir, file, mut stamps, mut plan)? {
+                fail import_error("The destination changed during the name check.")
+            }
+            compare_names("$dir/copy", mut plan)?
+        }
+    }
+    if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+    plan.limits = [
+        "Only a plan. No data has been imported. Git objects and file hashes still need verification.",
+        "Join accounts only by explicit choice. Keep unmatched authors as names. Never copy credentials.",
+        "Leave Actions, schedules, mirrors, deploy keys and webhooks off. Secrets need new values.",
+        "Blood Source cannot yet preserve releases and assets, wikis, custom teams and their rights, dependencies, tracked time, signature requirements or repository templates.",
+        "Topics, stars, watches, notifications, mirror settings, old runs and packages must wait for later import stages.",
+    ]
+    plan
+}
+
+/// A server finishing work after a push can change its WAL during a short inventory.
+/// Discard the whole attempt, including the report. Never combine generations.
+priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>) -> ImportPlan needs { Disk, csqlite.Sys } fails { Error } {
+    for _ in 0..3 {
+        if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+        let paths = old_paths(old, config)?
+        let plan = ImportPlan { visibility: paths.visibility.clone() }
+        let stamps: [u64; 14] = [0; 14]
+        if !snapshot(old, work, dir, paths.database, mut stamps, mut plan)? { continue }
+        read_source("$dir/copy", old, paths, mut plan)?
+        if Disk.import_stage(old, work, paths.database, mut stamps, 1) == 0 && old_paths(old, config)? == paths { return plan }
+    }
+    fail import_error("The source changed during three inventories. No plan was made.")
+}
+
+priv fn unknown_layout() -> Error {
+    Error { what: "Unknown or incomplete Forgejo or Gitea database version.",
+        next: "Use a checked SQLite layout from Forgejo 16.0.7 or 17.0.5, or Gitea 1.27.3 or 28.5.0. Do not edit the version." }
+}
+
+priv fn snapshot(root: i32, work: i32, dir: str, file: str, mut stamps: [u64; 14], mut plan: ImportPlan) -> bool needs { Disk, csqlite.Sys } fails { Error } {
+    if Disk.import_stage(root, work, file, mut stamps, 0) != 0 {
+        fail import_error("Cannot stage the database and its write-ahead log. A journal, link, unreadable file or full disk prevents a safe copy.")
+    }
+    if Disk.import_stage(root, work, file, mut stamps, 1) != 0 { return false }
+    csqlite.backup("$dir/raw", "$dir/copy", 1000) catch { _ => fail import_error("SQLite could not make a snapshot. Check the database and disk.") }
+    let empty = std.bytes.Bytes.new()
+    let bytes = Disk.import_read(work, "copy", mut empty.slice_mut(0, 0))
+    if bytes <= 0 { fail import_error("The snapshot is missing.") }
+    if plan.snapshot_bytes == 0 { plan.snapshot_bytes = bytes.to_u64() }
+    // Both input files are at most 16 GiB. A file length fits in a signed 64-bit number.
+    plan.temporary_bytes = std.num.max(plan.temporary_bytes, stamps[0] + stamps[7] + bytes.to_u64())
+    true
+}
+
+priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) needs { csqlite.Sys, Disk } fails { Error } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { _ => fail import_error("Cannot read the snapshot.") }
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        plan.source = old_version() catch { _ => fail unknown_layout() }
+        if plan.source == "" { fail unknown_layout() }
+        inventory(old, paths, mut plan) catch { _ => fail import_error("The source has damaged or unsupported records, or exceeds the inventory limits.") }
+    }
+}
+
+priv fn compare_names(path: str, mut plan: ImportPlan) needs { csqlite.Sys } fails { Error } {
+    let problem = import_error("Cannot check names in the Blood Source database.")
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { _ => fail problem }
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        let id = sql.scalar<i64>("PRAGMA application_id", []) catch { _ => fail problem }
+        if id != bs.store.APPLICATION_ID { fail problem }
+        try {
+            for i in 0..plan.accounts.len() {
+                let key = bs.names.key(plan.accounts[i].name)
+                if sql"SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL".scalar<i64>()? > 0 {
+                    let person = plan.accounts[i].kind == "person"
+                    let here = sql"SELECT count(*) FROM accounts WHERE name_key=$key AND kind='person' AND disabled_at IS NULL AND deleted_at IS NULL".scalar<i64>()?
+                    plan.accounts[i].decision = if person && here == 1 { "Taken. May join this person explicitly" } else { "Taken. Choose another name" }
+                    plan.problems.push("Account name taken: ${plan.accounts[i].name}")
+                }
+            }
+            for i in 0..plan.repositories.len() {
+                let parts = bs.names.key(plan.repositories[i].name).split("/")
+                if parts.len() != 2 { continue }
+                if sql"SELECT count(*) FROM repositories r JOIN accounts a ON r.owner_id=a.id
+                    WHERE a.name_key=${parts[0]} AND r.name_key=${parts[1]} AND r.deleted_at IS NULL AND a.deleted_at IS NULL".scalar<i64>()? > 0 {
+                    plan.repositories[i].decision = "Taken. Leave unchanged"
+                    plan.problems.push("Repository name taken: ${plan.repositories[i].name}")
+                }
+            }
+            plan.checked_destination = true
+        } catch { _ => fail problem }
+    }
+}

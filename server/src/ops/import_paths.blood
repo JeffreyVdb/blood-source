@@ -1,0 +1,71 @@
+/// Only local paths below --from. Never trust an absolute host path from app.ini.
+namespace bs.ops
+
+@derive(Eq)
+priv struct OldPaths {
+    database: str = "data/gitea.db",
+    repositories: str = "git/repositories",
+    lfs: str = "git/lfs",
+    attachments: str = "data/attachments",
+    visibility: str = "Unknown sign-in policy. Keep all repositories private.",
+    public_allowed: bool = false,
+}
+
+priv fn local_path(value: str, base: str) -> str fails { Error } {
+    let path = value.clone()
+    if value.starts_with("/") && base.starts_with("/") && value.starts_with("$base/") {
+        // slice: the prefix is the whole base followed by ASCII slash.
+        path = value[base.len() + 1..].clone()
+    }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." || part.contains("%") || bs.system.has_invisible(part) {
+            fail import_error("A storage path cannot be resolved safely below --from.")
+        }
+    }
+    path
+}
+
+priv fn old_paths(root: i32, config: Option<str>) -> OldPaths needs { Disk } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(262144)
+    let n = match config {
+        .Some(path) => Disk.import_read(-1, path, mut buf.slice_mut(0, buf.len())),
+        .None => Disk.import_read(root, "custom/conf/app.ini", mut buf.slice_mut(0, buf.len())),
+    }
+    let paths = OldPaths {}
+    if n == -2 && config is .None { return paths }
+    let bad = import_error("Cannot read the old app.ini as a local SQLite configuration.")
+    if n <= 0 { fail bad }
+    let text = std.bytes.to_str(buf.view_range(0, n.to_u64())) catch { _ => fail bad }
+    let section = ""
+    let base = "/var/lib/gitea"
+    let settings: std.Map<str, str> = std.Map.new()
+    for line in text.split("\n") {
+        let field = line.trim()
+        if field == "" || field.starts_with(";") || field.starts_with("#") { continue }
+        if field.starts_with("[") && field.ends_with("]") {
+            // slice: the brackets are ASCII.
+            section = bs.names.key(field[1..field.len() - 1].trim())
+            continue
+        }
+        let at = field.find("=") ?? fail bad
+        let key = "$section.${bs.names.key(field[0..at].trim())}"
+        let value = field[at + 1..].trim() // slice: at is an ASCII equals sign
+        if key == "database.db_type" && bs.names.key(value) != "sqlite3" { fail bad }
+        if key.ends_with(".storage_type") && bs.names.key(value) != "local" { fail bad }
+        if key == "database.path" || key == "repository.root" || key == "lfs.path" || key == "attachment.path"
+            || key == "server.app_data_path" || key == "service.require_signin_view" {
+            if settings.contains(key) { fail bad }
+            settings.insert(key, value.clone())
+        }
+    }
+    if settings.lookup("server.app_data_path") is .Some(v) { base = v.clone() }
+    if settings.lookup("database.path") is .Some(v) { paths.database = local_path(v, base)? }
+    if settings.lookup("repository.root") is .Some(v) { paths.repositories = local_path(v, base)? }
+    if settings.lookup("lfs.path") is .Some(v) { paths.lfs = local_path(v, base)? }
+    if settings.lookup("attachment.path") is .Some(v) { paths.attachments = local_path(v, base)? }
+    if settings.lookup("service.require_signin_view") is .Some(v) {
+        paths.public_allowed = bs.names.key(v) == "false"
+        paths.visibility = if paths.public_allowed { "Review public repositories before sharing." } else { "Sign-in required or unclear. Keep all repositories private." }
+    }
+    paths
+}

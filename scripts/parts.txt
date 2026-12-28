@@ -37,6 +37,11 @@ required file tests/httpd/run.py
 required file tests/server/run.py
 required file tests/oidc/run.py
 required file tests/ops/run.py
+required file tests/import/run.py
+required file tests/import/servers.py
+required file tests/import/stop.c
+required file docs/IMPORT.md
+required file docs/OLD-LAYOUT.md
 required file tests/scripts/run.py
 required file tests/repositories/run.py
 required file tests/link/run.py

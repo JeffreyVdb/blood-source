@@ -175,6 +175,11 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 
 ### Decided in phase 4b
 
+*Planning a move.* [IMPORT.md](IMPORT.md) describes the command and the design for copying later.
+
+- **The command reads the old installation.** The server gets no new access to files. SQLite sees only private copies of the database and WAL. That costs extra space and avoids creating side files in the old directory.
+- **Only four observed layouts** are accepted, from [throwaway installations](OLD-LAYOUT.md). The two Forgejo versions shared both numeric version markers.
+
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
@@ -543,6 +548,10 @@ From phase 4:
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
 
 From phase 4b:
+
+*Import*
+- Only `import plan` exists. It checks local SQLite installations with the layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). It can refuse a busy installation. It counts bytes and checks the structure of bare repositories, without verifying objects or file hashes.
+- Copying, restarting a copy, catching up and independent verification still have to be built.
 
 *The worker*
 - After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.

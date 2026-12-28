@@ -1,0 +1,151 @@
+/// Read only the fields needed for a plan. See docs/OLD-LAYOUT.md.
+namespace bs.ops
+
+priv fn old_version() -> str needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM sqlite_schema WHERE type='view' OR upper(sql) LIKE 'CREATE VIRTUAL%'".scalar<i64>()? != 0 { return "" }
+    if sql"SELECT count(*) FROM version".scalar<i64>()? != 1 { return "" }
+    let version = sql"SELECT version FROM version WHERE id=1".scalar<i64>()?
+    let markers = sql"SELECT count(*) FROM sqlite_schema WHERE name IN ('forgejo_version','forgejo_sem_ver','forgejo_migration')".scalar<i64>()?
+    if markers == 0 {
+        return match version { 358 => "Gitea 28.5.0", 343 => "Gitea 1.27.3", _ => "" }
+    }
+    if version != 305 || markers != 3 || sql"SELECT count(*) FROM forgejo_version".scalar<i64>()? != 1
+        || sql"SELECT version FROM forgejo_version WHERE id=1".scalar<i64>()? != 44
+        || sql"SELECT count(*) FROM forgejo_sem_ver".scalar<i64>()? != 1 { return "" }
+    let migrations = sql"SELECT count(*) FROM forgejo_migration".scalar<i64>()?
+    let sem = sql"SELECT version FROM forgejo_sem_ver WHERE length(CAST(version AS blob)) < 64".scalar<str>()?
+    if migrations == 45 && sem == "17.0.5+gitea-1.22.0" { return "Forgejo 17.0.5" }
+    if migrations == 39 && sem == "16.0.7+gitea-1.22.0" { return "Forgejo 16.0.7" }
+    ""
+}
+
+@derive(sql.Row)
+priv struct OldPerson { id: i64, name: str, kind: i64 }
+
+@derive(sql.Row)
+priv struct OldProject { id: i64, owner: str, name: str, format: str, hidden: bool }
+
+priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
+    let people = sql"SELECT id, CASE WHEN typeof(name)='text' AND length(CAST(name AS blob)) <= 256 AND name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN name ELSE '' END AS name, type AS kind
+        FROM user ORDER BY id LIMIT 10001".query_as<OldPerson>()?
+    if people.len() > 10000 { fail sql.Error.Internal }
+    for p in people {
+        let kind = match p.kind { 0 => "person", 1 => "organisation", _ => "unknown" }
+        let decision = if (try bs.names.check_account(p.name)).is_err() || p.id <= 0 || kind == "unknown" {
+            plan.problems.push("Account ${p.id} needs a supported name and kind.")
+            "Review manually"
+        } else if p.kind == 0 { "Keep as a name unless explicitly joined" } else { "Keep private" }
+        plan.accounts.push(OldAccount { id: p.id, name: bs.system.visible_line(p.name), kind, decision })
+    }
+    let projects = sql"SELECT CASE WHEN typeof(r.id)='integer' THEN r.id ELSE 0 END AS id,
+        CASE WHEN typeof(u.name)='text' AND length(CAST(u.name AS blob)) <= 256 AND u.name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN u.name ELSE '' END AS owner,
+        CASE WHEN typeof(r.name)='text' AND length(CAST(r.name AS blob)) <= 256 AND r.name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN r.name ELSE '' END AS name,
+        CASE WHEN r.object_format_name='sha1' THEN 'sha1' WHEN r.object_format_name='sha256' THEN 'sha256' ELSE '?' END AS format,
+        CASE WHEN r.is_private=0 AND u.visibility=0 AND u.is_restricted=0 THEN 0 ELSE 1 END AS hidden
+        FROM repository r LEFT JOIN user u ON r.owner_id=u.id ORDER BY r.id LIMIT 10001".query_as<OldProject>()?
+    if projects.len() > 10000 { fail sql.Error.Internal }
+    let wikis: i64 = 0
+    for p in projects {
+        let name = bs.system.visible_line("${p.owner}/${p.name}")
+        let repo = OldRepository { id: p.id, name: name.clone(), format: p.format.clone(), private: !paths.public_allowed || p.hidden }
+        if p.id <= 0 || (try bs.names.check_account(p.owner)).is_err() || (try bs.names.check_repository(p.name)).is_err() || p.format == "?" {
+            repo.decision = "Review the owner, name or object format"
+        } else {
+            let path = "${paths.repositories}/${bs.names.key(name)}"
+            let bytes = Disk.import_tree(root, "$path.git")
+            let wiki = Disk.import_tree(root, "$path.wiki.git")
+            if bytes < 0 || wiki == -1 {
+                repo.decision = "Cannot read the repository or wiki safely. Check the directory, HEAD, refs and objects"
+            } else {
+                repo.bytes = bytes.to_u64()
+                if wiki >= 0 {
+                    repo.bytes += wiki.to_u64()
+                    repo.wiki = true
+                    wikis += 1
+                }
+                plan.file_bytes = plan.file_bytes.checked_add(repo.bytes) ?? fail sql.Error.Internal
+            }
+        }
+        if repo.decision != "Copy" { plan.problems.push("$name: ${repo.decision}.") }
+        plan.repositories.push(repo)
+    }
+    plan.counts.push(ImportCount { kind: "Wikis", count: wikis })
+    count_records(mut plan)?
+    check_files(root, paths, mut plan)?
+}
+
+priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
+    let tables: Vec<(str, str)> = [
+        ("People and organisations", "user"), ("Teams", "team"), ("Team memberships", "team_user"), ("Team repositories", "team_repo"),
+        ("Organisation memberships", "org_user"), ("Collaborators", "collaboration"), ("Repositories", "repository"), ("Repository units", "repo_unit"),
+        ("Stars", "star"), ("Watches", "watch"), ("Topic links", "repo_topic"), ("Deploy keys", "deploy_key"), ("Public keys", "public_key"),
+        ("Pull mirrors", "mirror"), ("Push mirrors", "push_mirror"), ("Webhooks", "webhook"), ("Branch rules", "protected_branch"),
+        ("Tag rules", "protected_tag"), ("Projects", "project"), ("Board cards", "project_issue"), ("Labels", "label"), ("Milestones", "milestone"),
+        ("Merge requests", "pull_request"), ("Reviews", "review"), ("Reactions", "reaction"), ("Label links", "issue_label"),
+        ("Text revisions", "issue_content_history"), ("Dependencies", "issue_dependency"), ("Assignees", "issue_assignees"),
+        ("Time entries", "tracked_time"), ("Commit statuses", "commit_status"), ("LFS links", "lfs_meta_object"), ("LFS locks", "lfs_lock"),
+        ("Runs", "action_run"), ("Schedules", "action_schedule"), ("Variables", "action_variable"), ("Secret names", "secret"),
+        ("Packages", "package"), ("Package versions", "package_version"),
+    ]
+    for (kind, table) in tables {
+        plan.counts.push(ImportCount { kind: kind.clone(), count: sql"SELECT count(*) FROM ${sql.ident(table)}".scalar<i64>()? })
+    }
+    let parts: Vec<(str, sql.Query)> = [
+        ("People", sql"SELECT count(*) FROM user WHERE type=0"), ("Organisations", sql"SELECT count(*) FROM user WHERE type=1"),
+        ("Administrators", sql"SELECT count(*) FROM user WHERE is_admin=1"), ("Restricted accounts", sql"SELECT count(*) FROM user WHERE is_restricted=1"),
+        ("Private repositories", sql"SELECT count(*) FROM repository WHERE is_private=1"), ("Empty repositories", sql"SELECT count(*) FROM repository WHERE is_empty=1"),
+        ("Archived repositories", sql"SELECT count(*) FROM repository WHERE is_archived=1"), ("Forks", sql"SELECT count(*) FROM repository WHERE is_fork=1"),
+        ("Repository templates", sql"SELECT count(*) FROM repository WHERE is_template=1"),
+        ("Rules requiring signatures", sql"SELECT count(*) FROM protected_branch WHERE require_signed_commits=1"),
+        ("Issues", sql"SELECT count(*) FROM issue WHERE is_pull=0"), ("Merged", sql"SELECT count(*) FROM pull_request WHERE has_merged=1"),
+        ("Comments", sql"SELECT count(*) FROM comment WHERE type=0"), ("Line comments", sql"SELECT count(*) FROM comment WHERE type=21"),
+        ("Other timeline entries", sql"SELECT count(*) FROM comment WHERE type NOT IN (0,21)"),
+        ("Missing posters", sql"SELECT count(*) FROM (SELECT poster_id FROM issue UNION SELECT poster_id FROM comment) a LEFT JOIN user u ON u.id=a.poster_id WHERE u.id IS NULL"),
+        ("Releases", sql"SELECT count(*) FROM release WHERE is_tag=0"), ("Draft releases", sql"SELECT count(*) FROM release WHERE is_tag=0 AND is_draft=1"),
+        ("Release assets", sql"SELECT count(*) FROM attachment WHERE release_id>0"), ("Other attachments", sql"SELECT count(*) FROM attachment WHERE release_id=0"),
+        ("LFS objects", sql"SELECT count(DISTINCT oid) FROM lfs_meta_object"),
+    ]
+    for (kind, query) in parts { plan.counts.push(ImportCount { kind: kind.clone(), count: query.scalar<i64>()? }) }
+}
+
+@derive(sql.Row)
+priv struct OldFile { repository: i64, key: str, size: i64 }
+
+priv fn old_file_path(key: str, lfs: bool) -> Option<str> {
+    if key.len() != (if lfs { 64 } else { 36 }) { return .None }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !lfs && (i == 8 || i == 13 || i == 18 || i == 23) {
+            if c != '-' { return .None }
+        } else if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return .None }
+    }
+    // slice: fixed lengths and ASCII checked above.
+    if lfs { .Some("${key[0..2]}/${key[2..4]}/${key[4..]}") } else { .Some("${key[0..1]}/${key[1..2]}/$key") }
+}
+
+priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    for (lfs, base) in [(true, paths.lfs.clone()), (false, paths.attachments.clone())] {
+        let query = if lfs {
+            sql"SELECT repository_id AS repository, CASE WHEN length(CAST(oid AS blob))=64 THEN oid ELSE '' END AS key, size FROM lfs_meta_object ORDER BY oid LIMIT 100001"
+        } else {
+            sql"SELECT repo_id AS repository, CASE WHEN length(CAST(uuid AS blob))=36 THEN uuid ELSE '' END AS key, size FROM attachment ORDER BY uuid LIMIT 100001"
+        }
+        let files = query.query_as<OldFile>()?
+        if files.len() > 100000 { fail sql.Error.Internal }
+        let kind = if lfs { "LFS object" } else { "attachment" }
+        let previous = ""
+        for f in files {
+            let n = match old_file_path(f.key, lfs) {
+                .Some(file) => Disk.import_read(root, "$base/$file", mut buf.slice_mut(0, 0)),
+                .None => -1,
+            }
+            if n < 0 || n != f.size {
+                plan.problems.push("Repository ${f.repository}: missing, unsafe or wrong-sized $kind.")
+            } else if previous != f.key {
+                plan.file_bytes = plan.file_bytes.checked_add(n.to_u64()) ?? fail sql.Error.Internal
+            }
+            previous = f.key.clone()
+        }
+    }
+}

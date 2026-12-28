@@ -1,0 +1,45 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum ImportArguments {
+    @cli.Command(help: r#"Inventory a local Forgejo or Gitea installation without changing it
+
+Use --config for the old app.ini and --data for the Blood Source directory.
+The exit code is 3 if a name is taken or something needs attention."#)
+    Plan(PlanArguments),
+}
+
+@derive(cli.Command)
+pub struct PlanArguments {
+    @cli.Command(value_name: "DIR", help: "Directory containing the old database and files")
+    pub from: str,
+    pub output: Output,
+}
+
+impl Answer for bs.ops.ImportPlan {
+    fn words(a: Self) -> str {
+        let out = "${a.source}\n${a.visibility}\n"
+        if !a.checked_destination { out.push("No Blood Source database found. Names have not been compared.\n") }
+        for p in a.accounts { out.push("\n${p.kind} ${p.name}  ${p.decision}") }
+        out.push("\n")
+        for r in a.repositories {
+            let visibility = if r.private { "private" } else { "review visibility" }
+            out.push("\n${r.name}  ${r.format}  $visibility  ${r.bytes} bytes  ${r.decision}")
+        }
+        out.push("\n")
+        for c in a.counts { out.push("\n${c.kind}  ${c.count}") }
+        out.push("\n\nDatabase snapshot  ${a.snapshot_bytes} bytes\nTemporary files  ${a.temporary_bytes} bytes plus SQLite working space")
+        out.push("\nRepository and upload files  ${a.file_bytes} bytes before filesystem overhead\n")
+        for note in a.limits { out.push("\n$note") }
+        for problem in a.problems { out.push("\nPROBLEM  $problem") }
+        out
+    }
+}
+
+priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { Machine } fails { Problem } {
+    let ImportArguments.Plan(a) = args
+    let data = globals.data ?? std.sys.Env.var("BLOOD_SOURCE_DATA") ?? "/var/lib/blood-source"
+    let plan = bs.ops.import_plan(a.from, globals.config, data) catch { e => fail ops_problem(e) }
+    answer(plan, a.output)?
+    if plan.problems.is_empty() { .Fine } else { .Found }
+}

@@ -16,10 +16,12 @@ What GitHub runs, where, and how to add to it. Every step calls a script, so all
 | Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store runner` |
 | Runner setup, tasks and worker (x64) * | `smoke` on Enterprise Linux 9 and the suites `runner_setup tasks worker whole` |
 | Git, crashes, merges and runner (x64) * | `git crash merges logs runner store` one after the other, then `limits runs hooks ssh repositories link oidc` |
-| Browser 1 of 2, backups and files (x64) * | The first half of `tests/web`, then `ops lfs setup attachments` |
+| Browser 1 of 2, backups and files (x64) * | The first half of `tests/web`, then `ops lfs setup attachments import` |
 | Browser 2 of 2, API and commands (x64) * | The second half of `tests/web`, then all other suites |
 
 Each browser finishes before the other suites on its machine start. `speed.mjs` still runs alone. Each half lists its files and suites in the matrix in `ci.yml`.
+
+The `import` suite uses a few records from [made-up servers](OLD-LAYOUT.md). Starting CI by hand also runs the four full servers, one after another in the existing x64 build job. Pushes and pull requests skip that step.
 
 ### Where the time goes
 
