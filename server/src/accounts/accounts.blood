@@ -380,7 +380,7 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     require_or_admin(who, action, target_of(who, a)?)?
     let theirs = sql"(SELECT id FROM accounts WHERE (id = $id OR owner_id = $id) AND deleted_at IS NULL)"
     // Deleted repositories count: somebody could want them back, and then they need an owner.
-    let count = bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id IN $theirs")?
+    let count = bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id IN $theirs AND wiki_of IS NULL")?
     if count > 0 { fail Problem.OwnsRepositories { count } }
 
     let owned = bs.db.ids(sql"SELECT organisation_id AS id FROM organisation_members WHERE account_id = $id AND role = 'owner'")?

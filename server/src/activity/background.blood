@@ -91,7 +91,7 @@ priv fn follow(l: bs.store.Layout, old: i64) -> bool needs { Parts } fails { bs.
 /// Whether somebody wants a repository counted anew that did not just fail.
 priv fn is_somebody_waiting() -> bool needs { sql.Db } fails { bs.accounts.Problem } {
     bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM commit_count_work w JOIN repositories r ON r.id = w.repository_id
-        WHERE w.is_wanted = 1 AND w.failures = 0 AND r.deleted_at IS NULL)")? == 1
+        WHERE w.is_wanted = 1 AND w.failures = 0 AND r.wiki_of IS NULL AND r.deleted_at IS NULL)")? == 1
 }
 
 /// Counts every repository that is behind and did not just fail, and what is pushed meanwhile. Answers

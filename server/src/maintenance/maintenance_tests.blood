@@ -25,7 +25,7 @@ priv layer NoSecrets: bs.secrets.Secrets {
 
 priv fn row() -> Candidate {
     Candidate {
-        id: 1, storage_key: "", owner: "ann", name: "a", created_at: 0, pushed_at: .None, pushes_since: 0, last_repack_at: .None, last_full_at: .None,
+        id: 1, storage_key: "", owner: "ann", name: "a", name_key: "a", created_at: 0, pushed_at: .None, pushes_since: 0, last_repack_at: .None, last_full_at: .None,
         last_error: .None, last_error_at: .None, failures: 0,
     }
 }

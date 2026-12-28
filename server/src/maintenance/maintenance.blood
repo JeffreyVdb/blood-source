@@ -68,6 +68,7 @@ priv struct Candidate {
     storage_key: str,
     owner: str,
     name: str,
+    name_key: str,
     created_at: i64,
     pushed_at: Option<i64>,
     pushes_since: i64,
@@ -108,7 +109,7 @@ priv fn distance(failures: i64) -> i64 {
 }
 
 priv fn candidates(only: Option<i64>) -> Vec<Candidate> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, r.created_at, r.pushed_at, COALESCE(m.pushes_since, 0) AS pushes_since,
+    sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, r.name_key, r.created_at, r.pushed_at, COALESCE(m.pushes_since, 0) AS pushes_since,
         m.last_repack_at, m.last_full_at, m.last_error, m.last_error_at, COALESCE(m.failures, 0) AS failures
         FROM repositories r JOIN accounts a ON a.id = r.owner_id LEFT JOIN maintenance m ON m.repository_id = r.id
         WHERE r.deleted_at IS NULL AND ($only IS NULL OR r.id = $only) ORDER BY r.id".query_as<Candidate>()?
@@ -122,5 +123,5 @@ pub fn named(name: Option<str>) -> Vec<i64> needs { sql.Db } fails { sql.Error }
     let parts = text.split("/")
     if parts.len() != 2 { return [] }
     let (owner, key) = (bs.names.key(parts[0]), bs.names.key(parts[1]))
-    [c.id for c in all if bs.names.key(c.owner) == owner && bs.names.key(c.name) == key]
+    [c.id for c in all if bs.names.key(c.owner) == owner && c.name_key == key]
 }

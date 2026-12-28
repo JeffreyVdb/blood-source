@@ -21,17 +21,18 @@ BEGIN
 END;
 
 -- A wiki goes with its repository and comes back with it. One that was deleted before stays deleted.
+ALTER TABLE repositories ADD COLUMN deleted_with_repository INTEGER NOT NULL DEFAULT 0 CHECK (deleted_with_repository IN (0, 1));
 CREATE TRIGGER wikis_go AFTER UPDATE OF deleted_at ON repositories
 WHEN NEW.wiki_of IS NULL AND OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
 BEGIN
-    UPDATE repositories SET deleted_at = NEW.deleted_at, deleted_by = NEW.deleted_by, purge_after = NEW.purge_after
+    UPDATE repositories SET deleted_with_repository = 1, deleted_at = NEW.deleted_at, deleted_by = NEW.deleted_by, purge_after = NEW.purge_after
     WHERE wiki_of = NEW.id AND deleted_at IS NULL;
 END;
 CREATE TRIGGER wikis_return AFTER UPDATE OF deleted_at ON repositories
 WHEN NEW.wiki_of IS NULL AND OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL
 BEGIN
-    UPDATE repositories SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
-    WHERE id = (SELECT max(id) FROM repositories WHERE wiki_of = NEW.id AND deleted_at = OLD.deleted_at);
+    UPDATE repositories SET deleted_with_repository = 0, deleted_at = NULL, deleted_by = NULL, purge_after = NULL
+    WHERE wiki_of = NEW.id AND deleted_with_repository = 1;
 END;
 
 ALTER TABLE repository_settings ADD COLUMN has_wiki INTEGER NOT NULL DEFAULT 1 CHECK (has_wiki IN (0, 1));

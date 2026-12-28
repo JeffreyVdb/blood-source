@@ -75,7 +75,7 @@ priv fn send_test(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Deli
 /// The repository of `home` that was pushed to last, or else the newest.
 priv fn latest_of(home: Home) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
     let of = if home is .Account(id) { sql"r.owner_id = $id" } else { sql"1" }
-    let found = bs.work.ids(sql"SELECT r.id FROM repositories r WHERE $of AND r.deleted_at IS NULL ORDER BY COALESCE(r.pushed_at, 0) DESC, r.id DESC LIMIT 1")?
+    let found = bs.work.ids(sql"SELECT r.id FROM repositories r WHERE $of AND r.wiki_of IS NULL AND r.deleted_at IS NULL ORDER BY COALESCE(r.pushed_at, 0) DESC, r.id DESC LIMIT 1")?
     if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
 }
 
