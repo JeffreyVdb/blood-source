@@ -290,7 +290,9 @@ def untrusted_result():
                 answer["made"] = json.dumps(made)
                 done.write_text(json.dumps(answer))
             else:
-                next((result / "git/objects/pack").glob("*.pack")).write_bytes(b"broken")
+                pack = next((result / "git/objects/pack").glob("*.pack"))
+                pack.unlink()
+                pack.write_bytes(b"broken")
             here.restart()
             assert here.settled(copy)[2] and here.check(copy) == before
 
@@ -298,16 +300,25 @@ def untrusted_result():
 def turns():
     """An owner with many large mirrors cannot take the whole worker. A retry alone survives a restart."""
     refuse = """case " $all " in
-        *" ls-remote "*"/big/"*) echo 'fatal: Out of memory' >&2; exit 1 ;;
+        *" ls-remote "*"/big/"*)
+            touch "$(dirname "$0")/started"
+            while [ -e "$(dirname "$0")/gate-big" ]; do sleep 0.05; done
+            echo 'fatal: Out of memory' >&2
+            exit 1 ;;
+
     esac
     """
     with worlds(plain, lambda top: Here(top, git=refuse)) as (there, here):
         number, _ = source(there)
         here.serve_worker()
+        here.close_gate("big", "before", "unused")
         large = [here.pull(address(there, f"big/{n}"), f"large{n}")["id"] for n in range(5)]
+        wait((here.top / "started").exists, why=here.state)
         small = here.pull(address(there, "ada/src"), "small", "ada")["id"]
         here.synced(small)
         assert here.check(small) == there.refs(number)
+        assert len(here.jobs()) == 1
+        here.open_gate("big")
         for copy in large:
             assert here.settled(copy)[2]
         times = here.query("SELECT alone_since FROM mirrors WHERE repository_id = ?", large[0])
@@ -709,7 +720,7 @@ def main():
             failed.append(test.__name__)
             print(f"FAILED  {test.__name__}\n{traceback.format_exc()}", flush=True)
 
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("BLOOD_SOURCE_TEST_JOBS", "3"))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("BS_TEST_JOBS", "3"))) as pool:
         list(pool.map(run, chosen))
     if failed:
         sys.exit(f"{len(failed)} of {len(chosen)} failed: {', '.join(failed)}")
