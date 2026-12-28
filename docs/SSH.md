@@ -60,6 +60,25 @@ Keep your own session open until you have logged in with a second one, as after 
 - With another user than `git`, change it here and in `ssh.user`. The server gives out keys for that one user only.
 - `ssh.port` is what people are shown, for when sshd listens on another port. It does not change sshd.
 
+## Deploy keys
+
+A deploy key is an SSH key of a repository, for a machine that fetches or pushes: *Settings → Deploy keys*, or `POST /api/v1/repos/{owner}/{repo}/keys`. sshd needs nothing more for it. The line that `ssh keys` prints has a number from 1,000,000,000,000 on.
+
+- **It opens the repositories that have it, and nothing else.** For everything else it hears what a key hears about a repository that does not exist, also for a public one, which anybody can read over HTTP without a key.
+- **It is nobody's.** The record of a push has the key and no person, webhooks say "Ghost", and `closes #7` in a commit closes nothing. It cannot use the API, merge or approve.
+- **The same key can open several repositories**, each with a row, a title and rights of its own. A key of an account cannot be a deploy key, and the other way round, because sshd has to know which of the two it is.
+- **It may write only if somebody ticked that.** Rules for branches and tags count for it: [Protected branches](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
+- **Somebody answers for it:** whoever added it, or switched it on last. If they may no longer administer the repository, are disabled or deleted, or the repository goes to an owner where they may not, the key is switched off, and the page says why. An administrator can switch it on again and answers for it from then on. It does not come on by itself. Runs of [Actions](ACTIONS.md#the-token-of-a-job) that its pushes started end with it.
+- An archived repository can only be read with it. While a repository is deleted it opens nothing, and it works again when the repository is back. A fork begins without keys.
+- Its sessions and its uploads of large files count for whoever answers for it. Git LFS works with it as with any key, but it cannot lock files.
+
+A key for a machine, and how Git uses it:
+
+```sh
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/deploy-engine
+GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy-engine -o IdentitiesOnly=yes" git clone git@git.example.com:ada/engine.git
+```
+
 ## Test it
 
 Ask as sshd does. An unknown key gives nothing and exit code 0, a known one gives one line:

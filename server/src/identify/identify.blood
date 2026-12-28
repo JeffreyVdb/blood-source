@@ -15,7 +15,7 @@ pub enum Proof {
     /// `Authorization: Basic ...`. The password can be a token, and then the name does not matter,
     /// because Git asks for both.
     Password { name: str, password: str, address: str },
-    /// The number of a key that sshd has checked.
+    /// The number of a key that sshd has checked, of an account or, from [[bs.deploykeys.FIRST]] on, of a repository.
     SshKey { id: i64 },
 }
 
@@ -72,6 +72,10 @@ priv fn known(account: i64, move credential: bs.access.Credential, via: Via) -> 
 /// and the scopes of the token are the present ones. For a job, it is over when the job is. A session that ended does not matter: what somebody began in
 /// person ends with the account.
 pub fn renewed(who: bs.access.Subject, key: Option<i64>) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    if who is .DeployKey { fingerprint } {
+        let found = if key is .Some(number) { bs.deploykeys.by_number(number)? } else { Option<bs.deploykeys.DeployKey>.None }
+        return if found is .Some(k) && k.fingerprint == fingerprint && bs.deploykeys.does_open(k)? { .Some(who.clone()) } else { .None }
+    }
     let .Known { account, credential } = who else { return .Some(who.clone()) }
     // The operator has no account, and nobody can take their rights away.
     if who.is_operator() { return .Some(who.clone()) }
@@ -115,7 +119,15 @@ priv fn by_password(name: str, password: str, address: str) -> Option<Caller> ne
     known(id, .Person, .Password)?
 }
 
+/// A deploy key has no account, so its caller has a number that no account has.
+priv const NOBODY: i64 = -1
+
 priv fn by_key(id: i64) -> Option<Caller> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    if bs.deploykeys.is_number(id) {
+        let .Some(k) = bs.deploykeys.by_number(id)? else { return .None }
+        // Which repositories it opens is asked with each of them.
+        return .Some(Caller { subject: .DeployKey { fingerprint: k.fingerprint.clone() }, account: NOBODY, name: "", via: .SshKey { id } })
+    }
     let .Some(k) = bs.keys.find(id)? else { return .None }
     let out = known(k.account_id, .SshKey, .SshKey { id })?
     if out is .Some(_) { bs.keys.note_use(k) }

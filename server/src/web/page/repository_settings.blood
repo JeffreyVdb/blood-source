@@ -19,7 +19,9 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "issues", needs: .Admin },
         Section { name: "merging", needs: .Admin },
         Section { name: "branches", needs: .Admin },
+        Section { name: "tags", needs: .Admin },
         Section { name: "people", needs: .Admin },
+        Section { name: "keys", needs: .Admin },
         Section { name: "large-files", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
         Section { name: "danger", needs: .Admin },
@@ -52,6 +54,16 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         "issues" => bs.web.page.reply(mut call, Parts { page: PAGE, section: head.section, sections: head.sections, repo: head.repo })?,
         "merging" => merging(mut call, move head, me, r)?,
         "branches" => branches(mut call, move head, me, r)?,
+        "tags" => {
+            let rules = [bs.web.tagprotection.shape_of(one) for one in bs.web.from_work(try bs.protection.Protections.tags(me.subject, r.id))?]
+            bs.web.page.reply(mut call, Tags { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, rules })?
+        },
+        "keys" => {
+            // All of them: there can be no more than fit on a page.
+            let found = bs.web.from_work(try bs.deploykeys.DeployKeys.list(me.subject, r.id, bs.db.Page {}))?
+            let keys = [bs.web.deploykeys.own_shape(k) for k in found.items]
+            bs.web.page.reply(mut call, Keys { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, keys })?
+        },
         "people" => people(mut call, move head, me, r)?,
         "large-files" => large_files(mut call, move head, shown.at)?,
         "hooks" => {
@@ -150,6 +162,14 @@ priv fn branches(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: 
     let checks = bs.web.from_work(try bs.statuses.Statuses.contexts(me.subject, r.id))?
     bs.web.page.reply(mut call, Protected { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, rules, checks })?
 }
+
+// Protected tags and deploy keys
+
+@derive(std.Json)
+priv struct Tags { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, rules: Vec<bs.web.tagprotection.TagShape> }
+
+@derive(std.Json)
+priv struct Keys { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, keys: Vec<bs.web.deploykeys.OwnKey> }
 
 // Large files
 

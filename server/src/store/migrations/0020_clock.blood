@@ -2,7 +2,7 @@
 /// server/src/db/ages.blood explains it.
 namespace bs.store
 
-priv const M0017: str = r#"
+priv const M0020: str = r#"
 CREATE TABLE clock (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     -- The last time that the server looked, in milliseconds since 1970.

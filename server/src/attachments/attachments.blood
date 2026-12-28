@@ -170,7 +170,7 @@ priv fn refuse_jobs(who: bs.access.Subject) fails { Failure } { if who.job() is 
 /// The person behind `who`, who adds or changes a file.
 priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
     refuse_jobs(who)?
-    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)) }
+    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)), .DeployKey { .. } => fail Failure.Work(.Refused(.InPerson)) }
 }
 priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
     refuse_jobs(who)?
@@ -188,7 +188,7 @@ priv fn select() -> sql.Query {
 /// reviews the right for merge requests, issues and all comments the one for issues, and the text of a merge request either. All jobs share
 /// one account, so none of them has an upload of its own.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
-    let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (-1i64, -1i64) }
+    let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => (-1i64, -1i64) }
     let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
     let mine = if who.job() is .Some(_) { sql"(0 = 1)" } else { sql"(a.person_id = $person)" }
     let any = sql"($merges OR ${bs.access.repositories_with_visible_issues(who)})"

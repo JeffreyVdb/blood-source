@@ -9,7 +9,7 @@ priv const KEPT_MS: i64 = 30 * bs.db.DAY
 pub const DELIVER: str = "webhook.deliver"
 
 priv fn delivery_columns() -> sql.Query {
-    sql"d.id, d.uuid, d.event_id, (SELECT f.uuid FROM webhook_deliveries f WHERE f.id = d.repeats) AS repeats, d.event, p.content AS payload, d.state, d.attempts,
+    sql"d.id, d.uuid, d.event_id, (SELECT f.uuid FROM webhook_deliveries f WHERE f.id = d.repeats) AS repeats, d.event, p.content AS payload, d.sent, d.state, d.attempts,
         d.created_at, d.finished_at, (SELECT t.due_at FROM tasks t WHERE t.kind = $DELIVER AND t.subject = CAST(d.id AS TEXT) AND t.state = 'waiting') AS next_at,
         d.tried_at, d.url, d.method, d.request_headers, d.status, d.took_ms, d.answer_headers, d.answer_body, d.problem
         FROM webhook_deliveries d JOIN webhook_payloads p ON p.id = d.payload_id"

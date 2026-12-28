@@ -112,14 +112,14 @@ def repositories_from_before_object_formats():
 
 
 def deleting_waits_after_an_update_only_if_the_server_was_off():
-    """The database of a server as it was before migration 17, which writes down what the clock says."""
+    """The database of a server as it was before migration 20, which writes down what the clock says."""
     now, day = int(time.time() * 1000), 86_400_000
     kills = 0
     with h.scratch() as top:
         repos.installation(top + "/old")
         repos.Repository(top + "/old", "one")
         db = repos.connect(top + "/old")
-        older.go_back(db, 16)
+        older.go_back(db, 19)
         db.execute("DELETE FROM schedules")
         db.commit()
         db.close()

@@ -10,12 +10,14 @@ export const DOORS = {
     only: 'enable_push_whitelist',
     people: 'push_whitelist_usernames',
     teams: 'push_whitelist_teams',
+    keys: 'push_whitelist_deploy_keys',
   },
   force: {
     on: 'enable_force_push',
     only: 'enable_force_push_allowlist',
     people: 'force_push_allowlist_usernames',
     teams: 'force_push_allowlist_teams',
+    keys: 'force_push_allowlist_deploy_keys',
   },
   delete: {
     on: 'enable_deletion',
@@ -47,6 +49,8 @@ interface Names {
   only?: keyof BranchRule;
   people: keyof BranchRule;
   teams: keyof BranchRule;
+  /** Whether deploy keys can be listed too. */
+  keys?: keyof BranchRule;
 }
 const namesOf = (door: Door): Names => DOORS[door];
 
@@ -62,14 +66,25 @@ export const isTeam = (key: string) => key.startsWith(TEAM);
 export const teamKey = (name: string) => TEAM + name;
 export const nameOfKey = (key: string) => (isTeam(key) ? key.slice(TEAM.length) : key);
 
+/** Whether deploy keys are listed. Nothing if they cannot be. */
+export function keysIn(rule: BranchRule, door: Door): boolean | undefined {
+  const { keys } = namesOf(door);
+  return keys && Boolean(rule[keys]);
+}
+
 export function listedIn(rule: BranchRule, door: Door): string[] {
   const { people, teams } = namesOf(door);
   return [...(rule[people] as string[]), ...(rule[teams] as string[]).map(teamKey)];
 }
 
 /** The fields of the API for who may do something. A list that is not used stays as it is. */
-export function doorBody(door: Door, who: Who, listed: string[]): Partial<BranchRule> {
-  const { on, only, people, teams } = namesOf(door);
+export function doorBody(
+  door: Door,
+  who: Who,
+  listed: string[],
+  withKeys = false,
+): Partial<BranchRule> {
+  const { on, only, people, teams, keys } = namesOf(door);
   return {
     ...(on ? { [on]: who !== 'nobody' } : {}),
     ...(only && who !== 'nobody' ? { [only]: who === 'listed' } : {}),
@@ -77,6 +92,7 @@ export function doorBody(door: Door, who: Who, listed: string[]): Partial<Branch
       ? {
           [people]: listed.filter((key) => !isTeam(key)),
           [teams]: listed.filter(isTeam).map(nameOfKey),
+          ...(keys ? { [keys]: withKeys } : {}),
         }
       : {}),
   };

@@ -80,7 +80,7 @@ test "the server sees a jump at its next look, and waits a whole period from the
 test "an installation that ran until just now does not wait" {
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         let all = bs.store.migrations()
-        let _ = sql.migrate(all.slice(0, 15))?
+        let _ = sql.migrate(all.slice(0, 19))?
         std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
         let _ = run(sql"INSERT INTO schedules (kind, rule, next_at, last_finished_at) VALUES ('maintenance', '', 0, ${now() - 3_600_000})")?
         let _ = sql.migrate(all)?
