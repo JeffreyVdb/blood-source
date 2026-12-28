@@ -113,7 +113,7 @@ processes = 8192
 
 Everything else runs, also `ssh` and `smoke --container` with a container inside of the job, the browser, and the tests of a full disk, which mount a small file system in a user namespace.
 
-**How long it takes**, with 4 processors for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too. Each time is one run, so it is rough. For the last column it had up to three times as much to do as it has threads:
+**How long it takes**, with 4 processors for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too. Each time is one run, so it is rough. The jobs were divided in another way then, as their names say, so read it as a comparison of the columns and not as what a job takes now. For the last column it had up to three times as much to do as it has threads:
 
 | Job | Without caches | With caches | Machine overloaded |
 |---|---|---|---|
