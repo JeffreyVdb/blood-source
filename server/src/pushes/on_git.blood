@@ -52,6 +52,10 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
             let after: Option<bs.vcs.ObjectId> = match c.new { .Some(id) => .Some(object_of(id)?), .None => .None }
             all.push(bs.vcs.RefChange { name: ref_of(c.name)?, before, after })
         }
+        // The push is under way, so nothing goes from here on.
+        let new = [id for c in all if c.after is .Some(id)]
+        let is_whole = bs.vcs.VersionControl.is_whole(bs.vcs.Repository.at(path), new) catch { e => fail failed(e) }
+        if !is_whole { fail GitFailed { reason: "it leads to objects that are missing" } }
         update(path, all, "changed through Blood Source")?
     }
     fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { GitFailed } {

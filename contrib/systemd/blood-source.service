@@ -28,8 +28,9 @@ MemoryMax=80%
 # and the server then refuses to start.
 TasksMax=4096
 
-# /var/lib/blood-source, for this user only.
-StateDirectory=blood-source
+# /var/lib/blood-source, for this user only. The other two are for the worker: it sees nothing else of the data, and
+# they have to be there before it starts.
+StateDirectory=blood-source blood-source/work blood-source/repositories
 StateDirectoryMode=0700
 # /run/blood-source, where sshd finds the socket. The server checks who connects.
 RuntimeDirectory=blood-source

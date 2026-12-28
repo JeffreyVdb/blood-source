@@ -5,7 +5,7 @@ priv fn limited(script: str, may: Allowance) -> Child needs { Machine } fails { 
     let words = Words {}
     for w in ["/bin/sh", "-c", script.clone(), "PATH=/usr/bin:/bin"] { words.add(w) }
     if !Engine.take(.Short, 1000) { fail .Busy }
-    start_child(words.bytes.view_of(), 3, 1, 20_000, .Short, may)?
+    start_child(words.bytes.view_of(), 3, 1, 20_000, .Short, may, -1)?
 }
 
 test "Git fits the memory of the service" {

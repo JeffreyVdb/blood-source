@@ -42,7 +42,7 @@ priv fn seeds(r: Run, w: workflow.Workflow, f: Family) -> Vec<Seed> {
     let out: Vec<Seed> = []
     for j in w.jobs {
         let is_plain = j.uses == "" && j.strategy.matrix is .Null && !j.name.contains("$${{")
-        let own = if j.name.trim() == "" || !is_plain { j.id.clone() } else { bs.system.beginning(bs.system.without_hazards(j.name.trim()), MOST_CONTEXT) }
+        let own = if j.name.trim() == "" || !is_plain { j.id.clone() } else { bs.system.beginning(bs.system.plain_line(j.name.trim()), MOST_CONTEXT) }
         let name = "${f.name}$own"
         out.push(Seed { key: "${f.prefix}${j.id}", needs: std.json.encode(j.needs), context: if is_plain { context_of(r.name, name, r.event) } else { "" }, name })
     }
@@ -156,7 +156,8 @@ priv fn decide(condition: str, before: [Need], has_failed: bool, seen: Seen, con
     if Language.is_met(asked, scope_of(seen, contexts, status))? { .Go } else { .Skip { reason } }
 }
 
-priv fn in_line(m: workflow.Mistake) -> str { if m.line > 0 { "line ${m.line}: ${m.what}" } else { m.what.clone() } }
+/// A mistake can repeat words of the workflow.
+priv fn in_line(m: workflow.Mistake) -> str { bs.system.plain_line(if m.line > 0 { "line ${m.line}: ${m.what}" } else { m.what }) }
 
 /// What becomes of a job of which nothing is evaluated. `None` while something that it needs is not done.
 priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: Row) -> Option<Move> needs { Language } {
@@ -204,6 +205,7 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
         if calls is .Some(c) && c.mistake != "" { fail wrong(job.line, "${job.uses}: ${c.mistake}") }
     }
     let out: Vec<Entry> = []
+    let passed: u64 = 0
     for i in 0..combos.len() {
         let c = combos[i].clone()
         let strategy: workflow.Value = .Map([
@@ -217,7 +219,7 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
         let label = if has_matrix && c.label != "" { " ${c.label}" } else { "" }
         let own = Language.fill(job.name, scope)?.trim().clone()
         let called = if own == "" { "${job.id}$label" } else if job.name.contains("$${{") { own } else { "$own$label" }
-        let name = "${f.name}${bs.system.beginning(bs.system.without_hazards(called), MOST_CONTEXT)}"
+        let name = "${f.name}${bs.system.beginning(bs.system.plain_line(called), MOST_CONTEXT)}"
         let e = Entry {
             name, context: context_of(p.run.name, name, p.run.event), matrix: if has_matrix { Language.to_json(c.values) } else { "null" }, fail_fast, max_parallel,
             may_fail: Language.is_yes(job.continue_on_error, false, scope)?, timeout_ms: time_of(Language.fill(job.timeout_minutes, scope)?, job.line)?,
@@ -235,10 +237,15 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
             // What the called workflow says about itself takes away too.
             e.permissions = Language.to_json(narrowed(value_of(e.permissions), inner.permissions))
         } else { e.labels = std.json.encode(labels_of(Language.fill_value(job.runs_on, scope)?, job.line)?) }
+        // Before the next one is made, and not after all of them are in memory.
+        passed += e.inputs.len() + e.matrix.len()
+        if passed > MOST_PASSED { fail wrong(job.line, TOO_MUCH_PASSED) }
         out.push(e)
     }
     out
 }
+
+priv const TOO_MUCH_PASSED: str = "The inputs and matrices of this run are more than 4 MiB together."
 
 priv fn whole(t: str) -> Option<i64> { (try std.num.parse_i64(if t.ends_with(".0") { bs.system.beginning(t, t.len() - 2) } else { t.clone() })).ok() }
 

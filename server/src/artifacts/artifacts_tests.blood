@@ -21,8 +21,8 @@ priv fn furnish(dir: str) -> bs.store.Layout needs { sql.Db, std.sys.Fs } fails 
     let _ = sql.migrate(bs.store.migrations())?
     bs.repositories.add_accounts()?
     for r in [1i64, 2] {
-        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
-            VALUES ($r, '0000000000000000000000000000000' || $r, 1, 'r' || $r, 'r' || $r, 1, 'main', 1, 1)".exec()?
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, has_actions, default_branch, created_at, updated_at)
+            VALUES ($r, '0000000000000000000000000000000' || $r, 1, 'r' || $r, 'r' || $r, 1, 1, 'main', 1, 1)".exec()?
         let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, attempt, state, created_at)
             VALUES ($r, $r, 7, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 1, 'running', 1)".exec()?
     }
@@ -133,6 +133,27 @@ test "an artifact arrives in blocks, and is there once the job says so" {
             Artifacts.join(empty.secret, empty.artifact, [])?
             let _ = Artifacts.finalize(job(1), "empty", 0, .Some(sum("")))?
             assert content_of(Artifacts.get(bob, 1, empty.artifact)?)? == ""
+        }
+    }
+}
+
+test "a job that was cancelled writes nothing any more, also at an address from before" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let done = send(job(1), "done", "x")?
+            let sent = Artifacts.create(job(1), "sent", ZIP, .None)?
+            put_block(sent, "MQ==", "x")?
+            Artifacts.join(sent.secret, sent.artifact, ["MQ=="])?
+            let open = Artifacts.create(job(1), "open", ZIP, .None)?
+            put_block(open, "MQ==", "x")?
+            let _ = run(sql"UPDATE jobs SET cancel_at = 1 WHERE id = 1")?
+            assert why(try put_block(open, "Mg==", "y")) == "closed" && why(try Artifacts.join(open.secret, open.artifact, ["MQ=="])) == "closed"
+            assert why(try Artifacts.create(job(1), "new", ZIP, .None)) == "closed" && why(try Artifacts.finalize(job(1), "sent", 1, .None)) == "closed"
+            assert why(try Artifacts.delete_own(job(1), "done")) == "closed"
+            assert [a.id for a in Artifacts.of_run(job(2), .None, .None)?] == [done]
         }
     }
 }

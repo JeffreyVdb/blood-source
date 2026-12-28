@@ -13,7 +13,7 @@ What GitHub runs, where, and how to add to it. Every step calls a script, so all
 | Check and build (x64) | All static checks, the web interface with its tests, the release build, `binary`, `smoke`, and the programs that tests need. The jobs marked with * wait for it and use its programs |
 | Blood tests, sanitizers, httpd (x64) | `asan`, `tsan` and `test`, two at a time, and the suite `httpd`. `ubsan` too if a `.c` or `.h` file changed, because it looks at nothing else |
 | Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store runner` |
-| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories runner runner_setup ssh store tasks whole`. `ops`, `runner`, `runner_setup` and `store` run alone |
+| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories runner runner_setup ssh store tasks whole worker`. `ops`, `runner`, `runner_setup` and `store` run alone |
 | Git, crashes, merges (x64) * | The suites `git crash merges logs`, one after the other, and `limits` |
 | API, commands, issues, reviews (x64) * | All other suites |
 | Browser 1 of 2, 2 of 2 (x64) * | `tests/web`, in halves of about the same length. `speed.mjs` runs alone |

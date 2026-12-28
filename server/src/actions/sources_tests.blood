@@ -29,6 +29,8 @@ test "workflows come from Git, and a commit only counts when a branch or a tag h
             let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at, pushed_at)
                 VALUES (1, $KEY, 1, 'A', 'a', 0, 'main', 1, 1, 1)".exec()?
             let repo = bs.vcs.VersionControl.create(l.repository(KEY), there(bs.vcs.RefName.branch("main"))?, .Sha1)?
+            bs.vcs.VersionControl.hold(repo)
+            defer bs.vcs.VersionControl.release(repo)
             // Nothing was pushed yet.
             assert find_ref(l, 1, MAIN)? is .None && read_workflows(l, 1, ONE)?.is_empty()
 

@@ -14,6 +14,11 @@ priv layer Untiring: bs.vcs.Engine {
     fn note_broken(_: str) { () }
     fn begin_cleaning(_: str, _: bool) -> bool { true }
     fn end_cleaning(_: str, _: bool) { () }
+    fn hold(_: str) { () }
+    fn let_go(_: str) { () }
+    fn is_held(_: str) -> bool { false }
+    fn begin_deleting(_: str) -> bool { true }
+    fn end_deleting(_: str) { () }
 }
 
 priv fn later(seconds: i64) needs { Scene } fails { bs.work.Failure } {

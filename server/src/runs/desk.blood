@@ -16,6 +16,8 @@ pub struct End {
 }
 
 pub service Desk {
+    /// Whose runner it is, for [[Waiting.enter]].
+    fn behind(r: bs.runners.Runner) -> Asks fails { bs.work.Failure };
     /// Sleeps until there is a job for this runner, for at most `ms`, and answers whether there is one. Ask [[Waiting]] first.
     fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure };
     /// A job for the runner, or none. The answer is JSON, as docs/ACTIONS.md says under "The answer to claim", with the token and the secrets
@@ -35,11 +37,21 @@ pub service Desk {
 }
 
 pub layer Desk.Live: Desk needs { Waiting, bs.actions.Engine, bs.store.Bell, bs.vcs.Engine, bs.secrets.Secrets, bs.values.Values } {
+    fn behind(r: bs.runners.Runner) -> Asks fails { bs.work.Failure } { asks_of(r.id)? }
     fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure } { bs.actions.wait_for_job(r.id, ms)? }
     fn claim(r: bs.runners.Runner, claim: str, question: u64) -> Option<str> fails { bs.work.Failure } {
         let token = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
         let .Some(p) = bs.actions.claim(r.id, claim, bs.secrets.stored(token), { => Waiting.is_last(r.id, question) })? else { return .None }
-        .Some(told(p, token, caches_of(p.job)?, bs.values.Values.for_job(p.repository, p.is_outside)?, labels_of(p.job)?))
+        let answer = try told(p, token, caches_of(p.job)?, bs.values.Values.for_job(p.repository, p.is_outside)?, labels_of(p.job)?)
+        // It can have been cancelled or its repository transferred since, and then these are not its secrets.
+        if !bs.actions.counts(p.job)? { return .None }
+        match answer {
+            .Ok(text) => .Some(text.clone()),
+            .Err(TooMuch { why }) => {
+                bs.actions.give_up(p.job, why)?
+                .None
+            },
+        }
     }
     fn holder(secret: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure } {
         let .Some(id) = bs.values.from_accounts(try bs.identify.running_job(secret))? else { return .None }
@@ -64,6 +76,13 @@ pub layer Desk.Live: Desk needs { Waiting, bs.actions.Engine, bs.store.Bell, bs.
 
 priv const MOST_OUTPUTS: u64 = 1000
 
+/// One that the command line of the server let in counts for its owner only.
+priv fn asks_of(runner: i64) -> Asks needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Asks>(sql"SELECT m.id AS runner, COALESCE(m.account_id, r.owner_id, 0) AS owner, COALESCE(p.owner_id, p.id, 0) AS person
+        FROM runners m LEFT JOIN repositories r ON r.id = m.repository_id LEFT JOIN accounts p ON p.id = m.approved_by WHERE m.id = $runner")?
+    found ?? fail bs.work.Failure.NotFound
+}
+
 @derive(sql.Row)
 priv struct Labels { labels: str }
 
@@ -74,8 +93,15 @@ priv fn labels_of(job: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure
 /// A JSON object of names and JSON.
 priv fn object(fields: Vec<(str, str)>) -> str { "{${std.text.join(["${std.json.encode(f.0)}:${f.1}" for f in fields], ",")}}" }
 
-priv fn told(p: bs.actions.Package, token: str, c: Caches, v: bs.values.ForJob, labels: Vec<str>) -> str {
-    let (secrets, missing) = handed_down(p.passing, v.secrets)
+/// The most bytes of an answer. What goes into it has limits of its own, and this one is for all of it together.
+priv const MOST_ANSWER: u64 = 16_777_216
+
+/// A job cannot begin because it would get too much. A sentence for whoever wrote the workflow.
+@derive(Eq, Show)
+priv struct TooMuch { why: str }
+
+priv fn told(p: bs.actions.Package, token: str, c: Caches, v: bs.values.ForJob, labels: Vec<str>) -> str fails { TooMuch } {
+    let (secrets, missing) = handed_down(p.passing, v.secrets)?
     let unreadable = v.unreadable.clone()
     for name in missing { unreadable.push(name.clone()) }
     // Each job has these, also one that got no secrets: its token is what it may do anyway.
@@ -95,6 +121,9 @@ priv fn told(p: bs.actions.Package, token: str, c: Caches, v: bs.values.ForJob, 
         fields.push((one.name.clone(), if one.name == "vars" { variables(v) } else { or_null(one.value) }))
     }
     if !has_variables { fields.push(("vars", variables(v))) }
+    let size: u64 = 0
+    for f in fields { size += f.0.len() + f.1.len() }
+    if size > MOST_ANSWER { fail TooMuch { why: "This job would get more than 16 MiB of contexts, variables and secrets." } }
     object(fields)
 }
 
@@ -109,8 +138,12 @@ priv fn outputs_in(body: str) -> str {
 
 /// The secrets of a job in a workflow that others call: each caller says which ones it gives. Answers also the names of those that a
 /// workflow cannot do without and did not get, or whose expression makes no sense.
-priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>) -> (Vec<bs.values.Given>, Vec<str>) {
+///
+/// A few bytes of a workflow can name a large secret many times. So a call can give as much as one place can have, and all calls around a job
+/// share one meter for their expressions.
+priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>) -> (Vec<bs.values.Given>, Vec<str>) fails { TooMuch } {
     let now = all.clone()
+    let meter = workflow.Meter.full()
     let missing: Vec<str> = []
     for p in passing {
         let said = workflow.from_json(or_null(p.secrets)) catch { workflow.Mistake { .. } => workflow.Value.Null }
@@ -119,8 +152,14 @@ priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>)
             let contexts: Vec<(str, workflow.Value)> = [("secrets", .Map([(s.name.clone(), workflow.Value.Text(s.value.clone())) for s in now]))]
             for c in p.contexts { contexts.push((c.name.clone(), workflow.from_json(or_null(c.value)) catch { workflow.Mistake { .. } => workflow.Value.Null })) }
             let scope_ = workflow.Scope { contexts }
+            if fields.len() > bs.values.MOST_VALUES { fail TooMuch { why: "The job that calls this workflow gives it more than ${bs.values.MOST_VALUES} secrets." } }
+            let size: u64 = 0
             for f in fields {
-                let value = provide { workflow.Files.None } { try workflow.fill(f.1.as_text(), scope_) }
+                let value = provide { workflow.Files.None } { try workflow.fill_with(f.1.as_text(), scope_, mut meter) }
+                if value is .Ok(text) { size += f.0.len() + text.len() }
+                if size > bs.values.MOST_TOGETHER.to_u64() || meter.is_used_up() {
+                    fail TooMuch { why: "The job that calls this workflow gives it more than 1 MiB of secrets, or its expressions for them take too long." }
+                }
                 // Why it failed is not passed on: a sentence about it could have the value in it.
                 match value { .Ok(text) => next.push(bs.values.Given { name: f.0.clone(), value: text.clone() }), .Err(_) => missing.push(f.0.clone()) }
             }
@@ -140,17 +179,34 @@ priv fn step(secrets: str, required: str) -> bs.actions.Passing {
 }
 
 /// What a job gets, as `NAME=value`, and what is missing.
-priv fn got(passing: Vec<bs.actions.Passing>) -> str {
-    let (secrets, missing) = handed_down(passing, [given("A", "one"), given("B", "two")])
+priv fn got(passing: Vec<bs.actions.Passing>) -> str fails { TooMuch } {
+    let (secrets, missing) = handed_down(passing, [given("A", "one"), given("B", "two")])?
     "${std.text.join(["${s.name}=${s.value}" for s in secrets], " ")} | ${std.text.join(missing, " ")}"
 }
 
 test "a called workflow gets the secrets that its callers give" {
-    assert got([]) == "A=one B=two | " && got([step("\"inherit\"", "A")]) == "A=one B=two | " && got([step("null", "A")]) == " | A"
-    assert got([step(r#"{"X":"${{ secrets.B }}!"}"#, "X")]) == "X=two! | "
+    assert got([])? == "A=one B=two | " && got([step("\"inherit\"", "A")])? == "A=one B=two | " && got([step("null", "A")])? == " | A"
+    assert got([step(r#"{"X":"${{ secrets.B }}!"}"#, "X")])? == "X=two! | "
     // Also with all of them, one that nobody has is missing. Names are the same in small letters.
-    assert got([step("\"inherit\"", "C")]) == "A=one B=two | C" && got([step("\"inherit\"", "a")]) == "A=one B=two | "
+    assert got([step("\"inherit\"", "C")])? == "A=one B=two | C" && got([step("\"inherit\"", "a")])? == "A=one B=two | "
     // The second caller sees only what the first one gave.
-    assert got([step(r#"{"X":"${{ secrets.A }}"}"#, "X"), step(r#"{"Y":"${{ secrets.X }}${{ secrets.B }}"}"#, "Y")]) == "Y=one | "
-    assert got([step(r#"{"X":"${{ nonsense( }}"}"#, "X")]) == " | X"
+    assert got([step(r#"{"X":"${{ secrets.A }}"}"#, "X"), step(r#"{"Y":"${{ secrets.X }}${{ secrets.B }}"}"#, "Y")])? == "Y=one | "
+    assert got([step(r#"{"X":"${{ nonsense( }}"}"#, "X")])? == " | X"
+}
+
+/// A caller that gives `count` secrets, each `times` times the large one.
+priv fn many(count: u64, times: u64) -> bs.actions.Passing {
+    let one = r"${{ secrets.LARGE }}".repeat(times)
+    step("{${std.text.join(["\"S$i\":\"$one\"" for i in 0..count], ",")}}", "S0")
+}
+
+test "a small workflow cannot make a large answer out of a secret" {
+    let large: Vec<bs.values.Given> = [given("LARGE", "x".repeat(16384))]
+    let (secrets, missing) = handed_down([many(8, 4)], large)?
+    assert secrets.len() == 8 && missing.is_empty() && secrets[7].value.len() == 65536
+    // Too much together, too much for the calls inside each other, and too many.
+    let larger = step("{\"LARGE\":\"${r"${{ secrets.LARGE }}".repeat(60)}\"}", "LARGE")
+    assert handed_down([larger.clone()], large)?.0[0].value.len() == 60 * 16384
+    let all: Vec<Vec<bs.actions.Passing>> = [[many(40, 30)], [larger, many(2, 1)], [many(101, 0)]]
+    for passing in all { assert (try handed_down(passing, large)).is_err() }
 }

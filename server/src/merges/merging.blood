@@ -101,6 +101,8 @@ priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wi
         let open = open_checks(m)?
         if open > 0 { fail bs.work.Failure.Forbidden(.ChecksMissing { count: open }) }
     }
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     let new = make_commits(r, git, m, id_of(base)?, method, w, s)?
     if new == base { fail bs.work.Failure.Forbidden(.NothingToMerge) }
     let change = bs.pushes.Change { name: "$BRANCHES${m.base_branch}", old: .Some(base), new: .Some(new.clone()) }

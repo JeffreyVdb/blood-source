@@ -107,6 +107,55 @@ priv fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Fa
         AND NOT EXISTS (SELECT 1 FROM accounts o WHERE (o.id = repositories.owner_id OR o.id = (SELECT owner_id FROM accounts WHERE id = repositories.owner_id)) AND o.disabled_at IS NOT NULL)")? > 0
 }
 
+// Whether what was right when it began still is
+
+@derive(sql.Row)
+priv struct Backing { repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64> }
+
+/// Whether somebody who may do so still stands behind a run, as things are now: whoever ran it again, or else whoever approved it, or else
+/// whoever caused it. A run that another one started stands and falls with that one. Nobody has to stand behind what the clock started.
+priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let at = run
+    // As long as a chain can be, and one more for what began it.
+    for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
+        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by FROM runs WHERE id = $at")?
+        let .Some(r) = found else { return false }
+        if r.rerun_by is .Some(person) { return is_known_in(r.repository_id, person)? }
+        if r.approved_by is .Some(person) { return is_known_in(r.repository_id, person)? && may_still_look(r.repository_id, r.actor_id)? }
+        if r.event == "workflow_run" || r.actor_id == .Some(bs.access.ACTIONS) {
+            // Without the run that caused it nobody can tell any more.
+            at = r.caused_by ?? return false
+            continue
+        }
+        return if r.actor_id is .Some(person) { is_known_in(r.repository_id, person)? } else { true }
+    }
+    false
+}
+
+/// Whether a stranger whose run was approved is still there and may still read the repository.
+priv fn may_still_look(repository: i64, account: Option<i64>) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(id) = account else { return true }
+    if id == bs.access.ACTIONS { return true }
+    let found = bs.accounts.subject_of(id) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        // As above: it asks for nothing but a row.
+        _ => fail bs.work.Failure.NotFound,
+    }
+    let .Some(who) = found else { return false }
+    let place = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    place is .Some(k) && bs.access.decide(who, .ReadRepository, .Repository(k.facts)) is .Allow
+}
+
+/// Whether the token of a job is worth anything now. Asked for every request, and again in the transaction of a change. It is over with the request
+/// to cancel the job, however long its runner takes to end it: a runner says how the job ended with `bs.identify.job_with`, which does not ask this.
+pub fn counts(job: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Cause>(sql"SELECT j.run_id, j.repository_id, 0 AS depth FROM jobs j WHERE j.id = $job AND j.state = 'running' AND j.cancel_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM runners m LEFT JOIN accounts a ON a.id = m.account_id
+            WHERE m.id = j.runner_id AND (m.deleted_at IS NOT NULL OR m.state <> 'approved' OR a.disabled_at IS NOT NULL OR a.deleted_at IS NOT NULL))")?
+    let .Some(j) = found else { return false }
+    has_actions(j.repository_id)? && is_backed(j.run_id)?
+}
+
 test "a fork is outside, whoever it belongs to" {
     assert is_from_outside("pull_request", 1, .Some(2)) && is_from_outside("pull_request_review", 1, .None) && is_from_outside("pull_request_comment", 1, .Some(2))
     assert !is_from_outside("pull_request", 1, .Some(1)) && !is_from_outside("pull_request_target", 1, .Some(2)) && !is_from_outside("push", 1, .None)

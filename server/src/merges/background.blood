@@ -182,6 +182,26 @@ pub fn hold_repository(repository: i64) -> Followed needs { Following } {
     }
 }
 
+/// The commits that merge requests of `repository` need, whether refs lead to them or not: their heads, the earlier ones
+/// among them, where they parted from the base, what reviews and comments speak of, and what a merge that was begun wants to
+/// put on a branch. Not the commits that merges made: those are in the base branch, and go with it.
+pub fn needed_commits(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
+    [n.id.clone() for n in bs.db.all<Needed>(sql"WITH mine AS (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1)
+        SELECT head_commit AS id FROM merge_requests WHERE issue_id IN mine
+        UNION SELECT merge_base FROM merge_requests WHERE issue_id IN mine
+        UNION SELECT detail ->> 'old' FROM timeline WHERE kind = 'pushed' AND issue_id IN mine AND detail ->> 'old' IS NOT NULL
+        UNION SELECT detail ->> 'new' FROM timeline WHERE kind = 'pushed' AND issue_id IN mine AND detail ->> 'new' IS NOT NULL
+        UNION SELECT commit_id FROM reviews WHERE issue_id IN mine
+        UNION SELECT base_commit FROM line_comments WHERE issue_id IN mine
+        UNION SELECT head_commit FROM line_comments WHERE issue_id IN mine
+        UNION SELECT placed_base FROM line_comments WHERE issue_id IN mine
+        UNION SELECT head_commit FROM merge_intents WHERE issue_id IN mine
+        UNION SELECT new_target FROM merge_intents WHERE issue_id IN mine")?]
+}
+
+@derive(sql.Row)
+priv struct Needed { id: str }
+
 @derive(sql.Row)
 priv struct Held { issue_id: i64, number: i64, head_version: i64, head_commit: str }
 

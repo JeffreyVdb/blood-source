@@ -42,6 +42,11 @@ priv fn leave(mut all: Vec<Changing>, dir: str) {
     drop_idle(mut all)
 }
 
+priv fn has_running(all: [Changing], dir: str) -> bool {
+    for c in all { if c.dir == dir { return c.running > 0 } }
+    false
+}
+
 priv fn mark_broken(mut all: Vec<Changing>, dir: str) {
     let i = place_of(mut all, dir)
     all[i].is_broken = true

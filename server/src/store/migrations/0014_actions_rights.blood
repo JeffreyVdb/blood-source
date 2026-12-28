@@ -1,0 +1,7 @@
+/// Who ran a run again. docs/ACTIONS.md says why that matters: that person stands behind it from then on.
+namespace bs.store
+
+priv const M0014: str = r#"
+-- Whoever asked for the last attempt, if it is not the first one.
+ALTER TABLE runs ADD COLUMN rerun_by INTEGER REFERENCES accounts (id);
+"#

@@ -174,6 +174,21 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 
 ### Decided in phase 4b
 
+*The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
+
+- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
+- **Symbolic links, not copies and not hard links.** Through a hard link the worker could write to a pack, although its unit shows it the repositories read-only. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
+- **The server believes nothing that lies in `work/`.** It takes the new packs out of there, checks their hashes and walks through all that has to stay, before an old pack goes. That costs about half as much as packing does, and it is the only thing that protects the repositories from a damaged or false result.
+- **What the database names of merge requests and of runs that are not done counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
+- **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
+- **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
+- **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
+- **The worker sees less than the server:** its unit shows it `work/`, and the repositories read-only. In the place of everything else in the data directory it has an empty one, so a file that appears later is out of its reach as well. A list of what to hide could only name files that are there when it starts. The server makes the two directories, and a socket in `work/` that answers nothing but workers.
+- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it. Full packs could stay in the worker, because every condition is checked again in the step that deletes.
+- **An ordinary upgrade leaves the worker running.** It ends after its job. Going back, removing, changed settings and a program of the same version stop both.
+- **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
+- **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
+
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
@@ -200,6 +215,8 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **A job that got lost fails.** It is never given to a second machine, because nobody knows what it did before. People can run it again.
 - **What a run may do** follows from where its event came from, before the workflow is read. Runs from forks get no secrets and a token that only reads, whoever opened them, and wait for approval. `permissions:` only takes away.
 - **Where a protected branch does not count the approval of whoever pushed last**, and a job pushed last, one extra approval is needed: whoever let the job push may be among those who approve.
+- **The token of a job ends when somebody asks for the end of the job**, and not when the machine has ended it. It also needs somebody with the right to it who stands behind the run, at each request.
+- **The names of checks of Actions belong to the server**, in every repository. A protected branch that asks for one is only satisfied by the run.
 - **Without a `concurrency` group**, a new push ends the run of the one before.
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
@@ -232,7 +249,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 - **`serve` alone opens the database.** Two writing processes lost 37% of the writes in one probe, and in the other a paced writer failed with `Busy` after 5 s beside one that never paused. Threads on our pool waited 50 ms at most in that test.
 - **What takes seconds or less stays in `serve`:** expiry, schedules, deadlines, webhooks. Separate threads for network, database and heavy work, so that a slow webhook holds up nothing else. A restart delays these by seconds and loses none.
 - **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded.
-  - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with hard links to the packs. It writes there, syncs, and renames the result to `done`. `serve` then takes the repository's lock, checks again what today's maintenance checks, and installs it.
+  - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with links to the packs. It writes there, syncs, and renames the result to `done`. `serve` checks the result, then takes the repository's lock, checks again what today's maintenance checks, and installs it.
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
   - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
   - Without that unit, as in a container, `serve` starts the worker as its child. Then there is still one thing to start, and restarting the whole container repeats the step that was running.
@@ -248,7 +265,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Packing in `work/`, then the worker with its unit. Before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
+| Phase 4b, first job | Done: packing in `work/`, the worker with its unit, and before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
@@ -493,9 +510,15 @@ From phase 4:
 - The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
 - Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
-- Packing in `work/` and the second process are the first job of phase 4b.
 
 From phase 4b:
+
+*The worker*
+- After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.
+- A repository that is purged while it is packed: the packing fails or runs to its end, and what it made is thrown away.
+- An index of a new pack that somebody wrote on purpose, with all hashes right and the wrong objects in it, is not found. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) says what else is not.
+- The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
+- The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.
 
 *Large files*
 - The pages do not show large files yet, and there is no page for their settings, locks and sizes.

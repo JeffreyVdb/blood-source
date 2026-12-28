@@ -163,6 +163,8 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     // Whoever agreed to show its commits elsewhere agreed for a public repository, or before somebody thought better of it.
     if is_private && !before.is_private {
         let _ = run(sql"UPDATE merge_requests SET shared_by = NULL WHERE head_repository_id = $id AND merged_at IS NULL AND shared_by IS NOT NULL")?
+        // What runs there began for a public one.
+        for_owner(try bs.actions.stop_all(id, "The repository was made private."))?
     }
     note("updated", id, who, std.json.encode(Changed { changed, is_private }))?
     (before, seen(who, id)?)

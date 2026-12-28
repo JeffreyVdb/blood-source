@@ -59,6 +59,12 @@ Caddy in front for HTTPS. On its first start it creates the data directory. Afte
 an upgrade it makes a snapshot of the database in snapshots/, then brings the
 database up to date. Stop it with Ctrl+C or SIGTERM."#)
     Serve(ServeArguments),
+    @cli.Command(help: r#"Run long background work beside the server
+
+It packs repositories, with its own limits on memory and processor, and goes on
+while the server restarts. The service blood-source-worker runs it. Without that
+service the server starts one itself when there is something to do."#)
+    Worker(WorkerArguments),
     @cli.Command(help: r#"Bring the database up to date with this version
 
 "serve" does this by itself when it starts. Use this command to do it at a time
@@ -152,6 +158,7 @@ pub bundle Machine = {
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
     match command {
         .Serve(a) => serve(globals, a)?,
+        .Worker(a) => worker(globals, a)?,
         .Migrate(a) => migrate(globals, a)?,
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,

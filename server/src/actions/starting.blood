@@ -47,7 +47,7 @@ priv fn add_run(n: NewRun) -> Option<i64> needs { sql.Db, std.sys.Clock, std.Log
             status_commit, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at, caused_by, depth, state, result, mistake, created_at, finished_at)
         VALUES ($repository, ${number.last}, ${n.path}, ${one_line(n.name)}, ${title_of(n)}, ${n.content}, ${n.workflow_commit}, ${n.event}, ${n.action}, ${n.payload},
             ${n.inputs}, ${n.commit}, ${n.ref}, ${n.status_commit}, ${n.base_ref}, ${n.head_ref}, ${n.issue}, ${n.actor}, ${n.is_outside}, $approved,
-            ${n.caused_by}, ${n.depth}, $state, $result, ${n.mistake}, $now, $finished) RETURNING id")?
+            ${n.caused_by}, ${n.depth}, $state, $result, ${bs.system.plain_line(n.mistake)}, $now, $finished) RETURNING id")?
     let .Some(r) = load_run(id)? else { return .None }
     tell_of_run("run.created", r, state, result ?? "")?
     if is_done { tell_run(r, "failure", n.mistake)? } else if n.is_approved { ask_to_advance(id)? } else { tell_run(r, "pending", "Waits until somebody approves it")? }
@@ -56,7 +56,7 @@ priv fn add_run(n: NewRun) -> Option<i64> needs { sql.Db, std.sys.Clock, std.Log
 
 priv fn title_of(n: NewRun) -> str {
     let line = one_line(if n.title.trim() == "" { n.name } else { n.title.trim().split("\n")[0] })
-    if line == "" { n.path.clone() } else { line }
+    if line == "" { one_line(n.path) } else { line }
 }
 
 /// Runs that wait for approval have a limit of their own, so that strangers cannot keep out those of the people who work there.

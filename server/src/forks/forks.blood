@@ -51,7 +51,7 @@ pub service Forks {
     fn sync(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure };
 }
 
-priv bundle Parts = { sql.Db, bs.repositories.Storage, bs.repositories.Copies, bs.pushes.Pushes, bs.secrets.Secrets, std.sys.Clock }
+priv bundle Parts = { sql.Db, bs.vcs.VersionControl, bs.repositories.Storage, bs.repositories.Copies, bs.pushes.Pushes, bs.secrets.Secrets, std.sys.Clock }
 
 pub layer Forks.Live: Forks needs { Parts } {
     fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure } {
@@ -145,6 +145,9 @@ priv fn follow(who: bs.access.Subject, fork: i64, wanted: Option<str>) -> Standi
     // Also then the original can have files that came later than their pointers.
     let is_level = s.ours == .Some(s.theirs.clone())
     let way = bs.repositories.Passage { from: p.original.id, to: fork, who: .Some(who.clone()) }
+    let git = bs.vcs.Repository.at(bs.repositories.Storage.path(p.fork.storage_key) catch { bs.repositories.StorageFailed { reason } => fail Failure.Repository(.Storage { reason }) })
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     if !is_level {
         bs.repositories.pass(way, || bs.repositories.Copies.bring(p.original.storage_key, p.fork.storage_key, s.branch, s.theirs)?) catch {
             bs.repositories.Stopped.Database(e) => fail database(e),

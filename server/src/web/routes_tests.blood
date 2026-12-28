@@ -690,7 +690,8 @@ test "administrators see what the server does by itself, and start it" {
             r#"{"kind":"pack-all","rule":null,"other_name":"git_gc_repos","next_at":null,"runs":0,"last_started_at":null,"last_finished_at":null,"last_result":null,"#,
             r#""last_error":null,"state":null}],"tasks":[{"id":7,"kind":"hook","subject":"1","state":"failed","due_at":"1970-01-01T00:00:00Z","#,
             r#""runs_again":false,"attempts":5,"step":null,"#,
-            r#""last_error":"gone","created_at":"1970-01-01T00:00:00Z","started_at":null,"failed_at":"1970-01-01T00:00:01Z"}],"total":1,"counts":{"waiting":0,"running":0,"failed":1}}"#,
+            r#""last_error":"gone","created_at":"1970-01-01T00:00:00Z","started_at":null,"failed_at":"1970-01-01T00:00:01Z"}],"total":1,"counts":{"waiting":0,"running":0,"failed":1},"#,
+            r#""worker":{"whose":"none","version":null,"since":null,"doing":null,"waiting":0}}"#,
         ], "")
         assert expect(t, t.ada, "GET", "$own/tasks?state=waiting", "", 200)?.contains(r#""tasks":[],"total":0"#)
         let _ = expect(t, t.ada, "GET", "$own/tasks?state=done", "", 422)?

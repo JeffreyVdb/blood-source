@@ -21,7 +21,7 @@ bad-authorization {} The Authorization header is not valid. Use "token", "Bearer
 bad-body {} The body has to be a JSON object with the documented fields.
 bad-branch-name {} This cannot be the name of a branch.
 bad-check-address {"most":2048} The field target_url has to be an address that begins with https:// or http://, with at most 2048 bytes and no spaces.
-bad-check-name {"most":255} The context can have at most 255 bytes on one line.
+bad-check-name {"most":255} The context can have at most 255 bytes on one line, and nothing in it that nobody can see.
 bad-check-state {} The state can be pending, success, error, failure, warning or skipped.
 bad-checks {} There can be at most 100 checks, each with a name of 1 to 255 bytes.
 bad-chunked-body {} The request body uses invalid chunked encoding.
@@ -113,7 +113,7 @@ busy {"with":"pushes"} The server is busy with other pushes. Try again in a mome
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
 cards-need-column {} The column still has cards. Choose another column for them.
 changes-asked {} Somebody asked for changes.
-check-of-server {} This check is reported by the server itself, so nobody else can report under its name.
+check-of-server {} This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks.
 checks-missing {"count":2} 2 checks have not passed yet.
 closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
@@ -372,6 +372,7 @@ too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
+too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.

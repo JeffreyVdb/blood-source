@@ -1,0 +1,63 @@
+/// What people see of all this: the page of administrators, the API, `blood-source tasks` and `doctor`.
+namespace bs.worker
+
+/// Whose worker is there.
+@derive(Copy, Eq, Show)
+pub enum Whose {
+    /// None. That is usual if there is no service for one: the server starts one when there is work.
+    Nobody,
+    /// The server started it.
+    Server,
+    /// It is a service of its own.
+    Service,
+}
+
+pub fn Whose.word(w: Whose) -> str { match w { .Nobody => "none", .Server => "server", .Service => "service" } }
+
+/// A job that somebody is doing.
+@derive(Eq, Show)
+pub struct Doing {
+    pub kind: str,
+    /// Its number.
+    pub repository: i64,
+    pub since: i64,
+}
+
+@derive(Eq, Show)
+pub struct Workshop {
+    pub whose: Whose,
+    pub version: Option<str>,
+    /// When the worker was started.
+    pub since: Option<i64>,
+    pub doing: Option<Doing>,
+    /// Jobs that nobody has begun with, or that wait for another try.
+    pub waiting: u64,
+    /// Jobs that are done and that the server has not brought in yet.
+    pub done: u64,
+}
+
+/// Looks at the directory of jobs, so it needs neither a server nor the database.
+pub fn look(l: bs.store.Layout) -> Workshop needs { std.sys.Fs } {
+    let out = Workshop { whose: .Nobody, version: .None, since: .None, doing: .None, waiting: 0, done: 0 }
+    if present(l) is .Some(p) {
+        out.whose = if p.is_child { .Server } else { .Service }
+        if p.version != "" { out.version = .Some(p.version.clone()) }
+        if p.since > 0 { out.since = .Some(p.since) }
+    }
+    for j in open_jobs(l) {
+        if has_outcome(l, j.name) { out.done += 1; continue }
+        if !is_claimed(l, j.name) { out.waiting += 1; continue }
+        out.doing = .Some(Doing { kind: j.job.kind.clone(), repository: j.job.repository, since: begun_at(l, j.name) ?? j.job.made_at })
+    }
+    out
+}
+
+/// When somebody last began with a job.
+priv fn begun_at(l: bs.store.Layout, name: str) -> Option<i64> needs { std.sys.Fs } {
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat("${place_of(l, name)}/begun")
+    .Some(there?.modified.ns / 1_000_000)
+}
+
+/// [[look]] for the handlers of the web server.
+pub service Window { fn look() -> Workshop; }
+pub layer Window.On(l: bs.store.Layout): Window needs { std.sys.Fs } { fn look() -> Workshop { look(l) } }
