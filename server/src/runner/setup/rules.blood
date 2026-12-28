@@ -29,23 +29,34 @@ priv const CLOSED_6: [str; 4] = ["2001::/23", "2001:db8::/32", "2002::/16", "3ff
 /// Where a router of IPv4 usually is. What goes to a public address without one stays in the network at hand.
 priv const ROUTERS: str = "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16"
 
-/// An IPv4 network behind NAT64, `64:ff9b::/96` (RFC 6052).
+/// An IPv4 network behind NAT64, `64:ff9b::/96` (RFC 6052). In hexadecimal: older versions of nft read nothing else.
 pub fn translated(network: str) -> str {
     let parts = network.split("/")
     let bits = if parts.len() == 2 { number_of(parts[1]) ?? 32 } else { 32 }
-    "64:ff9b::${parts[0]}/${bits + 96}"
+    let of = [number_of(p) ?? 0 for p in parts[0].split(".")]
+    if of.len() != 4 || of.any({ o => o > 255 }) { return "64:ff9b::/96" }
+    "64:ff9b::${hexadecimal(of[0] * 256 + of[1])}:${hexadecimal(of[2] * 256 + of[3])}/${bits + 96}"
+}
+
+/// Of a number below 65536.
+priv fn hexadecimal(n: u64) -> str {
+    let out = ""
+    for place in [4096u64, 256, 16, 1] {
+        let digit = n / place % 16
+        if digit != 0 || out != "" || place == 1 { out.push(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"][digit]) }
+    }
+    out
 }
 
 priv fn is_six(address: str) -> bool { address.contains(":") }
 
 priv fn list(all: Vec<str>) -> str { "{ ${std.text.join(all, ", ")} }" }
 
-/// The text for `nft -f`. It replaces the table in one step, so there is no moment without rules.
+/// The commands for `nft`. They replace the table in one step, so there is no moment without rules.
 ///
 /// Every packet is looked at twice: before the machine changes where it goes (DNAT, as Docker does for its ports) and after.
 pub fn rules(f: Fence) -> str {
     let out: Vec<str> = [
-        "# Written by blood-source runner. It keeps jobs away from this machine and the networks around it. Do not change it.",
         "table inet ${f.table}",
         "delete table inet ${f.table}",
         "table inet ${f.table} {",

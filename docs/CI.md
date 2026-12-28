@@ -12,9 +12,9 @@ What GitHub runs, where, and how to add to it. Every step calls a script, so all
 |---|---|
 | Check and build (x64) | All static checks, the web interface with its tests, the release build, `binary`, `smoke`, and the programs that tests need. The jobs marked with * wait for it and use its programs |
 | Blood tests, sanitizers, httpd (x64) | `asan`, `tsan` and `test`, two at a time, and the suite `httpd`. `ubsan` too if a `.c` or `.h` file changed, because it looks at nothing else |
-| Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store` |
-| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories ssh store tasks whole`. `ops` and `store` run alone |
-| Git, crashes, merges (x64) * | The suites `git crash merges`, one after the other |
+| Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store runner` |
+| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories runner ssh store tasks whole`. `ops`, `runner` and `store` run alone |
+| Git, crashes, merges (x64) * | The suites `git crash merges logs`, one after the other, and `limits` |
 | API, commands, issues, reviews (x64) * | All other suites |
 | Browser 1 of 2, 2 of 2 (x64) * | `tests/web`, in halves of about the same length. `speed.mjs` runs alone |
 
@@ -53,6 +53,8 @@ which fails unless every workflow that has to run on main was green for exactly 
 2. Add the name to `EXTERNAL_SUITES` in `ci.yml`, in the x64 job that is over first, and to `main.yml` for arm64. If the way it works depends on the processor or the C library, put it into the arm64 job of `ci.yml` instead.
 3. `scripts/check external` runs two suites at a time. If yours keeps the disk or the processors busy, or has tight limits on time, name it in `ALONE` in [`scripts/lib/run_suites.py`](../scripts/lib/run_suites.py) with the reason. A test that counts what it got done in a time fails when something starves it.
 4. A program of its own goes into [`programs.blood`](../server/src/testing/programs.blood). It is one file for all, because most of each would be the server, which takes more than a minute to compile again.
+
+A suite that is skipped where a program is missing must not be skipped here. `tests/runner` needs rootless Podman, and `PODMAN: required` in its jobs makes it fail without.
 
 ## Caches
 

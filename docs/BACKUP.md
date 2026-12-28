@@ -22,6 +22,8 @@ This makes a new directory, named after the time in UTC:
   database/blood-source.db   the database
   secrets/secret-key         the key for secrets of webhooks in the database
   repositories/ab/ab….git/   every repository, also deleted ones that can still be brought back
+  logs/0/12.log              what job 12 printed
+  artifacts/0/34             artifact 34 of a job
 ```
 
 - Until everything is on disk, the name ends in `.partial`. A backup without that ending is complete.
@@ -29,6 +31,7 @@ This makes a new directory, named after the time in UTC:
 - The copy of the database is checked before the backup gets its name: it must not be damaged, and this version of Blood Source must be able to restore it. Otherwise no backup is made, and the command fails.
 - Each repository in it has every ref and every object that was there when the backup came to it, or that the database refers to. Pushes and clones go on. Only the server's own deleting of old files waits until the backup is done.
 - After copying, Git checks each repository that changed since the last backup: everything that its refs lead to has to be there.
+- The log of a job that runs has every line that the server had confirmed when the backup began, and perhaps more. Artifacts are in it once they have arrived whole. One that is still being sent is left out.
 - `/srv/backup` has to exist. If the disk for backups is not mounted, the command fails, and the backup does not go to the wrong disk.
 - If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup says so, with its name. Delete it when no backup or check is running.
 
@@ -44,11 +47,13 @@ Git never changes the large files of a repository, its packs. If the newest back
 - When you copy backups to another place, tell the tool to keep hard links, as `rsync -aH` does. Otherwise each copy has its full size.
 - If the file system has no hard links, every backup is a full copy.
 
+Logs and artifacts do not change either once they are complete. They are linked in the same way, after the older copy was read to its end.
+
 ### If something is damaged
 
 One damaged repository does not stop the backup of all others. The backup is made with what can still be read. The command names the repository and what is wrong, and the exit code is 3. As long as that is so, `--keep` deletes nothing: an older backup may have the repository whole. Such a backup does not count for `--keep` later either.
 
-The same goes for the file `secret-key`, if it is missing or damaged and webhooks in the database need it. A backup without it can be restored: all is there except the secrets of webhooks.
+The same goes for a log or an artifact that is damaged or missing, and for the file `secret-key`, if it is missing or damaged and webhooks in the database need it. A backup without that key can be restored: all is there except the secrets of webhooks.
 
 **A backup holds all of the server's data**, and the key for the secrets in it. Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
@@ -120,9 +125,9 @@ Do not use a shell line with `ls` and `rm` for this. An unusual file name can ma
 blood-source backup verify /srv/backup/blood-source-20261227T093000123Z
 ```
 
-It reads every file and compares it with the manifest. Then it restores the backup to a temporary place and looks at the result as a server would when it starts. Git reads every object of every repository, and the refs are compared with what the database says. The backup and your data directory are not changed.
+It reads every file and compares it with the manifest. Then it restores the backup to a temporary place and looks at the result as a server would when it starts. Git reads every object of every repository, and the refs are compared with what the database says. Every line of every log is read, and the database says how many there have to be and which hash each artifact has. The backup and your data directory are not changed.
 
-The temporary place is beside the backup. Packs are linked there, so it needs little more space than the database. On another file system it needs as much as the whole backup. `--tmp DIR` names another one, for example when the backup is on a read-only disk.
+The temporary place is beside the backup. Packs, logs and artifacts are linked there, so it needs little more space than the database. On another file system it needs as much as the whole backup. `--tmp DIR` names another one, for example when the backup is on a read-only disk.
 
 The exit code is 0 for a good backup and 3 for one with problems, which are listed. With 1, the check itself could not be done. `--json` gives the same answer to scripts.
 
@@ -193,6 +198,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
+- `artifacts/unfinished/`, artifacts that jobs were still sending.
 - `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.
@@ -203,9 +209,11 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 blood-source doctor --backups /srv/backup
 ```
 
-It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the files `installation` and `secret-key`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
+It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the files `installation` and `secret-key`, the newest snapshot, files left in `tmp/`, the repositories, the logs and artifacts of jobs, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
-For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. It also names tasks of the server that failed for good, and those that are late: `blood-source tasks list` shows them, and `blood-source tasks run NUMBER` tries one again. `doctor --full` also lets Git read every object, which can take long.
+For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. It also names tasks of the server that failed for good, and those that are late: `blood-source tasks list` shows them, and `blood-source tasks run NUMBER` tries one again. For jobs it looks for logs and artifacts that are missing, have another length than the database says, or belong to nothing.
+
+`doctor --full` also lets Git read every object, and reads every log and artifact to its end, which can take long.
 
 It reads the whole database, so it takes a while on a big one.
 

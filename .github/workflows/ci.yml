@@ -155,7 +155,8 @@ jobs:
       # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
       EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: httpd link oidc ops ssh store
+      EXTERNAL_SUITES: httpd link oidc ops ssh store runner
+      PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,7 +221,8 @@ jobs:
       # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
       EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: ops hooks tasks ssh repositories whole link store oidc
+      EXTERNAL_SUITES: ops hooks tasks ssh repositories whole link store oidc runner
+      PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -242,7 +244,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: git crash merges limits runs
+      EXTERNAL_SUITES: git crash merges logs limits runs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

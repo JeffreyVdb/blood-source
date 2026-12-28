@@ -1,0 +1,145 @@
+/// Logs and artifacts in backups and in `doctor`. tests/logs does it with a server that is killed.
+namespace bs.ops
+
+/// A data directory with a repository and five jobs, of which each has a log of three lines but the last. Artifact 1 is ready,
+/// 2 is not, and 3 was deleted.
+priv fn furnish(dir: str) -> bs.store.Layout needs { TestMachine } fails { bs.store.Error, sql.Error, std.sys.IoError, bs.logs.Failure } {
+    let l = bs.store.Layout.new(dir)
+    let store = bs.store.open(dir, .{ readers: 1 })?
+    defer bs.store.Store.close(move store)
+    let key = "0123456789abcdef0123456789abcdef"
+    let bare = l.repository(key)
+    for d in ["refs", "objects/pack"] { std.sys.Fs.make_dir_all("$bare/$d")? }
+    std.sys.Fs.write("$bare/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
+    std.sys.Fs.write("$bare/config", std.bytes.of_str(bs.vcs.config_text(.Sha1)))?
+    provide { bs.store.Database(store.handle()), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+        bs.repositories.add_accounts()?
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES (1, $key, 1, 'r', 'r', 1, 'main', 1, 1)".exec()?
+        let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
+            VALUES (1, 1, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
+        for id in [1i64, 2, 3, 4, 5] {
+            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, timeout_ms) VALUES ($id, 1, 1, 1, 1, 'j' || $id, 'j', 'running', 'c' || $id, 1)".exec()?
+            if id < 5 { let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "line $n" } for n in 0..3])? }
+        }
+        for id in [1i64, 2] {
+            let _ = bs.logs.Logs.complete(id, .Some(3))?
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'success', log_lines = 3 WHERE id = $id".exec()?
+        }
+        let hash = std.crypto.sha256(std.bytes.of_str("content")).to_vec()
+        for (id, state) in [(1i64, "ready"), (2, "stored"), (3, "gone")] {
+            std.sys.Fs.make_dir_all(std.path.parent(l.artifact(id)) ?? l.artifacts)?
+            std.sys.Fs.write(l.artifact(id), std.bytes.of_str("content"))?
+            let _ = sql"INSERT INTO artifacts (id, repository_id, run_id, job_id, attempt, name, media_type, state, size, sha256, created_at, finished_at, expires_at)
+                VALUES ($id, 1, 1, 1, 1, 'a' || $id, 'application/zip', 'open', 7, $hash, 1, 1, 9)".exec()?
+            let _ = sql"UPDATE artifacts SET state = $state, gone_at = CASE WHEN $state = 'gone' THEN 5 END WHERE id = $id".exec()?
+        }
+    }
+    l
+}
+
+priv fn about_jobs(l: bs.store.Layout, full: bool) -> Vec<(Level, str)> needs { TestMachine } {
+    [(f.level, f.what.clone()) for f in check_job_files(Patient { data: l.root.clone(), config_file: .None, backups: .None, git: .{}, full }, l, false)]
+}
+
+/// Changes one byte of a file in its middle.
+priv fn spoil(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let at = bytes.len() / 2
+    if at < bytes.len() { bytes[at] = bytes[at] ^ 1 }
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "logs and artifacts are in a backup, once for all backups" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        assert about_jobs(l, true) == [(Level.Ok, "4 logs and 1 artifact take ${size_text(std.sys.Fs.stat(l.log(1))?.len * 2 + std.sys.Fs.stat(l.log(3))?.len * 2 + 7)}. All of it was read, and nothing is wrong.")]
+        // A batch that is on its way while the backup is made.
+        let whole = std.sys.Fs.read(l.log(3))?
+        let more = whole.clone()
+        // slice: a log begins with more than this.
+        for b in whole[32..80] { more.push(b) }
+        std.sys.Fs.write(l.log(3), more)?
+        std.sys.Fs.create_dir_mode(tmp.join("backups")?, 448)?
+        let made = backup(l.root, tmp.join("backups")?, .None, .{})?
+        assert made.damaged == [] && made.linked == 0
+        for path in ["logs/0/1.log", "logs/0/4.log", "artifacts/0/1"] { assert std.sys.Fs.read("${made.path}/$path")? == std.sys.Fs.read("${l.root}/$path")? }
+        assert std.sys.Fs.read("${made.path}/logs/0/3.log")? == whole
+        for path in ["logs/0/5.log", "artifacts/0/2", "artifacts/0/3"] { assert !std.sys.Fs.exists("${made.path}/$path")? }
+        assert verify(made.path, .None, .{})?.problems == []
+
+        // What did not change takes no space again.
+        std.sys.Fs.write(l.log(3), whole)?
+        let again = backup(l.root, tmp.join("backups")?, .None, .{})?
+        assert again.linked == std.sys.Fs.stat(l.log(1))?.len * 2 + std.sys.Fs.stat(l.log(3))?.len * 2 + 7
+        assert verify(again.path, .None, .{})?.problems == []
+
+        let new = bs.store.Layout.new(tmp.join("new")?)
+        assert restore(again.path, new.root, .{})?.damaged == []
+        assert std.sys.Fs.read(new.log(2))? == std.sys.Fs.read(l.log(2))? && std.sys.Fs.read(new.artifact(1))? == std.bytes.of_str("content")
+        assert std.sys.Fs.stat(new.log(2))?.mode.to_u32() & 63 == 0 && std.sys.Fs.stat(new.logs)?.mode.to_u32() & 63 == 0
+        // Not a link into the backup.
+        spoil(new.log(2))?
+        assert verify(again.path, .None, .{})?.problems == []
+    }
+}
+
+test "a damaged log or artifact stops no backup, and everybody hears of it" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        std.sys.Fs.create_dir_mode(tmp.join("backups")?, 448)?
+        let good = backup(l.root, tmp.join("backups")?, .None, .{})?
+        // A line of one, all lines of another, and the whole file of one that never had to have a number of lines.
+        let one = std.sys.Fs.read(l.log(1))?
+        // Behind the last line are only the 60 bytes that say that the log is complete.
+        let at = one.len() - 61
+        one[at] = one[at] ^ 1
+        std.sys.Fs.write(l.log(1), one)?
+        std.sys.Fs.write(l.log(2), std.sys.Fs.read(l.log(2))?[0..32].to_vec())?
+        std.sys.Fs.remove(l.log(4))?
+        std.sys.Fs.write(l.artifact(1), std.bytes.of_str("contend"))?
+        let seen = about_jobs(l, false)
+        assert seen.len() == 1 && seen[0].0 == .Problem && seen[0].1.contains("the log of job 2 of") && !seen[0].1.contains("artifact")
+        let all = about_jobs(l, true)
+        assert all.len() == 1 && all[0].1.contains("the log of job 1 of") && all[0].1.contains("the artifact") && all[0].1.contains("has changed")
+
+        let made = backup(l.root, tmp.join("backups")?, .Some(1), .{})?
+        assert [d.path.clone() for d in made.damaged] == ["logs/0/1.log", "logs/0/2.log", "artifacts/0/1"] && made.deleted == []
+        assert verify(made.path, .None, .{})?.problems.len() == 3
+        assert restore(made.path, tmp.join("new")?, .{})?.damaged.len() == 3
+        // Nothing is linked from a backup where it was damaged.
+        let next = backup(l.root, tmp.join("backups")?, .None, .{})?
+        assert next.damaged.len() == 3
+
+        for path in [l.log(2), l.artifact(1)] { std.sys.Fs.remove(path)? }
+        let missing = about_jobs(l, false)
+        assert missing.len() == 1 && missing[0].0 == .Problem && missing[0].1.contains("missing: the log of job 2 of") && missing[0].1.contains("the artifact")
+        assert [d.reason.clone() for d in backup(l.root, tmp.join("backups")?, .None, .{})?.damaged].count({ r => r == "Its file is missing." }) == 2
+        assert verify(good.path, .None, .{})?.ok
+    }
+}
+
+test "files that nothing belongs to are found" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        // Those of 7 have no row. 3 was deleted, and its file waits.
+        for path in [l.log(7), l.artifact(7), "${l.logs}/0/notes", "${l.logs}/1/8.log"] {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? l.root)?
+            std.sys.Fs.write(path, std.bytes.of_str("x"))?
+        }
+        let seen = about_jobs(l, false)
+        assert seen == [(Level.Note, "Nothing in the database belongs to these files: ${l.log(7)}, ${l.artifact(7)}.")]
+        // A backup has nothing of them.
+        std.sys.Fs.create_dir_mode(tmp.join("backups")?, 448)?
+        let made = backup(l.root, tmp.join("backups")?, .None, .{})?
+        assert !std.sys.Fs.exists("${made.path}/logs/0/7.log")? && verify(made.path, .None, .{})?.ok
+        let problems: Vec<str> = []
+        check_job_list(LOGS, ".log", [File { path: path.clone(), size: 1, sha256: "" } for path in ["logs/0/1.log", "logs/1/1.log", "logs/0/1", "logs/0/x/1.log", "logs/0/01.log", "logs/0/-1.log", "artifacts/0/x"]], mut problems)
+        assert problems.len() == 5
+    }
+}

@@ -1,0 +1,102 @@
+/// Images: fetching them, and making room when they take too much.
+namespace bs.runner
+
+priv const PULL_MS: u64 = 1_800_000
+/// How long an image for a label is used before the registry is asked for a newer one.
+priv const FRESH_MS: i64 = 43_200_000
+
+/// Where an image is noted, by its name.
+priv fn note_of(h: Home, name: str) -> str { "${h.images()}/${hash_of(name)}" }
+
+@derive(std.Json)
+priv struct ImageNote { name: str, fetched_at: i64, used_at: i64 }
+
+/// Notes that an image was used now, and maybe that it was fetched.
+priv fn note_image(h: Home, name: str, is_new: bool) needs { Host } {
+    let path = note_of(h, name)
+    let old: Option<ImageNote> = read_json<ImageNote>(path)
+    let fetched_at = if is_new { time_ms() } else if old is .Some(o) { o.fetched_at } else { 0 }
+    write_durable(path, std.json.encode<ImageNote>(ImageNote { name: name.clone(), fetched_at, used_at: time_ms() })) ?? ()
+}
+
+/// The image that the runner has for a label. It is the administrator's, so what Podman is signed in to may be used, and
+/// an older copy is better than none.
+pub fn Job.fetch_own_image(mut j: Job, signs: Signs, name: str) needs { Host } fails { Trouble } {
+    let has = j.podman.ask(["image", "exists", name.clone()], 60_000)?.code == 0
+    if name.starts_with("localhost/") {
+        if !has { fail Trouble { what: "The image $name is not on this machine. Its administrator has to build it: see docs/RUNNERS.md." } }
+        return
+    }
+    let old: Option<ImageNote> = read_json<ImageNote>(note_of(j.home, name))
+    let is_fresh = if old is .Some(o) { time_ms() - o.fetched_at < FRESH_MS } else { false }
+    if !(has && is_fresh) {
+        j.pull(signs, name, "") catch {
+            e => {
+                if !has || j.is_cancelled() { fail e }
+                j.warn("${e.what} The copy that is here is used.")?
+            },
+        }
+    }
+    note_image(j.home, name, !(has && is_fresh))
+}
+
+/// An image that a workflow names. The registry is always asked, with the workflow's own credentials or with none: an image
+/// that is here may be somebody else's.
+pub fn Job.fetch_image(mut j: Job, signs: Signs, name: str, username: str, password: str) needs { Host } fails { Trouble } {
+    if name.starts_with("localhost/") {
+        if name.starts_with("localhost/bs-") { fail Trouble { what: "The image $name belongs to a job." } }
+        if j.podman.ask(["image", "exists", name.clone()], 60_000)?.code != 0 { fail Trouble { what: "The image $name is not on this machine." } }
+        return
+    }
+    let file = "${j.place}/auth.json"
+    let entries = ""
+    if username != "" || password != "" {
+        // slice: in front of a slash, which every whole name of an image has.
+        let registry = name[0..name.find("/") ?? name.len()].clone()
+        let key = if registry == "docker.io" { "https://index.docker.io/v1/" } else { registry.clone() }
+        let secret = std.enc.base64_str(std.bytes.of_str("$username:$password"), .Standard)
+        entries = "${std.json.encode<str>(key)}:{\"auth\":\"$secret\"},${std.json.encode<str>(registry)}:{\"auth\":\"$secret\"}"
+    }
+    write_durable(file, "{\"auths\":{$entries}}")?
+    defer std.sys.Fs.remove(file) ?? ()
+    j.pull(signs, name, file)?
+    note_image(j.home, name, true)
+}
+
+priv fn Job.pull(mut j: Job, signs: Signs, name: str, auth: str) needs { Host } fails { Trouble } {
+    j.say("##[group]Fetch the image $name")?
+    defer j.say("##[endgroup]") ?? ()
+    let before = j.podman.ask(["image", "inspect", "--format={{.Id}}", name.clone()], 60_000)?
+    let words: Vec<str> = ["pull"]
+    if auth != "" { words.push("--authfile=$auth") }
+    words.push("docker://$name")
+    j.must(signs, "Fetching the image $name", j.podman.program(words), PULL_MS)?
+    let after = j.podman.ask(["image", "inspect", "--format={{.Id}}", name.clone()], 60_000)?
+    // The one before has no name any more. If something still uses it, it stays.
+    if before.code == 0 && before.text() != after.text() { let _ = try j.podman.ask(["image", "rm", before.text()], 120_000) }
+}
+
+/// Removes images that were not used for the longest time, as long as all together take more than they may. Only those
+/// that this runner fetched.
+pub fn make_room_for_images(h: Home, p: Podman, most: u64) needs { Host } fails { Trouble } {
+    let known: Vec<(i64, str)> = []
+    for e in std.sys.Fs.list(h.images()) catch { e => fail trouble_of("The notes about images cannot be read", e) } {
+        let one: Option<ImageNote> = read_json<ImageNote>("${h.images()}/${e.name}")
+        if one is .Some(i) { known.push((i.used_at, i.name.clone())) }
+    }
+    known.sort()
+    for (_, name) in known {
+        if images_size(p)? <= most { return }
+        // One that a container uses is not removed, and that is no mistake.
+        let gone = p.ask(["image", "rm", name.clone()], 300_000)?.code == 0 || p.ask(["image", "exists", name.clone()], 60_000)?.code != 0
+        if gone { std.sys.Fs.remove(note_of(h, name)) ?? () }
+    }
+}
+
+priv fn images_size(p: Podman) -> u64 needs { Host } fails { Trouble } {
+    let text = p.call("The size of the images cannot be found out", ["system", "df", "--format={{.Type}}|{{.RawSize}}"], 300_000)?
+    for line in text.split("\n") {
+        if line.starts_with("Images|") { return std.num.parse_u64(line[7..line.len()].trim().clone()) ?? 0 }
+    }
+    0
+}

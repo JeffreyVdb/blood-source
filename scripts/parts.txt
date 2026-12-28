@@ -25,6 +25,7 @@ required file scripts/check-commit-green
 required file .github/workflows/ci.yml
 required file .github/workflows/main.yml
 required file scripts/pack-web
+required file scripts/pack-helper
 required file scripts/pack-i18n
 required file scripts/pack-notices
 required file THIRD-PARTY-NOTICES.md
@@ -65,6 +66,8 @@ required file tests/issues/run.py
 required file tests/merges/run.py
 required file tests/merges/torment.py
 required file tests/merges/full_disk.py
+required file tests/logs/run.py
+required file tests/logs/jobs.py
 required file tests/tasks/run.py
 required file tests/runs/run.py
 required file tests/hooks/run.py
@@ -77,3 +80,6 @@ required file tests/clients/shapes.json
 required file scripts/clients.lock
 required file scripts/fetch-clients
 required file tests/whole/run.py
+required file tests/runner/run.py
+required file tests/runner/fake_server.py
+required file docs/RUNNERS.md

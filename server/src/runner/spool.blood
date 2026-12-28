@@ -1,0 +1,171 @@
+/// The lines of a job on the disk of the runner. They are written here before the server gets them, and go once
+/// it has them. So neither a server that is away nor a runner that is killed loses one.
+///
+/// `lines/<number of its first line>`, each a file with one line of JSON for each line of the log. The sender
+/// deletes a file when the server has all of it.
+namespace bs.runner
+
+/// When a new file begins.
+priv const PIECE: u64 = 1_048_576
+
+/// Writes. There is one, in the process of the job.
+pub linear struct Spool {
+    priv directory: str,
+    priv fd: std.os.Fd,
+    /// The number of the next line, and the size of the file now.
+    priv next: u64,
+    priv size: u64,
+}
+
+priv fn piece_name(first: u64) -> str {
+    let digits = "$first"
+    "${"0".repeat(std.u64.saturating_sub(12, digits.len()))}$digits"
+}
+
+/// Opens a new piece for the lines from `next` on.
+pub fn Spool.open(directory: str, next: u64) -> Spool needs { Host } fails { Trouble } {
+    try {
+        let path = std.path.OsPath.from_str("$directory/${piece_name(next)}")
+        let fd = std.sys.Fs.open_mode_os(path, .Append, PRIVATE_FILE)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory)) ?? ()
+        Spool { directory: directory.clone(), fd, next, size: 0 }
+    } catch { std.sys.IoError { path, kind } => fail trouble_of("The lines of the job cannot be written", std.sys.IoError { path, kind }) }
+}
+
+/// The number that the next line gets.
+pub fn Spool.next(s: Spool) -> u64 { s.next }
+
+/// Writes lines down, all from one step. A crash of the program loses nothing after this. A power cut can lose
+/// what was not sent, and then the server never heard of it.
+pub fn Spool.add(mut s: Spool, time: i64, step: u64, lines: Vec<str>) needs { Host } fails { Trouble } {
+    if lines.is_empty() { return }
+    let text = std.bytes.Bytes.new()
+    for line in lines {
+        text.push_str("[$time,$step,")
+        text.push_str(std.json.encode<str>(line))
+        text.push_str("]\n")
+    }
+    std.sys.Fs.write_all(s.fd, text) catch { e => fail trouble_of("The lines of the job cannot be written", e) }
+    s.next += lines.len()
+    s.size += text.len()
+    if s.size >= PIECE {
+        let fresh = Spool.open(s.directory, s.next)?
+        let old = std.mem.replace<Spool>(mut s, move fresh)
+        Spool.close(move old)
+    }
+}
+
+pub fn Spool.close(move s: Spool) needs { Host } {
+    let Spool { fd, .. } = move s
+    std.sys.Fs.sync(fd, .Stable) ?? ()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The most that goes to the server at once.
+pub const MOST_BATCH: u64 = 262_144
+
+/// Lines for the server: each as JSON, and the number of the first.
+@derive(Eq, Show)
+pub struct Batch { pub first: u64, pub lines: Vec<str> }
+
+priv const GONE: str = "[0,0,\"[The server lost this line, and the runner has deleted it already]\"]"
+
+/// The first numbers of all pieces, in order.
+priv fn pieces(directory: str) -> Vec<u64> needs { Host } fails { Trouble } {
+    let out: Vec<u64> = []
+    for e in std.sys.Fs.list(directory) catch { e => fail trouble_of("The lines of the job cannot be read", e) } {
+        let number: Option<u64> = try std.num.parse_u64(e.name)
+        if number is .Some(n) { out.push(n) }
+    }
+    out.sort()
+    out
+}
+
+/// Reads. It remembers where it is, so that a long log is not read from its beginning each time.
+pub struct Unsent {
+    priv directory: str,
+    /// The piece that `next` is in, and where in it.
+    priv piece: Option<u64> = .None,
+    priv at: u64 = 0,
+    pub next: u64,
+}
+
+pub fn Unsent.new(directory: str, next: u64) -> Unsent { Unsent { directory: directory.clone(), next } }
+
+/// The next lines from `next` on, after they are on the disk. Empty if there are none yet. Does not move on: see
+/// [[Unsent.sent]]. Also answers where the reading ended.
+pub fn Unsent.batch(mut u: Unsent) -> (Batch, u64) needs { Host } fails { Trouble } {
+    let nothing = (Batch { first: u.next, lines: [] }, u.at)
+    let all = pieces(u.directory)?
+    if u.piece is .None || !all.contains(u.piece ?? 0) {
+        u.piece = .None
+        u.at = 0
+        for first in all { if first <= u.next { u.piece = .Some(first) } }
+    }
+    let .Some(piece) = u.piece else {
+        if all.is_empty() { return nothing }
+        // The server lost lines after it said that it had them, as when somebody brings back an old backup. They are gone here
+        // too, and it takes nothing with a gap.
+        let count = std.num.min<u64>(all[0] - u.next, 2000)
+        return (Batch { first: u.next, lines: [GONE.clone() for _ in 0..count] }, 0)
+    }
+    let first = if u.at == 0 { piece } else { u.next }
+    let read = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("${u.directory}/${piece_name(piece)}", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // What the server is told of is on this disk first.
+        std.sys.Fs.sync(fd, .Stable)?
+        std.sys.Fs.read_at(fd, u.at, MOST_BATCH + 8 * MOST_LINE, mut read)?
+    } catch { std.sys.IoError { path, kind } => fail trouble_of("The lines of the job cannot be read", std.sys.IoError { path, kind }) }
+    let lines: Vec<str> = []
+    let (at, number, size): (u64, u64, u64) = (0, first, 0)
+    while at < read.len() {
+        let end = std.bytes.find_byte(read, at, read.len(), '\n')
+        // Half a line: it is being written, or a power cut took the rest. Then nobody writes on in this piece.
+        if end == read.len() { break }
+        if number >= u.next {
+            if size > 0 && size + (end - at) > MOST_BATCH { break }
+            size += end - at
+            lines.push(std.text.from_utf8_lossy(read.view_range(at, end)))
+        }
+        number += 1
+        at = end + 1
+    }
+    if lines.is_empty() {
+        // The next piece, if this one is complete.
+        for later in all {
+            if later > piece && later <= u.next && number >= later {
+                u.piece = .Some(later)
+                u.at = 0
+                return u.batch()?
+            }
+        }
+        return nothing
+    }
+    (Batch { first: u.next, lines }, u.at + at)
+}
+
+/// The server has all lines before `next`. `at` is what [[Unsent.batch]] said, if `next` is the end of that batch.
+pub fn Unsent.sent(mut u: Unsent, next: u64, at: Option<u64>, may_delete: bool) needs { Host } {
+    u.next = next
+    if at is .Some(place) { u.at = place } else {
+        u.piece = .None
+        u.at = 0
+    }
+    if !may_delete { return }
+    // Pieces of which everything was sent. The last one is still being written.
+    let all = pieces(u.directory) ?? []
+    for i in 1..all.len() { if all[i] <= next { std.sys.Fs.remove("${u.directory}/${piece_name(all[i - 1])}") ?? () } }
+}
+
+/// The number after the last whole line on the disk.
+pub fn end_of_lines(directory: str, sent: u64) -> u64 needs { Host } fails { Trouble } {
+    let all = pieces(directory)?
+    if all.is_empty() { return sent }
+    let last = all[all.len() - 1]
+    let text = std.sys.Fs.read("$directory/${piece_name(last)}") catch { e => fail trouble_of("The lines of the job cannot be read", e) }
+    let count: u64 = 0
+    for b in text { if b == '\n' { count += 1 } }
+    std.num.max(last + count, sent)
+}

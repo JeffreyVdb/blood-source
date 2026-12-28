@@ -2,9 +2,11 @@
  * refused, who owns a file, and using up memory and processes to see that somebody stops it. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <linux/capability.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -19,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -272,4 +275,14 @@ uint32_t bs_setup_breed(uint32_t most) {
     }
     free(all);
     return count;
+}
+
+/* Gives a program one capability, whoever starts it, and no more. 0, or an errno below zero. */
+int32_t bs_setup_allow(const char *path, uint32_t capability) {
+    struct vfs_cap_data rights;
+    memset(&rights, 0, sizeof rights);
+    if (capability > 31) return -EINVAL;
+    rights.magic_etc = htole32(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE);
+    rights.data[0].permitted = htole32(1u << capability);
+    return setxattr(path, "security.capability", &rights, sizeof rights, 0) ? -errno : 0;
 }

@@ -1,0 +1,78 @@
+/// What jobs leave behind: artifacts, and which files of jobs still have to go. docs/ACTIONS.md explains them.
+namespace bs.store
+
+priv const M0013: str = r#"
+CREATE TABLE artifacts (
+    -- Also the name of its file. Never given twice.
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    run_id         INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    job_id         INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    -- That of the run when it was made.
+    attempt        INTEGER NOT NULL,
+    name           TEXT    NOT NULL,
+    media_type     TEXT    NOT NULL,
+    -- 'open': the job is sending it. 'stored': the file is in its place, and the job has not said yet whether it is
+    -- the right one. 'ready': it is, and people see it. 'gone': its time is over, or somebody deleted it.
+    state          TEXT    NOT NULL CHECK (state IN ('open', 'stored', 'ready', 'gone')),
+    size           INTEGER NOT NULL DEFAULT 0,
+    sha256         BLOB    CHECK (length(sha256) = 32),
+    -- Bytes that are being written at this moment, beside those of its blocks.
+    reserved       INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL,
+    finished_at    INTEGER,
+    expires_at     INTEGER NOT NULL,
+    gone_at        INTEGER,
+    CHECK (state IN ('open', 'gone') OR sha256 IS NOT NULL),
+    CHECK ((state = 'gone') = (gone_at IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX artifacts_by_name ON artifacts (run_id, attempt, name) WHERE state <> 'gone';
+CREATE INDEX artifacts_by_repository ON artifacts (repository_id, id);
+CREATE INDEX artifacts_by_job ON artifacts (job_id);
+CREATE INDEX artifacts_by_end ON artifacts (expires_at) WHERE state = 'ready';
+CREATE INDEX artifacts_unfinished ON artifacts (created_at) WHERE state IN ('open', 'stored');
+
+-- The pieces in which one arrives. Each is a file, named by its number.
+CREATE TABLE artifact_blocks (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id    INTEGER NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    -- As the client calls it. The same name again takes the place of the older one, once it is there.
+    name           TEXT    NOT NULL,
+    -- Counts from the moment in which somebody begins to send it.
+    size           INTEGER NOT NULL,
+    is_written     INTEGER NOT NULL DEFAULT 0 CHECK (is_written IN (0, 1))
+) STRICT;
+CREATE INDEX artifact_blocks_by_artifact ON artifact_blocks (artifact_id, name);
+
+-- Addresses that open one artifact for one thing, without any other proof.
+CREATE TABLE artifact_addresses (
+    secret_hash    BLOB    PRIMARY KEY CHECK (length(secret_hash) = 32),
+    artifact_id    INTEGER NOT NULL REFERENCES artifacts (id) ON DELETE CASCADE,
+    action         TEXT    NOT NULL CHECK (action IN ('read', 'write')),
+    expires_at     INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX artifact_addresses_by_artifact ON artifact_addresses (artifact_id, expires_at);
+
+-- Files that have to go. A row is here before its file is deleted, and goes after it.
+CREATE TABLE job_file_removals (
+    kind           TEXT    NOT NULL CHECK (kind IN ('log', 'artifact')),
+    -- The number of the job or of the artifact.
+    subject        INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (kind, subject)
+) STRICT, WITHOUT ROWID;
+
+-- Whatever takes the rows away, such as the end of a repository, also gives the files up.
+CREATE TRIGGER jobs_leave_logs AFTER DELETE ON jobs BEGIN
+    INSERT OR IGNORE INTO job_file_removals (kind, subject, created_at) VALUES ('log', old.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+END;
+CREATE TRIGGER jobs_give_up_logs AFTER UPDATE OF log_gone_at ON jobs WHEN new.log_gone_at IS NOT NULL BEGIN
+    INSERT OR IGNORE INTO job_file_removals (kind, subject, created_at) VALUES ('log', new.id, new.log_gone_at);
+END;
+CREATE TRIGGER artifacts_leave_files AFTER DELETE ON artifacts BEGIN
+    INSERT OR IGNORE INTO job_file_removals (kind, subject, created_at) VALUES ('artifact', old.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+END;
+CREATE TRIGGER artifacts_give_up_files AFTER UPDATE OF state ON artifacts WHEN new.state = 'gone' BEGIN
+    INSERT OR IGNORE INTO job_file_removals (kind, subject, created_at) VALUES ('artifact', new.id, new.gone_at);
+END;
+"#

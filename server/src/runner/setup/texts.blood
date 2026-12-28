@@ -15,19 +15,19 @@ After=network-online.target nftables.service firewalld.service ufw.service
 ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
 Requires=JOBS
 After=JOBS
-RequiresMountsFor=/var/lib/NAME/home
+RequiresMountsFor=/var/lib/NAME/home /var/lib/NAME/state
 StartLimitIntervalSec=0
 
 [Service]
 User=NAME
 Group=NAME
-# "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. What systemd shows the account
-# as the machine is in the way there, so nsenter goes back to the real one.
-ExecStartPre=+/usr/bin/nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME
+# "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. Such a step has the root
+# below too, in older versions of systemd without /proc, so it goes back to the real one first.
+ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME'
 # Tries to break out, from inside of containers. If it can, no start.
 ExecStartPre=/var/lib/NAME/program/blood-source runner check --as-name NAME --inside
 ExecStart=/var/lib/NAME/program/blood-source runner run --config /etc/NAME/runner.toml
-ExecReload=+/usr/bin/nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME
+ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME'
 TimeoutStartSec=300
 Restart=always
 RestartSec=2
@@ -38,8 +38,8 @@ RestartPreventExitStatus=2
 # Only the program itself is told to stop. Jobs are in JOBS and go on.
 KillMode=process
 Environment=BLOOD_SOURCE_JOB_GROUP=LAUNCH
-Environment=HOME=/var/lib/NAME/home XDG_RUNTIME_DIR=/var/lib/NAME/home/run CONTAINERS_CONF=/etc/NAME/containers.conf
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HOME=/srv/NAME XDG_RUNTIME_DIR=/run/NAME CONTAINERS_CONF=/etc/NAME/containers.conf
+Environment=PATH=/var/lib/NAME/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 UMask=0077
 
 # The limits are in SLICE. This process and its tests are not what the machine should miss first, but nearly.
@@ -48,23 +48,25 @@ OOMPolicy=continue
 OOMScoreAdjust=500
 
 # What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
-# Directories for temporary files are on that disk too, so that nobody can fill those of the machine.
+# Directories for temporary files are on its disks too, so that nobody can fill those of the machine.
 RootDirectory=/var/lib/NAME/root
 MountAPIVFS=yes
 BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
-BindPaths=/var/lib/NAME/home /var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/home/shm:/dev/shm
+# Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
+BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state /var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
 InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
 ProtectSystem=strict
-ReadWritePaths=/var/lib/NAME/home /tmp /var/tmp /dev/shm
+ReadWritePaths=/run/NAME /srv/NAME /var/lib/NAME/home /var/lib/NAME/state /tmp /var/tmp /dev/shm
 PrivateIPC=yes
 ProtectProc=invisible
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw
 DeviceAllow=/dev/fuse rw
 
-# Rootless Podman needs newuidmap, which is a program with the rights of root. So NoNewPrivileges= is impossible, and
-# with it everything that implies it for containers. This is all that such a program can ever get here.
-CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE
+# Rootless Podman needs newuidmap, a program that gets more rights than whoever starts it. So NoNewPrivileges= is impossible,
+# and with it everything that implies it for containers. This is all that such a program can ever get here. Debian and Ubuntu
+# give newuidmap all rights of root, which is more than this, so the first step keeps a copy with one right in PATH.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 AmbientCapabilities=
 ProtectClock=yes
 ProtectKernelModules=yes
@@ -125,22 +127,22 @@ PrivateTmp=yes
 "#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("GROUP", "${n.group()}/${n.jobs()}")
 }
 
-/// The disk for jobs, from a file of fixed size.
-pub fn mount_text(n: Names) -> str {
+/// A disk from a file of fixed size.
+pub fn mount_text(m: Mount) -> str {
     r#"# Written by "blood-source runner setup". All that jobs can write to, so that they cannot fill the disk of this machine.
 
 [Unit]
-Description=Disk for jobs of Blood Source (NAME)
+Description=Disk for Blood Source: DIRECTORY
 
 [Mount]
-What=/var/lib/NAME/disk
-Where=/var/lib/NAME/home
+What=DISK
+Where=DIRECTORY
 Type=ext4
 Options=loop,nosuid,nodev,noatime
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("NAME", n.name)
+"#.replace("DISK", m.disk).replace("DIRECTORY", m.directory)
 }
 
 /// Podman, for this account only.
@@ -172,7 +174,8 @@ pub fn config_text(n: Names, w: Wanted) -> str {
 server = SERVER
 name = TITLE
 secret_file = "/etc/NAME/secret"
-CAFILEdirectory = "/var/lib/NAME/home/runner"
+CAFILEdirectory = "/var/lib/NAME/state/runner"
+workspaces = "/var/lib/NAME/home/runner"
 slots = SLOTS
 
 [limits]

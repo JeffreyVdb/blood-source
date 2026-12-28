@@ -20,6 +20,7 @@ pub shareable extern service Sys {
     priv fn addresses(mut out: [u8]) -> u64 = "bs_setup_addresses"
     priv fn reaches(@ptr path: [u8]) -> i32 = "bs_setup_reaches"
     priv fn give(@ptr path: [u8], uid: u32, gid: u32, mode: u32) -> i32 = "bs_setup_give"
+    priv fn allow(@ptr path: [u8], capability: u32) -> i32 = "bs_setup_allow"
     priv fn eat(bytes: u64) -> i32 = "bs_setup_eat"
     priv fn breed(most: u32) -> u32 = "bs_setup_breed"
 }
@@ -58,24 +59,32 @@ pub fn Names.config(n: Names) -> str { "/etc/${n.name}/runner.toml" }
 pub fn Names.secret(n: Names) -> str { "/etc/${n.name}/secret" }
 pub fn Names.ca(n: Names) -> str { "/etc/${n.name}/ca.pem" }
 pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
-pub fn Names.rules(n: Names) -> str { "/etc/${n.name}/rules.nft" }
 /// Belongs to root, with the program, and the disk in a file.
 pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
 pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }
-pub fn Names.disk(n: Names) -> str { "/var/lib/${n.name}/disk" }
-/// Where that disk is mounted: all that the account can write to.
+/// What jobs can fill: images, workspaces and caches.
 pub fn Names.home(n: Names) -> str { "/var/lib/${n.name}/home" }
-/// Where the runner keeps jobs, actions and caches.
-pub fn Names.work(n: Names) -> str { "/var/lib/${n.name}/home/runner" }
+/// What they cannot: which jobs there are, lines that the server does not have yet, and what Podman needs to clean up.
+pub fn Names.state(n: Names) -> str { "/var/lib/${n.name}/state" }
+/// Each of the two is a disk in a file, mounted there.
+pub fn Names.disk(n: Names) -> str { "${n.home()}.disk" }
+pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 /// What the account sees as `/`: empty directories, into which the service puts what is needed.
 pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
 /// What the last self-test found. The account writes it.
-pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/home/check.json" }
+pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/check.json" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
-pub fn Names.mount(n: Names) -> str { "var-lib-${n.name.replace("-", "\\x2d")}-home.mount" }
-pub fn Names.mount_file(n: Names) -> str { "/etc/systemd/system/${n.mount()}" }
+pub fn Names.mounts(n: Names) -> [Mount; 2] {
+    let begin = "var-lib-${n.name.replace("-", "\\x2d")}"
+    [
+        Mount { directory: n.home(), disk: n.disk(), unit: "$begin-home.mount", file: "/etc/systemd/system/$begin-home.mount" },
+        Mount { directory: n.state(), disk: n.state_disk(), unit: "$begin-state.mount", file: "/etc/systemd/system/$begin-state.mount" },
+    ]
+}
+/// A disk in a file, and the unit that mounts it.
+pub struct Mount { pub directory: str, pub disk: str, pub unit: str, pub file: str }
 pub fn Names.table(n: Names) -> str { n.name.replace("-", "_") }
 /// Holds the jobs. It is never started again while there are any, which is why it is not the service of the runner.
 pub fn Names.jobs(n: Names) -> str { "${n.name}-jobs.service" }

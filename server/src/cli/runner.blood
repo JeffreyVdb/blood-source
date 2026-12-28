@@ -30,6 +30,20 @@ Needs root. It asks first, ends the jobs that run, tells the server, and removes
         @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
         as_name: Option<str>,
     },
+    @cli.Command(help: r#"Ask the server for jobs, and do them
+
+It goes on until SIGTERM. Jobs that run then go on, and the next start finds them."#)
+    Run {},
+    @cli.Command(hidden: true, help: "Do one job. \"runner run\" starts this, and nobody types it")
+    Job {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
+    @cli.Command(hidden: true, help: "Answer for the caches of one job. \"runner job\" starts this, and nobody types it")
+    Cache {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
     @cli.Command(hidden: true, help: "Load the rules of the firewall. The service starts this, and nobody types it")
     Fence {
         @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
@@ -75,11 +89,12 @@ pub struct RunnerSetup {
 /// How long setup waits for an administrator. The machine is a runner whenever they approve it.
 priv const APPROVAL_S: u64 = 900
 
-priv fn runner(_: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
+priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
     match a {
         .Setup(s) => set_up_runner(s)?,
         .Check { json, as_name, inside } => check_runner(names_of(as_name)?, json, inside)?,
         .Remove { yes, as_name } => remove_runner(names_of(as_name)?, yes)?,
+        .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
         .Fence { as_name } => {
             let n = names_of(as_name)?
             for note in bs.runner.setup.raise(n) catch { t => fail told(t) } { warn(note) }

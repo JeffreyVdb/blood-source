@@ -47,6 +47,10 @@ pub fn usual(room: Room) -> Wanted {
 
 pub fn usual_jobs(memory: u64, processors: u64) -> u64 { std.num.clamp(std.num.min(memory / (4 * GIB), processors / 2000), 1u64, 16u64) }
 
+/// The disk for what jobs must not fill: up to 256 MiB of log for each job while the server is away, with room to spare. It is
+/// made once, so for a few jobs more than there are now.
+pub fn state_size(w: Wanted) -> u64 { 536_870_912 + std.num.clamp(w.jobs, 2u64, 8u64) * 536_870_912 }
+
 /// The least disk with which the usual image and a job fit.
 pub const LEAST_DISK: u64 = 2_147_483_648
 

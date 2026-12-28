@@ -39,11 +39,14 @@ pub fn run_program(words: Vec<str>, limit_ms: u32, most: u64) -> Option<Said> ne
     })
 }
 
-/// Its reason in one line, for a message.
+/// Its reason in one line, for a message: the last one, unless one says that it is the error.
 pub fn Said.why(s: Said) -> str {
     if s.code == TOO_LONG { return "it took too long" }
     if s.code == TOO_MUCH { return "it printed too much" }
     let last = ""
-    for line in s.errors.split("\n") { if line.trim() != "" { last = line.trim().clone() } }
+    for line in s.errors.split("\n") {
+        if line.trim() != "" { last = line.trim().clone() }
+        if line.starts_with("Error: ") { break }
+    }
     if last == "" { "it ended with ${s.code}" } else { shortened(without_hazards(last), 500) }
 }

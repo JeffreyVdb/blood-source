@@ -1,0 +1,290 @@
+/// Starting programs and listening to them. Nothing here knows which.
+namespace bs.runner
+
+/// The calls in native.c.
+pub shareable extern service Sys {
+    fn helper(at: u64, mut out: [u8]) -> u64 = "bs_runner_helper"
+    fn pipe(ours: i32, mut ends: [i32]) -> i32 = "bs_runner_pipe"
+    fn spawn(words: [u8], args: u64, vars: u64, in: i32, out: i32, err: i32) -> i64 = "bs_runner_spawn"
+    fn watch(pid: i32) -> i32 = "bs_runner_watch"
+    fn signal(pid: i32, signal: i32) -> i32 = "bs_runner_signal"
+    fn reap(pid: i32, wait: i32) -> i32 = "bs_runner_reap"
+    fn open(root: [u8], path: [u8], how: i32, links: i32, mode: u32) -> i32 = "bs_runner_open"
+    fn lock(fd: i32, shared: i32) -> i32 = "bs_runner_lock"
+    fn read(fd: i32, mut into: [u8]) -> i64 = "bs_runner_read"
+    fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
+    fn close(fd: i32) -> i32 = "bs_runner_close"
+    fn write_at(fd: i32, text: [u8], at: u64) -> i64 = "bs_runner_write_at"
+}
+
+/// What this needs of the machine. `std.os.Libc` and `std.sys.Env` are not in it, because
+/// threads cannot share them.
+pub bundle Host = { Sys, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random }
+
+/// `runner setup` gives this to the service: the control group for jobs. See bs_runner_spawn in native.c.
+pub const GROUP_VARIABLE: str = "BLOOD_SOURCE_JOB_GROUP"
+
+pub const INTERRUPT: i32 = 2
+pub const KILL: i32 = 9
+pub const TERMINATE: i32 = 15
+
+/// The system refused something. For a person to read.
+@derive(Eq, Show)
+pub struct Trouble { pub what: str }
+
+pub fn trouble_of(doing: str, e: std.sys.IoError) -> Trouble {
+    Trouble { what: if e.path == "" { "$doing: ${e.kind.message()}" } else { "$doing: ${e.kind.message()} (${e.path})" } }
+}
+
+priv fn trouble_of_code(doing: str, code: i64) -> Trouble {
+    trouble_of(doing, std.sys.io_of(std.num.clamp<i64>(0 - code, 1, 4095).to_i32(), ""))
+}
+
+/// What to start. `words[0]` is the path of the program.
+pub struct Program {
+    pub words: Vec<str>,
+    /// `NAME=value`, and nothing else is passed on.
+    pub env: Vec<str>,
+    pub input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Its errors come with its output, in one stream. Otherwise [[Running.errors]] has the end of them.
+    pub is_merged: bool = false,
+}
+
+/// A program that runs. Ended by [[Running.end]], always.
+pub linear struct Running {
+    priv pid: i32,
+    priv input: i32,
+    priv output: i32,
+    priv errors: i32,
+    priv ended: i32,
+    priv poller: std.sys.Poller,
+    priv left: std.bytes.Bytes,
+    priv at: u64 = 0,
+    priv said: std.bytes.Bytes,
+    priv status: Option<u32> = .None,
+}
+
+@derive(Eq, Show)
+pub enum Heard {
+    /// It printed something, which was appended.
+    Output,
+    /// Nothing happened in that time.
+    Nothing,
+    /// It is over and all of its output was read. Its code, or 256 and the signal.
+    Ended { code: u32 },
+}
+
+priv const MOST_ERRORS: u64 = 16_384
+priv const AT_OUTPUT: u64 = 0
+priv const AT_ERRORS: u64 = 1
+priv const AT_INPUT: u64 = 2
+priv const AT_END: u64 = 3
+
+/// Words with a NUL after each. `None` if one has a NUL in it.
+priv fn with_ends(words: Vec<str>, mut out: std.bytes.Bytes) -> bool {
+    for w in words {
+        if std.bytes.find_byte(w, 0, w.len(), 0) != w.len() { return false }
+        out.push_str(w)
+        out.push_byte(0)
+    }
+    true
+}
+
+priv fn close_one(mut fd: i32) needs { Sys } {
+    if fd >= 0 { let _ = Sys.close(fd) }
+    fd = -1
+}
+
+/// Whether a call only has to be made again.
+priv fn is_later(code: i64) -> bool { code == 0 - std.os.EAGAIN.to_i64() || code == 0 - std.os.EINTR.to_i64() }
+
+pub fn start(p: Program) -> Running needs { Host } fails { Trouble } {
+    let words = std.bytes.Bytes.new()
+    if p.words.is_empty() || !with_ends(p.words, mut words) || !with_ends(p.env, mut words) { fail Trouble { what: "a word for a program has a NUL in it" } }
+    let name = p.words[0].clone()
+    let in: [i32; 2] = [-1; 2]
+    let out: [i32; 2] = [-1; 2]
+    let err: [i32; 2] = [-1; 2]
+    let failed: i64 = 0
+    if !p.input.is_empty() { failed = Sys.pipe(1, mut in).to_i64() }
+    if failed == 0 { failed = Sys.pipe(0, mut out).to_i64() }
+    if failed == 0 && !p.is_merged { failed = Sys.pipe(0, mut err).to_i64() }
+    let pid: i64 = -1
+    if failed == 0 {
+        pid = Sys.spawn(words, p.words.len(), p.env.len(), in[0], out[1], if p.is_merged { out[1] } else { err[1] })
+        if pid < 0 { failed = pid }
+    }
+    close_one(mut in[0])
+    close_one(mut out[1])
+    close_one(mut err[1])
+    let watch: i32 = -1
+    if failed == 0 {
+        watch = Sys.watch(pid.to_i32())
+        if watch < 0 {
+            failed = watch.to_i64()
+            let _ = Sys.signal(pid.to_i32(), KILL)
+            let _ = Sys.reap(pid.to_i32(), 1)
+        }
+    }
+    let poller = if failed == 0 { try std.sys.Poll.open() } else { Result<std.sys.Poller, std.sys.IoError>.Err(std.sys.io_of(1, "")) }
+    let .Ok(ready) = move poller else {
+        if failed == 0 {
+            let _ = Sys.signal(pid.to_i32(), KILL)
+            let _ = Sys.reap(pid.to_i32(), 1)
+        }
+        close_one(mut in[1])
+        close_one(mut out[0])
+        close_one(mut err[0])
+        close_one(mut watch)
+        fail trouble_of_code("$name could not be started", if failed == 0 { -24 } else { failed })
+    }
+    let r = Running {
+        pid: pid.to_i32(), input: in[1], output: out[0], errors: err[0], ended: watch, poller: ready, left: p.input.clone(), said: std.bytes.Bytes.new(),
+    }
+    for (fd, place) in [(r.output, AT_OUTPUT), (r.errors, AT_ERRORS), (r.ended, AT_END)] {
+        if fd >= 0 { std.sys.Poll.register(mut r.poller, fd, std.sys.Token { raw: place }, std.sys.Interest.empty().with(.Readable)) ?? () }
+    }
+    if r.input >= 0 { std.sys.Poll.register(mut r.poller, r.input, std.sys.Token { raw: AT_INPUT }, std.sys.Interest.empty().with(.Writable)) ?? () }
+    r
+}
+
+/// Appends what is there to `into`. False at the end.
+priv fn drain(fd: i32, mut into: std.bytes.Bytes, most: u64) -> bool needs { Sys } {
+    let had = into.len()
+    while into.len() - had < most {
+        let now = into.len()
+        into.resize(now + 65_536, 0)
+        let got = Sys.read(fd, mut into.slice_mut(now, now + 65_536))
+        into.truncate(now + std.num.max<i64>(got, 0).to_u64())
+        if got == 0 { return false }
+        if got < 0 { return is_later(got) }
+    }
+    true
+}
+
+priv fn Running.close_at(mut r: Running, place: u64) needs { Host } {
+    let fd = match place { AT_OUTPUT => r.output, AT_ERRORS => r.errors, _ => r.input }
+    if fd >= 0 { std.sys.Poll.deregister(mut r.poller, fd) ?? () }
+    match place { AT_OUTPUT => close_one(mut r.output), AT_ERRORS => close_one(mut r.errors), _ => close_one(mut r.input) }
+}
+
+/// Gives it more of its input.
+priv fn Running.feed(mut r: Running) needs { Host } {
+    if r.input < 0 { return }
+    if r.at < r.left.len() {
+        let wrote = Sys.write(r.input, r.left.view_range(r.at, std.num.min(r.left.len(), r.at + 65_536)))
+        // One that reads no more is no failure. How it ends tells.
+        if wrote >= 0 { r.at += wrote.to_u64() } else if !is_later(wrote) { r.at = r.left.len() }
+    }
+    if r.at >= r.left.len() {
+        r.left.clear()
+        r.close_at(AT_INPUT)
+    }
+}
+
+/// Waits up to `ms` until something happens. Output is appended to `into`.
+pub fn Running.hear(mut r: Running, mut into: std.bytes.Bytes, ms: u64) -> Heard needs { Host } {
+    if r.status is .Some(code) { return .Ended { code } }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut r.poller, mut events, .Some(std.num.min<u64>(ms, 3_600_000) * 1_000_000)) ?? 0
+    let had = into.len()
+    let is_over = false
+    for e in events {
+        match e.token.raw {
+            AT_OUTPUT => if !drain(r.output, mut into, 1_048_576) { r.close_at(AT_OUTPUT) },
+            AT_ERRORS => r.hear_errors(),
+            AT_INPUT => r.feed(),
+            _ => { is_over = true },
+        }
+    }
+    if into.len() > had { return .Output }
+    if !is_over { return .Nothing }
+    // What it started may still hold the other end. Only what is there by now belongs to it.
+    if r.output >= 0 {
+        let is_open = drain(r.output, mut into, 1_048_576)
+        if into.len() > had && is_open { return .Output }
+        r.close_at(AT_OUTPUT)
+    }
+    r.hear_errors()
+    let code = std.num.max(Sys.reap(r.pid, 1), 0).to_u32()
+    r.status = .Some(code)
+    if into.len() > had { .Output } else { .Ended { code } }
+}
+
+priv fn Running.hear_errors(mut r: Running) needs { Host } {
+    if r.errors < 0 { return }
+    if !drain(r.errors, mut r.said, 262_144) { r.close_at(AT_ERRORS) }
+    if r.said.len() > 2 * MOST_ERRORS { r.said.consume(r.said.len() - MOST_ERRORS) }
+}
+
+/// The end of what it wrote to its errors.
+pub fn Running.errors(r: Running) -> str { std.text.from_utf8_lossy(r.said).trim().clone() }
+
+pub fn Running.signal(r: Running, signal: i32) needs { Sys } { if r.status is .None { let _ = Sys.signal(r.pid, signal) } }
+
+/// Kills it if it still runs, and leaves nothing of it.
+pub fn Running.end(move r: Running) needs { Host } {
+    if r.status is .None {
+        let _ = Sys.signal(r.pid, KILL)
+        let _ = Sys.reap(r.pid, 1)
+    }
+    let Running { input, output, errors, ended, poller, .. } = move r
+    std.sys.Poll.close(mut poller) ?? ()
+    close_one(mut input)
+    close_one(mut output)
+    close_one(mut errors)
+    close_one(mut ended)
+}
+
+/// How a program went that was waited for.
+pub struct Outcome { pub code: u32, pub output: std.bytes.Bytes, pub errors: str, pub is_late: bool = false }
+
+pub fn Outcome.text(o: Outcome) -> str { std.text.from_utf8_lossy(o.output).trim().clone() }
+
+/// Runs a program to its end, for at most `limit_ms`, and keeps at most `most` bytes of its output.
+pub fn run_program(p: Program, limit_ms: u64, most: u64) -> Outcome needs { Host } fails { Trouble } {
+    let until = std.u64.saturating_add(now_ms(), limit_ms)
+    let r = start(p)?
+    let output = std.bytes.Bytes.new()
+    let out = loop {
+        let now = now_ms()
+        if now >= until || output.len() > most {
+            break Outcome { code: 256 + KILL.to_u32(), output: output.clone(), errors: r.errors(), is_late: now >= until }
+        }
+        if r.hear(mut output, until - now) is .Ended { code } { break Outcome { code, output: output.clone(), errors: r.errors() } }
+        continue
+    }
+    Running.end(move r)
+    out
+}
+
+/// Milliseconds on a clock that only moves forward.
+pub fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+/// Milliseconds since 1970.
+pub fn time_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+
+/// Starts a program that goes on when this one ends, gives it all of its input, and answers its number. What it prints
+/// goes where the errors of this one go. Later [[is_over]] has to be asked, or it stays in the list of the system.
+pub fn start_apart(words: Vec<str>, env: Vec<str>, input: str) -> i32 needs { Host } fails { Trouble } {
+    let all = std.bytes.Bytes.new()
+    if words.is_empty() || !with_ends(words, mut all) || !with_ends(env, mut all) { fail Trouble { what: "a word for a program has a NUL in it" } }
+    let in: [i32; 2] = [-1; 2]
+    let made = Sys.pipe(1, mut in)
+    if made < 0 { fail trouble_of_code("${words[0]} could not be started", made.to_i64()) }
+    let pid = Sys.spawn(all, words.len(), env.len(), in[0], 2, 2)
+    close_one(mut in[0])
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(input)
+    let at: u64 = 0
+    while pid > 0 && at < bytes.len() {
+        let wrote = Sys.write(in[1], bytes.view_range(at, std.num.min(bytes.len(), at + 65_536)))
+        // It reads all of it at once, so this is short. If it ended, it will be found out.
+        if wrote >= 0 { at += wrote.to_u64() } else if is_later(wrote) { pause(2) } else { break }
+    }
+    close_one(mut in[1])
+    if pid < 0 { fail trouble_of_code("${words[0]} could not be started", pid) }
+    pid.to_i32()
+}
+
+/// Whether a program that was started apart has ended.
+pub fn is_over(pid: i32) -> bool needs { Sys } { Sys.reap(pid, 0) >= 0 }

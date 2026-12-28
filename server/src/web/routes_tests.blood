@@ -248,6 +248,17 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("PUT /api/blood-source/v1/accounts/{username}/emails/{id}/main", 401, 403),
         ("PUT /api/blood-source/v1/accounts/{username}/emails/{id}/confirmed", 401, 403),
 
+        // For jobs and runners. Nobody else is anybody here, whoever they are. What a job gets is in results_tests.blood.
+        ("POST /api/blood-source/v1/runner/jobs/{id}/lines", 401, 401),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact", 401, 401),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", 401, 401),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts", 401, 401),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL", 401, 401),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/DeleteArtifact", 401, 401),
+        // The secret in the address opens them, and here there is none.
+        ("PUT /api/blood-source/v1/artifacts/{id}/content", 403, 403),
+        ("GET /api/blood-source/v1/artifacts/{id}/content", 403, 403),
+
         // Of an organisation that neither may know of.
         ("GET /api/v1/orgs/{org}", 404, 404),
         ("PATCH /api/v1/orgs/{org}", 404, 404),

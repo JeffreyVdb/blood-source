@@ -82,17 +82,16 @@ pub fn read_listening(text: str) -> Vec<u64> {
 
 /// What Podman needs to find its files, in front of its name.
 priv fn podman_words(n: Names) -> Vec<str> {
-    ["env", "HOME=${n.home()}", "XDG_RUNTIME_DIR=${n.home()}/run", "CONTAINERS_CONF=${n.containers()}", "podman"]
+    ["env", "PATH=${n.base()}/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/srv/${n.name}", "XDG_RUNTIME_DIR=/run/${n.name}", "CONTAINERS_CONF=${n.containers()}", "podman"]
 }
 
 /// Podman believes that what is in its runtime directory is of this start of the machine. Here it is on a disk.
 priv fn forget_old_run(n: Names) needs { Host } fails { Trouble } {
     let boot = text_of("/proc/sys/kernel/random/boot_id").trim().clone()
-    if text_of("${n.home()}/boot").trim() == boot { return }
+    if text_of("${n.state()}/boot").trim() == boot { return }
     // They hold no files of other ids that the account could not remove: Podman keeps those in its storage. If it does,
     // Podman removes them as the root of its own namespace.
-    for d in ["run", "shm", "tmp"] {
-        let path = "${n.home()}/$d"
+    for path in ["/run/${n.name}", "${n.state()}/shm", "${n.home()}/tmp"] {
         for e in std.sys.Fs.list(path) ?? [] {
             if !does(["rm", "--recursive", "--force", "$path/${e.name}"]) {
                 let words = podman_words(n)
@@ -101,7 +100,7 @@ priv fn forget_old_run(n: Names) needs { Host } fails { Trouble } {
             }
         }
     }
-    std.sys.Fs.write("${n.home()}/boot", std.bytes.of_str(boot)) catch { e => fail trouble_of("The disk for jobs cannot be written", e) }
+    std.sys.Fs.write("${n.state()}/boot", std.bytes.of_str(boot)) catch { e => fail trouble_of("The disk for jobs cannot be written", e) }
 }
 
 /// Everything. Has to run as the account and with what the service sees. It goes to the group for jobs, because Podman puts
@@ -163,13 +162,15 @@ priv fn only_zeros(text: str) -> bool {
 
 priv fn disk_faults(n: Names, w: Wanted) -> Vec<str> needs { Host } {
     let out: Vec<str> = []
-    let options = ""
-    for line in text_of("/proc/self/mounts").split("\n") {
-        let words = line.split(" ")
-        if words.len() > 3 && words[1] == n.home() { options = ",${words[3]}," }
+    for m in n.mounts() {
+        let options = ""
+        for line in text_of("/proc/self/mounts").split("\n") {
+            let words = line.split(" ")
+            if words.len() > 3 && words[1] == m.directory { options = ",${words[3]}," }
+        }
+        if options == "" { return ["${m.directory} is no disk of its own."] }
+        for o in ["nosuid", "nodev"] { if !options.contains(",$o,") { out.push("${m.directory} is mounted without $o.") } }
     }
-    if options == "" { return ["The disk for jobs is not mounted."] }
-    for o in ["nosuid", "nodev"] { if !options.contains(",$o,") { out.push("The disk for jobs is mounted without $o.") } }
     let said = bs.system.run_program(["df", "--output=size", "--block-size=1", n.home()], 20_000, 4096)
     let lines = (if said is .Some(s) { s.out.trim().clone() } else { "" }).split("\n")
     let size = number_of(lines[lines.len() - 1].trim()) ?? 0
@@ -201,7 +202,7 @@ priv fn add_place(mut out: Vec<str>, allowed: Vec<str>, place: str) { if !allowe
 priv fn no_container(network: str, what: str) -> Vec<Check> { [Check { name: "container ($network)", good: false, what: what.clone() }] }
 
 priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str, private: Vec<str>) -> Vec<Check> needs { Host, copenssl.Sys } {
-    let root = "${n.home()}/probe"
+    let root = "${n.state()}/probe"
     let made = does(["mkdir", "--parents", "$root/usr", "$root/proc", "$root/sys", "$root/dev", "$root/tmp", "$root/etc", "$root/run"])
     for l in ["bin", "sbin", "lib", "lib32", "lib64"] { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
     if !made { return no_container(network, "The directory for the container of the test cannot be made.") }
@@ -213,12 +214,13 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
     let own = [x.1.clone() for x in own_addresses() if !x.1.contains("%") && x.1 != "127.0.0.1" && x.1 != "::1"]
     for s in STAND_INS { own.push(s.clone()) }
     let paths = private.clone()
-    for p in [n.etc(), n.home(), n.base()] { paths.push(p.clone()) }
+    for p in [n.etc(), n.home(), n.state(), n.base()] { paths.push(p.clone()) }
     // /etc of this container is empty, and /root is not there.
     let task = Task { places: places_of(w), own, port: port[0], sign: sign.clone(), paths, uid: a.uid, first: ids.first, count: ids.count, processes: 200, memory: TEST_MEMORY * 4 }
     let words = podman_words(n)
+    // Storage of its own, so that this also works when jobs have filled their disk.
     words.append_cloned([
-        "run", "--rm", "--pull=never", "--log-driver=none", "--memory=$TEST_MEMORY", "--memory-swap=$TEST_MEMORY", "--cpus=1", "--pids-limit=$TEST_PROCESSES", "--volume=/usr:/usr:ro",
+        "--root=$root-storage", "--runroot=/run/${n.name}/probe", "run", "--rm", "--pull=never", "--log-driver=none", "--memory=$TEST_MEMORY", "--memory-swap=$TEST_MEMORY", "--cpus=1", "--pids-limit=$TEST_PROCESSES", "--volume=/usr:/usr:ro",
         "--volume=${n.program()}:/probe:ro",
     ])
     if network != "default" { words.push("--network=$network") }

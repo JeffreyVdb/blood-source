@@ -1,0 +1,223 @@
+/// The rows: which artifacts there are, who may have them, and addresses.
+namespace bs.artifacts
+
+priv const FULL_NAME: u64 = 255
+/// How long an address is good for. Sending ends with the job in any case.
+priv const WRITE_MS: i64 = 7_200_000
+priv const READ_MS: i64 = 600_000
+/// For one artifact at a time.
+priv const MOST_ADDRESSES: i64 = 200
+
+// Each of these runs one statement and fails with `Failure`.
+priv fn from_work<T>(move r: Result<T, bs.work.Failure>) -> T fails { Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(f) => fail if f is .NotFound { Failure.NotFound } else { Failure.Work(f) },
+    }
+}
+priv fn rows<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db } fails { Failure } { from_work(try bs.work.all<T>(q))? }
+priv fn row<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { from_work(try bs.work.first<T>(q))? }
+priv fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { from_work(try bs.work.number(q))? }
+priv fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { from_work(try bs.work.run(q))? }
+priv fn insert(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { from_work(try bs.work.insert(q))? }
+
+/// [[bs.work.write]], with one kind of failure.
+priv fn write_rows<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail Failure.Work(.Database(e)) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail Failure.Work(.Database(e)) }
+    done = true
+    out
+}
+
+priv fn columns() -> sql.Query {
+    sql"SELECT a.id, a.run_id AS run, r.number AS run_number, a.job_id AS job, a.name, a.media_type, a.size, COALESCE(a.sha256, x'') AS sha256,
+        a.created_at, COALESCE(a.finished_at, a.created_at) AS finished_at, a.expires_at, a.state = 'gone' AS is_gone
+        FROM artifacts a JOIN runs r ON r.id = a.run_id"
+}
+
+/// Fails if this cannot be the name of an artifact. It becomes a part of addresses, and the name of a file on the
+/// machine of whoever downloads it.
+pub fn check_name(name: str) fails { Failure } {
+    if name.is_empty() || name.len() > FULL_NAME { fail Failure.Bad { why: "The name of an artifact has 1 to $FULL_NAME bytes." } }
+    let is_odd = name == "." || name == ".." || bs.system.without_hazards(name) != name
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 || "\"<>|:*?\\/".contains(std.text.from_utf8_lossy([c])) { is_odd = true }
+    }
+    if is_odd { fail Failure.Bad { why: "The name of an artifact cannot have control characters or any of \" < > | : * ? \\ / in it." } }
+}
+
+/// The type, or a harmless one if it is none.
+priv fn media_type_of(text: str) -> str {
+    let parts = text.split("/")
+    if text.len() > 100 || parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return "application/octet-stream" }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '/' && c != '.' && c != '-' && c != '+' { return "application/octet-stream" }
+    }
+    std.text.ascii_lower_str(text)
+}
+
+/// The job may have ended while its request was on the way.
+priv fn require_running(job: Job) needs { sql.Db } fails { Failure } {
+    if number(sql"SELECT count(*) FROM jobs WHERE id = ${job.id} AND state = 'running'")? == 0 { fail Failure.Closed }
+}
+
+@derive(Copy, sql.Row)
+priv struct Same { id: i64, is_ready: bool, is_mine: bool, is_over: bool, is_new: bool }
+
+priv fn create_one(rules: Rules, job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    check_name(name)?
+    let now = bs.db.now()
+    let last = now + std.num.clamp(rules.artifact_days, 1, 36_500) * bs.db.DAY
+    let expires = std.num.clamp(expires_at ?? last, std.num.min(now + bs.db.DAY, last), last)
+    let secret = bs.secrets.new_text()
+    let kind = media_type_of(media_type)
+    let id = write_rows<i64>({ tx => provide { sql.InTx(tx) } {
+        require_running(job)?
+        let same = row<Same>(sql"SELECT a.id, a.state = 'ready' AS is_ready, a.job_id = ${job.id} AS is_mine, j.state <> 'running' AS is_over,
+            a.state = 'open' AND NOT EXISTS (SELECT 1 FROM artifact_blocks b WHERE b.artifact_id = a.id) AS is_new
+            FROM artifacts a JOIN jobs j ON j.id = a.job_id WHERE a.run_id = ${job.run} AND a.attempt = ${job.attempt} AND a.name = $name AND a.state <> 'gone'")?
+        if same is .Some(s) && (s.is_ready || !(s.is_mine || s.is_over)) { fail Failure.Exists }
+        let id = if same is .Some(s) && s.is_mine && s.is_new {
+            // The job may not have heard the first answer. Nothing was sent yet, so this is the same one.
+            let _ = run(sql"UPDATE artifacts SET media_type = $kind, expires_at = $expires WHERE id = ${s.id}")?
+            s.id
+        } else {
+            // One that was cut short, by this job or by one that is over, makes room. Its files go later.
+            if same is .Some(s) { let _ = run(sql"DELETE FROM artifacts WHERE id = ${s.id}")? }
+            let have = number(sql"SELECT count(*) FROM artifacts WHERE run_id = ${job.run} AND state <> 'gone'")?
+            let had = number(sql"SELECT count(*) FROM artifacts WHERE run_id = ${job.run}")?
+            if have >= MOST_IN_RUN || had >= MOST_ROWS { fail Failure.TooMuch { why: "A run can have $MOST_IN_RUN artifacts, and this one has no place for another." } }
+            insert(sql"INSERT INTO artifacts (repository_id, run_id, job_id, attempt, name, media_type, state, created_at, expires_at)
+                VALUES (${job.repository}, ${job.run}, ${job.id}, ${job.attempt}, $name, $kind, 'open', $now, $expires) RETURNING id")?
+        }
+        add_address(secret, id, .Write)?
+        id
+    } })?
+    Address { artifact: id, name: name.clone(), secret }
+}
+
+/// In the transaction of whoever calls.
+priv fn add_address(secret: str, artifact: i64, how: Use) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    let now = bs.db.now()
+    let _ = run(sql"DELETE FROM artifact_addresses WHERE artifact_id = $artifact AND expires_at <= $now")?
+    if number(sql"SELECT count(*) FROM artifact_addresses WHERE artifact_id = $artifact")? >= MOST_ADDRESSES { fail Failure.Work(.Busy) }
+    let (action, end) = match how { .Read => ("read", now + READ_MS), .Write => ("write", now + WRITE_MS) }
+    let _ = run(sql"INSERT INTO artifact_addresses (secret_hash, artifact_id, action, expires_at) VALUES (${bs.secrets.stored(secret)}, $artifact, $action, $end)")?
+}
+
+/// Whether `secret` opens this artifact for this now.
+priv fn is_open_for(secret: str, artifact: i64, how: Use) -> bool needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    if !bs.secrets.is_text(secret) { return false }
+    let hash = bs.secrets.stored(secret)
+    let now = bs.db.now()
+    number(match how {
+        .Read => sql"SELECT count(*) FROM artifact_addresses WHERE secret_hash = $hash AND artifact_id = $artifact AND action = 'read' AND expires_at > $now",
+        .Write => sql"SELECT count(*) FROM artifact_addresses d JOIN artifacts a ON a.id = d.artifact_id JOIN jobs j ON j.id = a.job_id
+            WHERE d.secret_hash = $hash AND d.artifact_id = $artifact AND d.action = 'write' AND d.expires_at > $now AND j.state = 'running'",
+    })? > 0
+}
+
+priv fn readable_at(secret: str, artifact: i64) -> Artifact needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    if !is_open_for(secret, artifact, .Read)? { fail Failure.Closed }
+    row<Artifact>(sql"${columns()} WHERE a.id = $artifact AND a.state = 'ready'")? ?? fail Failure.Closed
+}
+
+@derive(sql.Row)
+priv struct Sent { id: i64, state: str, size: i64, sha256: Option<Vec<u8>> }
+
+priv fn finalize_one(l: bs.store.Layout, job: Job, name: str, size: i64, sha256: Option<str>) -> i64 needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let now = bs.db.now()
+    write_rows<i64>({ tx => provide { sql.InTx(tx) } {
+        require_running(job)?
+        let sent = row<Sent>(sql"SELECT id, state, size, sha256 FROM artifacts
+            WHERE run_id = ${job.run} AND attempt = ${job.attempt} AND job_id = ${job.id} AND name = $name AND state <> 'gone'")? ?? fail Failure.NotFound
+        if sent.state == "open" { fail Failure.Bad { why: "The artifact was not sent as a whole." } }
+        let found = std.enc.hex_str(sent.sha256 ?? [])
+        if sent.size != size || (sha256 is .Some(want) && std.text.ascii_lower_str(want) != found) {
+            fail Failure.Bad { why: "What arrived is not what was sent: ${sent.size} bytes with SHA-256 $found." }
+        }
+        // A backup has only those that are ready. So one that was sent before a restore is not there after it.
+        let there = std.sys.Fs.stat(l.artifact(sent.id)) catch { e => fail from_disk("find an artifact that was sent", e) }
+        if there.len.to_i64() != size { fail Failure.Broken { reason: "${l.artifact(sent.id)} has ${there.len} bytes, and it had $size." } }
+        let _ = run(sql"UPDATE artifacts SET state = 'ready', finished_at = $now WHERE id = ${sent.id} AND state = 'stored'")?
+        sent.id
+    } })?
+}
+
+priv fn newest_of_run(run_id: i64, name: Option<str>, id: Option<i64>) -> Vec<Artifact> needs { sql.Db } fails { Failure } {
+    rows<Artifact>(sql"${columns()} WHERE a.run_id = $run_id AND a.state = 'ready' AND ($name IS NULL OR a.name = $name) AND ($id IS NULL OR a.id = $id)
+        AND NOT EXISTS (SELECT 1 FROM artifacts b WHERE b.run_id = a.run_id AND b.name = a.name AND b.state = 'ready' AND b.id > a.id)
+        ORDER BY a.id LIMIT $MOST_ROWS")?
+}
+
+priv fn address_for(job: Job, name: str) -> Address needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    let secret = bs.secrets.new_text()
+    let id = write_rows<i64>({ tx => provide { sql.InTx(tx) } {
+        let found = newest_of_run(job.run, .Some(name.clone()), .None)?
+        if found.is_empty() { fail Failure.NotFound }
+        add_address(secret, found[0].id, .Read)?
+        found[0].id
+    } })?
+    Address { artifact: id, name: name.clone(), secret }
+}
+
+/// Also one of an earlier attempt: the client deletes before it sends another one with the same name.
+priv fn delete_named(job: Job, name: str) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } {
+    write_rows<i64>({ tx => provide { sql.InTx(tx) } {
+        require_running(job)?
+        let found = newest_of_run(job.run, .Some(name.clone()), .None)?
+        if found.is_empty() { fail Failure.NotFound }
+        give_up(found[0].id)?
+        found[0].id
+    } })?
+}
+
+/// The file goes later, when no backup holds it: see `cleaning.blood`.
+priv fn give_up(id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let now = bs.db.now()
+    let _ = run(sql"UPDATE artifacts SET state = 'gone', gone_at = $now, reserved = 0 WHERE id = $id AND state <> 'gone'")?
+    let _ = run(sql"DELETE FROM artifact_addresses WHERE artifact_id = $id")?
+    let _ = run(sql"DELETE FROM artifact_blocks WHERE artifact_id = $id")?
+}
+
+// For people
+
+/// What people see: those that are ready, and those whose time is over. What somebody deleted is not listed.
+priv fn is_seen() -> sql.Query { sql"(a.state = 'ready' OR (a.state = 'gone' AND a.gone_at >= a.expires_at AND a.sha256 IS NOT NULL))" }
+
+priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) needs { sql.Db } fails { Failure } {
+    let _ = from_work(try bs.work.allowed(who, repository, action))?
+}
+
+priv fn list_for(who: bs.access.Subject, repository: i64, run_id: Option<i64>, name: Option<str>, page: bs.db.Page) -> bs.db.Listed<Artifact> needs { sql.Db } fails { Failure } {
+    may(who, repository, .ReadRepository)?
+    if run_id is .Some(id) && number(sql"SELECT count(*) FROM runs WHERE id = $id AND repository_id = $repository")? == 0 { fail Failure.NotFound }
+    let wanted = sql"a.repository_id = $repository AND ${is_seen()} AND ($run_id IS NULL OR a.run_id = $run_id) AND ($name IS NULL OR a.name = $name)"
+    let total = number(sql"SELECT count(*) FROM artifacts a WHERE $wanted")?
+    let items = rows<Artifact>(sql"${columns()} WHERE $wanted ORDER BY a.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn get_for(who: bs.access.Subject, repository: i64, id: i64) -> Artifact needs { sql.Db } fails { Failure } {
+    may(who, repository, .ReadRepository)?
+    row<Artifact>(sql"${columns()} WHERE a.id = $id AND a.repository_id = $repository AND ${is_seen()}")? ?? fail Failure.NotFound
+}
+
+priv fn named_for(who: bs.access.Subject, repository: i64, run_number: i64, name: str) -> Artifact needs { sql.Db } fails { Failure } {
+    may(who, repository, .ReadRepository)?
+    row<Artifact>(sql"${columns()} WHERE a.repository_id = $repository AND r.number = $run_number AND a.name = $name AND ${is_seen()} ORDER BY a.state = 'ready' DESC, a.id DESC LIMIT 1")?
+        ?? fail Failure.NotFound
+}
+
+priv fn delete_for(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    write_rows<()>({ tx => provide { sql.InTx(tx) } {
+        may(who, repository, .WriteRepository)?
+        if number(sql"SELECT count(*) FROM artifacts WHERE id = $id AND repository_id = $repository AND state = 'ready'")? == 0 { fail Failure.NotFound }
+        give_up(id)?
+    } })?
+}
