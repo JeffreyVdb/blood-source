@@ -21,7 +21,7 @@ pub fn main() -> u8 {
                 provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live } { bs.testing.repository_writer.enter(args) }
             },
             "test_server" => {
-                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory } {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.Programs, bs.runner.setup.Sys } {
                     let clock = std.sys.Env.var("BLOOD_SOURCE_TEST_CLOCK") ?? ""
                     let times = std.num.parse_i64(std.sys.Env.var("BLOOD_SOURCE_TEST_PACE") ?? "") ?? 1
                     let more = (std.sys.Env.var("BLOOD_SOURCE_TEST_KINDS") ?? "") == "1"

@@ -1,0 +1,88 @@
+/// `blood-source runner setup`, `check` and `remove`: making a machine a runner so that its jobs reach nothing else on it.
+/// docs/RUNNERS.md says what that means and what it does not. Knows nothing of jobs.
+///
+/// Files: `names` and `wanted` say what there will be, `ids`, `rules` and `texts` compute it, `machine` looks at this one,
+/// `steps` changes it, `fence` loads the rules, `checks` and `probe` try to break out.
+namespace bs.runner.setup
+
+/// Something did not work. For a person to read.
+@derive(Eq, Show)
+pub struct Trouble { pub what: str, pub details: Vec<str> = [], pub next: str = "" }
+
+/// What the calls in native.c do.
+pub shareable extern service Sys {
+    priv fn send(@ptr address: [u8], port: u32, text: [u8]) -> i32 = "bs_setup_send"
+    priv fn connect(@ptr address: [u8], port: u32, limit_ms: u32) -> i32 = "bs_setup_connect"
+    priv fn answers(places: [u8], limit_ms: u32, mut out: [u8]) -> i32 = "bs_setup_answers"
+    priv fn hear(mut port: [u32]) -> i32 = "bs_setup_hear"
+    priv fn heard(fd: i32, mut into: [u8]) -> i64 = "bs_setup_heard"
+    priv fn close(fd: i32) -> i32 = "bs_setup_close"
+    priv fn addresses(mut out: [u8]) -> u64 = "bs_setup_addresses"
+    priv fn reaches(@ptr path: [u8]) -> i32 = "bs_setup_reaches"
+    priv fn give(@ptr path: [u8], uid: u32, gid: u32, mode: u32) -> i32 = "bs_setup_give"
+    priv fn eat(bytes: u64) -> i32 = "bs_setup_eat"
+    priv fn breed(most: u32) -> u32 = "bs_setup_breed"
+}
+
+/// A text for C. One with a NUL in it ends there.
+priv fn c_text(text: str) -> Vec<u8> {
+    let out = std.bytes.of_str(text)
+    out.push(0)
+    out
+}
+
+/// What this needs of the machine.
+pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.Random }
+
+/// The name of the real installation, and of its account, unit and directories.
+pub const USUAL_NAME: str = "blood-source-runner"
+
+/// Everything that belongs to one installation has its name, so that removing it needs to know nothing else.
+pub struct Names { pub name: str }
+
+/// Names go into units, rules and file names as they are.
+pub fn Names.new(name: str) -> Option<Names> {
+    if name == "" || name.len() > 31 || !(name.byte(0) >= 'a' && name.byte(0) <= 'z') { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' { return .None }
+    }
+    .Some(Names { name: name.clone() })
+}
+
+/// Configuration: belongs to root.
+pub fn Names.etc(n: Names) -> str { "/etc/${n.name}" }
+/// Says that all of this is ours, and what was chosen. The first file that is made and the last one that goes.
+pub fn Names.mark(n: Names) -> str { "/etc/${n.name}/setup.json" }
+pub fn Names.config(n: Names) -> str { "/etc/${n.name}/runner.toml" }
+pub fn Names.secret(n: Names) -> str { "/etc/${n.name}/secret" }
+pub fn Names.ca(n: Names) -> str { "/etc/${n.name}/ca.pem" }
+pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
+pub fn Names.rules(n: Names) -> str { "/etc/${n.name}/rules.nft" }
+/// Belongs to root, with the program, and the disk in a file.
+pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
+pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }
+pub fn Names.disk(n: Names) -> str { "/var/lib/${n.name}/disk" }
+/// Where that disk is mounted: all that the account can write to.
+pub fn Names.home(n: Names) -> str { "/var/lib/${n.name}/home" }
+/// Where the runner keeps jobs, actions and caches.
+pub fn Names.work(n: Names) -> str { "/var/lib/${n.name}/home/runner" }
+/// What the account sees as `/`: empty directories, into which the service puts what is needed.
+pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
+/// What the last self-test found. The account writes it.
+pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/home/check.json" }
+pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
+pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
+/// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
+pub fn Names.mount(n: Names) -> str { "var-lib-${n.name.replace("-", "\\x2d")}-home.mount" }
+pub fn Names.mount_file(n: Names) -> str { "/etc/systemd/system/${n.mount()}" }
+pub fn Names.table(n: Names) -> str { n.name.replace("-", "_") }
+/// Holds the jobs. It is never started again while there are any, which is why it is not the service of the runner.
+pub fn Names.jobs(n: Names) -> str { "${n.name}-jobs.service" }
+pub fn Names.jobs_file(n: Names) -> str { "/etc/systemd/system/${n.jobs()}" }
+/// Has the limits of both together. In the name of a slice, `-` would mean one slice inside of another.
+pub fn Names.slice(n: Names) -> str { "${n.table()}.slice" }
+pub fn Names.slice_file(n: Names) -> str { "/etc/systemd/system/${n.slice()}" }
+pub fn Names.group(n: Names) -> str { "/sys/fs/cgroup/${n.slice()}" }
+/// A job first goes here by writing `0` to `cgroup.procs`. Podman then puts its containers beside it, each with limits.
+pub fn Names.launch(n: Names) -> str { "${n.group()}/${n.jobs()}/launch" }

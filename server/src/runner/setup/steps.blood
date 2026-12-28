@@ -1,0 +1,282 @@
+/// Changing the machine, and taking it back. Each step looks at what is there, so that all of it can be done again after it
+/// was cut short anywhere. The mark comes first and goes last: whoever finds it knows that everything with this name is ours.
+namespace bs.runner.setup
+
+/// What the user hears while something happens. On standard error, so that standard output has the answer only.
+priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what") }
+
+priv fn write_mark(n: Names, w: Wanted) needs { Host } fails { Trouble } { write_file(n.mark(), "${std.json.encode(w)}\n", 420)? }
+
+/// What is there with this name although no mark says that it is ours.
+pub fn strangers(n: Names) -> Vec<str> needs { Host } {
+    if is_there(n.mark()) { return [] }
+    let out: Vec<str> = []
+    if account_of(n) is .Some(_) { out.push("the account ${n.name}") }
+    for path in [n.base(), n.unit_file(), n.jobs_file(), n.slice_file(), n.mount_file()] { if is_there(path) { out.push(path.clone()) } }
+    if (std.sys.Fs.list(n.etc()) ?? []).any({ e => e.name != "setup.json.new" }) { out.push(n.etc()) }
+    out
+}
+
+/// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
+pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Host, std.sys.Stdio, copenssl.Sys } fails { Trouble } {
+    if w.uuid == "" { w.is_done = false }
+    say("Writing down what is chosen: ${n.mark()}")
+    make_directory(n.etc(), 493)?
+    write_mark(n, w)?
+
+    say("Account ${n.name}, without a password or a shell")
+    make_account(n)?
+    let account = account_of(n) ?? fail Trouble { what: "The account ${n.name} was made, but is not in /etc/passwd" }
+
+    say("Subordinate ids for the people inside of containers")
+    make_range(n)?
+
+    say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}")
+    make_directory(n.base(), 493)?
+    make_disk(n, w, account)?
+    make_root(n)?
+    mount_disk(n, account)?
+
+    say("The program: ${n.program()}")
+    make_directory("${n.base()}/program", 493)?
+    copy_program(n, exe)?
+
+    say("Configuration in ${n.etc()}")
+    write_file(n.containers(), containers_text(has_pasta()), 420)?
+    if ca_file is .Some(path) && path != n.ca() {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail Trouble { what: "The file with authorities, $path, cannot be read" } }
+        write_file(n.ca(), text, 420)?
+    }
+    make_secret(n, account)?
+    write_config(n, mut w, account)?
+    write_mark(n, w)?
+
+    say("The service ${n.unit()}")
+    write_file(n.slice_file(), slice_text(n, w), 420)?
+    write_file(n.jobs_file(), jobs_text(n), 420)?
+    write_file(n.unit_file(), unit_text(n), 420)?
+    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
+    let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
+}
+
+priv fn make_account(n: Names) needs { Host } fails { Trouble } {
+    if account_of(n) is .Some(_) { return }
+    let shell = "/bin/false"
+    for s in ["/usr/bin/nologin", "/sbin/nologin", "/usr/sbin/nologin"] { if is_there(s) { shell = s.clone() } }
+    let has_group = text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") })
+    let words: Vec<str> = ["useradd", "--system", "--no-create-home", "--home-dir", n.home(), "--shell", shell]
+    if has_group { words.append_cloned(["--gid", n.name.clone()]) } else { words.push("--user-group") }
+    words.push(n.name.clone())
+    let _ = call("The account ${n.name} cannot be made", words)?
+}
+
+priv fn make_range(n: Names) needs { Host } fails { Trouble } {
+    if range_of(n) is .Some(_) { return }
+    forget_ranges(n)?
+    let taken: Vec<Range> = []
+    for file in ["/etc/subuid", "/etc/subgid"] { for (_, r) in read_ranges(text_of(file)) { taken.push(r) } }
+    let used = read_numbers(text_of("/etc/passwd"))
+    for g in read_numbers(text_of("/etc/group")) { used.push(g) }
+    let r = free_range(taken, used) ?? fail Trouble { what: "No $RANGE subordinate ids are free on this machine", next: "Look at /etc/subuid and /etc/subgid." }
+    let span = "${r.first}-${r.first + r.count - 1}"
+    let _ = call("The subordinate ids cannot be given to ${n.name}", ["usermod", "--add-subuids", span.clone(), "--add-subgids", span.clone(), n.name.clone()])?
+    if range_of(n) is .None { fail Trouble { what: "The subordinate ids of ${n.name} are not in /etc/subuid and /etc/subgid" } }
+}
+
+/// Removes our lines. usermod wants the account to be there, which it is not always.
+priv fn forget_ranges(n: Names) needs { Host } fails { Trouble } {
+    for file in ["/etc/subuid", "/etc/subgid"] {
+        if read_ranges(text_of(file)).any({ r => r.0 == n.name }) { let _ = call("$file cannot be changed", ["sed", "--in-place", "/^${n.name}:/d", file.clone()])? }
+    }
+}
+
+priv fn make_disk(n: Names, w: Wanted, a: Account) needs { Host } fails { Trouble } {
+    if is_there(n.disk()) { return }
+    let staged = "${n.disk()}.new"
+    let _ = try std.sys.Fs.remove(staged)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, 384) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
+    std.sys.Fs.close_quiet(move fd)
+    // On btrfs a file that is written all over is slow with copies on write. Elsewhere this fails, which is fine.
+    let _ = does(["chattr", "+C", staged.clone()])
+    let _ = call("The file for the disk cannot be made", ["truncate", "--size=${w.disk}", staged.clone()])?
+    let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "root_owner=${a.uid}:${a.gid}", staged.clone()], 600_000)?
+    std.sys.Fs.rename(staged, n.disk()) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
+}
+
+/// The empty directories that the service sees as its root.
+priv fn make_root(n: Names) needs { Host } fails { Trouble } {
+    make_directory(n.root(), 493)?
+    for d in ["usr", "etc", "proc", "sys", "dev", "run", "tmp", "var", "var/tmp", "var/lib", "var/lib/${n.name}", "var/lib/${n.name}/home", "var/lib/${n.name}/program"] {
+        make_directory("${n.root()}/$d", 493)?
+    }
+    for l in ["bin", "sbin", "lib", "lib32", "lib64"] {
+        let target = std.sys.Fs.read_link("/$l") ?? ""
+        if target == "" || is_there("${n.root()}/$l") { continue }
+        std.sys.Fs.symlink(if target.starts_with("/") { target[1..target.len()].clone() } else { target }, "${n.root()}/$l") catch { e => fail trouble_of("A link cannot be made", e) }
+    }
+}
+
+pub fn is_mounted(n: Names) -> bool needs { std.sys.Fs } {
+    for line in text_of("/proc/self/mounts").split("\n") {
+        let words = line.split(" ")
+        if words.len() > 1 && words[1] == n.home() { return true }
+    }
+    false
+}
+
+priv fn mount_disk(n: Names, a: Account) needs { Host } fails { Trouble } {
+    // Nobody can write here while nothing is mounted.
+    if !is_mounted(n) { make_directory(n.home(), 0)? }
+    write_file(n.mount_file(), mount_text(n), 420)?
+    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
+    let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "enable", "--now", n.mount()])?
+    if !is_mounted(n) { fail Trouble { what: "The disk for jobs is not mounted at ${n.home()}", next: "See: systemctl status '${n.mount()}'" } }
+    give(n.home(), a.uid, a.gid, 448)?
+    // The service cannot start without these three. What is in the disk belongs to the account, which may have put
+    // anything in their place: `install` as the account can do no harm with it.
+    let as_it: Vec<str> = ["setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "install", "--directory", "--mode=700"]
+    for d in ["tmp", "shm", "run"] { as_it.push("${n.home()}/$d") }
+    let _ = call("Directories for temporary files cannot be made", as_it)?
+}
+
+priv fn copy_program(n: Names, exe: str) needs { Host } fails { Trouble } {
+    let staged = "${n.program()}.new"
+    let _ = call("The program cannot be copied", ["install", "--mode=755", "--owner=0", "--group=0", exe.clone(), staged.clone()])?
+    std.sys.Fs.rename(staged, n.program()) catch { e => fail trouble_of("The program cannot be copied", e) }
+    // With SELinux, services may only start programs that are marked as such.
+    if std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false { let _ = does(["chcon", "--type=bin_t", n.program()]) }
+}
+
+/// The secret of this runner. It is made here and never leaves the machine: the server gets its hash.
+priv fn make_secret(n: Names, a: Account) needs { Host, copenssl.Sys } fails { Trouble } {
+    if !is_there(n.secret()) {
+        let bytes = copenssl.random(32) catch { e => fail Trouble { what: "OpenSSL gives no random numbers: ${e.why}" } }
+        write_file(n.secret(), "bs_run_${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}\n", 384)?
+    }
+    give(n.secret(), 0, a.gid, 416)?
+}
+
+priv fn hash_of(text: str) -> str needs { copenssl.Sys } {
+    let hash = copenssl.sha256(std.bytes.of_str(text)) ?? return ""
+    std.enc.hex_str(hash.view_of())
+}
+
+/// Whether somebody changed runner.toml since setup wrote it. Then it is theirs.
+pub fn is_config_changed(n: Names, w: Wanted) -> bool needs { std.sys.Fs, copenssl.Sys } {
+    let now = text_of(n.config())
+    now != "" && hash_of(now) != w.config_hash
+}
+
+priv fn write_config(n: Names, mut w: Wanted, a: Account) needs { Host, copenssl.Sys } fails { Trouble } {
+    if !is_config_changed(n, w) {
+        let text = config_text(n, w)
+        // The hash first: if this is cut short in between, the next run writes the file again and does not take it for changed.
+        w.config_hash = hash_of(text)
+        if text_of(n.config()) != text {
+            let _ = try std.sys.Fs.remove(n.config())
+            write_mark(n, w)?
+            write_file(n.config(), text, 416)?
+        }
+    }
+    give(n.config(), 0, a.gid, 416)?
+}
+
+/// Starts the service, or starts it again while jobs go on. The service loads the rules and tests itself first.
+pub fn start(n: Names) needs { Host } fails { Trouble } {
+    let _ = try std.sys.Fs.remove(n.found())
+    let _ = does(["systemctl", "reset-failed", n.unit()])
+    let _ = call("The service did not start", ["systemctl", "restart", n.unit()], 330_000)?
+}
+
+/// Lets the service test itself, before the server knows of this machine. It then stops again.
+pub fn try_out(n: Names) needs { Host } fails { Trouble } {
+    let begun = try start(n)
+    let _ = does(["systemctl", "stop", n.unit(), n.jobs()], 120_000)
+    let f = last_found(n) ?? fail Trouble { what: if begun is .Err(t) { t.what.clone() } else { "The self-test did not answer" }, next: "Look into the log: journalctl --unit=${n.unit()}" }
+    if !f.good { fail Trouble { what: "This machine does not keep jobs away from the rest of it, so it cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "docs/RUNNERS.md explains each test." } }
+}
+
+/// Writes down that everything is there.
+pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
+    w.is_done = true
+    write_mark(n, w)?
+}
+
+/// Tests at once, in the running service or by starting it.
+pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
+    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "Make it one: sudo blood-source runner setup" } }
+    let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
+    if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
+        let begun = try start(n)
+        return last_found(n) ?? fail Trouble { what: if begun is .Err(t) { t.what.clone() } else { "The self-test did not answer" }, next: "Look into the log: journalctl --unit=${n.unit()}" }
+    }
+    let a = account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing", next: "Repair it: sudo blood-source runner setup" }
+    let _ = try std.sys.Fs.remove(n.found())
+    // This process joins the jobs, so that the test has their limits. What it starts inherits that.
+    enter(n)?
+    let _ = call("The self-test did not end", [
+        "nsenter", "--target=$pid", "--mount", "--ipc", "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
+        "--bounding-set=-all,+setuid,+setgid,+dac_override", n.program(), "runner", "check", "--as-name", n.name.clone(), "--inside",
+    ], 300_000) catch { _ => "" }
+    last_found(n) ?? fail Trouble { what: "The self-test did not answer", next: "Look into the log: journalctl --unit=${n.unit()}" }
+}
+
+/// Ends the jobs that still run: everything in the group.
+priv fn end_jobs(n: Names) needs { Host } fails { Trouble } {
+    let _ = does(["systemctl", "stop", n.jobs()], 60_000)
+    for _ in 0..300u64 {
+        if !text_of("${n.group()}/cgroup.events").contains("populated 1") { return }
+        let _ = try write_control("${n.group()}/cgroup.kill", "1")
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fail Trouble { what: "Processes of jobs do not end", next: "See: systemctl status ${n.slice()}" }
+}
+
+/// How many processes belong to jobs: everything in the group for them, without the one that holds it and the one with which
+/// Podman holds its namespaces.
+pub fn job_count(n: Names) -> u64 needs { std.sys.Fs } {
+    let all = number_of(text_of("${n.group()}/${n.jobs()}/pids.current").trim()) ?? 0
+    if all > 2 { all - 2 } else { 0 }
+}
+
+/// Removes everything with this name. Only call it with a mark, or if [[strangers]] finds nothing.
+pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
+    say("Stopping the service and its jobs")
+    if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
+    let _ = does(["systemctl", "stop", n.unit()], 120_000)
+    end_jobs(n)?
+
+    say("Removing its units")
+    for file in [n.unit_file(), n.jobs_file(), n.slice_file()] {
+        let _ = try std.sys.Fs.remove(file)
+        let _ = try std.sys.Fs.remove("$file.new")
+        if is_there("$file.d") { std.sys.Fs.remove_tree("$file.d") catch { e => fail trouble_of("The changes to the service cannot be removed", e) } }
+    }
+    if is_there(n.mount_file()) { let _ = does(["systemctl", "--quiet", "disable", n.mount()]) }
+    if is_mounted(n) { let _ = call("The disk for jobs cannot be unmounted", ["systemctl", "stop", n.mount()], 120_000)? }
+    if is_mounted(n) { fail Trouble { what: "${n.home()} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${n.home()}" } }
+    let _ = try std.sys.Fs.remove(n.mount_file())
+    let _ = try std.sys.Fs.remove("${n.mount_file()}.new")
+    let _ = does(["systemctl", "daemon-reload"])
+    let _ = does(["systemctl", "stop", n.slice()])
+    for u in [n.unit(), n.jobs(), n.slice(), n.mount()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
+
+    // Only now: until here there could have been a job.
+    say("Removing the rules of the firewall")
+    if does(["nft", "list", "table", "inet", n.table()]) { let _ = call("The rules of the firewall cannot be removed", ["nft", "delete", "table", "inet", n.table()])? }
+
+    say("Removing the disk with images, workspaces and caches")
+    if is_there(n.base()) { let _ = call("${n.base()} cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", n.base()], 600_000)? }
+
+    say("Removing the account ${n.name}")
+    if account_of(n) is .Some(_) { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
+    if text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") }) { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
+    forget_ranges(n)?
+
+    say("Removing ${n.etc()}")
+    for e in std.sys.Fs.list(n.etc()) ?? [] {
+        if e.name != "setup.json" { std.sys.Fs.remove("${n.etc()}/${e.name}") catch { x => fail trouble_of("Configuration cannot be removed", x) } }
+    }
+    let _ = try std.sys.Fs.remove(n.mark())
+    if is_there(n.etc()) { std.sys.Fs.remove(n.etc()) catch { e => fail trouble_of("${n.etc()} cannot be removed", e) } }
+}

@@ -1,0 +1,140 @@
+/// The rules of nftables that keep jobs away from this machine and from the networks around it. They belong to an account and
+/// its subordinate ids, not to an interface: every socket that Podman opens for a container is one of theirs.
+namespace bs.runner.setup
+
+/// What the rules need to know about this machine at the moment.
+@derive(Eq, Show)
+pub struct Fence {
+    pub table: str,
+    pub uid: u64,
+    pub ids: Range,
+    /// Addresses and port of the server.
+    pub servers: Vec<(str, u64)> = [],
+    /// Whom this machine asks for names.
+    pub resolvers: Vec<str> = [],
+    /// Routers to the internet that have public addresses. Those with private ones need no mention.
+    pub routers: Vec<str> = [],
+    /// Interfaces with a way to the internet that names no router, such as those of a VPN.
+    pub devices: Vec<str> = [],
+    pub refuse: Vec<str> = [],
+}
+
+/// Of IPv4: what is no address on the public internet, by the registry of IANA. The same as `bs.hooks` refuses for webhooks.
+pub const CLOSED: [str; 15] = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+]
+/// Of IPv6 only 2000::/3 is on the internet, without these: Teredo and special uses, documentation, 6to4.
+priv const CLOSED_6: [str; 4] = ["2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"]
+/// Where a router of IPv4 usually is. What goes to a public address without one stays in the network at hand.
+priv const ROUTERS: str = "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16"
+
+/// An IPv4 network behind NAT64, `64:ff9b::/96` (RFC 6052).
+pub fn translated(network: str) -> str {
+    let parts = network.split("/")
+    let bits = if parts.len() == 2 { number_of(parts[1]) ?? 32 } else { 32 }
+    "64:ff9b::${parts[0]}/${bits + 96}"
+}
+
+priv fn is_six(address: str) -> bool { address.contains(":") }
+
+priv fn list(all: Vec<str>) -> str { "{ ${std.text.join(all, ", ")} }" }
+
+/// The text for `nft -f`. It replaces the table in one step, so there is no moment without rules.
+///
+/// Every packet is looked at twice: before the machine changes where it goes (DNAT, as Docker does for its ports) and after.
+pub fn rules(f: Fence) -> str {
+    let out: Vec<str> = [
+        "# Written by blood-source runner. It keeps jobs away from this machine and the networks around it. Do not change it.",
+        "table inet ${f.table}",
+        "delete table inet ${f.table}",
+        "table inet ${f.table} {",
+        "    chain fence {",
+    ]
+    let fence: Vec<str> = []
+    for r in f.resolvers {
+        fence.push("${ip_kind(r)} daddr $r meta l4proto { tcp, udp } th dport 53 accept")
+    }
+    fence.push("fib daddr type { local, broadcast, anycast, multicast } reject")
+    for r in f.refuse {
+        fence.push("${ip_kind(r)} daddr $r reject")
+        if !is_six(r) { fence.push("ip6 daddr ${translated(r)} reject") }
+    }
+    fence.push("ip daddr ${list([c.clone() for c in CLOSED])} reject")
+    fence.push("ip6 daddr ${list([translated(c) for c in CLOSED])} reject")
+    fence.push("ip6 daddr != { 2000::/3, 64:ff9b::/96 } reject")
+    fence.push("ip6 daddr ${list([c.clone() for c in CLOSED_6])} reject")
+    for r in f.routers { fence.push("${ip_kind(r)} daddr $r reject") }
+    if !f.devices.is_empty() { fence.push("oifname ${list(["\"$d\"" for d in f.devices])} accept") }
+    // Machines in the network at hand can have public addresses, with IPv6 nearly always. The way to them has no router.
+    let four = [r.clone() for r in f.routers if !is_six(r)]
+    let six = [r.clone() for r in f.routers if is_six(r)]
+    fence.push("meta nfproto ipv4 rt ip nexthop != { $ROUTERS${more(four)} } reject")
+    fence.push("meta nfproto ipv6 rt ip6 nexthop != { fe80::/10${more(six)} } reject")
+    for line in fence { out.push("        $line") }
+    out.push("    }")
+    let who = "meta skuid { ${f.uid}, ${f.ids.first}-${f.ids.first + f.ids.count - 1} }"
+    for (name, priority) in [("before", "-300"), ("after", "300")] {
+        out.push("    chain $name {")
+        out.push("        type filter hook output priority $priority; policy accept;")
+        for (address, port) in f.servers {
+            out.push("        $who ${ip_kind(address)} daddr $address tcp dport $port accept")
+            if name == "after" { out.push("        $who ct original ${ip_kind(address)} daddr $address ct original proto-dst $port meta l4proto tcp accept") }
+        }
+        out.push("        $who jump fence")
+        out.push("    }")
+    }
+    out.push("}\n")
+    std.text.join(out, "\n")
+}
+
+priv fn ip_kind(address: str) -> str { if is_six(address) { "ip6" } else { "ip" } }
+priv fn more(all: Vec<str>) -> str {
+    let out = ""
+    for a in all { out.push(", $a") }
+    out
+}
+
+/// The name servers in the text of /etc/resolv.conf, without zones, which rules cannot have.
+pub fn read_resolvers(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 2 || words[0] != "nameserver" { continue }
+        let ip: Option<std.sys.IpAddr> = try std.sys.IpAddr.parse(words[1].split("%")[0])
+        if ip is .Some(a) && !out.contains(a.text()) && out.len() < 8 { out.push(a.text()) }
+    }
+    out
+}
+
+/// Routers and interfaces to the internet, from `ip -json route show table all`.
+pub fn read_routes(text: str) -> (Vec<str>, Vec<str>) {
+    let routers: Vec<str> = []
+    let devices: Vec<str> = []
+    let found = (try workflow.from_json(text)).ok() ?? workflow.Value.Null
+    let .List(all) = found else { return (routers, devices) }
+    for route in all {
+        if !["default", "0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1", "2000::/3"].any({ d => d == word_of(route, "dst") }) { continue }
+        if word_of(route, "type") != "" && word_of(route, "type") != "unicast" { continue }
+        let hops: Vec<(str, str)> = [(word_of(route, "gateway"), word_of(route, "dev"))]
+        if route.get("nexthops") is .Some(.List(many)) {
+            hops = [(word_of(h, "gateway"), word_of(h, "dev")) for h in many]
+        }
+        for (gateway, device) in hops {
+            if gateway != "" {
+                let ip: Option<std.sys.IpAddr> = try std.sys.IpAddr.parse(gateway)
+                if ip is .Some(a) && !bs.hooks.is_internal(a) && !routers.contains(a.text()) { routers.push(a.text()) }
+            } else if is_device(device) && !devices.contains(device) { devices.push(device.clone()) }
+        }
+    }
+    (routers, devices)
+}
+
+priv fn word_of(v: workflow.Value, name: str) -> str { match v.get(name) { .Some(w) => w.as_text(), _ => "" } }
+
+/// Names of interfaces go into the rules between quotes. The kernel allows nearly everything in them.
+priv fn is_device(name: str) -> bool {
+    if name == "" || name == "lo" || name.len() > 15 { return false }
+    for i in 0..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) && !["-", "_", ".", "@"].any({ c => c.byte(0) == name.byte(i) }) { return false } }
+    true
+}

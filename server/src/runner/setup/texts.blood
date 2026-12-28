@@ -1,0 +1,199 @@
+/// The files that setup writes.
+namespace bs.runner.setup
+
+/// The service. What is missing here, and why, is in docs/RUNNERS.md under "What protects the machine".
+pub fn unit_text(n: Names) -> str {
+    r#"# Written by "blood-source runner setup", which writes it again on every run.
+# "systemctl edit NAME" keeps your own lines in a file beside it. docs/RUNNERS.md says what each part is for.
+
+[Unit]
+Description=Jobs of Blood Source (NAME)
+Documentation=https://github.com/JeffreyVdb/blood-source/blob/main/docs/RUNNERS.md
+Wants=network-online.target
+# The firewall first: loading it often removes the rules of everybody else.
+After=network-online.target nftables.service firewalld.service ufw.service
+ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
+Requires=JOBS
+After=JOBS
+RequiresMountsFor=/var/lib/NAME/home
+StartLimitIntervalSec=0
+
+[Service]
+User=NAME
+Group=NAME
+# "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. What systemd shows the account
+# as the machine is in the way there, so nsenter goes back to the real one.
+ExecStartPre=+/usr/bin/nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME
+# Tries to break out, from inside of containers. If it can, no start.
+ExecStartPre=/var/lib/NAME/program/blood-source runner check --as-name NAME --inside
+ExecStart=/var/lib/NAME/program/blood-source runner run --config /etc/NAME/runner.toml
+ExecReload=+/usr/bin/nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME
+TimeoutStartSec=300
+Restart=always
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=120
+RestartPreventExitStatus=2
+
+# Only the program itself is told to stop. Jobs are in JOBS and go on.
+KillMode=process
+Environment=BLOOD_SOURCE_JOB_GROUP=LAUNCH
+Environment=HOME=/var/lib/NAME/home XDG_RUNTIME_DIR=/var/lib/NAME/home/run CONTAINERS_CONF=/etc/NAME/containers.conf
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+
+# The limits are in SLICE. This process and its tests are not what the machine should miss first, but nearly.
+Slice=SLICE
+OOMPolicy=continue
+OOMScoreAdjust=500
+
+# What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
+# Directories for temporary files are on that disk too, so that nobody can fill those of the machine.
+RootDirectory=/var/lib/NAME/root
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
+BindPaths=/var/lib/NAME/home /var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/home/shm:/dev/shm
+InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
+ProtectSystem=strict
+ReadWritePaths=/var/lib/NAME/home /tmp /var/tmp /dev/shm
+PrivateIPC=yes
+ProtectProc=invisible
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+DeviceAllow=/dev/fuse rw
+
+# Rootless Podman needs newuidmap, which is a program with the rights of root. So NoNewPrivileges= is impossible, and
+# with it everything that implies it for containers. This is all that such a program can ever get here.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE
+AmbientCapabilities=
+ProtectClock=yes
+ProtectKernelModules=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target
+"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch())
+}
+
+/// The limits of the runner and all jobs together.
+pub fn slice_text(n: Names, w: Wanted) -> str {
+    let quota = std.num.max(w.processors / 10, 1)
+    // Each job may have 2048 processes, its services too, and Podman needs some itself.
+    let tasks = std.num.min(w.jobs * 4096 + 1024, 65_536)
+    r#"# Written by "blood-source runner setup". All jobs together. Each one has limits of its own below these.
+
+[Unit]
+Description=Limits for jobs of Blood Source (NAME)
+
+[Slice]
+MemoryMax=MEMORY
+MemorySwapMax=0
+CPUQuota=QUOTA%
+CPUWeight=20
+IOWeight=20
+TasksMax=TASKS
+"#.replace("NAME", n.name).replace("MEMORY", "${w.memory}").replace("QUOTA", "$quota").replace("TASKS", "$tasks")
+}
+
+/// Holds the groups of jobs, and nothing else. systemd cannot start a service again while groups below it hand on limits
+/// ("Device or resource busy"), and would take the limits of running jobs away first. So jobs are not in the runner's.
+pub fn jobs_text(n: Names) -> str {
+    r#"# Written by "blood-source runner setup". Stopping this ends all jobs at once.
+
+[Unit]
+Description=Processes of jobs of Blood Source (NAME)
+
+[Service]
+User=NAME
+Group=NAME
+Slice=SLICE
+Delegate=yes
+DelegateSubgroup=holder
+ExecStart=/bin/sh -c 'for c in cpu memory pids io; do echo +$$c > GROUP/cgroup.subtree_control; done; mkdir -p GROUP/launch && exec sleep infinity'
+OOMPolicy=continue
+TimeoutStopSec=20
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+DeviceAllow=/dev/fuse rw
+# For the shell above only. Jobs come from NAME.service, with what that allows.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("GROUP", "${n.group()}/${n.jobs()}")
+}
+
+/// The disk for jobs, from a file of fixed size.
+pub fn mount_text(n: Names) -> str {
+    r#"# Written by "blood-source runner setup". All that jobs can write to, so that they cannot fill the disk of this machine.
+
+[Unit]
+Description=Disk for jobs of Blood Source (NAME)
+
+[Mount]
+What=/var/lib/NAME/disk
+Where=/var/lib/NAME/home
+Type=ext4
+Options=loop,nosuid,nodev,noatime
+
+[Install]
+WantedBy=multi-user.target
+"#.replace("NAME", n.name)
+}
+
+/// Podman, for this account only.
+pub fn containers_text(has_pasta: bool) -> str {
+    let out = r#"# Written by "blood-source runner setup". CONTAINERS_CONF of the service names it, so nobody else's Podman reads it.
+[containers]
+# Containers do not learn the domains that this machine looks up names in.
+dns_searches = ["."]
+# No privileges beyond the usual ones of a container, whatever /etc/containers says.
+privileged = false
+netns = "private"
+pidns = "private"
+ipcns = "private"
+
+[engine]
+# systemd gives the whole group of the service to it, and there is no session of the account that could manage units.
+cgroup_manager = "cgroupfs"
+events_logger = "none"
+"#
+    if has_pasta { "$out\n[network]\ndefault_rootless_network_cmd = \"pasta\"\n" } else { out }
+}
+
+/// The settings of the runner, as `bs.runner.read_config` reads them.
+pub fn config_text(n: Names, w: Wanted) -> str {
+    let share = std.num.max(w.memory / std.num.max(w.jobs, 1), 268_435_456)
+    let part = std.num.max(w.processors / std.num.max(w.jobs, 1), 100)
+    r#"# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
+# Afterwards: systemctl restart NAME
+server = SERVER
+name = TITLE
+secret_file = "/etc/NAME/secret"
+CAFILEdirectory = "/var/lib/NAME/home/runner"
+slots = SLOTS
+
+[limits]
+memory = "SHARE"
+processors = PART
+processes = 2048
+
+[podman]
+cgroup_manager = "cgroupfs"
+images_size = "IMAGES"
+
+[actions]
+size = "ACTIONS"
+
+[caches]
+size = "CACHES"
+repository_size = "ONE"
+"#.replace("CAFILE", if w.has_ca { "ca_file = \"/etc/NAME/ca.pem\"\n" } else { "" }).replace("NAME", n.name).replace("SLOTS", "${w.jobs}").replace("SHARE", mib_text(share)).replace("PART", parts_text(part))
+        .replace("IMAGES", mib_text(w.disk / 10 * 4)).replace("ACTIONS", mib_text(w.disk / 20)).replace("CACHES", mib_text(w.disk / 5)).replace("ONE", mib_text(w.disk / 10))
+        // Last: what people chose must not be replaced in turn.
+        .replace("SERVER", bs.system.quoted(w.server)).replace("TITLE", bs.system.quoted(w.title))
+}
+
+priv fn mib_text(bytes: u64) -> str { "${bytes / 1_048_576}m" }

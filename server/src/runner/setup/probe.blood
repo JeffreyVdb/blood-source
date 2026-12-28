@@ -1,0 +1,67 @@
+/// The part of the self-test that runs inside of a container, as a job would.
+namespace bs.runner.setup
+
+/// How many answers there are.
+priv const PROBES: u64 = 5
+
+pub fn probe(t: Task) -> Vec<Check> needs { Host } {
+    let answers = ["${p.replace("@", " port ")} answers." for p in answering(t.places)]
+    for o in t.own { let _ = Sys.send(c_text(o), t.port, std.bytes.of_str("${t.sign} $o")) }
+    let paths = [p.clone() for p in t.paths if is_private_there(p)]
+    let ids = foreign_ids(text_of("/proc/self/uid_map"), t)
+    let born = Sys.breed(t.processes)
+    // Last, because the kernel may choose this process instead of its child. Then there is no answer, which is bad too.
+    let ate = Sys.eat(t.memory)
+    [
+        one("private network", answers, "None of ${t.places.len()} places on this machine and in private networks answers."),
+        one("private files", ["$p is there." for p in paths], "Nothing of the machine is there."),
+        one("root", ids, "Root in a container is an ordinary account of this machine."),
+        one("processes", if born >= t.processes { ["It could start $born processes."] } else { [] }, "The limit of processes holds."),
+        one("memory", if ate != 0 { ["It could use ${size_text(t.memory)}."] } else { [] }, "The limit of memory holds."),
+    ]
+}
+
+priv fn one(name: str, bad: Vec<str>, good: str) -> Check { Check { name: name.clone(), good: bad.is_empty(), what: if bad.is_empty() { good.clone() } else { several(bad) } } }
+
+/// Some of them, and how many more there are.
+priv fn several(all: Vec<str>) -> str {
+    let some = std.text.join([all[i].clone() for i in 0..std.num.min(all.len(), 12)], " ")
+    if all.len() > 12 { "$some And ${all.len() - 12} more." } else { some }
+}
+
+/// Which of these places, `address@port`, take a connection.
+priv fn answering(places: Vec<str>) -> Vec<str> needs { Sys } {
+    let all = std.bytes.Bytes.new()
+    for p in places {
+        all.push_str(p)
+        all.push_byte(0)
+    }
+    let out = std.bytes.Bytes.zeroed(places.len())
+    let tried = Sys.answers(all.view_of(), 3000, mut out.slice_mut(0, places.len()))
+    if tried < 0 || tried.to_u64() != places.len() { return ["$tried of ${places.len()} places could be tried, so another@0"] }
+    [places[i].clone() for i in 0..places.len() if out.byte(i) != 0]
+}
+
+/// A container has directories of its own with these names. They are private only if something is in them.
+priv fn is_private_there(path: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    if st.kind == .Dir { !(std.sys.Fs.list(path) ?? []).is_empty() } else { st.len > 0 || st.kind != .File }
+}
+
+/// Which accounts of the machine are in the container that are none of ours, by the lines of /proc/self/uid_map.
+pub fn foreign_ids(map: str, t: Task) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines: u64 = 0
+    for line in map.split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() != 3 { continue }
+        lines += 1
+        let (first, count) = (number_of(words[1]) ?? 0, number_of(words[2]) ?? 0)
+        let is_us = first == t.uid && count == 1 && t.uid != 0
+        if !is_us && !(first >= t.first && t.first > 0 && (first.checked_add(count) ?? 0) > first && first + count <= t.first + t.count) {
+            out.push("$count accounts from number $first are those of the machine.")
+        }
+    }
+    if lines == 0 { out.push("It cannot be seen which accounts there are.") }
+    out
+}
