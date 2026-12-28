@@ -282,9 +282,26 @@ exec {shutil.which("git")} "$@"
         if where.is_relative_to("/proc"):
             copy = self.top / "copy.git"
             shutil.rmtree(copy, ignore_errors=True)
-            shutil.copytree(where, copy)
+            # What a worker brought lies in from-work until it is checked. That needs no lock, and Git never looks there.
+            with self.unmaintained():
+                shutil.copytree(where, copy, ignore=shutil.ignore_patterns("from-work"))
             return copy
         return where
+
+    @contextlib.contextmanager
+    def unmaintained(self):
+        """Take the same shared lock as a backup. No pack that another one replaces can disappear meanwhile."""
+        path = self.data / "repositories/maintenance.lock"
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            end = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
+                    time.sleep(0.02)
+            yield
 
     def format(self, repository):
         """The object format of a repository, in which the table, the disk and all ids agree."""
@@ -329,17 +346,7 @@ exec {shutil.which("git")} "$@"
             assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
             now[name] = new
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
-        # Take the same shared lock as a backup. A replacement pack cannot disappear under fsck.
-        path = self.data / "repositories/maintenance.lock"
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
-            end = time.monotonic() + 60
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
-                    time.sleep(0.02)
+        with self.unmaintained():
             where = self.readable(repository)
             self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
         # The server maintains repositories meanwhile, which takes locks too. Those go again.
