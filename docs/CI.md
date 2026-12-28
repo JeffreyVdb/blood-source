@@ -34,13 +34,17 @@ Two things made a change to much of the server expensive.
 
 Times include queueing and the wait for other jobs. The old layout took [20 min 15 s with the server unchanged](https://github.com/JeffreyVdb/blood-source/actions/runs/52332858799) and [23 min 36 s on the pull request that changed much of it](https://github.com/JeffreyVdb/blood-source/actions/runs/52318040421).
 
-With the new layout we [kept the C objects and rebuilt all Blood code](https://github.com/JeffreyVdb/blood-source/actions/runs/52338854900). The run passed in **18 min 04 s**. The x64 Blood jobs finished after 10 min 10 s and 12 min 26 s. The old logs only time each invocation of `blood test`. Now `scripts/check` uses `--self-profile` in CI. These are seconds, rounded. Compilation includes checking, emitting and Clang or LLVM. Blood counts building native C dependencies under linking. Other work such as dispatch is in the total. The first two rows overlap.
+With the new layout the [warm run](https://github.com/JeffreyVdb/blood-source/actions/runs/52342299210) took **11 min 36 s**. It restored the existing caches from main. The x64 build and helpers took 119 s together with setup, web checks and upload. The four jobs that used them started after 126 s. The last job to finish was the one with `asan`.
+
+For the [rebuild](https://github.com/JeffreyVdb/blood-source/actions/runs/52338854900) we kept the C objects and recompiled all Blood code. The run passed in **18 min 04 s**. The x64 Blood jobs finished after 10 min 10 s and 12 min 26 s.
+
+The old logs only time each invocation of `blood test`. Now `scripts/check` uses `--self-profile` in CI. The table shows seconds for the rebuild, rounded. Compilation includes checking, emitting and Clang or LLVM. Blood counts building native C dependencies under linking. Other work such as dispatch is in the total. The first two rows overlap.
 
 | Blood tests | Compile | Link | Run tests | Total |
 |---|---:|---:|---:|---:|
-| x64 asan | 262 | 76 | 179 | 529 |
+| x64 asan | 261 | 76 | 179 | 529 |
 | x64 plain | 204 | 52 | 92 | 367 |
-| x64 tsan | 226 | 17 | 399 | 654 |
+| x64 tsan | 226 | 17 | 399 | 655 |
 | arm64 plain | 151 | 45 | 82 | 295 |
 
 The whole run still exceeds 15 minutes. The four x64 jobs that use the programs started after 419 to 420 s and took 460, 492, 664 and 434 s. Dividing those 2,050 seconds evenly among four machines would still give about 15 min 32 s including the wait. The arm64 job finished after 16 min 21 s on its own. Its two builds took 160 and 119 s, its external suites 350 s and its Blood tests 295 s. These bounds describe this run with the same dependencies and suite times. The checks that count operations under load still need the machine to themselves.
