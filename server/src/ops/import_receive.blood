@@ -76,7 +76,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         let other: Option<IncomingGit> = if pages is .Some(w) { .Some(receive_git(s, l, w, hash, r.wiki_git)?) } else { Option<IncomingGit>.None }
         let valid = true
         for f in r.files {
-            if !receive_large(s, l, key, f)? { valid = false }
+            if !receive_large(s, l, key, f, valid)? { valid = false }
         }
         if (note_from(s, 32)? ?? "") != "publish" { fail bad_input() }
         if !valid {
@@ -112,32 +112,51 @@ priv fn fresh(l: bs.store.Layout, key: str, branch: str, hash: bs.vcs.HashKind) 
     bs.vcs.VersionControl.create(std.path.join(l.tmp, "$key.git"), name, hash) catch { _ => fail decline("Cannot create a private staging repository.") }
 }
 
-priv fn receive_large(s: bs.link.Stream, l: bs.store.Layout, key: str, f: OldLarge) -> bool needs {
+priv fn receive_large(s: bs.link.Stream, l: bs.store.Layout, key: str, f: OldLarge, keep: bool) -> bool needs {
     bs.large.Disk, bs.link.Wire, sql.Db,
 } fails { bs.link.NotNow } {
     let header = note_from(s, 1024)? ?? fail bad_input()
     let part = std.json.decode<Piece>(header) catch { _ => fail bad_input() }
-    if part.name != f.oid || !bs.store.is_sha256(part.name) || f.size < 0 || part.size != f.size.to_u64() || part.size > IMPORT_MAX { fail bad_input() }
-    let want = bs.large.File { sha256: f.oid.clone(), size: part.size }
-    let upload = bs.large.begin(l, 0, .None, want) catch { _ => fail decline("No room for a large file.") }
-    let moved: Option<()> = try feed_large(s, l, mut upload, part.size)
-    if moved is .None {
-        bs.large.Incoming.give_up(move upload)
-        fail decline("A large file was interrupted. Check the connection and free space.")
+    if part.name != f.oid || !bs.store.is_sha256(part.name) || f.size < 0 || part.size > IMPORT_MAX { fail bad_input() }
+    // Drain the remainder to reach the next repository, without storing it.
+    if !keep || part.size != f.size.to_u64() {
+        let buf = std.bytes.Bytes.with_capacity(IMPORT_CHUNK)
+        let left = part.size
+        while left > 0 { left -= take_chunk(s, mut buf, left)? }
+        return false
     }
-    let done: Option<()> = try bs.large.keep(l, move upload, { tx, file => provide { sql.InTx(tx) } {
+    let want = bs.large.File { sha256: f.oid.clone(), size: part.size }
+    let upload = bs.large.begin(l, 0, .None, want) catch { e => fail file_problem(e) }
+    feed_large(s, l, mut upload, part.size) catch { e => {
+        bs.large.Incoming.give_up(move upload)
+        fail e
+    } }
+    bs.large.keep(l, move upload, { tx, file => provide { sql.InTx(tx) } {
         let _ = bs.db.run(sql"INSERT INTO import_files(storage_key,sha256) VALUES($key,${file.sha256}) ON CONFLICT DO NOTHING")?
-    } })
-    done is .Some
+    } }) catch {
+        bs.large.Failure.WrongHash | bs.large.Failure.WrongSize { .. } => return false,
+        bs.large.Failure.NoRoom => fail file_problem(.NoRoom),
+        bs.accounts.Problem.Database(e) => fail decline(bs.accounts.Problem.Database(e).message()),
+        _ => fail decline("Cannot save the large file or record its link. Check storage and the database."),
+    }
+    true
+}
+
+priv fn file_problem(e: bs.large.Failure) -> bs.link.NotNow {
+    match e {
+        .NoRoom => decline("Not enough disk space for the large file."),
+        .Busy | .TooMany { .. } => decline("All upload slots are taken. Retry later."),
+        _ => decline("Cannot write the large file. Check storage and permissions."),
+    }
 }
 
 priv fn feed_large(s: bs.link.Stream, l: bs.store.Layout, mut upload: bs.large.Incoming, size: u64) needs {
     bs.large.Disk, bs.link.Wire,
-} fails { bs.link.NotNow, bs.large.Failure } {
+} fails { bs.link.NotNow } {
     let buf = std.bytes.Bytes.with_capacity(IMPORT_CHUNK)
     let left = size
     while left > 0 {
         left -= take_chunk(s, mut buf, left)?
-        upload.add(l, buf)?
+        upload.add(l, buf) catch { e => fail file_problem(e) }
     }
 }
