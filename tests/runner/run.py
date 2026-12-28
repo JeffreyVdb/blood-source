@@ -384,7 +384,7 @@ class Steps(Case):
         self.assertIn("more secrets than the runner can hide", job.text())
         self.assertIn("more secrets than the runner can hide", job.end["reason"])
         self.assertNotIn("\nnever", job.text())
-        self.assertEqual(job.steps[1]["result"], "skipped")
+        self.assertEqual([(s["name"], s["result"]) for _, s in sorted(job.steps.items())], [("Set up job", "failure"), ("Complete job", "success")])
         everything = json.dumps([job.lines, job.steps, job.end])
         for word in ("the-small-one", large[:11], job.token):
             self.assertNotIn(word, everything)
