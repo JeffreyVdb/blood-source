@@ -544,6 +544,35 @@ class Together(Case):
         self.left()
 
 
+class Early(Case):
+    config = "[releases]\nfile_mb = 2\nowner_mb = 5\n"
+
+    def test_who_may_not_hears_it_before_they_send(self):
+        """Everything that is known is decided before the first byte. Here only the head of a request is ever sent. What is shorter than a MiB is read first."""
+        r, draft = self.release(), self.release("v2", draft=True)
+        self.send(r, b"x", "taken")
+        self.w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+
+        def said(who, length, name="a", release=r):
+            link = http.client.HTTPConnection(self.w.server.address, timeout=30)
+            self.addCleanup(link.close)
+            link.putrequest("POST", f"/{API}/releases/{release['id']}/assets?name={name}")
+            for key, value in {**RAW, **({"Authorization": "Bearer " + self.w.tokens[who]} if who else {}), "Content-Length": str(length)}.items():
+                link.putheader(key, value)
+            link.endheaders()
+            answer = link.getresponse()
+            return answer.status, json.loads(answer.read())["code"]
+        self.assertEqual(said(None, 1_900_000)[0], 401)
+        self.assertEqual(said("dave", 1_900_000)[0], 403)
+        self.assertEqual(said("bob", 1_900_000, release={"id": draft["id"] + 1})[0], 404)
+        self.assertEqual(said("bob", 1_900_000, "taken"), (409, "asset-exists"))
+        self.assertEqual(said("bob", 2_100_000), (413, "attachment-too-large"))
+        for name in ("1", "2"):
+            self.send(r, os.urandom(1_900_000), name)
+        self.assertEqual(said("carol", 1_900_000), (507, "assets-full"))
+        self.assertEqual(self.w.server.problems(), [])
+
+
 class Limits(Case):
     config = "[releases]\nfile_mb = 1\nowner_mb = 3\n"
 
@@ -655,7 +684,7 @@ def main():
     others = []
     if not sys.argv[1:]:
         others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), str(accounts.BINARY)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py")]
-    tests = [t for c in (Using, Privacy, Together, Limits, Keeping) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
+    tests = [t for c in (Using, Privacy, Together, Early, Limits, Keeping) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
     if sys.argv[1:]:
         tests = [t for t in tests if any(re.search(word, t.id()) for word in sys.argv[1:])]
     if not tests:
