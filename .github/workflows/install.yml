@@ -73,6 +73,10 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Let checkout retry a stalled Git transfer before tests start.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1024"
+          GIT_HTTP_LOW_SPEED_TIME: "45"
         with:
           persist-credentials: false
           # The old version is a commit from before.
@@ -106,14 +110,11 @@ jobs:
           key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-build-${{ runner.arch }}-
-      - name: Measure a full Blood rebuild on this pull request
-        run: bash .github/measure-cold before
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
       - run: scripts/build --packed-web
       - run: scripts/build-helpers
-      - run: bash .github/measure-cold after
       - name: Build the old version
         if: steps.old.outputs.cache-hit != 'true'
         run: scripts/prepare-install
