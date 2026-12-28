@@ -36,31 +36,46 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     match id {
         FILES => {
             let from = number_in(call, "from", 0)
-            let found = bs.web.from_git(try bs.browse.changes(place, query_in(call, at, place)?, from, bs.browse.PATIENT_MS))?
-            reply_kept(mut call, found ?? fail bs.web.refusal_of_git(.TooSlow))?
+            let q = query_in(call, at, place)?
+            let packs = bs.web.takes_gzip(mut call)
+            let key = kept_key(place, "diff", "${q.head.hex()}/${if q.base is .Some(b) { b.hex() } else { "nothing" }}/${if q.ignore_space { "w" } else { "" }}/$from")
+            if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
+            let found = bs.web.from_git(try bs.browse.changes(place, q, from, bs.browse.PATIENT_MS))?
+            reply_kept(mut call, key, packs, found ?? fail bs.web.refusal_of_git(.TooSlow))?
         },
         FILE => {
             let old = bs.web.path_named(call, "old")?
-            let found = bs.web.from_git(try bs.browse.change_of(place, query_in(call, at, place)?, path_in(call)?, if old.is_top() { .None } else { .Some(old) }))?
-            reply_kept(mut call, found ?? fail bs.web.missing())?
+            let path = path_in(call)?
+            let q = query_in(call, at, place)?
+            let packs = bs.web.takes_gzip(mut call)
+            let old_opt: Option<bs.vcs.TreePath> = if old.is_top() { .None } else { .Some(old) }
+            let old_hex = if old_opt is .Some(o) { bs.web.page.sha256_hex(o.bytes()) } else { "" }
+            let key = kept_key(place, "diff-file", "${q.head.hex()}/${if q.base is .Some(b) { b.hex() } else { "nothing" }}/${if q.ignore_space { "w" } else { "" }}/${bs.web.page.sha256_hex(path.bytes())}/$old_hex")
+            if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
+            let found = bs.web.from_git(try bs.browse.change_of(place, q, path, old_opt))?
+            reply_kept(mut call, key, packs, found ?? fail bs.web.missing())?
         },
         _ => {
             let blob = at.object(call.query("blob") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Blob })
+            let path = path_in(call)?
             let from = number_in(call, "from", 1)
-            reply_kept(mut call, bs.web.from_git(try bs.browse.file_lines(place, blob, path_in(call)?, from, number_in(call, "to", std.u64.saturating_add(from, 100))))?)?
+            let to = number_in(call, "to", std.u64.saturating_add(from, 100))
+            let packs = bs.web.takes_gzip(mut call)
+            let key = kept_key(place, "file-lines", "${blob.hex()}/${bs.web.page.sha256_hex(path.bytes())}/$from-$to")
+            if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
+            let found = bs.web.from_git(try bs.browse.file_lines(place, blob, path, from, to))?
+            reply_kept(mut call, key, packs, found)?
         },
     }
 }
 
-/// It follows from ids, so it is the same for ever. Rights can end, so the client has to ask again.
-priv fn reply_kept(mut call: httpd.Call, json: str) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } { bs.web.page.reply(mut call, Raw { json: json.clone() })? }
+priv fn kept_key(place: bs.browse.Place, kind: str, detail: str) -> str {
+    bs.web.page.sha256_hex(std.bytes.of_str("$kind/${place.key}/$detail"))
+}
 
-/// JSON that is there already.
-@derive(std.Json)
-@std.Json(transparent)
-priv struct Raw {
-    @std.Json(raw)
-    json: str,
+/// It follows from ids, so it is the same for ever. Rights can end, so the client has to ask again.
+priv fn reply_kept(mut call: httpd.Call, key: str, packs: bool, json: str) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    bs.web.page.reply_encoded_cached(mut call, .Some(key.clone()), packs, std.bytes.of_str(json))?
 }
 
 priv fn number_in(call: httpd.Call, name: str, usual: u64) -> u64 { std.num.min<u64>(std.num.parse_u64(call.query(name) ?? "") ?? usual, 1_000_000_000) }

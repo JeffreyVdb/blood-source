@@ -157,7 +157,7 @@ One JSON object. It is the only answer of the server that has secrets in it, and
 
 **The server is away.** A job goes on, and the runner keeps its lines. When the server starts, it begins to count again how long it heard nothing, so a restart never makes jobs lost. After 10 minutes without a request from its runner, a job is lost. If the runner comes back later, it hears that and ends it.
 
-**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. Each runner can have one request that waits, and at most a quarter of `http.workers` wait at once, because each takes one of those threads. If there is no place, the answer comes at once, with `Retry-After`. A lane of its own in `pkg/httpd`, also for people who watch a log, would allow more.
+**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. Each runner can have one request that waits. They have a lane of their own in `pkg/httpd` with up to 32 threads, fewer if the settings of `http` and `ssh` leave no room for them, so they never keep a page waiting. If there is no place, the answer comes at once, with `Retry-After`.
 
 ## The runner's machine
 

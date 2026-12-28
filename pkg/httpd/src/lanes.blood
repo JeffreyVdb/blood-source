@@ -32,10 +32,12 @@ priv struct Holder {
 }
 
 priv struct Lanes {
-    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, the others to the costly ones.
+    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, those up to `costly` to the costly ones, and
+    /// the others to those that wait.
     priv holders: Vec<Option<Holder>>,
     priv exchanges: u64,
     priv long: u64,
+    priv costly: u64,
     /// The slots of those who wait for a place.
     priv waiting: Vec<u64> = [],
     /// Somebody new waits, or a place is free.
@@ -45,21 +47,24 @@ priv struct Lanes {
 priv fn new_lanes(config: Config) -> Lanes {
     let holders: Vec<Option<Holder>> = []
     for _ in 0..places_of(config) { holders.push(.None) }
-    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads }
+    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads, costly: config.exchanges + config.downloads + config.costly }
 }
 
 /// How many threads the lanes need besides the workers.
-priv fn places_of(config: Config) -> u64 { std.u64.saturating_add(std.u64.saturating_add(config.exchanges, config.downloads), config.costly) }
-
-/// The lane of the thread with this number.
-priv fn lane_of(thread: u64, config: Config) -> Lane {
-    if thread < config.workers { return .Short }
-    let place = thread - config.workers
-    if place < config.exchanges { .Exchange } else if place < config.exchanges + config.downloads { .Download } else { .Costly }
+priv fn places_of(config: Config) -> u64 {
+    let all: u64 = 0
+    for n in [config.exchanges, config.downloads, config.costly, config.waiting] { all = std.u64.saturating_add(all, n) }
+    all
 }
 
 priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
-    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Costly => (l.long, l.holders.len()) }
+    match lane {
+        .Short => (0, 0),
+        .Exchange => (0, l.exchanges),
+        .Download => (l.exchanges, l.long),
+        .Costly => (l.long, l.costly),
+        .Waiting => (l.costly, l.holders.len()),
+    }
 }
 
 priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {
@@ -89,6 +94,13 @@ priv fn lanes_places_of(l: Lanes, lane: Lane, who: str) -> u64 {
     let (from, to) = lanes_range(l, lane)
     let n: u64 = 0
     for i in from..to { if l.holders[i] is .Some(h) && h.who == who { n += 1 } }
+    n
+}
+
+priv fn lanes_active_count(l: Lanes, lane: Lane) -> u64 {
+    let (from, to) = lanes_range(l, lane)
+    let n: u64 = 0
+    for i in from..to { if l.holders[i] is .Some(_) { n += 1 } }
     n
 }
 

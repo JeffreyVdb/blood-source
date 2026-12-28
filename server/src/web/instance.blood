@@ -15,7 +15,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     // Wrong credentials are refused here too. Clients use these addresses to try a token.
     let _ = bs.web.who_asks(call)?
     match id {
-        VERSION => bs.web.reply_json(mut call, 200, Version { version: compatible_version() })?,
+        VERSION => call.reply_bytes(200, "application/json", VERSION_JSON)?,
         API_SETTINGS => bs.web.reply_json(mut call, 200, ApiSettings {
             max_response_items: bs.db.MOST_ON_PAGE, default_paging_num: bs.web.USUAL_ON_PAGE,
             default_git_trees_per_page: 1000, default_max_blob_size: bs.web.MOST_IN_JSON, default_max_response_size: bs.web.MOST_IN_JSON,
@@ -24,16 +24,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
 }
 
-/// The versions of the two whose commands and answers tests/clients compares ours with.
-priv const FORGEJO: str = "17.0.5"
-priv const GITEA: str = "28.5.0"
-
 /// Clients read a version of Forgejo here and compare it to know what a server can do. So ours comes
 /// last, where it changes no comparison: docs/COMPATIBILITY.md explains the form.
-priv fn compatible_version() -> str { "$FORGEJO+gitea-$GITEA-blood-source-${bs.build_info.VERSION}" }
-
-@derive(std.Json)
-priv struct Version { version: str }
+/// The Forgejo (17.0.5) and Gitea (28.5.0) versions match what tests/clients compares ours with.
+priv const VERSION_JSON: str = "{\"version\":\"17.0.5+gitea-28.5.0-blood-source-${bs.build_info.VERSION}\"}"
 
 @derive(std.Json, Copy)
 priv struct ApiSettings {

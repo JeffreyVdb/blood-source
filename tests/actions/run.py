@@ -763,9 +763,9 @@ class Life(Case):
         self.machine.claim(want=204)
 
     def test_a_runner_that_waits(self):
-        """`wait` ends as soon as there is a job, and few can wait."""
+        """`wait` ends as soon as there is a job, and those who wait keep nobody else waiting."""
         self.server.stop()
-        self.server = self.serve(BLOOD_SOURCE_HTTP_WORKERS="8")
+        self.server = self.serve(BLOOD_SOURCE_HTTP_WORKERS="2")
         machines = [self.machine, self.runner("two"), self.runner("three")]
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
             def waits(machine, seconds, turns=1):
@@ -788,11 +788,14 @@ class Life(Case):
             self.until(lambda: is_waiting(machines[0]), "the first does not wait")
             second = pool.submit(waits, machines[1], 5)
             self.until(lambda: is_waiting(machines[1]), "the second does not wait")
-            # Two of eight threads are for those who wait. The others have an answer at once.
+            third = pool.submit(waits, machines[2], 5)
+            self.until(lambda: is_waiting(machines[2]), "the third does not wait")
+            # More wait than there are threads for pages. All the same, a page has its answer at once.
             began = time.monotonic()
-            machines[2].claim(want=204, wait=20)
-            self.assertLess(time.monotonic() - began, 15)
+            self.assertEqual(self.ours("ada", "GET", "user/runners"), [])
+            self.assertLess(time.monotonic() - began, 4)
             self.assertIsNone(second.result(40))
+            self.assertIsNone(third.result(40))
             began = time.monotonic()
             _, job = self.add_run(self.repository)
             self.assertEqual(first.result(90)["id"], job)
