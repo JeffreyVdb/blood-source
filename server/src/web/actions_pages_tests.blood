@@ -39,6 +39,11 @@ test "the pages of Actions say who may do what, and nothing to anybody else" {
         let lines = "$OUR_ACTIONS/jobs/$id/lines"
         assert expect(t, v.dave, "GET", "$lines?q=ON&qi=1", "", 200)? == r#"{"lines":[{"number":0,"time":1,"step":0,"text":"one"}],"next":1,"is_complete":false,"again_ms":0}"#
         assert expect(t, v.dave, "GET", "$lines?q=two", "", 200)?.starts_with(r#"{"lines":[],"next":1,"#)
+        // Of long words only the beginning is looked for, at both addresses.
+        let l = bs.store.Layout.new(t.data)
+        let words = "a".repeat(1000)
+        provide { bs.logs.Memory.Live, bs.ops.Spaces.Live, bs.logs.Logs.On(l) } { let _ = bs.logs.Logs.append(id, 1, [bs.logs.Line { at: 1, step: 0, text: words.clone() }])? }
+        for path in [lines, "/api/v1/repos/bob/vault/actions/jobs/$id/logs"] { assert expect(t, v.dave, "GET", "$path?q=${words}bbb", "", 200)?.contains(words) }
 
         // Off: whoever could switch them on is told what they are, and there is nothing for others. Pages that are kept hear of it.
         assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":true"#)
@@ -48,6 +53,102 @@ test "the pages of Actions say who may do what, and nothing to anybody else" {
         for (who, path) in [(v.dave.clone(), ""), (v.erin.clone(), ""), (t.bob.clone(), "/runs/1"), (t.bob.clone(), "/workflows")] { let _ = page_of(t, who, "/bob/vault/actions$path", 404)? }
         let _ = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 404)?
         assert page_of(t, t.bob, "/bob/vault/settings/actions", 200)?.contains(r#""on":false,"trusted":[],"artifact_days":90,"log_days":365"#)
+    }
+}
+
+test "where Actions are off, logs and artifacts are like missing ones for everybody, and come back with them" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        // In a public repository too, where strangers read.
+        for name in ["vault", "square"] {
+            let (id, _) = ids_in(t, name)
+            let api = "/api/v1/repos/bob/$name/actions"
+            let own = "/api/blood-source/v1/repos/bob/$name/actions"
+            // Each address, and the same for something that never was.
+            let reads = [
+                ("$api/jobs/$id/logs", "$api/jobs/999/logs"), ("$own/jobs/$id/lines", "$own/jobs/999/lines"), ("$own/jobs/$id/lines?wait=20", "$own/jobs/999/lines?wait=20"),
+                ("$own/jobs/$id/lines?q=one", "$own/jobs/999/lines?q=one"), ("$api/artifacts/$id", "$api/artifacts/999"), ("$api/artifacts/$id/zip", "$api/artifacts/999/zip"),
+                ("$api/runs/$id/artifacts", "$api/runs/999/artifacts"), ("/bob/$name/actions/runs/1/artifacts/out", "/bob/$name/actions/runs/1/artifacts/none"),
+            ]
+            let reader = worker(t, "square", true, r#"{"actions":"write"}"#)?
+            let all = [t.bob.clone(), t.ada.clone(), v.erin.clone(), v.dave.clone(), t.carol.clone(), stranger(), reader]
+            let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/$name", r#"{"has_actions":false}"#, 200)?
+            for who in all {
+                for (there, missing) in reads {
+                    let (got, want) = (send(t, who, "GET", there, "")?, send(t, who, "GET", missing, "")?)
+                    if got.status != want.status || got.text() != want.text() || got.status < 400 { std.test.fail_msg("$there answers ${got.status} ${got.text()}, and ${want.status} ${want.text()} if it is missing") }
+                }
+                let (got, want) = (send(t, who, "DELETE", "$api/artifacts/$id", "")?, send(t, who, "DELETE", "$api/artifacts/999", "")?)
+                assert got.status == want.status && got.text() == want.text() && got.status >= 400
+                assert send(t, who, "GET", "$api/artifacts", "")?.status >= 400
+            }
+            let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/$name", r#"{"has_actions":true}"#, 200)?
+            assert expect(t, v.dave, "GET", "$api/jobs/$id/logs", "", 200)?.ends_with(" one\n") && expect(t, v.dave, "GET", "$api/artifacts/$id/zip", "", 200)? == "one"
+        }
+    }
+}
+
+test "somebody who came with a password is looked at by their account and its rights" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let (id, _) = ids_in(t, "vault")
+        provide { bs.store.Database(t.db), bs.logs.Records.Live } {
+            let dave = bs.repositories.person((bs.accounts.load_named("dave")? ?? fail bs.accounts.Problem.NotFound).id)
+            assert bs.logs.Records.may_still_read(dave, id, id)? && !bs.logs.Records.may_still_read(dave, id, 999)?
+            assert !bs.logs.Records.may_still_read(.Stranger, id, id)?
+            for (off, on) in [
+                (sql"UPDATE accounts SET disabled_at = 1 WHERE name = 'dave'", sql"UPDATE accounts SET disabled_at = NULL WHERE name = 'dave'"),
+                (sql"UPDATE repositories SET has_actions = 0 WHERE id = $id", sql"UPDATE repositories SET has_actions = 1 WHERE id = $id"),
+            ] {
+                let _ = off.exec()?
+                assert !bs.logs.Records.may_still_read(dave, id, id)?
+                let _ = on.exec()?
+                assert bs.logs.Records.may_still_read(dave, id, id)?
+            }
+            let _ = sql"DELETE FROM collaborators WHERE repository_id = $id".exec()?
+            assert !bs.logs.Records.may_still_read(dave, id, id)?
+        }
+    }
+}
+
+test "a job that may only read Actions sees runs and jobs with their summaries, and nothing of issues or code" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        let tip = field(expect(t, t.bob, "GET", "/api/v1/repos/bob/vault/branches/topic", "", 200)?.split("\"commit\":")[1], "id")
+        provide { bs.store.Database(t.db) } {
+            let _ = sql"INSERT INTO summaries (job_id, content) VALUES ($id, 'See #2 and ' || $tip)".exec()?
+            let _ = sql"INSERT INTO runs (repository_id, number, path, name, title, content, workflow_commit, event, payload,
+                commit_id, status_commit, ref, base_ref, is_outside, state, created_at, issue_id)
+                SELECT $id, 2, 'b.yml', 'b', 'b', '', '', 'pull_request', '{}', $tip, $tip, '', 'main', 1, 'blocked', 1, id FROM issues WHERE repository_id = $id AND number = 1".exec()?
+        }
+        let (reader, coder) = (worker(t, "vault", true, r#"{"actions":"read"}"#)?, worker(t, "vault", true, r#"{"actions":"read","contents":"read"}"#)?)
+        for path in ["runs/1", "runs/1/jobs/0"] {
+            let page = page_of(t, reader, "/bob/vault/actions/$path", 200)?
+            assert page.contains("See #2 and $tip") && !page.contains("/issues/2") && !page.contains("/commit/$tip")
+            assert page_of(t, coder, "/bob/vault/actions/$path", 200)?.contains("/commit/$tip")
+            assert page_of(t, v.dave, "/bob/vault/actions/$path", 200)?.contains("/bob/vault/issues/2")
+            let _ = page_of(t, worker(t, "vault", true, r#"{"contents":"write","issues":"write","pull-requests":"write"}"#)?, "/bob/vault/actions/$path", 403)?
+        }
+        // What a run from outside changes is code.
+        assert page_of(t, reader, "/bob/vault/actions/runs/2", 200)?.contains(r#""touched":null"#)
+        assert page_of(t, coder, "/bob/vault/actions/runs/2", 200)?.contains(r#""touched":{"paths":"#)
+        // To read issues takes their own word.
+        let _ = expect(t, reader, "GET", "/api/v1/repos/bob/vault/issues/2", "", 403)?
     }
 }
 
