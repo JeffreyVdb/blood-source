@@ -305,7 +305,7 @@ class Steps(Case):
         found = [(a["level"], a["path"], a["line"], a["title"], a["message"]) for a in job.end["annotations"]]
         self.assertEqual(found, [("failure", "src/a.c", 12, "Broken", "It broke\nhere"), ("warning", "", None, "", "careful")])
         self.assertIn("[unset] []", job.text())
-        self.assertIn("The command ::set-output:: does nothing", job.text())
+        self.assertIn("The workflow command ::set-output:: is ignored", job.text())
         self.assertIn("##[group]Things", job.text())
 
     def test_shells_and_directories(self):
