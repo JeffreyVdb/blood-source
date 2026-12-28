@@ -105,8 +105,10 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         CASE WHEN typeof(type)='integer' THEN type ELSE -1 END AS kind,
         CASE WHEN typeof(created_unix)='integer' THEN created_unix ELSE 0 END AS created,
         CASE WHEN type=1 AND typeof(updated_unix)='integer' THEN updated_unix ELSE 0 END AS updated,
-        CASE WHEN type=1 AND typeof(full_name)='text' AND length(cast(full_name AS blob))<=256 THEN full_name ELSE '' END AS title,
-        CASE WHEN type=1 AND typeof(description)='text' AND length(cast(description AS blob))<=2000 THEN description ELSE '' END AS description
+        CASE WHEN type!=1 OR full_name IS NULL THEN '' WHEN typeof(full_name)='text' AND instr(full_name,char(0))=0
+            THEN substr(full_name,1,101) ELSE char(10) END AS title,
+        CASE WHEN type!=1 OR description IS NULL THEN '' WHEN typeof(description)='text' AND instr(description,char(0))=0
+            THEN substr(description,1,2001) ELSE char(10) END AS description
         FROM user ORDER BY id LIMIT 10001".query_as<OldPerson>()?
     if people.len() > 10000 { fail sql.Error.Internal }
     let names: std.Set<str> = std.Set.new()
@@ -139,7 +141,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         CASE WHEN typeof(r.archived_unix)='integer' THEN r.archived_unix ELSE -1 END AS archived_at,
         CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived IN (0,1) THEN 0 ELSE 1 END AS bad_archive,
         CASE WHEN typeof(r.default_branch)='text' AND length(cast(r.default_branch AS blob))<=1024 THEN r.default_branch ELSE '' END AS branch,
-        CASE WHEN typeof(r.description)='text' AND length(cast(r.description AS blob))<=2000 THEN r.description ELSE '' END AS description,
+        CASE WHEN r.description IS NULL THEN '' WHEN typeof(r.description)='text' AND instr(r.description,char(0))=0
+            THEN substr(r.description,1,2001) ELSE char(10) END AS description,
         CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived=0 THEN 0 ELSE 1 END AS archived,
         CASE WHEN typeof(r.is_template)='integer' AND r.is_template=1 THEN 1 ELSE 0 END AS template,
         CASE WHEN typeof(r.fork_id)='integer' AND typeof(r.is_fork)='integer' AND r.is_fork=0 AND r.fork_id=0 THEN 0
@@ -179,13 +182,6 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         }
         if repo.decision != "Copy" { import_problem(mut plan, "$name: ${repo.decision}.") }
         plan.repositories.push(repo)
-    }
-    if sql"SELECT EXISTS(SELECT 1 FROM user_redirect d JOIN user u ON d.lower_name=u.name COLLATE NOCASE)".scalar<i64>()? != 0 {
-        import_problem(mut plan, "An old account redirect conflicts with an account name.")
-    }
-    if sql"SELECT EXISTS(SELECT 1 FROM repo_redirect d JOIN repository r
-        ON d.owner_id=r.owner_id AND d.lower_name=r.name COLLATE NOCASE)".scalar<i64>()? != 0 {
-        import_problem(mut plan, "An old repository redirect conflicts with a repository name.")
     }
     plan.counts.push(ImportCount { kind: "Wikis", count: wikis })
     count_records(mut plan)?

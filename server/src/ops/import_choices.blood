@@ -3,6 +3,7 @@ namespace bs.ops
 
 @derive(std.Json)
 pub struct ImportChoices {
+    pub accept_losses: bool = false,
     pub anonymous: bool = false,
     pub with_rights: bool = false,
     pub join: Vec<str> = [],
@@ -132,6 +133,7 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
     for group in [plan.choices.only.clone(), plan.choices.skip.clone(), plan.choices.public.clone()] {
         for name in group { if !projects.contains(name) { fail import_error("Use the original OWNER/REPO in repository choices.") } }
     }
+    let blocked = review_roster(mut plan)
     let assigned: std.Set<i64> = std.Set.new()
     for i in 0..plan.accounts.len() {
         let a = plan.accounts[i].clone()
@@ -145,7 +147,11 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
             if a.kind != "person" || renames.contains(a.name) { fail import_error("Join only people, without renaming them.") }
             a.decision = "Join to ${a.join}"
         }
-        if a.owner != "" {
+        if blocked.contains(a.id) && !plan.choices.accept_losses {
+            a.owner = ""
+            a.decision = "Leave out until --accept-losses is given"
+            import_problem(mut plan, "${a.name}: check the reported texts before importing the organisation.")
+        } else if a.owner != "" {
             assigned.insert(a.id)
             a.decision.push(". Owner: ${a.owner}")
         } else if a.kind == "organisation" { a.decision = "Leave out until --owner is given" }
@@ -157,6 +163,14 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         if parts.len() != 2 { continue }
         r.target = renames.lookup(r.name) ?? parts[1].clone()
         if renames.contains(r.name) && (try bs.names.check_repository(r.target)).is_err() { fail import_error("Choose a valid local repository name.") }
+        if (try bs.accounts.check_text(.Description, r.description, 2000)).is_err() {
+            plan.losses.push("${r.name}: invalid or overlong repository description.")
+            r.description = ""
+            if !plan.choices.accept_losses {
+                r.decision = "Review the description or use --accept-losses"
+                import_problem(mut plan, "${r.name}: ${r.decision}.")
+            }
+        }
         let requested = plan.choices.public.contains(r.name)
         if requested && !r.allowed_public { fail import_error("A requested public repository has private or uncertain access.") }
         r.private = !requested
@@ -168,6 +182,7 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         }
         plan.repositories[i] = r
     }
+    filter_redirects(mut plan)
 }
 
 priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
@@ -187,6 +202,10 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
             if joining { a.joined_id = id } else { a.owner_id = id }
         }
         if a.kind == "person" { owners.insert(a.id, a.owner_id) }
+        else if source != "" {
+            let org = sql"SELECT owner_id FROM import_accounts WHERE source=$source AND old_id=${a.id} AND owner_id IS NOT NULL".scalar_opt<i64>()?
+            if org is .Some(id) { owners.insert(a.id, id) }
+        }
         let known = source != "" && sql"SELECT count(*) FROM import_accounts WHERE source=$source AND old_id=${a.id}".scalar<i64>()? == 1
         if !known && a.join == "" && sql"SELECT (SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL)
             + (SELECT count(*) FROM account_redirects WHERE name_key=$key)".scalar<i64>()? > 0 {
@@ -194,6 +213,12 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
             import_problem(mut plan, "Account name taken: ${a.target}")
         }
         plan.accounts[i] = a
+    }
+    if supported {
+        for alias in plan.roster.redirects {
+            let id = if alias.owner == 0 { 0i64 } else { owners.lookup(alias.owner) ?? continue }
+            if alias_taken(id, bs.names.key(alias.name), source)? { plan.losses.push(alias_loss(alias)) }
+        }
     }
     for i in 0..plan.repositories.len() {
         let r = plan.repositories[i].clone()

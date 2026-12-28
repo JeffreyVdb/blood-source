@@ -13,6 +13,9 @@ priv struct Introduction {
 }
 
 @derive(std.Json)
+priv struct Registered { source: str, skipped: Vec<u64> }
+
+@derive(std.Json)
 priv struct Piece { name: str, size: u64 }
 
 priv const IMPORT_CHUNK: u64 = 65536
@@ -131,7 +134,13 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
         roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
     send_note(fd, std.json.encode(begin))?
-    let result = Applied { source: reply(fd, false)? }
+    let saved = std.json.decode<Registered>(reply(fd, false)?) catch { _ => fail cannot_send() }
+    let result = Applied { source: saved.source.clone(), losses: plan.losses.clone() }
+    for i in saved.skipped {
+        let alias = plan.roster.redirects.get_view(i) ?? fail cannot_send()
+        let loss = alias_loss(alias)
+        if !result.losses.contains(loss) { result.losses.push(loss) }
+    }
     for r in plan.repositories {
         if !r.selected {
             result.skipped += 1

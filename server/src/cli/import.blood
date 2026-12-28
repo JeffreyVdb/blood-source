@@ -44,6 +44,8 @@ pub struct PlanArguments {
     pub public: Vec<str>,
     @cli.Command(help: "Restore memberships for explicitly joined people")
     pub with_rights: bool,
+    @cli.Command(help: "Copy the rest even when the reported texts or entries cannot be stored")
+    pub accept_losses: bool,
     pub output: Output,
 }
 
@@ -61,6 +63,7 @@ impl Answer for bs.ops.ImportPlan {
         for c in a.counts { out.push("\n${c.kind}  ${c.count}") }
         out.push("\n\nDatabase snapshot  ${a.snapshot_bytes} bytes\nTemporary files  ${a.temporary_bytes} bytes plus SQLite working space")
         out.push("\nRepository and upload files  ${a.file_bytes} bytes before filesystem overhead\n")
+        for loss in a.losses { out.push("\nLeft out  $loss") }
         for note in a.limits { out.push("\n$note") }
         for problem in a.problems { out.push("\nPROBLEM  $problem") }
         if a.omitted_problems > 0 { out.push("\nFurther problems omitted: ${a.omitted_problems}") }
@@ -71,7 +74,7 @@ impl Answer for bs.ops.ImportPlan {
 priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { Machine } fails { Problem } {
     let data = globals.data ?? std.sys.Env.var("BLOOD_SOURCE_DATA") ?? "/var/lib/blood-source"
     if args is .Resolve(r) {
-        let choice = bs.ops.Resolution { source: r.source.clone(), old_id: r.old_id, join: r.join.clone(), free: r.free }
+        let choice = bs.ops.Resolution { source: r.source.clone(), old_id: r.old_id, join: r.join.clone(), free: r.free, repository: r.repository }
         bs.ops.resolve_import(data, choice) catch { e => fail ops_problem(e) }
         answer(choice, r.output)?
         return .Fine
@@ -83,7 +86,8 @@ priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { 
         return if result.problems.is_empty() { .Fine } else { .Found }
     }
     let choices = bs.ops.ImportChoices { anonymous: a.public_when_signed_out, join: a.join.clone(), rename: a.rename.clone(),
-        owner: a.owner.clone(), only: a.only.clone(), skip: a.skip.clone(), public: a.public.clone(), with_rights: a.with_rights }
+        owner: a.owner.clone(), only: a.only.clone(), skip: a.skip.clone(), public: a.public.clone(), with_rights: a.with_rights,
+        accept_losses: a.accept_losses }
     let plan = bs.ops.import_plan(a.from, globals.config, data, a.work, choices) catch { e => fail ops_problem(e) }
     answer(plan, a.output)?
     if plan.problems.is_empty() { .Fine } else { .Found }
@@ -108,11 +112,14 @@ pub struct ResolveArguments {
     pub join: Option<str>,
     @cli.Command(help: "Allow the reserved names to be registered without joining the author")
     pub free: bool,
+    @cli.Command(help: "With --free, release repository aliases instead of account names")
+    pub repository: bool,
     pub output: Output,
 }
 
 impl Answer for bs.ops.Resolution {
     fn words(a: Self) -> str {
-        if a.free { "Released the names of author ${a.old_id}." } else { "Joined author ${a.old_id}. No rights changed." }
+        if a.repository { "Released the names of repository ${a.old_id}." }
+        else if a.free { "Released the names of author ${a.old_id}." } else { "Joined author ${a.old_id}. No rights changed." }
     }
 }

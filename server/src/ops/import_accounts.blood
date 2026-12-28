@@ -48,7 +48,7 @@ priv fn roster_digest(begin: Introduction) -> str {
 }
 
 /// A replay does not re-grant a role somebody here has taken away.
-priv fn register(begin: Introduction, digest: str, entries: Vec<str>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skipped: Vec<u64>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
     let marks = begin.roster.marks.clone()
     if begin.protocol != 1 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
         || begin.roster.teams.len() > 10000 || begin.roster.members.len() > 20000 || begin.roster.secrets.len() > 10000
@@ -118,13 +118,20 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>) -> str nee
         }
     }
     if assigned.is_empty() { return source }
-    for alias in begin.roster.redirects {
-        if alias.owner == 0 {
-            if existing is .None { reserve(source, 0, alias.target, alias.name)? }
-        } else if assigned.contains(alias.owner) {
+    for i in 0..begin.roster.redirects.len() {
+        let alias = begin.roster.redirects[i]
+        let owner = if alias.owner == 0 {
+            if existing is .Some { continue }
+            0i64
+        } else {
+            if !assigned.contains(alias.owner) { continue }
             let id = bs.db.number(sql"SELECT coalesce(max(owner_id),0) FROM import_accounts WHERE source=$source AND old_id=${alias.owner}")?
-            if id > 0 { reserve(source, id, alias.target, alias.name)? }
+            if id == 0 { continue }
+            id
         }
+        let busy = alias_taken(owner, bs.names.key(alias.name), "") catch { e => fail bs.accounts.Problem.Database(e) }
+        if busy { skipped.push(i); continue }
+        reserve(source, owner, alias.target, alias.name)?
     }
     for s in begin.roster.secrets {
         if existing is .Some { break }
@@ -135,10 +142,8 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>) -> str nee
     for t in begin.roster.teams {
         let org = organisations.lookup(t.org) ?? continue
         if t.id <= 0 || t.name.trim() == "" || t.name != t.name.trim() { fail mismatch() }
-        let name = match bs.names.key(t.name) {
-            "owners" | "writers" | "readers" => "Imported ${t.name}",
-            _ => t.name.clone(),
-        }
+        let name = t.name.clone()
+        if special_team(name) { fail mismatch() }
         bs.accounts.check_text(.TeamName, name, 100)?
         bs.accounts.check_text(.Description, t.description, 2000)?
         let id = bs.db.insert(sql"INSERT INTO teams(organisation_id,name,name_key,description,created_at)
@@ -155,7 +160,7 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>) -> str nee
                     VALUES($org,$person,'member',$now) ON CONFLICT DO NOTHING")?
             } else {
                 let team = teams.lookup(m.team) ?? fail mismatch()
-                let _ = bs.db.run(sql"INSERT INTO team_members(organisation_id,account_id,team_id,created_at) VALUES($org,$person,$team,$now)")?
+                let _ = bs.db.run(sql"INSERT INTO team_members(organisation_id,account_id,team_id,created_at) VALUES($org,$person,$team,$now) ON CONFLICT DO NOTHING")?
             }
         }
     }
@@ -170,10 +175,17 @@ pub struct Resolution {
     pub old_id: i64,
     pub join: Option<str>,
     pub free: bool,
+    pub repository: bool,
 }
 
 priv fn resolve_author(r: Resolution) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
     if !bs.store.is_storage_key(r.source) || r.old_id <= 0 || r.free == (r.join is .Some) { fail bad_input() }
+    if r.free {
+        let removed = bs.db.run(sql"DELETE FROM import_names WHERE source=${r.source} AND old_id=${r.old_id} AND (owner_id>0)=${r.repository}")?
+        if removed == 0 { fail mismatch() }
+        return
+    }
+    if r.repository { fail bad_input() }
     let who = bs.db.number(sql"SELECT count(*) FROM import_accounts
         WHERE source=${r.source} AND old_id=${r.old_id} AND kind='person' AND account_id IS NULL")?
     if who != 1 { fail mismatch() }
@@ -184,12 +196,11 @@ priv fn resolve_author(r: Resolution) needs { sql.Db } fails { bs.accounts.Probl
         if id == 0 { fail mismatch() }
         let _ = bs.db.run(sql"UPDATE import_accounts SET account_id=$id WHERE source=${r.source} AND old_id=${r.old_id}")?
     }
-    let removed = bs.db.run(sql"DELETE FROM import_names WHERE source=${r.source} AND old_id=${r.old_id} AND owner_id=0")?
-    if removed == 0 && r.free { fail mismatch() }
+    let _ = bs.db.run(sql"DELETE FROM import_names WHERE source=${r.source} AND old_id=${r.old_id} AND owner_id=0")?
 }
 
 pub fn resolve_import(data: str, choice: Resolution) needs { bs.link.Caller } fails { Error } {
-    if choice.free == (choice.join is .Some) { fail import_error("Use exactly one of --free or --join NAME.") }
+    if (choice.repository && !choice.free) || choice.free == (choice.join is .Some) { fail import_error("Use exactly one of --free or --join NAME.") }
     let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
     defer std.sys.Net.close_quiet(move fd)
     send_note(fd, "resolve")?

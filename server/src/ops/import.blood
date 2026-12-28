@@ -23,6 +23,7 @@ pub struct ImportPlan {
     pub repositories: Vec<OldRepository> = [],
     pub counts: Vec<ImportCount> = [],
     pub problems: Vec<str> = [],
+    pub losses: Vec<str> = [],
     pub limits: Vec<str> = [],
 }
 

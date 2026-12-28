@@ -47,11 +47,12 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
     let begin = std.json.decode<Introduction>(start) catch { _ => fail bad_input() }
     let digest = roster_digest(begin)
     let entries = [fingerprint(std.json.encode(a)) for a in begin.accounts]
-    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries)? } }) catch {
+    let skipped: Vec<u64> = []
+    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries, mut skipped)? } }) catch {
         bs.link.NotNow { message } => fail decline(message),
         _ => fail decline("Cannot register names. Check the owner, joins, reserved names and available space."),
     }
-    acknowledge(s, source)?
+    acknowledge(s, std.json.encode(Registered { source: source.clone(), skipped }))?
     let public: std.Set<str> = std.Set.new()
     for name in begin.public { public.insert(name.clone()) }
     let seen: std.Set<i64> = std.Set.new()
