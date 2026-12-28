@@ -61,7 +61,7 @@ priv fn Lines.finish_line(mut l: Lines) -> std.bytes.Bytes {
 
 /// The text of a line as it is kept: secrets hidden, valid, and at most [[MOST_LINE]] bytes, cut at a character.
 pub fn shown(line: [u8], masks: Masks) -> str {
-    let text = std.text.from_utf8_lossy(masks.hide(line)).replace("\u{0}", "\u{fffd}")
+    let text = std.text.from_utf8_lossy(masks.hide_line(line)).replace("\u{0}", "\u{fffd}")
     if text.len() <= MOST_LINE { return text }
     // slice: at the beginning of a character.
     text[0..text.floor_char_boundary(MOST_LINE)].clone()

@@ -1,0 +1,74 @@
+# Written by "blood-source runner setup", which writes it again on every run.
+# "systemctl edit bs-runner-test" keeps your own lines in a file beside it. docs/RUNNERS.md says what each part is for.
+
+[Unit]
+Description=Jobs of Blood Source (bs-runner-test)
+Documentation=https://github.com/JeffreyVdb/blood-source/blob/main/docs/RUNNERS.md
+Wants=network-online.target
+# The firewall first: loading it often removes the rules of everybody else.
+After=network-online.target nftables.service firewalld.service ufw.service
+ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
+Requires=bs-runner-test-jobs.service
+After=bs-runner-test-jobs.service
+RequiresMountsFor=/var/lib/bs-runner-test/home /var/lib/bs-runner-test/state
+StartLimitIntervalSec=0
+
+[Service]
+User=bs-runner-test
+Group=bs-runner-test
+# "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. Such a step has the root
+# below too, in older versions of systemd without /proc, so it goes back to the real one first.
+ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/bs-runner-test/program/blood-source runner fence --as-name bs-runner-test'
+# Tries to break out, from inside of containers. If it can, no start.
+ExecStartPre=/var/lib/bs-runner-test/program/blood-source runner check --as-name bs-runner-test --inside
+ExecStart=/var/lib/bs-runner-test/program/blood-source runner run --config /etc/bs-runner-test/runner.toml
+ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/bs-runner-test/program/blood-source runner fence --as-name bs-runner-test'
+TimeoutStartSec=300
+Restart=always
+RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=120
+RestartPreventExitStatus=2
+
+# Only the program itself is told to stop. Jobs are in bs-runner-test-jobs.service and go on.
+KillMode=process
+Environment=BLOOD_SOURCE_JOB_GROUP=/sys/fs/cgroup/bs_runner_test.slice/bs-runner-test-jobs.service/launch
+Environment=HOME=/srv/bs-runner-test XDG_RUNTIME_DIR=/run/bs-runner-test CONTAINERS_CONF=/etc/bs-runner-test/containers.conf
+Environment=PATH=/var/lib/bs-runner-test/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+
+# The limits are in bs_runner_test.slice. This process and its tests are not what the machine should miss first, but nearly.
+Slice=bs_runner_test.slice
+OOMPolicy=continue
+OOMScoreAdjust=500
+
+# What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
+# Directories for temporary files are on its disks too, so that nobody can fill those of the machine.
+RootDirectory=/var/lib/bs-runner-test/root
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /etc /var/lib/bs-runner-test/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
+# Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
+BindPaths=/var/lib/bs-runner-test/state/run:/run/bs-runner-test /var/lib/bs-runner-test/home:/srv/bs-runner-test /var/lib/bs-runner-test/home /var/lib/bs-runner-test/state
+BindPaths=/var/lib/bs-runner-test/home/tmp:/tmp /var/lib/bs-runner-test/home/tmp:/var/tmp /var/lib/bs-runner-test/state/shm:/dev/shm
+InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
+ProtectSystem=strict
+ReadWritePaths=/run/bs-runner-test /srv/bs-runner-test /var/lib/bs-runner-test/home /var/lib/bs-runner-test/state /tmp /var/tmp /dev/shm
+PrivateIPC=yes
+ProtectProc=invisible
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+DeviceAllow=/dev/fuse rw
+
+# Rootless Podman needs newuidmap, a program that gets more rights than whoever starts it. So NoNewPrivileges= is impossible,
+# and with it everything that implies it for containers. This is all that such a program can ever get here. Debian and Ubuntu
+# give newuidmap all rights of root, which is more than this, so the first step keeps a copy with one right in PATH.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+ProtectClock=yes
+ProtectKernelModules=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target
