@@ -5,12 +5,32 @@ namespace bs.cli
 pub struct PreviewArguments {
     @cli.Command(value_name: "PIXELS", help: "The longest side that the small picture may have")
     pub edge: u64,
+    @cli.Command(value_name: "NUMBER", help: "An open descriptor to read the picture from, instead of the standard input")
+    pub descriptor: Option<u64>,
 }
 
 priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem } {
-    let picture = std.sys.Stdio.read_all_bytes(bs.previews.MOST_SOURCE) catch {
+    // The picture can come from anybody, so from here on this process can only read what is open, count, and write its answer. What the
+    // system does not know of that is left out, see docs/LARGE-FILES.md.
+    let _ = bs.vcs.Sys.confine()
+    let picture = read_picture(a.descriptor ?? 0) catch {
         _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB on the standard input." },
     }
     let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge)) ?? return .Found
     if (try std.sys.Stdio.write_out(small)) is .Ok(_) { .Fine } else { .Failed }
+}
+
+/// All that comes from an open descriptor, or fails if that is too much.
+priv fn read_picture(from: u64) -> std.bytes.Bytes needs { Machine } fails { std.sys.IoError } {
+    if from == 0 { return std.sys.Stdio.read_all_bytes(bs.previews.MOST_SOURCE)? }
+    if from > 1024 { fail std.sys.io(.NotFound, "") }
+    let out = std.bytes.Bytes.new()
+    loop {
+        let had = out.len()
+        if had > bs.previews.MOST_SOURCE { fail std.sys.io(.NotFound, "") }
+        out.resize(had + 262_144, 0)
+        let n = std.sys.read_raw(from.to_i32(), mut out.slice_mut(had, had + 262_144)) catch { e => { if e.code == std.os.EINTR { out.truncate(had); continue }; fail std.sys.io_of(e.code, "") } }
+        out.truncate(had + n)
+        if n == 0 { return out }
+    }
 }

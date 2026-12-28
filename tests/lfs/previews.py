@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Small pictures in place of large ones: tests/lfs/previews.py [binary] [name...]. run.py runs them too."""
 
+import fcntl
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from lfs.pictures import png, size_of, turned  # noqa: E402
-from lfs.world import Case, pointer  # noqa: E402
+from lfs.pictures import noise, png, size_of, turned  # noqa: E402
+from lfs.world import Case, pointer, until  # noqa: E402
+from limits.run import Watch  # noqa: E402
 
 
 PEOPLE = ("ada", "bob", "carol", "dave")
@@ -101,6 +105,104 @@ class Previews(Case):
         self.assertEqual(self.media(w, "behind.png")[0], 404)
         self.assertEqual(self.media(w, "text.png")[0], 404)
         self.assertEqual(w.server.problems(), [])
+
+    def at_work(self, w):
+        """The processes of this server that make a picture small."""
+        out = []
+        for p in Path("/proc").iterdir():
+            try:
+                if p.name.isdigit() and b"\0preview\0" in (p / "cmdline").read_bytes() and f"PPid:\t{w.server.process.pid}\n" in (p / "status").read_text():
+                    out.append(int(p.name))
+            except OSError:
+                pass
+        return out
+
+    def test_the_server_never_has_the_picture(self):
+        w = self.world(ssh=False)
+        w.create("tool")
+        names = []
+        for n in range(4):
+            small, large = noise(1900 + n, 1900), noise(3400 + n, 3400)
+            w.contents("bob/tool", f"git{n}.png", small)
+            w.upload("bob/tool", large)
+            w.contents("bob/tool", f"large{n}.png", pointer(large))
+        for kind, most in (("large", 15_000_000), ("git", 15_000_000)):
+            names = [f"{kind}{n}.png" for n in range(4)]
+            got = []
+            with Watch(w) as watch:
+                before = watch.now()
+                threads = [threading.Thread(target=lambda name=name: got.append(self.media(w, name)[0])) for name in names]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            self.assertEqual(got, [200] * 4)
+            self.assertLess(watch.server - before, most, kind)
+
+    def test_the_process_is_shut_in(self):
+        """It gets no more rights, and can open, write and start nothing."""
+        p = subprocess.Popen([accounts.BINARY, "preview", "--edge", "320"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.kill)
+        state = lambda: dict(line.split(":\t", 1) for line in Path(f"/proc/{p.pid}/status").read_text().splitlines())  # noqa: E731
+        until(lambda: state()["Seccomp"] == "2", 10, state)
+        self.assertEqual(state()["NoNewPrivs"], "1")
+        limits = Path(f"/proc/{p.pid}/limits").read_text()
+        for name, most in (("Max file size", "0"), ("Max core file size", "0"), ("Max processes", "0"), ("Max open files", "16")):
+            [line] = [x for x in limits.splitlines() if x.startswith(name)]
+            self.assertEqual(line[len(name):].split()[:2], [most, most], line)
+        small, _ = p.communicate(png(1000, 1000))
+        self.assertEqual((p.returncode, size_of(small)), (0, ("jpeg", 320, 320)))
+
+    def test_the_next_server_does_not_wait_for_it(self):
+        """It has nothing to do with repositories, so it does not hold their lock."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        # As many pixels as one may have, so that it takes a while.
+        w.contents("bob/tool", "a.png", png(7000, 5700))
+
+        def ask():
+            try:
+                self.media(w, "a.png")
+            except OSError:
+                pass
+        asking = threading.Thread(target=ask)
+        asking.start()
+        [child] = until(lambda: self.at_work(w), 10)
+        w.server.process.kill()
+        w.server.process.wait()
+        with open(w.data / "git.lock", "rb+") as lock:
+            until(lambda: self.is_free(lock) or not Path(f"/proc/{child}").exists(), 10)
+            self.assertTrue(Path(f"/proc/{child}").exists(), "it held the lock until its end")
+        asking.join()
+        w.start()
+        self.assertEqual(size_of(self.media(w, "a.png")[1]), ("jpeg", 320, 261))
+
+    def is_free(self, lock):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def test_asking_for_the_head_keeps_no_page_waiting(self):
+        w = self.world(ssh=False, config="[http]\nworkers = 2\n")
+        w.create("tool")
+        names = [f"{n}.png" for n in range(8)]
+        for n, name in enumerate(names):
+            w.contents("bob/tool", name, png(5000, 5000 + n))
+        head = lambda name: w.call("HEAD", f"api/v1/repos/bob/tool/media/{name}?preview=320", who="bob")[0]  # noqa: E731
+        got = []
+        threads = [threading.Thread(target=lambda name=name: got.append(head(name))) for name in names]
+        for t in threads:
+            t.start()
+        until(lambda: self.at_work(w), 10)
+        slowest = 0
+        while any(t.is_alive() for t in threads):
+            began = time.monotonic()
+            self.assertEqual(w.call("GET", "api/v1/version")[0], 200)
+            slowest = max(slowest, time.monotonic() - began)
+        self.assertEqual(got, [200] * 8)
+        self.assertLess(slowest, 0.5)
 
     def test_a_cache_that_is_gone_or_damaged(self):
         w = self.world(ssh=False)

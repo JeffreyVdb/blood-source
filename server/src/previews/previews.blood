@@ -22,14 +22,21 @@ pub enum Found {
     Unknown,
 }
 
+/// Where the picture is. The process that reads it gets it from there: this one never has it in memory.
+pub enum PictureIn {
+    Git { repository: bs.vcs.Repository, id: bs.vcs.ObjectId },
+    Large(bs.large.File),
+}
+
 pub shareable service Previews {
     /// `key` is the storage key of the repository, and `name` comes from [[name_of]].
     fn find(key: str, name: str) -> Found;
     /// Waits for a place to make one, and answers whether there was one. Then it has to be given back, or used with `make`.
     fn enter() -> bool;
     fn leave();
-    /// Makes the preview, keeps it, and gives the place back. `None` if there can be none.
-    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken };
+    /// Makes the preview, keeps it, and gives the place back. `None` if there can be none, or if the machine was too busy to make it in
+    /// time. Only the first is remembered. Fails with what Git says if it cannot read the picture.
+    fn make(key: str, name: str, edge: u32, from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error };
     /// Removes those of repositories that are gone.
     fn tidy();
 }
@@ -56,11 +63,11 @@ pub layer Previews.On(l: bs.store.Layout, most: u64): Previews needs { bs.vcs.Ma
     fn find(key: str, name: str) -> Found { read_kept(l, key, name) }
     fn enter() -> bool { bs.vcs.Engine.take(.Picture, WAIT_MS) }
     fn leave() { bs.vcs.Engine.give_back(.Picture) }
-    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } {
-        let made = shrink_apart(edge, picture)?
-        let bytes: Vec<u8> = if made is .Some(b) { b.clone() } else { [] }
+    fn make(key: str, name: str, edge: u32, from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error } {
+        let made = shrink_apart(l, edge, from)?
+        let bytes: Vec<u8> = match made { .Small(b) => b.clone(), .Never => [], .NotNow => return .None }
         writing.with_mutex({ mut total => if (try keep(l, most, key, name, bytes, mut total)) is .Err(_) { total.bytes = .None } })
-        made
+        if made is .Small(b) { .Some(b.clone()) } else { .None }
     }
     fn tidy() { writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_kept(l)).is_ok() }) }
 }
@@ -70,7 +77,7 @@ pub layer Previews.Nowhere: Previews {
     fn find(_key: str, _name: str) -> Found { .None }
     fn enter() -> bool { true }
     fn leave() {}
-    fn make(_key: str, _name: str, _edge: u32, _picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn make(_key: str, _name: str, _edge: u32, _from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error } { .None }
     fn tidy() {}
 }
 
@@ -81,14 +88,45 @@ priv const LIMIT_CPU_S: u64 = 10
 /// More than any preview has.
 priv const MOST_MADE: u64 = 16_777_216
 
+priv enum Made {
+    Small(Vec<u8>),
+    /// The picture is to blame.
+    Never,
+    /// It took too long by the clock, which says something about the machine only.
+    NotNow,
+}
+
 /// Runs `blood-source preview` for one picture. The place for it is given back.
-priv fn shrink_apart(edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> needs { bs.vcs.Machine } fails { Broken } {
-    let done = bs.vcs.run_own(["preview", "--edge", "$edge"], picture, bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }) catch {
-        bs.vcs.Error.TooSlow => return .None,
-        e => fail Broken { reason: "$e" },
+priv fn shrink_apart(l: bs.store.Layout, edge: u32, from: PictureIn) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
+    let limits = bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }
+    let args: Vec<str> = ["preview", "--edge", "$edge"]
+    let done = match from {
+        .Large(file) => {
+            let opened = try bs.large.open(l, file)
+            match move opened {
+                .Ok(.Some(r)) => {
+                    let done = try bs.vcs.run_own(args, .Open(r.descriptor()), limits)
+                    bs.large.Reading.close(move r)
+                    move done
+                },
+                .Ok(.None) => {
+                    bs.vcs.Engine.give_back(.Picture)
+                    fail Broken { reason: "a large file is missing or has another size: ${file.sha256}" }
+                },
+                .Err(e) => {
+                    bs.vcs.Engine.give_back(.Picture)
+                    fail Broken { reason: "$e" }
+                },
+            }
+        },
+        .Git { repository, id } => try bs.vcs.run_own(args, .Git { repository: repository.clone(), id }, limits),
     }
-    // Whatever else ended it, a signal or a lack of memory, the picture did.
-    if done.code != 0 || done.output.is_empty() { .None } else { .Some(done.output.clone()) }
+    match move done {
+        // Whatever else ended it, a signal or a lack of memory, the picture did.
+        .Ok(d) => if d.code != 0 || d.output.is_empty() { .Never } else { .Small(d.output.clone()) },
+        .Err(.TooSlow) => .NotNow,
+        .Err(e) => fail e,
+    }
 }
 
 /// What all of them take, or `None` if they have to be counted again.
