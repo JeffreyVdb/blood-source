@@ -54,6 +54,7 @@ SHIM = r"""
    SHIM_PART is the directory that counts. A Git with SHIM_CHILD counts too, and its steps kill it with the server. */
 static struct { atomic_int left; char name[200]; atomic_int written; atomic_int server; } *state;
 static pid_t self;
+static int git_child;
 static const char *place;
 __attribute__((constructor)) static void begin(void) {
     const char *path = getenv("SHIM_STATE");
@@ -65,17 +66,20 @@ __attribute__((constructor)) static void begin(void) {
     place = getenv("SHIM_PART") ? getenv("SHIM_PART") : "/large-files";
     state = at;
     self = getpid();
-    if (!getenv("SHIM_CHILD")) atomic_store(&state->server, self);
+    git_child = getenv("SHIM_CHILD") != NULL;
 }
 static void step(const char *what, const char *path) {
     if (!state || getpid() != self || atomic_load(&state->left) <= 0) return;
+    /* A maintenance worker inherits LD_PRELOAD too. Only the server and the Git under test count. */
+    pid_t server = atomic_load(&state->server);
+    if (server <= 1 || (self != server && !git_child)) return;
     const char *part = strstr(path, place), *log = strstr(path, ".db-wal");
     if (!part && !log) return;
     /* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
     if (!part && atomic_exchange(&state->written, *what == 'w') && *what == 'w') return;
     if (atomic_fetch_sub(&state->left, 1) != 1) return;
     snprintf(state->name, sizeof state->name, "%s %s", what, part ? part : log);
-    kill(atomic_load(&state->server), SIGKILL);
+    kill(server, SIGKILL);
     kill(self, SIGKILL);
     for (;;) pause();
 }
@@ -153,6 +157,9 @@ class Killed:
         # An earlier sample may have stopped between the WAL write and its sync.
         self.shared[0:4] = bytes(4)
         self.shared[4:208] = bytes(204)
+        # Only the test knows which process it started and will wait for. Publish that PID before arming.
+        if n:
+            struct.pack_into("i", self.shared, 208, self.w.server.process.pid)
         self.shared[0:4] = struct.pack("i", n)
 
     def died(self):
