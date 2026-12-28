@@ -2,7 +2,7 @@
 
 A small library put in front of libc writes down each fsync, each new directory and each line of
 output. It can make one fsync fail and let later ones succeed, as Linux does after losing the data. Or
-it fails each sync of a directory while that has a log of the database in it.
+it fails each sync of a directory while it holds the database log or a file named by SHIM_FULL_IF.
 """
 
 import os
@@ -48,10 +48,11 @@ static int synced(const char *name, int fd) {
     }
     const char *dir = getenv("SHIM_FAIL_DIR");
     if (dir && strcmp(path, dir) == 0) {
-        snprintf(path, sizeof path, "%s/blood-source.db-wal", dir);
+        const char *full = getenv("SHIM_FULL_IF");
+        snprintf(path, sizeof path, "%s/%s", dir, full ? full : "blood-source.db-wal");
         if (access(path, F_OK) == 0) {
             note("failed", dir);
-            errno = EIO;
+            errno = full ? ENOSPC : EIO;
             return -1;
         }
         snprintf(path, sizeof path, "%s", dir);

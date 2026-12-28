@@ -5,6 +5,7 @@ import contextlib
 import os
 import signal
 import sqlite3
+import subprocess
 from pathlib import Path
 
 
@@ -30,8 +31,26 @@ def deadline(what, seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
+def operation(proc):
+    """Only known command words. URLs, paths and other arguments can contain secrets."""
+    words = {b"pull", b"fetch", b"merge", b"clone", b"push", b"checkout", b"filter-process", b"smudge",
+             b"clean", b"maintenance", b"gc", b"post-merge", b"git-lfs-authenticate"}
+    with contextlib.suppress(OSError):
+        return " ".join(arg.decode() for arg in (proc / "cmdline").read_bytes().split(b"\0")[1:] if arg in words)
+    return ""
+
+
+def sockets(pids):
+    """Only the TCP connections of this process group."""
+    try:
+        table = subprocess.run(["ss", "-Htnp"], capture_output=True, timeout=3, check=True, text=True, errors="replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        return [f"ss: {error}"]
+    return [line for line in table.stdout.splitlines() if any(f"pid={pid}," in line for pid in pids)][:30]
+
+
 def state(data, process, lines=()):
-    """Bound the output and the database wait. Never print command arguments or credentials."""
+    """Bound the output and the database wait. Never print credentials."""
     report = []
     if process:
         if isinstance(process, int):
@@ -53,7 +72,8 @@ def state(data, process, lines=()):
                     with contextlib.suppress(OSError):
                         waits[(thread / "wchan").read_text().strip()] += 1
                         pending.extend(map(int, (thread / "children").read_text().split()))
-                report.append(f"{name} {pid} waits {dict(waits)}")
+                report.append(f"{name} {operation(proc)} pid {pid} waits {dict(waits)}")
+        report.extend(sockets(seen))
     if data:
         try:
             with contextlib.closing(sqlite3.connect(f"file:{data}/blood-source.db?mode=ro", uri=True, timeout=0.1)) as db:
@@ -67,4 +87,9 @@ def state(data, process, lines=()):
             report.append(f"database: {error}")
     if lines:
         report.append(f"last messages: {[line['msg'] for line in lines[-12:] if line]}")
+        for line in lines[-30:]:
+            if line and line.get("msg") in ("request", "session"):
+                fields = line.get("fields", {})
+                safe = {key: fields[key] for key in ("method", "route", "status", "bytes", "ms", "cut_short", "result") if key in fields}
+                report.append(f"{line.get('ts')} {line['msg']} {safe}")
     return "\n".join(report)
