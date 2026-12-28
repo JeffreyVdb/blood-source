@@ -674,9 +674,9 @@ class Installed(Machine):
         while [ -e /workspace/wait ]; do sleep 0.1; done
         set -- $(stat -f -c '%a %S' .)
         part=$(($1 * $2 / 3))
-        fallocate -l $part large; fallocate -l $part /data/large; fallocate -l $part /large
+        for f in large /data/large /large; do fallocate -l $part $f || true; done
         while [ -e /workspace/wait2 ]; do
-            for f in /workspace/rest /data/rest /rest; do cat /dev/zero >> $f; done 2>/dev/null
+            for f in /workspace/rest /data/rest /rest; do cat /dev/zero >> $f || true; done 2>/dev/null
             sleep 0.01
         done
         true"""
@@ -738,7 +738,7 @@ class Installed(Machine):
                     self.release(job)
                     self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
                     # The service and the process of the job. The container goes on, and goes on writing.
-                    sudo("pkill", "-KILL", "-u", NAME, "-f", "^/proc/self/exe runner job", check=True)
+                    sudo("pkill", "-KILL", "-u", NAME, "-f", "runner job /", check=True)
                     sudo("systemctl", "kill", "--signal=KILL", "--kill-whom=main", NAME, check=True)
                 self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
                 self.nothing_is_left([job.id])
@@ -984,7 +984,7 @@ class Before(Machine):
             "subuid": (f"echo {NAME}:400000:65536 >> /etc/subuid", f"sed -i /^{NAME}:400000:65536$/d /etc/subuid"),
             "subgid": (f"echo {NAME}:400000:65536 >> /etc/subgid", f"sed -i /^{NAME}:400000:65536$/d /etc/subgid"),
             "table": (f"nft 'table inet {TABLE} {{ chain mine {{ tcp dport 1 accept; }}; }}'", f"nft delete table inet {TABLE}"),
-            "slice": (f"systemd-run --quiet --slice={TABLE}.slice --unit=bs-somebody sleep 600", "systemctl stop bs-somebody"),
+            "slice": (f"systemd-run --quiet --slice={TABLE}.slice --unit=bs-somebody sleep 600", f"systemctl stop bs-somebody {TABLE}.slice"),
             "settings": (f"mkdir -m 700 {ETC} && echo mine > {ETC}/custom.conf", f"rm -r {ETC}"),
             "empty settings": (f"mkdir -m 700 {ETC}", f"rmdir {ETC}"),
             "a record of something else": (f"mkdir {ETC} && echo '{{\"version\":1}}' > {ETC}/setup.json", f"rm -r {ETC}"),
