@@ -349,7 +349,7 @@ class Paused:
 def restart(*names):
     """As install.sh does it. systemd allows five starts in ten seconds, and a fast machine gets through more of these tests than that."""
     names = names or ("blood-source",)
-    run("systemctl", "reset-failed", *names)
+    run("systemctl", "reset-failed", *names, ok=None)
     run("systemctl", "restart", *names)
 
 
