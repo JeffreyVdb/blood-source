@@ -23,6 +23,7 @@ ALONE = {
     "crash": "commits and kills without a pause, and counts what it got done",
     "git": "moves hundreds of megabytes, and has limits on time and memory",
     "httpd": "opens a thousand connections and measures",
+    "logs": "kills while lines and artifacts are synced without a pause, fills a disk, and counts what it got done",
     "merges": "kills hundreds of times, fills a disk, and counts what it got done",
     "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
     "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",

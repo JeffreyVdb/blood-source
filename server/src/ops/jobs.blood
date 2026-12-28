@@ -1,0 +1,272 @@
+/// What jobs leave behind as two parts of a backup: their logs, and artifacts.
+///
+/// ```
+/// logs/<shelf>/<job>.log        up to the last whole batch: a log can grow while it is copied
+/// artifacts/<shelf>/<id>        only those that are ready
+/// ```
+///
+/// Both have in the backup the paths that they have in the data directory. The database is copied before them. So it
+/// never knows of more than there is, and `maintenance.lock` keeps the server from deleting any of it meanwhile.
+///
+/// What is damaged or missing stops no backup. The manifest names it. What an older backup has already is linked.
+namespace bs.ops
+
+priv const LOGS: str = "logs"
+priv const ARTIFACTS: str = "artifacts"
+
+/// The first versions of the database with jobs, and with artifacts.
+priv const WITH_JOBS: i64 = 12
+priv const WITH_ARTIFACTS: i64 = 13
+
+/// A job that could have a log.
+@derive(Eq, sql.Row)
+priv struct KnownLog {
+    id: i64,
+    /// How many lines it has to have. `None` if the job did not end, or was lost.
+    lines: Option<i64>,
+    is_gone: bool,
+    /// The repository.
+    title: str,
+}
+
+@derive(Eq, sql.Row)
+priv struct KnownArtifact {
+    id: i64,
+    name: str,
+    size: i64,
+    sha256: str,
+    state: str,
+    title: str,
+}
+
+/// A file that is to be deleted.
+@derive(Eq, sql.Row)
+priv struct KnownRemoval { kind: str, subject: i64 }
+
+priv struct KnownJobs { logs: Vec<KnownLog> = [], artifacts: Vec<KnownArtifact> = [], removals: Vec<KnownRemoval> = [] }
+
+priv fn known_jobs(path: str) -> KnownJobs needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            let out = KnownJobs {}
+            let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
+            if version < WITH_JOBS { return out }
+            out.logs = sql"SELECT j.id, j.log_lines AS lines, j.log_gone_at IS NOT NULL AS is_gone, a.name || '/' || r.name AS title
+                FROM jobs j JOIN repositories r ON r.id = j.repository_id JOIN accounts a ON a.id = r.owner_id ORDER BY j.id".query_as<KnownLog>()?
+            if version < WITH_ARTIFACTS { return out }
+            out.artifacts = sql"SELECT f.id, f.name, f.size, lower(hex(COALESCE(f.sha256, x''))) AS sha256, f.state, a.name || '/' || r.name AS title
+                FROM artifacts f JOIN repositories r ON r.id = f.repository_id JOIN accounts a ON a.id = r.owner_id ORDER BY f.id".query_as<KnownArtifact>()?
+            out.removals = sql"SELECT kind, subject FROM job_file_removals".query_as<KnownRemoval>()?
+            out
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+/// Where they are below a data directory and in a backup.
+priv fn KnownLog.path(k: KnownLog) -> str { below(k.id, { l => l.log(k.id) }) }
+priv fn KnownArtifact.path(k: KnownArtifact) -> str { below(k.id, { l => l.artifact(k.id) }) }
+
+/// An id is above 0 in every database that the server made. Another one gets a path that nothing has.
+priv fn below(id: i64, place: bs.store.Layout -> str) -> str {
+    if id <= 0 { return "$LOGS/none" }
+    let whole = place(bs.store.Layout.new("/"))
+    // slice: every path in there begins with "/".
+    whole[1..whole.len()].clone()
+}
+
+priv fn log_words(k: KnownLog) -> str { "the log of job ${k.id} of ${k.title}" }
+priv fn artifact_words(k: KnownArtifact) -> str { "the artifact ${bs.system.quoted(k.name)} of ${k.title}" }
+
+/// Whether its file has to be there.
+priv fn needs_file(k: KnownLog) -> bool { !k.is_gone && (k.lines ?? 0) > 0 }
+
+/// What the copy of the database in the backup at `to` says.
+priv fn jobs_in(to: str) -> KnownJobs needs { csqlite.Sys } fails { Error } {
+    known_jobs(std.path.join(to, DATABASE_FILE)) catch { e => fail unreadable_copy(e, "No backup was made.") }
+}
+
+priv fn copy_logs(from: bs.store.Layout, to: str, older: Option<Older>) -> Copied needs { Machine } fails { Error } {
+    let out = Copied {}
+    let all = [k.clone() for k in jobs_in(to)?.logs if !k.is_gone]
+    try {
+        for k in all {
+            let source = std.path.join(from.root, k.path())
+            if (try std.sys.Fs.exists(source)) is .Ok(false) {
+                if needs_file(k) { out.damaged.push(damaged(k.path(), log_words(k), "Its file is missing.")) }
+                continue
+            }
+            let target = target_in(to, k.path())?
+            if link_older(source, k.path(), older, target, mut out)? { continue }
+            let copied = copy_log(source, target, k)?
+            if copied is .Some(sum) { out.files.push(File { path: k.path(), size: sum.size, sha256: sum.sha256.clone() }) }
+            if wrong_with(if copied is .Some(_) { target } else { source }, k, true) is .Some(why) { out.damaged.push(damaged(k.path(), log_words(k), why)) }
+        }
+        finish_part(std.path.join(to, LOGS))?
+    } catch {
+        e => fail refused("copy the logs in ${from.logs}", e, "No backup was made."),
+    }
+    out
+}
+
+priv fn damaged(path: str, name: str, reason: str) -> Damaged { Damaged { path: path.clone(), name: name.clone(), reason: reason.clone() } }
+
+/// Makes the directory for a file in the backup.
+priv fn target_in(to: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let target = std.path.join(to, path)
+    make_private(to, std.path.parent(target) ?? to)?
+    target
+}
+
+/// All at once, because one sync for each of many small files takes long.
+priv fn finish_part(top: str) needs { std.sys.Fs } fails { std.sys.IoError } { if std.sys.Fs.exists(top)? { sync_tree(top)? } }
+
+/// Links the file from an older backup, if that has the same.
+priv fn link_older(source: str, path: str, older: Option<Older>, target: str, mut out: Copied) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(o) = older else { return false }
+    let .Some(had) = o.files.lookup(path) else { return false }
+    // An empty one has nothing that could be the same.
+    if had.size == 0 || o.damaged.contains(path) || !link_same(source, std.path.join(o.dir, path), had, target)? { return false }
+    out.linked += had.size
+    out.files.push(had.clone())
+    true
+}
+
+/// Copies a log up to its last whole batch. Nothing is there if the log cannot be read.
+priv fn copy_log(source: str, target: str, k: KnownLog) -> Option<Digest> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seen = bs.logs.examine(source, k.id, false) catch {
+        // The caller asks what is wrong with it.
+        bs.logs.Failure.Broken { .. } | bs.logs.Failure.Gap { .. } | bs.logs.Failure.Complete | bs.logs.Failure.Full | bs.logs.Failure.Bad => return .None,
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let left = seen.end
+    let read = try read_through<std.sys.IoError>(source) { chunk =>
+        let n = std.num.min(left, chunk.len())
+        // slice: no more than the piece has.
+        hash.update(chunk[0..n])
+        // slice: the same.
+        write_chunk(fd, target, chunk[0..n])?
+        left -= n
+    }
+    // What was read until then stays. That the rest is missing is found by whoever looks at the copy.
+    if read is .Err(e) && e.path == target { fail e }
+    .Some(Digest { size: seen.end - left, sha256: std.enc.hex_str(hash.finish()) })
+}
+
+/// What is wrong with the file of a log, if something is. With `full` every line is read.
+priv fn wrong_with(path: str, k: KnownLog, full: bool) -> Option<str> needs { std.sys.Fs } {
+    let x = bs.logs.examine(path, k.id, full) catch {
+        bs.logs.Failure.Broken { reason } => return .Some(reason.clone()),
+        e => {
+            let text = "$e"
+            return .Some(text)
+        },
+    }
+    if x.damaged > 0 { return .Some("It is damaged in ${count_of(x.damaged, "place", "places")}, and its lines are not all there from number ${x.first_lost} on.") }
+    if !k.is_gone && x.next < (k.lines ?? 0) { return .Some("It has ${x.next} lines, and it had ${k.lines ?? 0}.") }
+    .None
+}
+
+priv fn copy_artifacts(from: bs.store.Layout, to: str, older: Option<Older>) -> Copied needs { Machine } fails { Error } {
+    let out = Copied {}
+    let all = [k.clone() for k in jobs_in(to)?.artifacts if k.state == "ready"]
+    try {
+        for k in all {
+            let source = std.path.join(from.root, k.path())
+            if (try std.sys.Fs.exists(source)) is .Ok(false) {
+                out.damaged.push(damaged(k.path(), artifact_words(k), "Its file is missing."))
+                continue
+            }
+            let target = target_in(to, k.path())?
+            // The hash of the row says whether the older one is the right one.
+            let is_same = older is .Some(o) && o.files.lookup(k.path()) is .Some(had) && had.sha256 == k.sha256
+            if is_same && link_older(source, k.path(), older, target, mut out)? { continue }
+            match try copy_file(source, target, false) {
+                .Ok(sum) => {
+                    out.files.push(File { path: k.path(), size: sum.size, sha256: sum.sha256.clone() })
+                    if sum.sha256 != k.sha256 { out.damaged.push(damaged(k.path(), artifact_words(k), "Its content is not what arrived: it has ${sum.size} bytes, and it had ${k.size}.")) }
+                },
+                .Err(e) => {
+                    if e.path == target { fail e }
+                    remove_quietly_file(target)
+                    out.damaged.push(damaged(k.path(), artifact_words(k), "Its file cannot be read: ${e.kind.message()}."))
+                },
+            }
+        }
+        finish_part(std.path.join(to, ARTIFACTS))?
+    } catch {
+        e => fail refused("copy the artifacts in ${from.artifacts}", e, "No backup was made."),
+    }
+    out
+}
+
+/// Adds the files that cannot be in the directory `top` of a backup.
+priv fn check_job_list(top: str, ending: str, files: Vec<File>, mut problems: Vec<str>) {
+    for f in files {
+        if !f.path.starts_with("$top/") { continue }
+        let parts = f.path.split("/")
+        if parts.len() != 3 || bs.store.number_on_shelf(parts[1], parts[2], ending) is .None { problems.push("The manifest names ${bs.system.quoted(f.path)}, which does not belong into $top/.") }
+    }
+}
+
+/// Both are only read afterwards, so for a check they can be links.
+priv fn restore_job_files(top: str, from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
+    for f in files {
+        if !f.path.starts_with("$top/") { continue }
+        let target = target_in(to.root, f.path) catch { e => fail refused("create a directory for ${f.path}", e, unfinished_advice(to.root)) }
+        if purpose == .Check && (try std.sys.Fs.link_os(std.path.OsPath.from_str(std.path.join(from, f.path)), std.path.OsPath.from_str(target))).is_ok() { continue }
+        restore_file(from, f, target, false)?
+    }
+    if purpose == .Restore { finish_part(std.path.join(to.root, top)) catch { e => fail refused("sync $top", e, unfinished_advice(to.root)) } }
+}
+
+/// Files of a backup by their paths, without those that the manifest calls damaged.
+priv fn check_logs(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
+    let all = known_jobs(restored.database) catch { e => return ["The jobs in the database cannot be read: ${bs.store.describe_failure(e)}"] }
+    let (out, there): (Vec<str>, std.Map<str, File>) = ([], files_below(m, LOGS))
+    for k in all.logs {
+        let is_there = there.remove(k.path()) is .Some(_) && !k.is_gone
+        if m.damaged.any({ d => d.path == k.path() }) { continue }
+        if !is_there {
+            if needs_file(k) { out.push("The backup does not have ${log_words(k)}.") }
+        } else if wrong_with(std.path.join(restored.root, k.path()), k, true) is .Some(why) {
+            out.push("Something is wrong with ${log_words(k)}. $why")
+        }
+    }
+    say_strangers(there, mut out)
+    out
+}
+
+/// Each file has the hash that the manifest says. So this only compares that with the database.
+priv fn check_artifacts(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
+    let all = known_jobs(restored.database) catch { e => return ["The artifacts in the database cannot be read: ${bs.store.describe_failure(e)}"] }
+    let (out, there): (Vec<str>, std.Map<str, File>) = ([], files_below(m, ARTIFACTS))
+    for k in all.artifacts {
+        if k.state != "ready" { continue }
+        let found = there.remove(k.path())
+        if m.damaged.any({ d => d.path == k.path() }) { continue }
+        match found {
+            .None => out.push("The backup does not have ${artifact_words(k)}."),
+            .Some(f) => if f.sha256 != k.sha256 || f.size.to_i64() != k.size { out.push("The backup has something else as ${artifact_words(k)}.") },
+        }
+    }
+    say_strangers(there, mut out)
+    out
+}
+
+priv fn files_below(m: Manifest, top: str) -> std.Map<str, File> {
+    let out: std.Map<str, File> = std.Map.new()
+    for f in m.files { if f.path.starts_with("$top/") { out.insert(f.path.clone(), f.clone()) } }
+    out
+}
+
+priv fn say_strangers(left: std.Map<str, File>, mut out: Vec<str>) {
+    let paths = [f.path.clone() for f in left.values()]
+    paths.sort()
+    if !paths.is_empty() { out.push("Nothing in the database belongs to these files: ${some_of(paths)}.") }
+}

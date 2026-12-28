@@ -19,8 +19,8 @@
 /// stays for a grace period much longer than a backup takes. Inside a repository the same thought
 /// applies: refs first, then the objects they point to.
 ///
-/// One thing does get removed: a repository whose grace period ends right after the database was copied.
-/// `hold_repositories` puts that off until the backup is made.
+/// One thing does get removed: a repository, a log or an artifact whose time ends right after the database
+/// was copied. `hold_repositories` puts that off until the backup is made.
 namespace bs.ops
 
 @derive(Copy, Eq, Show)
@@ -29,14 +29,17 @@ priv enum Part {
     /// The key for what is encrypted in the database. After it: the key is there before anything that needs it.
     Key,
     Repositories,
+    /// What jobs left behind. See `jobs.blood`.
+    Logs,
+    Artifacts,
 }
 
 /// Every part, in the order in which they are copied.
-priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories] }
+priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories, .Logs, .Artifacts] }
 
 /// The directory of the part in a backup.
 priv fn part_directory(p: Part) -> str {
-    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES }
+    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES, .Logs => LOGS, .Artifacts => ARTIFACTS }
 }
 
 /// The part that the file at `path` belongs to.
@@ -53,6 +56,8 @@ priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>,
         .Database => Copied { files: copy_database(from, to)? },
         .Key => copy_key(from, to)?,
         .Repositories => copy_repositories(from, to, older, git)?,
+        .Logs => copy_logs(from, to, older)?,
+        .Artifacts => copy_artifacts(from, to, older)?,
     }
 }
 
@@ -63,6 +68,8 @@ priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
         .Database => check_database_list(files, mut problems),
         .Key => check_key_list(files, mut problems),
         .Repositories => check_repository_list(files, mut problems),
+        .Logs => check_job_list(LOGS, ".log", files, mut problems),
+        .Artifacts => check_job_list(ARTIFACTS, "", files, mut problems),
     }
 }
 
@@ -73,6 +80,8 @@ priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, 
         .Database => restore_database(from, files, to)?,
         .Key => restore_key(from, files, to)?,
         .Repositories => restore_repositories(from, files, to, purpose)?,
+        .Logs => restore_job_files(LOGS, from, files, to, purpose)?,
+        .Artifacts => restore_job_files(ARTIFACTS, from, files, to, purpose)?,
     }
 }
 
@@ -82,5 +91,7 @@ priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout, purpose: Pur
         .Database => check_database(m, restored),
         .Key => check_key(m, restored, purpose),
         .Repositories => check_repositories(m, restored, purpose, git),
+        .Logs => check_logs(m, restored),
+        .Artifacts => check_artifacts(m, restored),
     }
 }

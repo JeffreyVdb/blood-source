@@ -55,6 +55,29 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     // Number 2 is an issue with a card.
     let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"One"}"#, 201)?
     let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/2", r#"{"column":-1}"#, 200)?
+    furnish_run(t, name)
+}
+
+/// The run 2 with a job, a log of one line and an artifact. In the database all of them have the number of the repository.
+priv fn furnish_run(t: Town, name: str) needs { Machine } {
+    let (id, _) = ids_in(t, name)
+    let l = bs.store.Layout.new(t.data)
+    let text = std.bytes.of_str("one")
+    let hash = std.crypto.sha256(text)
+    let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+        try {
+            let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
+                VALUES ($id, $id, 2, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
+            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, timeout_ms)
+                SELECT id, id, id, owner_id, 1, 'a', 'a', 'running', 'claim ' || id, 1 FROM repositories WHERE id = $id".exec()?
+            let _ = sql"INSERT INTO artifacts (id, repository_id, run_id, job_id, attempt, name, media_type, state, size, sha256, created_at, finished_at, expires_at)
+                VALUES ($id, $id, $id, $id, 1, 'out', 'application/zip', 'ready', 3, ${hash[0..32].to_vec()}, 1, 1, 9000000000000)".exec()?
+            std.sys.Fs.make_dir_all(std.path.parent(l.artifact(id)) ?? l.artifacts)?
+            std.sys.Fs.write(l.artifact(id), text)?
+            let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "one" }])?
+        }
+    }
+    assert done.is_some()
 }
 
 /// Of `one\n`, which is the file in each of them.
@@ -271,6 +294,16 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
         ("DELETE /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
 
+        // Logs and artifacts. Following a log waits only if asked to.
+        ("GET /actions/jobs/{job_id}/logs", 200, 200, 200, 200),
+        ("GET /actions/jobs/{job_id}/lines", 200, 200, 200, 200),
+        ("GET /actions/artifacts", 200, 200, 200, 200),
+        ("GET /actions/artifacts/{artifact_id}", 200, 200, 200, 200),
+        ("DELETE /actions/artifacts/{artifact_id}", 401, 403, 204, 204),
+        ("GET /actions/artifacts/{artifact_id}/zip", 200, 200, 200, 200),
+        ("GET /actions/runs/{run_id}/artifacts", 200, 200, 200, 200),
+        ("GET /actions/runs/{number}/artifacts/{artifact}", 200, 200, 200, 200),
+
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
         ("PAGE /src/{kind}/{rest}", 200, 200, 200, 200),
@@ -324,7 +357,7 @@ priv fn line_of(r: Route) -> str {
 
 /// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
 priv fn is_about_repository(r: Route) -> bool {
-    let is_file = ["raw", "media", "archive"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
+    let is_file = ["raw", "media", "archive", "actions"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
     is_file || r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
 
@@ -340,6 +373,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
+        "{artifact}" => "out",
         "{comment}" => "1000000000001",
         "{section}" => "people",
         "{head}" => "topic",
@@ -359,6 +393,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     let (its_id, issue) = ids_in(t, name)
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
     path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+        .replace("{job_id}", "$its_id").replace("{run_id}", "$its_id").replace("{artifact_id}", "$its_id")
     if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
