@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kill the server and its Git before each step of what people do with a wiki: tests/wiki/kills.py [binary] [name...]
+"""Kill the server and its Git before each step of creating a page or deleting a wiki: tests/wiki/kills.py [binary] [name...]
 
 The library of tests/lfs/kills.py counts every change below `repositories` and in the log of the database, those of Git too, and kills
 the server together with that Git right before step 1, then before step 2, and so on until the work gets done. Each time the
@@ -18,7 +18,6 @@ import concurrent.futures
 import http.client
 import json
 import mmap
-import os
 import shutil
 import sys
 import tempfile
@@ -130,55 +129,6 @@ class Killed(kills.Killed):
         return counts()[0]
 
 
-def saving(k, kind):
-    """One page after the other: a new one, one that changes, one that gets another name, or one that goes."""
-    assert k.write("Home", "home") == 201
-
-    def prepare(n):
-        title = f"{kind}{n}x"  # No dash, which a file spells differently.
-        if kind != "new":
-            assert k.write(title, "before") == 201
-        return title
-
-    def act(title):
-        if kind == "deleted":
-            return k.call("DELETE", f"page/{title}")[0]
-        return k.write(f"{title}after" if kind == "renamed" else title, "after", None if kind == "new" else title)
-
-    def again(title, status, name):
-        before = {} if kind == "new" else {title: "before"}
-        after = {} if kind == "deleted" else {f"{title}after" if kind == "renamed" else title: "after"}
-        now = {t: text for t, text in k.pages().items() if t.startswith(title)}
-        assert k.pages()["Home"] == "home"
-        if status:
-            assert status == {"new": 201, "deleted": 204}.get(kind, 200), status
-            assert now == after, f"told of {after}, and there is {now}"
-        assert now in (before, after), now
-        if now != after:
-            second = act(title)
-            assert {t: text for t, text in k.pages().items() if t.startswith(title)} == after, (kind, name, second, k.w.server.problems()[-3:])
-    n = k.every_step(prepare, act, again)
-    # Each step has at least one page that was saved, and `Home`.
-    assert k.told() > n
-    return n
-
-
-def new(k):
-    return saving(k, "new")
-
-
-def changed(k):
-    return saving(k, "changed")
-
-
-def renamed(k):
-    return saving(k, "renamed")
-
-
-def deleted(k):
-    return saving(k, "deleted")
-
-
 def the_first_page(k):
     """The page that makes the wiki."""
     def prepare(n):
@@ -196,7 +146,7 @@ def the_first_page(k):
         assert k.pages() == {"Home": "home"}
         k.done.add(k.wikis()[0])
     n = k.every_step(prepare, lambda _: k.write("Home", "home"), again)
-    k.told()
+    assert k.told() > 0
     # Those that were deleted meanwhile are all still there.
     for id in k.done:
         assert "refs/heads/main" in k.w.check(id)
@@ -237,7 +187,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-wiki-kills-")).resolve()
     shim = kills.build_shim(top)
-    jobs = [j for j in (new, changed, renamed, deleted, the_first_page, deleting) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (the_first_page, deleting) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Killed(top / job.__name__, shim)

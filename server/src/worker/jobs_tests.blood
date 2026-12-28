@@ -271,7 +271,7 @@ test "a worker that never comes to an end keeps the server waiting for a while o
 }
 
 priv fn started(mut o: Own, program: str) needs { bs.vcs.Sys, std.sys.Clock } {
-    o.pid = bs.vcs.start_beside(program, [], []).to_i32()
+    o.pid = bs.vcs.start_beside(program, [], [], false).to_i32()
     while bs.vcs.Sys.has_ended(o.pid) == 0 { std.time.sleep(std.time.millis(5)) }
 }
 

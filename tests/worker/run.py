@@ -146,6 +146,8 @@ def nobody_looks_into_it():
         order = p.order(f"hold {gate}")
         wait(gate.exists, why=p.log)
         worker = json.loads((p.data / "work/results/worker.lock").read_text())["pid"]
+        wanted = max(200, int(Path("/proc/self/oom_score_adj").read_text()))
+        assert int(Path(f"/proc/{worker}/oom_score_adj").read_text()) == wanted
         for name in ("fd", "mem", "environ", "root", "cwd"):
             path = Path(f"/proc/{worker}") / name
             try:
@@ -169,18 +171,28 @@ def the_server_hides_too():
                 except PermissionError:
                     continue
                 raise AssertionError(f"{name} of the server can be read")
-            # What it starts is still ended before it when memory runs out, although it may not say so for itself.
-            seen = w.top / "scores"
-            write_program(w.top / "git", f'#!/bin/sh\nsleep 0.1; cat /proc/$$/oom_score_adj >> {seen}\nexec git "$@"\n')
+            # A hidden server sets its child's score *after* exec. Observe the actual
+            # upload-pack advertisement, which uses the long Git allowance.
+            seen = w.top / "score"
+            wanted = max(500, int(Path("/proc/self/oom_score_adj").read_text()))
+            write_program(w.top / "git", f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+if "--http-backend-info-refs" in sys.argv:
+    end = time.monotonic() + 60
+    while (score := int(Path("/proc/self/oom_score_adj").read_text())) != {wanted}:
+        assert time.monotonic() < end, ("upload-pack score", score, "expected", {wanted})
+        time.sleep(0.02)
+    Path({str(seen)!r}).write_text(str(score))
+os.execvp("git", ["git", *sys.argv[1:]])
+""")
             w.server.stop()
             w.config.write_text(w.config.read_text() + f'\n[git]\nprogram = "{w.top / "git"}"\n')
             seen.unlink(missing_ok=True)
             w.start()
             w.create("tool")
             w.git("bob", "ls-remote", w.url("bob/tool", "bob", "http"))
-            # What needs little memory goes first, and nothing has the 0 of the server.
-            scores = set(seen.read_text().split())
-            assert "800" in scores and scores <= {"800", "500"}, scores
+            assert int(seen.read_text()) == wanted
         finally:
             w.close()
 

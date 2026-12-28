@@ -76,7 +76,7 @@ The tests hold a list of ways to smuggle in a script, each in four surroundings,
 
 ### The examples of the specifications
 
-They are in `pkg/markdown/spec`, under their own licences (CC BY-SA 4.0 and BSD), and only tests read them.
+These are historical results from the former specification tests. The examples are no longer in the repository.
 
 | | Examples | Differ | Why |
 |---|---|---|---|

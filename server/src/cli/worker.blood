@@ -21,6 +21,7 @@ priv const REST_MS: i64 = 30_000
 priv fn worker(globals: Globals, a: WorkerArguments) -> Exit needs { Machine } fails { Problem } {
     let data = if globals.data is .Some(given) { std.sys.Fs.resolve(given) ?? given.clone() } else { configure(globals, [])?.config.data.clone() }
     // Its memory has what a job was told, such as how to sign in elsewhere.
+    if a.child { bs.vcs.Sys.raise_score(200) }
     bs.worker.hide()
     let l = bs.store.Layout.new(data)
     let said = false

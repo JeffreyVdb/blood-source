@@ -201,14 +201,6 @@ def add(w, example):
     gone = it.open("bo", "A thought that went nowhere", "")
     it.do("ada", "DELETE", f"issues/{gone}")
 
-    it.do("ada", "POST", f"issues/{two}/times", {"time": 5400})
-    it.do("ada", "POST", f"issues/{two}/times", {"time": 1500, "user_name": "bo"})
-    it.do("ada", "PATCH", f"issues/{two}", {"time_estimate": 14400})
-
-    # The gauge has to be there first, and another one waits for the valve.
-    it.do("ada", "POST", f"issues/{two}/dependencies", {"index": 1})
-    it.do("ada", "POST", f"issues/{two}/blocks", {"index": heated})
-
     # A long one, for its missing parts. The labels between the comments are one line each.
     long = it.open("ada", "What every circuit says at night", "One line for each.")
     with ThreadPoolExecutor(4) as pool:

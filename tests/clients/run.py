@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""The real clients against our server: every command of Forgejo's fj and Gitea's gt that touches something we have,
+"""The real clients against our server: repository commands of Forgejo's fj and Gitea's gt,
 and the requests of T3 Code. What comes back is compared with what the official servers answered the same commands.
 
     tests/clients/run.py [binary] [name...]    the tests whose name contains one of the names
 
-scripts/fetch-clients gets the clients. Without them the tests are skipped, or fail in CI. shapes.json has the names
+scripts/fetch-clients gets the clients. The tests require both. shapes.json has the names
 and types of the fields, the statuses and the exit codes that compare.py saw at Forgejo 17.0.5 and Gitea 28.5.0, and
 nothing else of them.
 """
 
 import functools
 import json
-import os
 import re
-import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 
@@ -105,7 +102,7 @@ def official():
 FIELDS = [
     r"\.errors is missing",
     # Parts of a repository that we do not have.
-    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages) is missing",
+    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages|releases|wiki) is missing",
 ]
 # Requests that the clients make on the official servers only, because of an earlier answer.
 ONLY_THERE = [
@@ -114,17 +111,11 @@ ONLY_THERE = [
     r"(GET|DELETE) user/starred/carol/gear 204", r"(GET|DELETE) repos/carol/gear/subscription 20[04]",
     r"DELETE repos/bob/tool/issues/comments/\{n\}/reactions 204",
     r"GET repos/bob/lathe 301",
-    # The name of an asset is unique in its release here. gt adds the new one before it deletes the old one.
-    r"POST repos/bob/tool/releases/\{n\}/assets 201",
-    r"DELETE repos/bob/tool/releases/\{n\}/assets/\{n\} 204",
     # We answer 201, as Gitea does.
     r"POST repos/bob/tool/actions/variables/stage 204",
 ]
 # Steps that need something only we have.
 ONLY_OURS = [r"project view", r"--add-project"]
-
-# Steps that end in another way.
-OTHER_EXIT = [r"release upload CLOBBER"]
 
 
 def allowed(text, patterns):
@@ -168,7 +159,7 @@ class Clients(unittest.TestCase):
             return [] if allowed(step.name, ONLY_OURS) else [f"shapes.json does not have it for {kind}. Run compare.py --write"]
         out = []
         if not step.is_missing:
-            if step.code != there["exit"] and not allowed(step.name, OTHER_EXIT):
+            if step.code != there["exit"]:
                 out.append(f"exit {step.code}, and {there['exit']} at {kind}")
             out += [f"{a} is missing, {kind} answers it" for a in there["asks"] if a not in step.asks and not allowed(a, ONLY_THERE)]
         for call in step.calls:
@@ -179,20 +170,10 @@ class Clients(unittest.TestCase):
 
 
 class Commands(Clients):
-    fetching, why = threading.Lock(), None
-
     def setUp(self):
-        """Gets the clients. Where they cannot be had, only CI fails."""
-        with Commands.fetching:
-            if Commands.why is None:
-                Commands.why = ""
-                if not all(c.is_file() for c in CLIENTS.values()):
-                    r = subprocess.run([str(accounts.ROOT / "scripts" / "fetch-clients")], capture_output=True, encoding="utf-8", timeout=600)
-                    Commands.why = "" if r.returncode == 0 else r.stderr.strip() or "scripts/fetch-clients failed"
-        if Commands.why and os.environ.get("CI"):
-            self.fail(Commands.why)
-        if Commands.why:
-            self.skipTest(Commands.why)
+        for path in CLIENTS.values():
+            if not path.exists():
+                self.fail(f"Missing {path}. Run scripts/fetch-clients.")
 
 
 def one_test(group, *kinds):

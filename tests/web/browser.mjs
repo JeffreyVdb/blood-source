@@ -1,5 +1,5 @@
 // The installed Chrome, opened on an example server. Nothing is downloaded.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 
 // The packages belong to web/, which pins them.
@@ -7,9 +7,6 @@ const require = createRequire(
   new URL("../../web/package.json", import.meta.url),
 );
 const { chromium } = require("playwright-core");
-export const axePath = require.resolve("axe-core/axe.min.js");
-export const axeSource = readFileSync(axePath, "utf8");
-
 const PLACES = [
   "google-chrome",
   "google-chrome-stable",
@@ -153,41 +150,6 @@ export async function openTab(browser, options) {
   return preparePage(await context.newPage());
 }
 
-/**
- * Shares one browser context per (cookie, touch) across read-only checks so immutable JS, CSS and
- * fonts stay in Chrome's cache while every check still runs in a fresh page of its own.
- */
-export function contextPool(browser, { address, setup } = {}) {
-  const contexts = new Map();
-  const get = (cookie, touch) => {
-    const key = `${cookie ?? ""}|${touch}`;
-    let entry = contexts.get(key);
-    if (!entry) {
-      entry = (async () => {
-        const context = await makeContext(browser, { address, cookie, touch });
-        if (setup) await setup(context);
-        return context;
-      })();
-      contexts.set(key, entry);
-    }
-    return entry;
-  };
-  return {
-    async open({ cookie, size = DESKTOP, touch = false } = {}) {
-      const context = await get(cookie, touch);
-      const page = await context.newPage();
-      if (size.width !== DESKTOP.width || size.height !== DESKTOP.height)
-        await page.setViewportSize(size);
-      return preparePage(page);
-    },
-    async close() {
-      const all = [...contexts.values()];
-      contexts.clear();
-      await Promise.all(all.map(async (entry) => (await entry).close()));
-    },
-  };
-}
-
 /** Opens an address and waits until the page of the interface is there. */
 export async function visit(page, path) {
   page._resetQuiet?.();
@@ -199,17 +161,4 @@ export async function visit(page, path) {
     ? page._waitQuiet()
     : page.waitForLoadState("networkidle"));
   return response;
-}
-
-/** Wait for the debounced write before reloading or switching accounts. */
-export async function savedDraft(page, text) {
-  await page.waitForFunction(
-    (wanted) =>
-      Object.keys(localStorage).some(
-        (key) =>
-          key.startsWith("blood-source.draft:") &&
-          localStorage.getItem(key).includes(wanted),
-      ),
-    text,
-  );
 }

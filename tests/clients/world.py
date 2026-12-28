@@ -12,7 +12,6 @@ import os
 import re
 import subprocess
 import threading
-import time
 
 PEOPLE = ["ada", "bob", "carol"]
 WHEN = "1700000000 +0000"
@@ -219,7 +218,7 @@ class World:
 
     def __init__(self, where, proxy, tokens, clients):
         self.dir, self.proxy, self.tokens, self.clients = where, proxy, tokens, clients
-        self.steps, self.patience = [], 0
+        self.steps = []
         self.home = where / "home"
         self.home.mkdir()
         self.clone = where / "tool"
@@ -304,9 +303,6 @@ class World:
         r = subprocess.run([str(self.clients[client]), *first, *map(str, words)], cwd=where or self.clone, env={**settings, **more}, input=stdin,
                            capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         step = Step(name or f"{client} {' '.join(map(str, words))}", words, r.returncode, r.stdout, r.stderr, self.proxy.calls[before:])
-        if self.patience and any(b"try again later" in c.answer for c in step.calls):
-            time.sleep(self.patience)
-            return self.run(client, *words, name=name, stdin=stdin, where=where, **more)
         return self.kept(step)
 
     def kept(self, step):

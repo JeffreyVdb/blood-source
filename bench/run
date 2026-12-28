@@ -55,9 +55,12 @@ def clean():
     server.remove(server.STATE)
 
 
+DEFAULT = ",".join(part for part in WHO if part != "cycles")
+
+
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parse.add_argument("--parts", default="resources,pages,browser,new-git,old-git,clone,push,push-first,later,later-row,agents,after-push,restart", help="which, with commas between them")
+    parse.add_argument("--parts", default=DEFAULT, help="which, with commas between them")
     parse.add_argument("--rounds", type=int, default=5)
     parse.add_argument("--quick", action="store_true", help="one round with few repeats, to see that it works")
     parse.add_argument("--variants", help="only these, with commas between them")
@@ -73,7 +76,7 @@ def main():
     # This program and what it starts stay on the processors of the client.
     os.sched_setaffinity(0, machine.CLIENT)
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    dirty = bool(subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "server", "pkg", "web", "bench"], capture_output=True, text=True).stdout.strip())
+    dirty = bool(subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip())
     begun = datetime.datetime.now(datetime.timezone.utc)
 
     # Making things ready may use the whole machine.
@@ -119,7 +122,8 @@ def main():
         parts.client()
     result = {
         "begun": begun.strftime("%Y-%m-%dT%H:%MZ"), "quick": said.quick, "commit": commit, "dirty": dirty,
-        "run": os.environ.get("GITHUB_RUN_ID"), "machine": machine.about() | {"sync_ms": machine.sync_ms(server.STATE)}, "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
+        "run": os.environ.get("GITHUB_RUN_ID"), "local_release": set(which) == set(DEFAULT.split(",")),
+        "machine": machine.about() | {"sync_ms": machine.sync_ms(server.STATE)}, "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
         "requests": tools["requests"], "requests_when_cold": tools["cold"], "sizes": sizes, "programs": prepare.sizes_of_programs(), "outcomes": tools["outcomes"], "discarded": [], "visits": [],
     }
     said.out.mkdir(parents=True, exist_ok=True)
