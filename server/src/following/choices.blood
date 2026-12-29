@@ -31,8 +31,9 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
     fn choose(who: bs.access.Subject, repository: i64, star: Option<bool>, watch: Option<str>) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
             let me = personal(who, repository, true)?
+            let cost: i64 = 0
             if star == .Some(true) {
-                let _ = bs.work.run(sql"INSERT INTO stars (repository_id, account_id, created_at) VALUES ($repository, $me, ${bs.db.now()}) ON CONFLICT DO NOTHING")?
+                cost += bs.work.run(sql"INSERT INTO stars (repository_id, account_id, created_at) VALUES ($repository, $me, ${bs.db.now()}) ON CONFLICT DO NOTHING")?
             } else if star == .Some(false) {
                 let _ = bs.work.run(sql"DELETE FROM stars WHERE repository_id = $repository AND account_id = $me")?
             }
@@ -40,17 +41,19 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
                 if mode != "all" && mode != "participating" && mode != "none" { fail bs.work.Failure.Bad(.BadOperation) }
                 if mode == "participating" {
                     // Once earlier events have gone by, the absence of a watch means the same thing.
-                    let _ = bs.work.run(sql"UPDATE watches SET mode = 'participating', since_event = (SELECT coalesce(max(id), 0) FROM events)
+                    cost += bs.work.run(sql"UPDATE watches SET mode = 'participating', since_event = (SELECT coalesce(max(id), 0) FROM events)
                         WHERE repository_id = $repository AND account_id = $me AND mode <> 'participating'")?
                     let _ = bs.work.run(sql"DELETE FROM watches WHERE repository_id = $repository AND account_id = $me AND ${spent_reset()}")?
                 } else {
-                    let _ = bs.work.run(sql"INSERT INTO watches (repository_id, account_id, mode, since_event, created_at)
+                    let changed = bs.work.run(sql"INSERT INTO watches (repository_id, account_id, mode, since_event, created_at)
                         VALUES ($repository, $me, $mode, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
                         ON CONFLICT (repository_id, account_id) DO UPDATE SET mode = excluded.mode, since_event = excluded.since_event, created_at = excluded.created_at
                         WHERE watches.mode <> excluded.mode")?
+                    if mode == "all" { cost += changed }
                 }
             }
             check_room(me)?
+            if cost > 0 { count_changes(me, cost)? }
         } })?
     }
 
@@ -90,6 +93,16 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
             was.subscribed != yes
         } })?
     }
+}
+
+priv fn count_changes(me: i64, cost: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let hour = now / 3600000
+    let person = bs.work.number(sql"SELECT coalesce(owner_id, id) FROM accounts WHERE id = $me")?
+    let changed = bs.work.run(sql"INSERT INTO following_totals (account_id, change_hour, changes) VALUES ($person, $hour, $cost)
+        ON CONFLICT (account_id) DO UPDATE SET change_hour = $hour, changes = CASE WHEN change_hour = $hour THEN changes + $cost ELSE $cost END
+        WHERE change_hour <> $hour OR changes + $cost <= 1000")?
+    if changed == 0 { fail bs.work.Failure.TooOften { seconds: 3600 - (now / 1000) % 3600 } }
 }
 
 priv fn spent_reset() -> sql.Query {

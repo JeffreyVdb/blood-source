@@ -67,11 +67,21 @@ CREATE TABLE notice_work (
     release_id INTEGER REFERENCES releases (id) ON DELETE CASCADE,
     actor INTEGER NOT NULL,
     happened_at INTEGER NOT NULL,
+    sender INTEGER NOT NULL,
+    active INTEGER NOT NULL,
     after_account INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     retry_at INTEGER NOT NULL DEFAULT 0,
     CHECK ((issue_id IS NULL) <> (release_id IS NULL))
 ) STRICT;
+
+CREATE INDEX ready_notices ON notice_work (id) WHERE active = 1 AND attempts < 4;
+CREATE INDEX notices_per_repo ON notice_work (repository_id, event_id);
+CREATE INDEX ready_repo ON notice_work (repository_id) WHERE active = 1 AND attempts < 4;
+CREATE INDEX ready_sender ON notice_work (sender) WHERE active = 1 AND attempts < 4;
+CREATE INDEX queued_notices ON notice_work (event_id) WHERE active = 0;
+CREATE INDEX work_by_issue ON notice_work (issue_id);
+CREATE INDEX work_by_release ON notice_work (release_id);
 
 CREATE TABLE notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,6 +121,12 @@ CREATE TABLE mention_budget (
     used INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE job_mention_budget (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    hour INTEGER NOT NULL,
+    used INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE following_size (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     stars INTEGER NOT NULL DEFAULT 0,
@@ -122,6 +138,8 @@ CREATE TABLE following_size (
 INSERT INTO following_size (id) VALUES (1);
 
 CREATE TABLE following_totals (
+    change_hour INTEGER NOT NULL DEFAULT 0,
+    changes INTEGER NOT NULL DEFAULT 0,
     account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
     stars INTEGER NOT NULL DEFAULT 0,
     watches INTEGER NOT NULL DEFAULT 0,

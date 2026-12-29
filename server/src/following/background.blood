@@ -11,13 +11,15 @@ pub bundle Background = { sql.Db, std.sys.Clock, std.Log, bs.store.Bell, bs.vcs.
 pub fn follow() needs { Background } {
     let old = bs.events.newest() ?? std.i64.MAX
     let broken = false
+    let waiting: i64 = 0
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
         let wait = try {
+            waiting = admit(waiting)?
             let more = take_event(old)?
             let sent = deliver()?
             broken = false
-            if more || sent { continue }
+            if more || sent || (waiting != 0 && bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE active = 1 AND attempts < 4)")? == 0) { continue }
             if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
         } catch {
             e => {
@@ -49,7 +51,6 @@ priv fn advance(id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure
 }
 
 priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failure } {
-    if bs.work.number(sql"SELECT count(*) FROM notice_work WHERE attempts < 4")? >= 256 { return false }
     let events = bs.events.unread(CONSUMER, 32) catch { e => fail bs.work.Failure.Database(e) }
     let last: i64 = 0
     for e in events {
@@ -80,9 +81,13 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
         } else if d.line is .Some(line) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM line_comments c JOIN reviews v ON v.id = c.review_id WHERE c.id = $line AND v.historical = 1)")? != 0
         } else { false }
-        let names: Vec<str> = if historical { [] } else { mentioned(e, d, by)? }
+        // A job shares its repository's allowance. Agents share their person's.
+        let sender = if by == bs.access.ACTIONS { -repository } else {
+            bs.work.number(sql"SELECT coalesce((SELECT owner_id FROM accounts WHERE id = $by), $by)")?
+        }
+        let names: Vec<str> = if historical { [] } else { mentioned(e, d, by, sender)? }
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            if !historical { enqueue(e, d, repository, by, names)? }
+            if !historical { enqueue(e, d, repository, by, sender, names)? }
             advance(e.id)?
             if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
         } })?
@@ -95,12 +100,17 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
 @derive(sql.Row)
 priv struct Text { body: str }
 
+priv fn spent(sender: i64, hour: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let source = if sender < 0 { sql"job_mention_budget WHERE repository_id = ${-sender}" } else { sql"mention_budget WHERE actor = $sender" }
+    bs.work.number(sql"SELECT coalesce((SELECT used FROM $source AND hour = $hour), 0)")?
+}
+
 /// Only published words. No parsing under the writer lock. Bound the text of a review with many lines too.
-priv fn mentioned(e: bs.events.Event, d: Detail, by: i64) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn mentioned(e: bs.events.Event, d: Detail, by: i64, sender: i64) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let .Some(id) = d.issue else { return [] }
     if !e.kind.ends_with(".opened") && !e.kind.ends_with(".edited") && !e.kind.ends_with(".commented")
         && !e.kind.ends_with(".comment-edited") && !e.kind.ends_with(".reviewed") { return [] }
-    if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM mention_budget WHERE actor = $by AND hour >= ${bs.db.now() / 3600000} AND used >= 200)")? != 0 { return [] }
+    if spent(sender, bs.db.now() / 3600000)? >= 200 { return [] }
     let q = if d.entry is .Some(entry) {
         sql"SELECT body FROM timeline WHERE id = $entry AND issue_id = $id AND actor_id = $by AND deleted_at IS NULL AND kind = 'comment'"
     } else if d.line is .Some(line) {
@@ -130,7 +140,7 @@ priv fn recent(event: i64, release: bool) -> sql.Query {
     sql"NOT EXISTS (SELECT 1 FROM notice_resumes b WHERE b.repository_id = r.id AND $parts AND b.since_event >= $event)"
 }
 
-priv fn enqueue(e: bs.events.Event, d: Detail, repository: i64, by: i64, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn enqueue(e: bs.events.Event, d: Detail, repository: i64, by: i64, sender: i64, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if by != bs.access.ACTIONS && bs.work.in_person(by)? is .None { return }
     let live = if d.issue is .Some(id) {
         sql"SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id
@@ -150,17 +160,40 @@ priv fn enqueue(e: bs.events.Event, d: Detail, repository: i64, by: i64, names: 
         if d.account is .Some(id) && d.asked == .Some(true) { participate(e, issue, id, "review_requested")? }
         if !names.is_empty() {
             let hour = bs.db.now() / 3600000
-            let used = bs.work.number(sql"SELECT coalesce((SELECT used FROM mention_budget WHERE actor = $by AND hour >= $hour), 0)")?
+            let used = spent(sender, hour)?
             let room = std.num.max<i64>(0, 200 - used)
-            let _ = bs.work.run(sql"INSERT INTO mention_budget (actor, hour, used) VALUES ($by, $hour, ${used + names.len().to_i64()})
-                ON CONFLICT (actor) DO UPDATE SET hour = max(hour, excluded.hour), used = excluded.used")?
+            let budget = if sender < 0 { sql"job_mention_budget (repository_id, hour, used)" } else { sql"mention_budget (actor, hour, used)" }
+            let key = if sender < 0 { -sender } else { sender }
+            let _ = bs.work.run(sql"INSERT INTO $budget VALUES ($key, $hour, ${used + names.len().to_i64()})
+                ON CONFLICT DO UPDATE SET hour = excluded.hour, used = excluded.used")?
             let ids = bs.work.ids(sql"SELECT a.id FROM json_each(${std.json.encode(names)}) j JOIN accounts a ON a.name_key = j.value
-                WHERE a.is_private = 0 AND ${bs.accounts.acting()} LIMIT $room")?
+                WHERE j.key < $room AND a.is_private = 0 AND ${bs.accounts.acting()}")?
             for id in ids { participate(e, issue, id, "mention")? }
         }
     }
-    let _ = bs.work.run(sql"INSERT INTO notice_work (event_id, repository_id, issue_id, release_id, actor, happened_at)
-        VALUES (${e.id}, $repository, ${d.issue}, ${d.release}, $by, ${e.happened_at})")?
+    let active = room_for(repository, sender)?
+    let _ = bs.work.run(sql"INSERT INTO notice_work (event_id, repository_id, issue_id, release_id, actor, happened_at, sender, active)
+        VALUES (${e.id}, $repository, ${d.issue}, ${d.release}, $by, ${e.happened_at}, $sender, $active)")?
+}
+
+priv fn room_for(repository: i64, sender: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let active = sql"FROM notice_work WHERE active = 1 AND attempts < 4"
+    bs.work.number(sql"SELECT (SELECT count(*) $active AND repository_id = $repository) < 4 AND (SELECT count(*) $active AND sender = $sender) < 4
+        AND (SELECT count(*) $active) < 256")? != 0
+}
+
+@derive(sql.Row)
+priv struct Waiting { event_id: i64, repository_id: i64, sender: i64 }
+
+/// The durable queue can grow while a repository has its four places. Look a little further each turn.
+/// Only this follower admits work. On restart it begins again at the oldest waiting event.
+priv fn admit(after: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<Waiting>(sql"SELECT event_id, repository_id, sender FROM notice_work WHERE active = 0 AND event_id > $after ORDER BY event_id LIMIT 1")?
+    let .Some(w) = row else { return 0 }
+    if room_for(w.repository_id, w.sender)? {
+        let _ = bs.work.run(sql"UPDATE notice_work SET active = 1, id = (SELECT max(id) + 1 FROM notice_work) WHERE event_id = ${w.event_id}")?
+    }
+    w.event_id
 }
 
 priv fn participate(e: bs.events.Event, issue: i64, id: i64, reason: str) needs { sql.Db } fails { bs.work.Failure } {
@@ -184,7 +217,7 @@ priv const DELIVERY: str = "notification-delivery"
 priv fn deliver() -> bool needs { Background } fails { bs.work.Failure } {
     let now = bs.db.now()
     let .Some(t) = bs.work.first<Turn>(sql"SELECT id, event_id, repository_id, issue_id, release_id, actor, happened_at, after_account, attempts
-        FROM notice_work WHERE attempts < 4 AND retry_at <= $now ORDER BY id LIMIT 1")? else { return false }
+        FROM notice_work WHERE active = 1 AND attempts < 4 AND retry_at <= $now ORDER BY id LIMIT 1")? else { return false }
     match bs.tasks.enter(DELIVERY, t.event_id) catch { d => fail bs.work.Failure.Database(d) } {
         .Wait(ms) => {
             let _ = bs.work.run(sql"UPDATE notice_work SET retry_at = ${now + std.num.min<i64>(ms, bs.store.LONGEST_MS)} WHERE id = ${t.id}")?
@@ -251,7 +284,11 @@ pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Proble
     let periods: Vec<(i64, i64)> = [(0, 30 * bs.db.DAY), (1, 180 * bs.db.DAY)]
     for (unread, grace) in periods {
         let before = bs.db.aged(grace)? - grace
-        gone += bs.db.run(sql"DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE pinned = 0 AND unread = $unread AND updated_at <= $before LIMIT 1000)")?
+        loop {
+            let removed = bs.db.run(sql"DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE pinned = 0 AND unread = $unread AND updated_at <= $before LIMIT 1000)")?
+            gone += removed
+            if removed < 1000 { break }
+        }
     }
     gone
 }
