@@ -1,7 +1,7 @@
 import { createEffect, createSignal, Show } from 'solid-js';
 import * as common from '#texts/common';
 import * as t from '#texts/subscription';
-import { ApiError, getJson, inWords } from '../../api/client';
+import { ApiError, getJson, inWords, otherReader } from '../../api/client';
 import type { Repo } from '../../api/shapes';
 import { useSession } from '../../app/session';
 import { change } from '../../api/page';
@@ -74,7 +74,7 @@ export function IssueNotices(props: {
   };
 
   return (
-    <Show when={me()}>
+    <Show when={!otherReader() && me()}>
       <dl class="issue-facts">
         <Fact name={t.title} shown busy={busy('set')} error={error()} chooser={null}>
           <div class="issue-notices" role={isTouched() ? 'status' : undefined}>

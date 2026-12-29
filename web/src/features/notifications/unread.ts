@@ -25,13 +25,31 @@ let wait = EVERY_MS;
 let asked = -Infinity;
 /** The question that counts. An older one can answer later. */
 let last = 0;
-let asking: Promise<number> = Promise.resolve(0);
+let asking: Promise<number> | undefined;
+let again = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let isWatching = false;
 
 /** Asks now, as after something was marked, and gives the number. */
 export function askUnread(): Promise<number> {
-  return (asking = ask());
+  if (asking) {
+    again = true;
+    return asking;
+  }
+  asking = drain();
+  return asking;
+}
+
+async function drain() {
+  try {
+    do {
+      again = false;
+      await ask();
+    } while (again);
+    return now;
+  } finally {
+    asking = undefined;
+  }
 }
 
 async function ask(): Promise<number> {
@@ -44,13 +62,13 @@ async function ask(): Promise<number> {
       etag ? { headers: { 'If-None-Match': etag } } : {},
       { read: (json) => (json as { new: number }).new, mine: true },
     );
-    if (mine !== last) return asking;
+    if (mine !== last) return now;
     etag = response.headers.get('ETag');
     wait = EVERY_MS;
     say(value);
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
-    if (mine !== last) return asking;
+    if (mine !== last) return now;
     // Nobody is signed in any more, or somebody else is. Coming back to the tab asks again.
     if (error.kind === 'account' || error.status === 401) {
       forget();
@@ -69,7 +87,7 @@ function plan() {
 
 function forget() {
   last += 1;
-  asking = Promise.resolve(0);
+  again = false;
   etag = null;
   wait = EVERY_MS;
   clearTimeout(timer);

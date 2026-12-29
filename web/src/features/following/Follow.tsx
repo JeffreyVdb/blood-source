@@ -2,7 +2,7 @@ import { useLocation } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as t from '#texts/following';
-import { getJson } from '../../api/client';
+import { getJson, otherReader } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import { accountAddress, repoAddress } from '../../app/addresses';
@@ -93,7 +93,7 @@ export default function Follow(props: { repo: Repo }) {
   };
 
   return (
-    <>
+    <Show when={!otherReader()}>
       <Switch>
         <Match when={state()}>
           {(state) => (
@@ -209,7 +209,7 @@ export default function Follow(props: { repo: Repo }) {
       <p class="sr" role="status">
         {said()}
       </p>
-    </>
+    </Show>
   );
 }
 

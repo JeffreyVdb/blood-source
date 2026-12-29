@@ -77,7 +77,8 @@ export default function NotificationsPage() {
     void show(path);
   });
 
-  const isNarrowed = () => wanted().kind !== 'all' || wanted().repo !== '';
+  const isNarrowed = () =>
+    wanted().kind !== 'all' || wanted().repo !== '' || wanted().show === 'pinned';
   const hasUnread = () => isHere() && (list()?.items.some((one) => one.unread) ?? false);
   const repositories = createMemo(() => {
     const names = (list()?.items ?? []).map(({ repository }) => repository.full_name);

@@ -515,6 +515,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .entries>li>.end{flex-basis:100%;margin-inline-start:calc(20px + var(--s3))}
 }
 @media (forced-colors:active){
+  .segments :is(a[aria-current],button[aria-pressed=true]){outline:2px solid Highlight;outline-offset:-2px}
   .suggest-list>li[aria-selected=true]{outline:2px solid Highlight}
 }
 

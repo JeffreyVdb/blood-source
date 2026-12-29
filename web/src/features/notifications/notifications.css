@@ -76,11 +76,6 @@
   }
 }
 @media (forced-colors: active) {
-  .notice-tools > .segments a[aria-current] {
-    background: Highlight;
-    color: HighlightText;
-    forced-color-adjust: none;
-  }
   .notice-row.unread::before {
     background: CanvasText;
     forced-color-adjust: none;

@@ -246,7 +246,7 @@ priv fn deliver() -> bool needs { Background } fails { bs.work.Failure } {
     true
 }
 
-priv fn send_batch(t: Turn) needs { sql.Db } fails { bs.work.Failure } {
+priv fn send_batch(t: Turn) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         bs.tasks.leave(DELIVERY, t.event_id) catch { err => fail bs.work.Failure.Database(err) }
         if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE id = ${t.id})")? == 0 { return }
@@ -260,12 +260,12 @@ priv fn send_batch(t: Turn) needs { sql.Db } fails { bs.work.Failure } {
     } })?
 }
 
-priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure } {
+priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let release = t.release_id is .Some(_)
     let available = if release { sql"l.id IS NOT NULL AND l.is_draft = 0 AND l.deleted_at IS NULL" }
         else { sql"i.id IS NOT NULL AND i.deleted_at IS NULL" }
-    let _ = bs.work.run(sql"INSERT INTO notifications (account_id, repository_id, issue_id, release_id, event_id, updated_at, reason)
-        SELECT a.id, r.id, i.id, l.id, ${t.event_id}, ${t.happened_at}, coalesce(u.reason, 'watching')
+    let _ = bs.work.run(sql"INSERT INTO notifications (account_id, repository_id, issue_id, release_id, event_id, updated_at, reason, delivered_at, generation)
+        SELECT a.id, r.id, i.id, l.id, ${t.event_id}, ${t.happened_at}, coalesce(u.reason, 'watching'), ${bs.db.now()}, (SELECT generation + 1 FROM following_size WHERE id = 1)
         FROM json_each(${std.json.encode(ids)}) j CROSS JOIN accounts a ON a.id = j.value JOIN repositories r ON r.id = ${t.repository_id}
         LEFT JOIN issues i ON i.id = ${t.issue_id} AND i.repository_id = r.id LEFT JOIN releases l ON l.id = ${t.release_id} AND l.repository_id = r.id
 
@@ -273,7 +273,8 @@ priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure 
         WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND $available AND ${recent(t.event_id, release)} AND ${bs.access.may_notify(release)}
             AND (w.mode IS NULL OR (w.mode <> 'none' AND w.since_event < ${t.event_id}))
             AND (u.reason IS NULL OR (u.reason <> 'ignored' AND u.since_event < ${t.event_id}))
-        ON CONFLICT DO UPDATE SET event_id = excluded.event_id, updated_at = max(notifications.updated_at, excluded.updated_at), reason = excluded.reason, unread = 1
+        ON CONFLICT DO UPDATE SET event_id = excluded.event_id, delivered_at = excluded.delivered_at, generation = excluded.generation,
+            updated_at = max(notifications.updated_at, excluded.updated_at), reason = excluded.reason, unread = 1
         WHERE notifications.event_id < excluded.event_id")?
 }
 

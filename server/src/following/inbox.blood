@@ -6,13 +6,19 @@ pub struct Filter {
     pub thread: Option<i64> = .None,
     pub states: Vec<str> = [],
     pub kinds: Vec<str> = [],
+    pub through: Option<Through> = .None,
     pub since: Option<i64> = .None,
     pub before: Option<i64> = .None,
     pub page: bs.db.Page = bs.db.Page {},
 }
 
+/// The newest event on the page and the delivery position at the time of the read.
+@derive(std.Json, Copy)
+pub struct Through { pub event: i64, pub generation: i64 }
+
 @derive(sql.Row)
 pub struct Notice {
+    pub event_id: i64, pub generation: i64,
     pub id: i64, pub unread: bool, pub pinned: bool, pub updated_at: i64, pub reason: str,
     pub repository_id: i64, pub owner: str, pub name: str, pub is_private: bool,
     pub title: str, pub number: i64, pub kind: str, pub state: str, pub comment: Option<i64>, pub tag: str,
@@ -84,7 +90,8 @@ priv fn selected(base: sql.Query, f: Filter) -> sql.Query {
 }
 
 priv fn read(q: sql.Query, page: bs.db.Page) -> Vec<Notice> needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.all<Notice>(sql"SELECT n.id, n.unread, n.pinned, n.updated_at, n.reason, r.id AS repository_id, o.name AS owner, r.name, r.is_private,
+    bs.work.all<Notice>(sql"SELECT n.id, n.event_id, (SELECT generation FROM following_size WHERE id = 1) AS generation, n.unread, n.pinned, n.updated_at, n.reason,
+        r.id AS repository_id, o.name AS owner, r.name, r.is_private,
         coalesce(i.title, nullif(l.title, ''), l.tag) AS title, coalesce(i.number, l.id) AS number, coalesce(l.tag, '') AS tag,
         CASE WHEN i.is_merge = 1 THEN 'Pull' WHEN i.id IS NOT NULL THEN 'Issue' ELSE 'Repository' END AS kind,
         CASE WHEN l.id IS NOT NULL THEN '' WHEN i.closed_at IS NULL THEN 'open'
@@ -96,16 +103,13 @@ priv fn read(q: sql.Query, page: bs.db.Page) -> Vec<Notice> needs { sql.Db } fai
 priv fn mark_in(who: bs.access.Subject, f: Filter, state: str) -> i64 needs { sql.Db } fails { bs.work.Failure } {
     let base = visible_notices(who, true)?
     let q = selected(base, f)
-    let change = match state {
-        "read" => if f.thread is .Some(_) { sql"unread = 0, pinned = 0" } else { sql"unread = 0" },
-        "unread" => sql"unread = 1",
-        "pinned" => sql"unread = 0, pinned = 1",
-        _ => fail bs.work.Failure.Bad(.BadOperation),
-    }
-    let different = match state {
-        "read" => if f.thread is .Some(_) { sql"n.unread = 1 OR n.pinned = 1" } else { sql"n.unread = 1" },
-        "unread" => sql"n.unread = 0",
-        "pinned" => sql"n.unread = 1 OR n.pinned = 0",
+    if f.before is .Some(at) { q = sql"$q AND n.delivered_at <= $at" }
+    if f.through is .Some(t) { q = sql"$q AND n.event_id <= ${t.event} AND n.generation <= ${t.generation}" }
+    let (change, different) = match state {
+        "read" => if f.thread is .Some(_) { (sql"unread = 0, pinned = 0", sql"n.unread = 1 OR n.pinned = 1") } else { (sql"unread = 0", sql"n.unread = 1") },
+        "unread" => (sql"unread = 1", sql"n.unread = 0"),
+        "pinned" => (sql"unread = 0, pinned = 1", sql"n.unread = 1 OR n.pinned = 0"),
+        "unpinned" if f.thread is .Some(_) => (sql"pinned = 0", sql"n.pinned = 1"),
         _ => fail bs.work.Failure.Bad(.BadOperation),
     }
     let marked = bs.work.run(sql"UPDATE notifications SET $change WHERE id IN (SELECT n.id $q AND ($different))")?

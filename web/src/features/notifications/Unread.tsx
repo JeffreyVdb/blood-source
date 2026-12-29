@@ -1,4 +1,5 @@
 import { onSettled, Show } from 'solid-js';
+import { otherReader } from '../../api/client';
 import * as t from '#texts/unread';
 import { unread, watchUnread } from './unread';
 
@@ -8,7 +9,7 @@ const MOST = 99;
 export default function Unread() {
   onSettled(watchUnread);
   return (
-    <Show when={unread() > 0}>
+    <Show when={!otherReader() && unread() > 0}>
       <span class="bell-count num">
         <span aria-hidden="true">{unread() > MOST ? t.many : unread()}</span>
         <span class="sr"> {t.count({ count: unread() })}</span>

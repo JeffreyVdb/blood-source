@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import * as t from '#texts/common';
 import { wordsFor } from './words';
 
@@ -53,6 +54,8 @@ interface Options<T> {
 const FOR_WHOM = 'Blood-Source-Account';
 /** The account of this page. It is that of the first answer, and only a new load changes it. */
 let shown: string | undefined;
+const [otherReader, setOtherReader] = createSignal(false);
+export { otherReader };
 let onOther: (error: ApiError) => void = () => {};
 
 /** `then` hears of each answer that is for somebody else. Such an answer never reaches a page. */
@@ -63,6 +66,7 @@ export function watchAccount(then: typeof onOther) {
 /** For tests: as after a load of the page. */
 export function forgetAccount() {
   shown = undefined;
+  setOtherReader(false);
 }
 
 /**
@@ -138,14 +142,14 @@ async function understand<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const whom = response.headers?.get(FOR_WHOM);
-  if (whom && whom !== (shown ??= whom)) {
+  const json = parse(text);
+  if ((whom && whom !== (shown ??= whom)) || codeOf(json) === OTHER) {
+    setOtherReader(true);
     const error = await otherAccount(response.status);
     onOther(error);
     throw error;
   }
 
-  const json = parse(text);
-  if (codeOf(json) === OTHER) throw await otherAccount(response.status);
   if (!response.ok) {
     const [code, values] = [codeOf(json), valuesOf(json)];
     const said = await wordsFor(code, values, messageOf(json) ?? response.statusText);

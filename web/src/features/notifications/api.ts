@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import { ApiError, askWhole } from '../../api/client';
+import { ApiError, askWhole, otherReader } from '../../api/client';
 import { change } from '../../api/page';
 import { share } from '../../api/share';
 import { askUnread } from './unread';
@@ -26,13 +26,13 @@ export interface Notice {
   gone?: boolean;
 }
 
-/** One page of the list, and when the server wrote it. */
+/** One page of the list and the last event it covers. */
 export interface Listing {
   /** What it was asked with. */
   path: string;
   items: Notice[];
   total: number;
-  at: string | undefined;
+  through: string | null;
 }
 
 export const ON_PAGE = 30;
@@ -73,7 +73,8 @@ export function listPath(wanted: Wanted): string {
 }
 
 /** It stays when the page is left, so that coming back shows it at once, with what was read since. */
-const [listing, setListing] = createSignal<Listing>();
+const [saved, setListing] = createSignal<Listing>();
+const listing = () => (otherReader() ? undefined : saved());
 /** The number on the bell that goes with the list. More than that is something new. */
 const [seen, setSeen] = createSignal(Infinity);
 export { listing, seen };
@@ -93,14 +94,12 @@ export async function load(path: string): Promise<void> {
     throw error;
   });
   if (mine !== last) return;
-  const date = response.headers.get('Date');
   setSeen(Infinity);
   setListing((before) => ({
     path,
     items: share(before?.items, value),
     total: Number(response.headers.get('X-Total-Count') ?? value.length),
-    // Whole seconds, rounded down: what came in the same second stays unread rather than unseen.
-    at: date ? new Date(date).toISOString() : value[0]?.updated_at,
+    through: response.headers.get('Blood-Source-Through'),
   }));
   const count = await askUnread();
   if (mine === last) setSeen(count);
@@ -109,16 +108,12 @@ export async function load(path: string): Promise<void> {
 /** Marks one. Reading keeps a pin, and taking a pin away keeps what is unread. */
 export async function mark(notice: Notice, to: Partial<Pick<Notice, 'unread' | 'pinned'>>) {
   const { unread, pinned } = { ...notice, ...to };
-  // The server unpins with `read`, reads with `pinned`, and leaves the pin alone with `unread`.
-  const steps: string[] = [];
-  if (pinned !== notice.pinned || !unread) steps.push(pinned ? 'pinned' : 'read');
-  if (unread) steps.push('unread');
+  const step =
+    notice.pinned && !pinned ? 'unpinned' : unread ? 'unread' : pinned ? 'pinned' : 'read';
   try {
-    for (const step of steps) {
-      await change('PATCH', `${ALL}/threads/${notice.id}?to-status=${step}`, undefined, {
-        forget: [],
-      });
-    }
+    await change('PATCH', `${ALL}/threads/${notice.id}?to-status=${step}`, undefined, {
+      forget: [],
+    });
     update(notice.id, { unread, pinned });
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
@@ -140,10 +135,11 @@ const update = (id: number, now: Partial<Notice>) => {
   );
 };
 
-/** Marks everything that the filters let through, up to the time when the list was written. */
-export async function markAll(wanted: Wanted, { path, at }: Listing) {
-  const query = new URLSearchParams();
-  if (at) query.set('last_read_at', at);
+/** Never send an unbounded update if the list has no position. */
+export async function markAll(wanted: Wanted, { path, through }: Listing) {
+  if (!through) return load(path);
+  const query = new URLSearchParams({ through });
+  if (wanted.show === 'pinned') query.set('status-types', 'pinned');
   if (wanted.kind !== 'all') query.set('subject-type', wanted.kind);
   await change('PUT', `${placeOf(wanted)}?${query}`, undefined, { forget: [] });
   await load(path);

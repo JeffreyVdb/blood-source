@@ -76,6 +76,15 @@ priv fn filter_of(call: httpd.Call, id: u32, repository: Option<i64>) -> bs.foll
     }
 }
 
+/// Bind the list position to its reader and keep the server's event and delivery numbers private.
+priv fn through(token: str, account: i64) -> bs.following.Through needs { bs.secrets.Vault } fails { bs.web.Refusal } {
+    let bad = bs.web.refuse(422, .BadField { field: "through" })
+    if token.len() > 512 { fail bad }
+    let bytes = std.enc.base64_decode_vec(token, .UrlNoPad) ?? fail bad
+    let plain = bs.secrets.Vault.unseal(bytes, "notifications/$account") ?? fail bad
+    std.json.decode<bs.following.Through>(plain) ?? fail bad
+}
+
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let _ = call.set_header("Cache-Control", "private, no-cache")
     bs.web.say_for_whom(mut call)
@@ -87,6 +96,9 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let writing = id == CHANGE || id == MARK || id == MARK_HERE
     if writing {
         let f = filter_of(call, id, repository)?
+        if id != CHANGE && call.query("through") is .Some(token) {
+            f.through = .Some(through(token, who.account_id() ?? 0)?)
+        }
         let total = bs.web.from_work(try bs.following.Inbox.mark(who, f, call.query("to-status") ?? "read"))?
         let _ = call.set_header("X-Total-Count", "$total")
         return call.reply(http.Response.empty(205))?
@@ -96,6 +108,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let stamp = bs.web.from_work(try bs.following.Inbox.stamp(who))?
     if prior is .Some(v) && v.generation == stamp.generation && bs.web.unchanged(mut call, v, true)? { return }
     let total: i64 = 0
+    let newest: i64 = 0
     let body = if id == NEW {
         std.json.encode(Count { new: bs.web.from_work(try bs.following.Inbox.count(who))? })
     } else {
@@ -105,12 +118,18 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let .Some(n) = result.items.get_view(0) else { fail bs.web.missing() }
             std.json.encode(thread(n.to_owned(), site))
         } else {
+            if result.items.get_view(0) is .Some(first) {
+                for n in result.items { newest = std.num.max(newest, n.event_id) }
+                let seen = bs.following.Through { event: newest, generation: first.generation }
+                let sealed = bs.secrets.Vault.seal(std.json.encode(seen), "notifications/${who.account_id() ?? 0}") ?? fail bs.web.refuse(503, .Busy { with: .Requests })
+                let _ = call.set_header("Blood-Source-Through", std.enc.base64_str(sealed, .UrlNoPad))
+            }
             total = result.total
             bs.web.set_page_headers(mut call, f.page, total)
             std.json.encode([thread(n, site) for n in result.items])
         }
     }
-    let tag = bs.web.page.sha256_hex(std.bytes.of_str("$total $body"))
+    let tag = bs.web.page.sha256_hex(std.bytes.of_str("$total $newest $body"))
     let date = stamp.date.clone()
     if prior is .Some(v) {
         if v.tag == tag { date = v.date.clone() }
