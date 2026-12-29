@@ -65,6 +65,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
         Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
         Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
+        Setting { key: "runners.binaries", about: "Trusted directory of runner downloads for the other architecture, by commit." },
         Setting { key: "runners.discovery", default: "off", about: "Where this server tells machines of the private network that look for it who it is: off, tailscale, or an address and port of Tailscale such as 100.64.1.2:3417." },
         Setting { key: "runners.tailscale", default: "tailscale", about: "The program of Tailscale: a name to look for in the directories of the system, or an absolute path." },
         Setting { key: "worker.user", about: "The user of this machine that the worker runs as, if it is a service of its own. Only for blood-source.service, which sets it." },
@@ -185,6 +186,7 @@ pub struct ActionsConfig {
 
 /// How machines of a private network find this server.
 pub struct RunnersConfig {
+    pub binaries: Option<str>,
     pub discovery: bs.tailnet.Listening,
     /// The program of Tailscale.
     pub tailscale: str,
@@ -272,6 +274,7 @@ priv fn read_config(mut r: Reader) -> Config {
             artifacts_mb: take(mut r, "actions.artifacts_mb", { text => read_number(text, 0, 104_857_600) }) ?? 0,
         },
         runners: RunnersConfig {
+            binaries: take(mut r, "runners.binaries", read_optional_path) ?? .None,
             discovery: take(mut r, "runners.discovery", read_discovery) ?? .Off,
             tailscale: take(mut r, "runners.tailscale", read_program) ?? "",
         },
@@ -321,7 +324,7 @@ priv fn read_oidc(mut r: Reader, has_public_url: bool) -> Option<OidcConfig> {
     let client_id = take(mut r, "oidc.client_id", { text => read_words(text, 255) }) ?? ""
     let client_secret = take(mut r, "oidc.client_secret", { text => read_words(text, 4096) }) ?? ""
     let name = take(mut r, "oidc.name", { text => read_words(text, 60) }) ?? ""
-    let ca_file = take(mut r, "oidc.ca_file", read_ca_file) ?? .None
+    let ca_file = take(mut r, "oidc.ca_file", read_optional_path) ?? .None
     // A secret whose file cannot be read is empty too. That mistake has been noted already.
     if missing.len() == OIDC_NEEDED.len() || r.mistakes.len() > before { return .None }
     if !missing.is_empty() {

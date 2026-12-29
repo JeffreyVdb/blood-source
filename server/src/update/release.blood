@@ -328,15 +328,19 @@ pub fn parse_sha256sums(text: str, target: str, wanted_version: Option<str>) -> 
 
 /// Checks that `path` is a regular little-endian ELF binary for `target`.
 pub fn check_elf_arch(path: str, target: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    if !(st.kind is .File) || st.len < 20 { return false }
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok() ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    matches_target(fd, target)
+}
+
+pub fn matches_target(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
     let expected: u64 = match target {
         "linux-x64" => 62,
         "linux-arm64" => 183,
         _ => return false,
     }
-    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
-    if !(st.kind is .File) || st.len < 20 { return false }
-    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok() ?? return false
-    defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(20)
     let n = (try std.sys.Fs.read_at(fd, 0, 20, mut buf)).ok() ?? return false
     if n < 20 || buf.len() < 20 { return false }

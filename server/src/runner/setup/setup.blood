@@ -12,6 +12,7 @@ pub struct Trouble { pub what: str, pub details: Vec<str> = [], pub next: str = 
 
 /// What the calls in native.c do.
 pub shareable extern service Sys {
+    fn code(use_stdin: i32, mut out: [u8]) -> i32 = "bs_setup_code"
     priv fn send(@ptr address: [u8], port: u32, text: [u8]) -> i32 = "bs_setup_send"
     priv fn connect(@ptr address: [u8], port: u32, limit_ms: u32) -> i32 = "bs_setup_connect"
     priv fn answers(places: [u8], limit_ms: u32, observe_ms: u32, mut out: [u8], mut why: [u8]) -> i32 = "bs_setup_answers"

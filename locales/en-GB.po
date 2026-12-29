@@ -17339,32 +17339,32 @@ msgstr ""
 
 #. A heading.
 msgctxt "runners.machines"
-msgid "Machines that do the work"
+msgid "Runner machines"
 msgstr ""
 
-#. Below “Machines that do the work”.
+#. Below “Runner machines”.
 msgctxt "runners.aboutRepository"
-msgid "A runner is a machine that does what workflows say. These take jobs of this repository."
+msgid "These runners take jobs from this repository."
 msgstr ""
 
-#. Below “Machines that do the work”.
+#. Below “Runner machines”.
 msgctxt "runners.aboutOrganisation"
-msgid "A runner is a machine that does what workflows say. These take jobs of the repositories of this organisation."
+msgid "These runners take jobs from repositories in this organisation."
 msgstr ""
 
-#. Below “Machines that do the work”.
+#. Below “Runner machines”.
 msgctxt "runners.aboutAccount"
-msgid "A runner is a machine that does what workflows say. These take jobs of your repositories."
+msgid "These runners take jobs from your repositories."
 msgstr ""
 
-#. Below “Machines that do the work”.
+#. Below “Runner machines”.
 msgctxt "runners.aboutServer"
-msgid "A runner is a machine that does what workflows say. These are all of this server."
+msgid "All runners on this server. Usage refreshes every 30 seconds while this page is open."
 msgstr ""
 
 #. In place of a list of machines.
 msgctxt "runners.none"
-msgid "There is none yet, so nothing can run."
+msgid "No runners yet. Add a machine below to run workflows."
 msgstr ""
 
 #. Below a list that is cut off.
@@ -17464,7 +17464,7 @@ msgstr ""
 
 #. At a machine: it takes no jobs of people who may not write in the repository.
 msgctxt "runners.notOutside"
-msgid "Nothing from outside"
+msgid "No outside jobs"
 msgstr ""
 
 #. The state of a machine: it asks for jobs.
@@ -17479,7 +17479,7 @@ msgstr ""
 
 #. The state of a machine that has not asked for a job yet.
 msgctxt "runners.neverSeen"
-msgid "Never seen yet"
+msgid "Waiting for first contact"
 msgstr ""
 
 #. The state of a machine: it takes no new jobs.
@@ -17626,27 +17626,152 @@ msgstr ""
 
 #. Below “Add a runner”. blood-source and Podman are names of programs.
 msgctxt "runners.addAbout"
-msgid "This needs a Linux machine with Podman. The command downloads the installer from this server, gets blood-source {version} from a signed release or from this server, and sets up the runner with the options you choose. By default it says what it is going to do, and asks first."
+msgid "Use a Linux machine with Podman. Setup installs blood-source {version} as root, so only continue if you trust this server."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
 msgctxt "runners.showCommand"
-msgid "Show the command"
+msgid "Get setup command and code"
 msgstr ""
 
 #. On a button: another command to paste on another machine appears.
 msgctxt "runners.anotherCommand"
-msgid "Make another one"
+msgid "Generate a new code"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.jobSlots"
+msgid "{used} of {total} job slots in use"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.full"
+msgid "At capacity"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.sampled"
+msgid "Updated <time/>"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.noSample"
+msgid "No recent resource report"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.logical"
+msgid "{cpus} logical CPUs"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.cpuLoad"
+msgid "{percent}% busy"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.cpuTitle"
+msgid "Host CPU"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.ramTitle"
+msgid "Host memory"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.diskTitle"
+msgid "Job storage"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.usedOf"
+msgid "{used} of {total} used"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.freeOf"
+msgid "{available} of {total} available"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.cpuLimit"
+msgid "Runner limit of {cpus} CPUs"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.ramLimit"
+msgid "Runner limit of {size}"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.runnerMemory"
+msgid "Runner using {used} of {limit}"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.inMiB"
+msgid "{size} MiB"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.inGiB"
+msgid "{size} GiB"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.targets"
+msgid "Installer available for {platforms}."
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.noTarget"
+msgid "This server has no downloads. Use a matching Linux binary in the current directory."
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.direct"
+msgid "Use a local ./blood-source binary instead"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.directHint"
+msgid "Choose this if you already have the matching version for this machine."
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.customise"
+msgid "Customise resources and setup"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.defaults"
+msgid "By default, jobs share half the CPUs and memory. Setup shows the plan before making changes."
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.codeHint"
+msgid "Keep this code private. It works once and expires at {time}. After setup, check that the machine appears online above."
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.dismissCode"
+msgid "Hide command and code"
+msgstr ""
+
+#. Runner setup or machine resource reading.
+msgctxt "runners.expiredCode"
+msgid "This code expired. Generate a new one to finish setup."
 msgstr ""
 
 #. The first words above a command.
 msgctxt "runners.pasteThis"
-msgid "Paste this on the machine."
+msgid "1. Run this command on the runner"
 msgstr ""
 
-#. After “Paste this on the machine.” install.sh is the name of the installer script.
+#. Second step of registration. Runner code is the English terminal prompt.
 msgctxt "runners.pasteAbout"
-msgid "Run the command, then paste the code when asked. Keep it private. It works once and expires in an hour. Only run install.sh if you trust this server with root access."
+msgid "2. At the Runner code prompt, paste this code and press Enter. Input stays hidden."
 msgstr ""
 
 #. On a button.
@@ -17876,7 +18001,7 @@ msgstr ""
 
 #. Below “Do not ask before making changes”. --yes is a command-line flag and stays as it is.
 msgctxt "runners.yesHint"
-msgid "Passes --yes so setup runs without prompting."
+msgid "Skips confirmation of the setup plan. You still need the code for a new runner."
 msgstr ""
 
 #. Toggle in the edit runner dialog for generating a reconfiguration command.
@@ -17886,7 +18011,7 @@ msgstr ""
 
 #. Introduction inside “Resources on the machine”.
 msgctxt "runners.machineSettingsAbout"
-msgid "Memory, processors and concurrency live on the runner itself. Choose what to change and run this command on the machine — jobs that are running go on. If blood-source is not on PATH, use /var/lib/blood-source-runner/program/blood-source (or program/blood-source inside your custom data directory)."
+msgid "Run this command on the machine. Limits apply immediately, so let running jobs finish before reducing memory. If blood-source is not on PATH, use /var/lib/blood-source-runner/program/blood-source or program/blood-source in your data directory."
 msgstr ""
 
 #. Label above the generated update command inside the edit runner dialog.

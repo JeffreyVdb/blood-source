@@ -145,6 +145,10 @@ A job that is over answers 409 `job-done`, and only to its own token. Every othe
 
 The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. Invalid ones are left out, because an annotation must not keep a job from ending. The summary has at most 1 MiB. Control characters are replaced, except line feeds and tabs in messages and the summary. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
 
+### Runner resources
+
+An approved runner can include `resources` with a claim. With no slot free it sends `free: 0` and `wait: 0`, which returns 204 without assigning work. The server timestamps the readings. They have no effect on scheduling. The object contains `slots` and optional `cpus`, `busy_percent`, `memory`, `available`, `disk`, `disk_used`, `quota`, `memory_limit` and `memory_current`. Sizes are MiB and CPU quota is in thousandths of a CPU. See [the overview](RUNNERS.md#reading-the-overview) for scope and lifetime.
+
 ### The answer to `claim`
 
 One JSON object. It is the only answer of the server that has secrets in it, and has `Cache-Control: no-store`.

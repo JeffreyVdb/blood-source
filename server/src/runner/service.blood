@@ -70,10 +70,11 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
     let children = std.sync.Shared.new_mutex<Vec<Child>>([])
     std.Log.log(.Info, "runner", "The runner is ready", [.Str("name", name), .Str("server", c.server), .Uint("slots", c.slots), .Uint("jobs", desk.busy.load(.SeqCst))])
+    let group = std.sys.Env.var(GROUP_VARIABLE) ?? ""
     let out = scope {
-        let asking = fork { ask_for_jobs(c, config, home, podman, server, desk, children) }
+        let asking = fork { ask_for_jobs(c, config, home, podman, server, desk, children, group) }
         let tidying = fork { keep_tidy(c, home, podman, desk) }
-        let out = try look_after(c, config, home, podman, desk, children, signals, std.sys.Env.var(GROUP_VARIABLE) ?? "")
+        let out = try look_after(c, config, home, podman, desk, children, signals, group)
         desk.ends.store(1, .SeqCst)
         // A request may still wait for its answer for a minute. Its number is on the disk, so the next start gets that job.
         let until = now_ms() + 5000
@@ -119,18 +120,28 @@ priv fn drop_unbegun(home: Home, podman: Podman, id: u64) needs { Host } fails {
 // Asking
 
 priv fn ask_for_jobs(
-    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>,
+    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, group: str,
 ) needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } {
+    let next_sample: u64 = 0
+    let previous: Option<Ticks> = .None
     let patience = Patience.new()
     let last_word = ""
     while desk.ends.load(.SeqCst) == 0 {
         let busy = desk.busy.load(.SeqCst)
+        let stats = ""
+        if now_ms() >= next_sample {
+            next_sample = now_ms() + 30_000
+            let info = reading(c.slots, home.room, group, mut previous)
+            stats = ",\"resources\":${std.json.encode(info)}"
+        }
         if busy >= c.slots {
+            // No pending claim or job token is involved. Even an older server knows free=0 means no job.
+            if stats != "" { let _ = server.post("claim", "{\"claim\":\"runner-at-capacity\",\"free\":0,\"wait\":0$stats}", 5000) }
             std.tasks.sleep(std.time.millis(250)) ?? ()
             continue
         }
         let began = now_ms()
-        let went = try ask_once(c, config, home, podman, server, desk, children, c.slots - busy)
+        let went = try ask_once(c, config, home, podman, server, desk, children, c.slots - busy, stats)
         let (word, wait) = match went {
             .Ok(w) => ("", w),
             .Err(e) => (e.what, Option<u64>.Some(0)),
@@ -151,10 +162,10 @@ priv fn ask_for_jobs(
 
 /// Asks for one job. `None` if there was one, otherwise how long the server wants to be left alone.
 priv fn ask_once(
-    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, free: u64,
+    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, free: u64, stats: str,
 ) -> Option<u64> needs { Host, copenssl.Sys, std.Log } fails { Trouble } {
     let claim = current_claim(home)?
-    let body = "{\"claim\":\"$claim\",\"free\":$free,\"wait\":$WAIT_S}"
+    let body = "{\"claim\":\"$claim\",\"free\":$free,\"wait\":$WAIT_S$stats}"
     match server.post("claim", body, WAIT_MS) {
         .Good { status, body: said, wait_ms } => {
             if status == 204 || said.trim() == "" { return .Some(wait_ms) }

@@ -240,6 +240,21 @@ uint64_t bs_runner_free(const uint8_t *path, size_t size) {
     return s.f_frsize != 0 && s.f_bavail > UINT64_MAX / s.f_frsize ? UINT64_MAX : (uint64_t)s.f_bavail * s.f_frsize;
 }
 
+/* Count online logical CPUs and usable workspace space, excluding blocks reserved for root. */
+uint64_t bs_runner_cpus(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (uint64_t)n : 0;
+}
+
+int32_t bs_runner_disk(const uint8_t *path, size_t size, uint64_t *out, size_t count) {
+    struct statvfs s;
+    if (count != 2 || !size || path[size - 1] || statvfs((const char *)path, &s) != 0 ||
+        !s.f_frsize || s.f_blocks > UINT64_MAX / s.f_frsize || s.f_bfree > s.f_blocks || s.f_bavail > s.f_bfree) return -1;
+    out[0] = (s.f_blocks - s.f_bfree + s.f_bavail) * s.f_frsize;
+    out[1] = (s.f_blocks - s.f_bfree) * s.f_frsize;
+    return 0;
+}
+
 /* The bytes that the file at `path`, which ends with a 0, takes on its disk. A hole in it takes none. Without an answer: none. */
 uint64_t bs_runner_allocated(const uint8_t *path, size_t size) {
     struct stat s;

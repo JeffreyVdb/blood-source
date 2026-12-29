@@ -230,6 +230,17 @@ class Runners(Case):
     def state(self, name):
         return next((r for r in self.ours("ada", "GET", "admin/runners") if r["name"] == name), None)
 
+    def test_only_managers_see_resource_readings(self):
+        self.with_actions()
+        machine = self.runner()
+        machine.claim(want=204, free=0, resources={"slots": 2, "cpus": 8, "busy_percent": 92, "disk": 8192, "disk_used": 4096})
+        managed, = self.ours("ada", "GET", "page/admin/runners")["machines"]["list"]
+        shared, = self.ours("bob", "GET", "page/bob/tool/settings/runners")["machines"]["list"]
+        self.assertEqual((managed["id"], managed["resources"]["busy_percent"]), (shared["id"], 92))
+        self.assertTrue(managed["sampled_at"])
+        self.assertIsNone(shared["resources"])
+        self.assertIsNone(shared["sampled_at"])
+
     def test_nobody_becomes_a_runner_by_asking(self):
         machine = Machine(self)
         self.assertEqual(machine.call("GET", "self")[0], 401)

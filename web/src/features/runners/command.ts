@@ -378,7 +378,7 @@ function pushTrailingFlags(args: string[], values: SetupValues): void {
 /** Both forms use the same command. Read a new registration code from the terminal. */
 function setupCommand(
   values: SetupValues,
-  registration?: { site: URL; local: boolean; hasReleaseKey: boolean },
+  registration?: { site: URL; local: boolean; hasReleaseKey: boolean; direct: boolean },
 ): string {
   const args: string[] = [];
   if (registration) {
@@ -387,9 +387,13 @@ function setupCommand(
     const proxy = local ? " --noproxy '*'" : '';
     const installer = shellQuote(site.origin + '/api/blood-source/v1/runner/install.sh');
     const source = hasReleaseKey === false ? ' --from-server' : '';
-    args.push(
-      `curl -qfsS${protocol}${proxy} ${installer} | sudo bash -s -- --runner${source} --server ${shellQuote(site.origin)} --code-file '/dev/tty'`,
-    );
+    const ca = values.caFile.trim();
+    const trust = ca ? ` --cacert ${shellQuote(ca)}` : '';
+    // Download completely before invoking sudo. Leave stdin for both prompts.
+    const start = registration.direct
+      ? 'sudo ./blood-source runner setup'
+      : `(script=$(mktemp) && trap 'rm -f -- "$script"' EXIT && curl -qfsS${protocol}${proxy}${trust} ${installer} -o "$script" && sudo bash "$script" --runner${source}`;
+    args.push(`${start} --server ${shellQuote(site.origin)} --code-file -`);
     const name = values.name.trim();
     if (name) args.push('--name', shellQuote(name));
   } else {
@@ -406,13 +410,14 @@ function setupCommand(
   }
 
   pushTrailingFlags(args, values);
-  return args.join(' ');
+  return args.join(' ') + (registration && !registration.direct ? ')' : '');
 }
 
 export function buildAddCommand(
   address: string,
   hasReleaseKey: boolean,
   values: SetupValues,
+  direct = false,
 ): string | undefined {
   let site: URL;
   try {
@@ -423,7 +428,7 @@ export function buildAddCommand(
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
   if (site.protocol !== 'https:' && !(local && site.protocol === 'http:')) return;
   if (!/^[a-zA-Z0-9._:[\]-]+$/.test(site.host) || site.username || site.password) return;
-  return setupCommand(values, { site, local, hasReleaseKey });
+  return setupCommand(values, { site, local, hasReleaseKey, direct });
 }
 
 export function buildUpdateCommand(values: SetupValues): string {
