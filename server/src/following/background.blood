@@ -66,9 +66,16 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
             }
         }
         let d = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => continue }
-        let names = mentioned(e, d, by)?
+        let held = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories r LEFT JOIN notice_starts b ON b.repository_id = r.id
+            WHERE r.id = $repository AND (r.import_hold = 1 OR b.since_event >= ${e.id}))")? != 0
+        let historical = if d.review is .Some(review) {
+            bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0
+        } else if d.line is .Some(line) {
+            bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM line_comments c JOIN reviews v ON v.id = c.review_id WHERE c.id = $line AND v.historical = 1)")? != 0
+        } else { false }
+        let names: Vec<str> = if held || historical { [] } else { mentioned(e, d, by)? }
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            enqueue(e, d, repository, by, names)?
+            if !held && !historical { enqueue(e, d, repository, by, names)? }
             advance(e.id)?
             if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
         } })?
@@ -91,11 +98,11 @@ priv fn mentioned(e: bs.events.Event, d: Detail, by: i64) -> Vec<str> needs { sq
         sql"SELECT body FROM timeline WHERE id = $entry AND issue_id = $id AND actor_id = $by AND deleted_at IS NULL AND kind = 'comment'"
     } else if d.line is .Some(line) {
         sql"SELECT c.body FROM line_comments c JOIN reviews v ON v.id = c.review_id
-            WHERE c.id = $line AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL"
+            WHERE c.id = $line AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL AND v.historical = 0"
     } else if d.review is .Some(review) {
-        sql"SELECT body FROM reviews WHERE id = $review AND issue_id = $id AND author_id = $by AND submitted_at IS NOT NULL
+        sql"SELECT body FROM reviews WHERE id = $review AND issue_id = $id AND author_id = $by AND submitted_at IS NOT NULL AND historical = 0
             UNION ALL SELECT substr(c.body, 1, 4096) AS body FROM line_comments c JOIN reviews v ON v.id = c.review_id
-            WHERE c.review_id = $review AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL LIMIT 21"
+            WHERE c.review_id = $review AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL AND v.historical = 0 LIMIT 21"
     } else { sql"SELECT title || char(10) || body AS body FROM issues WHERE id = $id AND deleted_at IS NULL" }
     let names: Vec<str> = []
     for t in bs.work.all<Text>(q)? {
@@ -181,7 +188,7 @@ priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure 
         LEFT JOIN issues i ON i.id = ${t.issue_id} AND i.repository_id = r.id LEFT JOIN releases l ON l.id = ${t.release_id} AND l.repository_id = r.id
         LEFT JOIN repository_settings s ON s.repository_id = r.id
         LEFT JOIN watches w ON w.repository_id = r.id AND w.account_id = a.id LEFT JOIN subscriptions u ON u.issue_id = i.id AND u.account_id = a.id
-        WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND $available AND ${bs.access.may_notify(release)}
+        WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND r.import_hold = 0 AND $available AND ${bs.access.may_notify(release)}
             AND (w.mode IS NULL OR (w.mode <> 'none' AND w.since_event < ${t.event_id}))
             AND (u.reason IS NULL OR (u.reason <> 'ignored' AND u.since_event < ${t.event_id}))
         ON CONFLICT DO UPDATE SET event_id = excluded.event_id, updated_at = excluded.updated_at, reason = excluded.reason, unread = 1

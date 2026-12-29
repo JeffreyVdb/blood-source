@@ -230,6 +230,17 @@ What it does not give:
 3. A text under `background-work.worker*` in `locales/en-GB.po` and a branch in `TasksSection.tsx`, for the administrators' page.
 4. A test that gives the server a false result of this kind. `server/src/worker/testing/worker_trial.blood` has an example of a kind, and `jobs_tests.blood` of the lies.
 
+## Imported repositories
+
+[`import apply`](IMPORT.md) inserts the Git record directly. It emits no
+ordinary events. An imported repository and its wiki start with
+`import_hold` set and Actions off. The common `has_actions` check covers
+followers and schedules. The owner's explicit switch starts at the newest
+event. No old job, workflow, hook or schedule is enqueued. A new external
+integration needs separate approval and a fresh starting point. Local
+maintenance continues. File collection counts `import_files` until
+publication or abandonment.
+
 ## Who asks for work
 
 A change that needs work adds the task itself. Where that would tie the code of pushes to everything that follows from one, a thread reads the events and asks instead. Its place in the events moves in the same transaction as the tasks, so nothing is left out:
@@ -280,7 +291,7 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Notifications
 
-The migration puts `following` at the newest event. Only live issue, merge request and publication events count. Earlier events, imported rows, references and names without a live author do nothing. No work on a push waits for notifications.
+The migration puts `following` at the newest event. Only live issue, merge request and publication events count. Earlier events, imported rows, historical reviews, references and names without a live author do nothing. While `import_hold` is set nothing is sent. Releasing it records the latest event in `notice_starts`, so a delayed event from the hold cannot slip through. No work on a push waits for notifications.
 
 The first transaction records participants, adds a job to `notice_work` and advances the event cursor. At most 256 jobs wait. Each turn takes at most one new event and delivers to at most 256 accounts in account number order, then puts the unfinished job last. The entries and the new position commit together. A restart picks up both. An older delivery cannot replace a newer one. A choice records the latest event number so a delayed event cannot undo a choice. Leaving a conversation wins over watching the repository. Muting the repository wins over both.
 

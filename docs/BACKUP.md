@@ -238,3 +238,13 @@ blood-source maintenance run ann/site --full
 - While a backup runs, it waits and tries again later. The exit code is then 3.
 
 The server also counts the commits that profiles show. If those numbers are wrong, for example after somebody changed a repository by hand, `blood-source activity rebuild [OWNER/NAME]` counts again.
+
+## During an import
+
+The database snapshot defines the published set. Git staging keys in
+`import_staging` are invisible to readers and recognised by doctor. A
+snapshot can include temporary large-file holds in `import_files`. Restored
+servers release these and queue unpublished keys for normal removal during
+startup. Pull and review refs in `import_refs` are checked along with the
+push record. After a restore, review the source identity and plan again.
+See [import](IMPORT.md) for the limits of resuming a copy.

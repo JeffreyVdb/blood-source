@@ -44,7 +44,7 @@ pub struct Arguments {
 /// The options that every command takes, before or after its name.
 @derive(cli.Command)
 pub struct Globals {
-    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]")
+    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]. For import plan, the old app.ini")
     pub config: Option<str>,
     @cli.Command(value_name: "DIR", section: "Global Options", help: "Keep everything in DIR [default: /var/lib/blood-source]")
     pub data: Option<str>,
@@ -83,6 +83,8 @@ another disk or machine, and check them with "backup verify". They hold
 all of the server's data, so keep them private. The configuration file is not in
 them."#)
     Backup(BackupArguments),
+    @cli.Command(help: "Plan a move from a local Forgejo or Gitea installation")
+    Import(ImportArguments),
     @cli.Command(help: r#"Fill an empty data directory from a backup
 
 The server must be stopped. A directory that is not empty is refused, so nothing
@@ -199,6 +201,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Migrate(a) => migrate(globals, a)?,
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
+        .Import(a) => import_command(globals, a)?,
         .Restore(a) => restore(globals, a)?,
         .Admin(a) => admin(globals, a)?,
         .Maintenance(a) => maintenance(globals, a)?,

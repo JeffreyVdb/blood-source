@@ -164,7 +164,7 @@ priv fn names_of(ids: Vec<i64>) -> Map<i64, str> needs { bs.issues.Issues } fail
     let wanted: std.Set<i64> = std.Set.new()
     let each = [id for id in ids if wanted.insert(id)]
     let out: Map<i64, str> = Map.new()
-    for a in bs.web.from_work(try bs.issues.Issues.people(each))? { out.insert(a.id, a.name.clone()) }
+    for a in bs.web.from_work(try bs.issues.Issues.people(each))? { out.insert(a.id, if a.name == "" { a.full_name.clone() } else { a.name.clone() }) }
     out
 }
 

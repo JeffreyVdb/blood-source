@@ -87,6 +87,8 @@ layer KeysIn(path: str): bs.link.Keys needs { std.sys.Fs } {
 }
 
 layer Echo: bs.link.Admin {
+    fn receive(stream: bs.link.Stream) fails { bs.link.NotNow } { fail bs.link.NotNow { message: "No imports." } }
+
     fn answer(request: str) -> str fails { bs.link.NotNow } {
         if request.contains("fail") { fail bs.link.NotNow { message: "Not now." } }
         request.clone()

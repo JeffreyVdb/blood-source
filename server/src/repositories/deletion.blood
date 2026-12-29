@@ -59,6 +59,7 @@ priv fn bring_back(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Repo
     let name = wanted ?? r.name.clone()
     bs.names.check_repository(name) catch { e => fail Failure.BadName(e) }
     let (key, at) = (bs.names.key(name), now())
+    check_reservation(r.owner_id, key)?
     let _ = run_named(sql"UPDATE repositories SET name = $name, name_key = $key, deleted_at = NULL, deleted_by = NULL, purge_after = NULL,
         updated_at = $at WHERE id = $id")?
     end_redirect(r.owner_id, key)?

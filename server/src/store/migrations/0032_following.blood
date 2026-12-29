@@ -1,8 +1,18 @@
 /// Stars, subscriptions and the inbox. See docs/BACKGROUND-WORK.md.
 namespace bs.store
 
-priv const M0031: str = r#"
+priv const M0032: str = r#"
 INSERT INTO event_consumers (name, position, updated_at) SELECT 'following', coalesce(max(id), 0), 0 FROM events;
+
+-- A delayed event from the time of an import hold must not become news when the hold ends.
+CREATE TABLE notice_starts (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    since_event INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER start_after_import AFTER UPDATE OF import_hold ON repositories WHEN old.import_hold = 1 AND new.import_hold = 0 BEGIN
+    INSERT INTO notice_starts (repository_id, since_event) SELECT new.id, coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id) DO UPDATE SET since_event = excluded.since_event;
+END;
 
 CREATE TABLE stars (
     repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,

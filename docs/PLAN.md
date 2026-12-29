@@ -171,7 +171,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
 - **Waiting** lists work that needs you. Notifications follow in phase 4b.
-- **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
+- **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
 
@@ -179,6 +179,11 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 
 - Stars are public bookmarks. Watching everything, participating and hearing nothing are separate choices. Without a choice you hear about conversations you join.
 - One notification per person and subject. New activity makes it unread again. The server checks rights when listing, counting and marking. A switch hides the part and its notifications together.
+
+*Planning a move.* [IMPORT.md](IMPORT.md) describes the command and the design for copying later.
+
+- **The command reads the old installation.** The server gets no new access to files. SQLite sees only private copies of the database and WAL. That costs extra space and avoids creating side files in the old directory.
+- **Check the layout before counting.** The [four release lines](OLD-LAYOUT.md) include several layouts. Both Forgejo lines shared the numeric version markers but differed in the set of migrations.
 
 *Dependencies*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
 
@@ -624,6 +629,10 @@ From phase 4b:
 *Following*
 - The API works. The pages and header are still to come. No mail or webhooks for stars and watching.
 - No blocking people yet. A full inbox keeps what is there and stops taking new subjects until there is room.
+
+*Import*
+- [`import plan` and `import apply`](IMPORT.md) cover local SQLite layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). Apply copies accounts, organisations, teams, repositories with Git history and wikis, and LFS. A retry skips published repositories.
+- Discussions, attachments, releases, most settings, pictures, catching up and independent verification remain.
 
 *Signed commits*
 - Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.
