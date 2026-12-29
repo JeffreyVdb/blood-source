@@ -786,6 +786,16 @@ class Installed(Machine):
 
 
 class DataDirectory(Machine):
+    @unittest.skipUnless(Path("/sys/fs/selinux/enforce").exists(), "needs SELinux")
+    def test_interrupted_labels(self):
+        contexts = ("semanage", "fcontext", "-l", "-C", "-n")
+        before = sudo(*contexts, check=True).stdout
+        self.addCleanup(self.clear)
+        self.cut_setup(["setup", "--server", self.server.url, *self.options, "--no-wait"], "SELinux labels")
+        self.assertIn(f"{BASE}/state/run(?#blood-source-", sudo(*contexts, check=True).stdout)
+        runner("remove", "--yes", check=True)
+        self.assertEqual(sudo(*contexts, check=True).stdout, before)
+
     def test_refused_parents(self):
         parent = Path(sudo("mktemp", "-d", "/mnt/ci-XXXXXX", check=True).stdout.strip())
         self.addCleanup(sudo, "rmdir", parent, check=True)

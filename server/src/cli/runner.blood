@@ -186,15 +186,11 @@ priv fn setup_names(base: bs.runner.setup.Names, a: RunnerSetup) -> bs.runner.se
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
     let base = names_of(a.as_name)?
     require_root("setup")?
-    let enforce = std.sys.Fs.read_text("/sys/fs/selinux/enforce") ?? ""
-    let unsupported = Problem { what: "Setting up a new runner with SELinux enforcing is not supported yet.", next: "Nothing was changed. See docs/RUNNERS.md for supported systems." }
-    // Refuse before creating a lock file, then check again in case removal finished in between.
-    if enforce.trim() == "1" && bs.runner.setup.refuse_new_runner(enforce, bs.runner.setup.read_mark(base)) { fail unsupported }
+    bs.runner.setup.require_label_tools() catch { t => fail trouble_told(t) }
     if a.data_dir is .Some(_) { let _ = setup_names(base, a)? }
     let lock = lock_runner(base)?
     defer std.sys.Fs.close_quiet(move lock)
     let old = bs.runner.setup.read_mark(base)
-    if bs.runner.setup.refuse_new_runner(enforce, old) { fail unsupported }
     let n = setup_names(base, a)?
     let strangers = bs.runner.setup.strangers(n, a.ca_file is .Some(_))
     if !strangers.is_empty() {
@@ -391,7 +387,7 @@ priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem
 }
 
 /// `state` is the size of the disk for logs, which stays as it is once it is there.
-priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, state: u64, is_new: bool, is_open: bool) -> str {
+priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, state: u64, is_new: bool, is_open: bool) -> str needs { std.sys.Fs } {
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     let memory = if w.memory_all { "all memory except the system reserve (${bs.runner.setup.size_text(w.memory)} for jobs)" } else { "${bs.runner.setup.size_text(w.memory)} of memory" }
     let cpus = if w.processors_all { "all processors" } else { "${bs.runner.setup.parts_text(w.processors)} processors" }
@@ -403,6 +399,7 @@ priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, state: u
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
         "start the service ${n.unit()}, now and with the machine",
     ] { out.push("\n  - $line") }
+    if bs.runner.selinux() { out.push("\n  - set SELinux file contexts for the runner under ${n.base()}") }
     if w.memory_all || w.processors_all { out.push("\n\nUsing all available resources can slow this machine down.") }
     if is_open { out.push("\n\nThe address begins with http://. Everybody on the way can read and change jobs and their secrets. Use https:// if the server has it.") }
     out.push("\n\"sudo ${n.program()} runner remove\" takes all of it back.")

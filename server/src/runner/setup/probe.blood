@@ -5,7 +5,7 @@ namespace bs.runner.setup
 priv const PROBES: u64 = 5
 
 @derive(std.Json)
-pub struct Probed { pub checks: Vec<Check>, pub notes: Vec<str> }
+pub struct Probed { pub checks: Vec<Check>, pub notes: Vec<str>, pub context: str = "" }
 
 pub fn probe(t: Task) -> Probed needs { Host } {
     let notes: Vec<str> = []
@@ -23,7 +23,7 @@ pub fn probe(t: Task) -> Probed needs { Host } {
         one("processes", if born >= t.processes { ["It could start $born processes."] } else { [] }, "The limit of processes holds."),
         one("memory", if ate != 0 { ["It could use ${size_text(t.memory)}."] } else { [] }, "The limit of memory holds."),
     ]
-    Probed { checks, notes }
+    Probed { checks, notes, context: text_of("/proc/self/attr/current").replace("\0", "") }
 }
 
 priv fn one(name: str, bad: Vec<str>, good: str) -> Check { Check { name: name.clone(), good: bad.is_empty(), what: if bad.is_empty() { good.clone() } else { several(bad) } } }

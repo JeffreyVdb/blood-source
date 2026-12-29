@@ -1,0 +1,74 @@
+/// The service sees these files at different paths. Label only the names setup
+/// owns, never a parent chosen by the operator or the contents of a job.
+namespace bs.runner.setup
+
+/// Before taking the installation lock, which itself creates a file.
+pub fn require_label_tools() needs { std.sys.Fs } fails { Trouble } {
+    if !bs.runner.selinux() { return }
+    for (program, package) in [("semanage", "policycoreutils-python-utils"), ("restorecon", "policycoreutils"), ("chcon", "coreutils")] {
+        if !has_program(program) {
+            fail Trouble { what: "SELinux needs $program to label the runner's files", next: "Nothing was changed. Run ${install_line(family(), [package.clone()])}" }
+        }
+    }
+}
+
+priv fn file_labels(n: Names) -> Vec<(str, str, str)> {
+    let labels: Vec<(str, str, str)> = [
+        // systemd executes the copy from the data disk and makes mount points for shared memory and the resolver.
+        (n.program(), "f", "bin_t"), ("${n.root()}/dev", "d", "device_t"), ("${n.root()}/run", "d", "var_run_t"),
+        // pasta enters the runtime directory and mounts over / and /tmp in its private namespace.
+        ("${n.state()}/run", "d", "user_tmp_t"), (n.root(), "d", "root_t"), ("${n.home()}/tmp", "d", "tmp_t"),
+        // Only the two roots of the self-test, never the state disk as a whole.
+        ("${n.state()}/probe", "d", "container_file_t"), ("${n.state()}/probe-bridge", "d", "container_file_t"),
+    ]
+    // Confined programs such as nft and pasta follow the same links as on the host.
+    for l in ROOT_LINKS { labels.push(("${n.root()}/$l", "l", if l.starts_with("lib") { "lib_t" } else { "bin_t" })) }
+    labels
+}
+
+/// The PCRE comment makes the exact key unique to the installation, even after a kill
+/// between committing the transaction and applying it. Only dots in clean_data_dir are special.
+priv fn label_key(path: str, id: str) -> str { "${path.replace(".", "[.]")}(?#blood-source-$id)" }
+
+/// Missing, present, or changed by the administrator. semanage runs with only PATH in its environment.
+priv fn has_label(local: Vec<str>, key: str, file: str, kind: str) -> Option<bool> {
+    let description = match file { "f" => "regular file", "l" => "symbolic link", _ => "directory" }
+    for line in local {
+        if !line.starts_with(key) { continue }
+        let words = std.text.split_whitespace(line)
+        if words.is_empty() || words[0] != key { continue }
+        if std.text.join(words, " ") != "$key $description system_u:object_r:$kind:s0" { return .None }
+        return .Some(true)
+    }
+    .Some(false)
+}
+
+priv fn label_files(n: Names, id: str, remove: bool) -> Vec<str> needs { Host } fails { Trouble } {
+    if id.len() != 32 || !bs.runner.is_hex(id) { fail foreign(n.mark()) }
+    let why = "Cannot update the SELinux file labels for ${n.name}"
+    let local = call(why, ["semanage", "fcontext", "-l", "-C", "-n"])?.split("\n")
+    let changes = ""
+    let left: Vec<str> = []
+    let apply: Vec<str> = ["restorecon", "-F"]
+    for (path, file, kind) in file_labels(n) {
+        if !remove && file == "l" && !is_there(path) { continue }
+        let key = label_key(path, id)
+        let .Some(present) = has_label(local, key, file, kind) else {
+            if !remove { fail foreign("SELinux file context $key") }
+            left.push("SELinux file context $key")
+            continue
+        }
+        if remove && present { changes.push("fcontext -d -f $file '$key'\n") }
+        if !remove && !present { changes.push("fcontext -a -f $file -t $kind '$key'\n") }
+        apply.push(path.clone())
+    }
+    // One transaction. The usual staging file belongs to root and is cleared on recovery.
+    if changes != "" {
+        let scratch = staged_for(n.mark())
+        stage(scratch, changes, 384, 0, 0)?
+        defer std.sys.Fs.remove(scratch) ?? ()
+        let _ = call(why, ["semanage", "import", "-f", scratch.clone()])?
+    }
+    if !remove { let _ = call(why, apply)? }
+    left
+}

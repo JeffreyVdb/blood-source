@@ -226,7 +226,7 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
     let which = if network == "default" { "probe" } else { "probe-bridge" }
     let root = "${n.state()}/$which"
     let made = does(["mkdir", "--parents", "$root/usr", "$root/proc", "$root/sys", "$root/dev", "$root/tmp", "$root/etc", "$root/run"])
-    for l in ["bin", "sbin", "lib", "lib32", "lib64"] { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
+    for l in ROOT_LINKS { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
     if !made { return no_container(network, "The directory for the container of the test cannot be made.") }
 
     let port: [u32; 1] = [0]
@@ -261,6 +261,10 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
     if s.code != 0 { return no_container(network, "The container of the test did not run: ${s.why()}.") }
     let result = std.json.decode<Probed>(s.out.trim()) catch { std.json.Bad { .. } => return no_container(network, "The container of the test gave no answer.") }
     if result.checks.len() != PROBES { return no_container(network, "The container of the test gave half an answer.") }
+    if w.selinux || bs.runner.selinux() {
+        let good = bs.runner.container_level(result.context) is .Some(_)
+        result.checks.push(Check { name: "SELinux", good, what: if good { "The container runs as ${result.context}." } else { "Expected container_t with private categories, got '${result.context}'." } })
+    }
     for note in result.notes { notes.push("Private network ($network): $note") }
     let out = [Check { name: "${c.name} ($network)", good: c.good, what: c.what.clone() } for c in result.checks]
     out.push(Check {
