@@ -112,7 +112,8 @@ priv fn staying() -> Vec<str> {
         // These end with the account and do not come back.
         "sessions.account_id", "sign_ins.account_id", "transfers.receiver_id", "transfers.sender_id",
         // Nobody sees it while the account is gone, and [[purge_deleted]] deletes it.
-        "avatars.account_id",
+        "avatars.account_id", "stars.account_id", "watches.account_id", "subscriptions.account_id", "notifications.account_id",
+        "mention_budget.actor", "following_totals.account_id",
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
         // Source mappings are historical. Reuse checks that the actual owner is still active.
@@ -170,12 +171,20 @@ priv fn aged() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } { bs.db.
 
 /// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
-    // Until then nobody sees it, because nobody sees the account.
-    bs.db.write({ tx => provide { sql.InTx(tx) } {
-        let over = aged()?
-        let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
-        bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= $over")?
-    } })?
+    // Claim only expired accounts. Each statement commits separately. Even if the clock goes back,
+    // a partly purged account cannot return. Its row in deleted_accounts stays until the last batch.
+    let over = aged()?
+    let _ = bs.db.run(sql"UPDATE deleted_accounts SET purge_after = 0 WHERE purge_after > 0 AND purge_after <= $over")?
+    let due = sql"(SELECT account_id FROM deleted_accounts WHERE purge_after = 0)"
+    for table in ["stars", "watches", "subscriptions", "notifications", "following_totals", "avatars"] {
+        let name = sql.ident(table)
+        loop {
+            let gone = bs.db.run(sql"DELETE FROM $name WHERE rowid IN (SELECT rowid FROM $name WHERE account_id IN $due LIMIT 500)")?
+            if gone < 500 { break }
+        }
+    }
+    let _ = bs.db.run(sql"DELETE FROM mention_budget WHERE actor IN $due")?
+    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after = 0")?
 }
 
 priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {

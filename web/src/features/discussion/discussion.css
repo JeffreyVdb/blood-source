@@ -645,6 +645,10 @@ button.reaction:hover {
 .fact[aria-busy='true'] dt .icon {
   animation: turn 1s linear infinite;
 }
+.issue-notices {
+  min-height: 3em;
+  margin-bottom: var(--s2);
+}
 .fact-people {
   display: grid;
   gap: var(--s2);

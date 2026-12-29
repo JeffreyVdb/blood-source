@@ -436,6 +436,14 @@ def publication(top):
         token = call("admin", "token", "create", "cy", "--name", "reader", "--scopes", "all").decode().strip().splitlines()[-1]
         reader = {"Authorization": "token " + token}
         assert server.ask("GET", base[:-1], **reader)[0] == 200
+        assert not rows("SELECT id FROM notifications") and not rows("SELECT issue_id FROM subscriptions")
+        assert server.ask("PUT", base + "subscription", **reader)[0] == 200
+        assert server.ask("POST", base + "issues/3/comments", {"body": "After import"}, **auth)[0] == 201
+        with waiting.deadline("notify a watcher while Actions is held", 30):
+            while not rows("SELECT id FROM notifications"):
+                time.sleep(0.025)
+        assert rows("""SELECT a.name, i.number, r.import_hold FROM notifications n JOIN accounts a ON a.id=n.account_id
+                       JOIN issues i ON i.id=n.issue_id JOIN repositories r ON r.id=n.repository_id""") == [("cy", 3, 1)]
         draft = rows("SELECT uuid FROM attachments WHERE name='draft.txt'")[0][0]
         for headers, expected in ((reader, 404), (auth, 200)):
             with contextlib.closing(http.client.HTTPConnection(server.address, timeout=20)) as client:

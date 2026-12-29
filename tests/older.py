@@ -1,7 +1,7 @@
 """Takes a database back to an earlier version, for tests that then update it.
 
 What to undo is read from the migrations themselves, so a new one needs nothing here, unless it does
-more than make tables, indexes and columns. Migration 12 also writes the account in whose name jobs act.
+more than make tables, indexes and columns. There is also an account for jobs and an initial position for the inbox.
 """
 
 import pathlib
@@ -50,6 +50,9 @@ def go_back(db, version):
     for table, column in sorted(there - columns):
         if table in kept:
             db.execute(f'ALTER TABLE "{table}" DROP COLUMN "{column}"')
+    # The follower starts at the newest event on installation. Its cursor lives in an older table.
+    if "event_consumers" in kept and "notifications" not in kept:
+        db.execute("DELETE FROM event_consumers WHERE name = 'following'")
     if version < 12:
         db.execute("DELETE FROM accounts WHERE id = -2")
     db.execute("DELETE FROM schema_migrations WHERE version > ?", (version,))

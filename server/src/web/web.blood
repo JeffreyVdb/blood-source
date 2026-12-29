@@ -53,6 +53,8 @@ priv const ACCOUNT: u32 = 44
 priv const SETUP: u32 = 45
 
 priv const WIKI: u32 = 46
+priv const NOTICES: u32 = 49
+priv const FOLLOWING: u32 = 48
 priv const AVATARS: u32 = 47
 
 priv const ISSUES: u32 = 50
@@ -112,7 +114,7 @@ pub bundle Services = {
     bs.references.References,
     bs.templates.Templates,
     // Issues, labels, milestones and settings
-    bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
+    bs.issues.Issues, bs.issues.Labels, bs.settings.Settings, bs.following.Following, bs.following.Inbox,
     // Merge requests
     bs.merges.Merges,
     // Large files
@@ -122,14 +124,14 @@ pub bundle Services = {
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
     // What jobs print and leave behind
-    bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, bs.web.runner.Downloads, bs.store.Bell,
+    bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, Polls, bs.web.runner.Downloads, bs.store.Bell,
     bs.images.ImageProxy,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.setup.Door,
-    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
+    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, Polls, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
     bs.images.ImageProxy,
 }
 
@@ -239,6 +241,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
     add_subject(mut all, SETUP, bs.web.setup.routes())
     add_subject(mut all, WIKI, bs.web.wiki.routes())
+    add_subject(mut all, NOTICES, bs.web.notices.routes())
+    add_subject(mut all, FOLLOWING, bs.web.following.routes())
     add_subject(mut all, AVATARS, bs.web.avatars.routes())
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
@@ -329,6 +333,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         NAMES => bs.web.accountnames.handle(mut call, id)?,
         SETUP => bs.web.setup.handle(mut call, id)?,
         WIKI => bs.web.wiki.handle(mut call, id)?,
+        NOTICES => bs.web.notices.handle(mut call, id)?,
+        FOLLOWING => bs.web.following.handle(mut call, id)?,
         AVATARS => bs.web.avatars.handle(mut call, id)?,
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
@@ -471,7 +477,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.references.References.Live,
             bs.templates.Templates.Live,
             // Issues, labels, milestones and settings
-            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live, bs.following.Following.Live, bs.following.Inbox.Live,
             // Merge requests
             bs.merges.Merges.Live,
             // Actions

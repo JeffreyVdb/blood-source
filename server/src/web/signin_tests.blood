@@ -28,7 +28,7 @@ priv bundle SigninMachine = {
     std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys,
     Pretend, bs.web.TestEngine, bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.web.NoCache, bs.browse.Answers.Nowhere,
     bs.previews.Previews.Nowhere, bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live, bs.web.TestWaiting, bs.web.Quiet, bs.logs.Memory.Live,
-    bs.artifacts.Turns.Live, bs.web.TestWatching, bs.web.TestDownloads, bs.web.TestTraffic, bs.web.TestImageProxy,
+    bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.TestWatching, bs.web.TestDownloads, bs.web.TestTraffic, bs.web.TestImageProxy,
     bs.web.NoVault, bs.web.NoWire, bs.web.NoPayloads, bs.web.WebRouter.Live,
 }
 
@@ -218,6 +218,9 @@ test "an answer says for whom it is, and a page of another account changes nothi
         assert refused.status == 412 && refused.text().contains("other-account")
         assert ask(from_here("DELETE", "session", "").with_header("Cookie", cookie).with_header(whom, "$ada"), db)?.status == 412
         assert who_is(db, his.secret)?.text().contains("\"bob\"")
+        // Nor does it learn how much news the other one has.
+        let count = from_here("GET", "session", "").with_header("Cookie", cookie)
+        assert ask(count.clone().with_header(whom, "$ada"), db)?.status == 412 && ask(count.with_header(whom, "$bob"), db)?.status == 200
         assert ask(rename.with_header(whom, "$bob"), db)?.status == 200
     }
 }

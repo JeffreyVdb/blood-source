@@ -21,7 +21,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Releases | On; notes, assets, drafts, pre-releases | 4b, done ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)) |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b, done. Also the largest files in history, and the setup that keeps large files out of clones ([LARGE-FILES.md](LARGE-FILES.md)) |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4 and template 4b, done. A repository made from a template starts with its own description and without topics, releases or a wiki. See [how it works](ISSUES-AND-MERGE-REQUESTS.md#templates) |
-| Following | Star, watch, notifications | 4b, stars, watches and notifications still to come. The list of what waits for somebody is there since 4 at `/user/waiting` |
+| Following | Star, watch, notifications | 4b, done ([how it works](WEB.md#following)). `/user/waiting` lists work that needs you |
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5: in the interface, in the API and on the command line. Secrets, variables and runners are also for an account and an organisation, runners also for the server. Off until somebody switches them on: [ACTIONS.md](ACTIONS.md#settings) |
 | Packages | On, linked packages | 7b |
 

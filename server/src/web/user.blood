@@ -27,7 +27,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     match id {
         GET => {
             let a = bs.accounts.Accounts.get(who, me.account)?
-            bs.web.reply_json(mut call, 200, bs.web.show_user(call, who, a)?)?
+            bs.web.profile(mut call, who, a)?
         },
         SETTINGS => bs.web.reply_json(mut call, 200, settings_of(bs.accounts.Accounts.get(who, me.account)?))?,
         CHANGE_SETTINGS => {

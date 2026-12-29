@@ -184,7 +184,7 @@ priv fn kinds(p: Place) -> sql.Query {
 }
 
 /// The same for issues of many repositories, `s` being the settings of theirs.
-priv fn kinds_anywhere() -> sql.Query {
+pub fn kinds_anywhere() -> sql.Query {
     sql"((i.is_merge = 0 AND COALESCE(s.has_issues, 1) = 1) OR (i.is_merge = 1 AND COALESCE(s.has_merge_requests, 1) = 1))"
 }
 
