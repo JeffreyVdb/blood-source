@@ -234,6 +234,40 @@ def pull_and_push():
         push(here, work, "copy", "main:refs/heads/new", who="bob")
 
 
+def code_switch():
+    """Switch off while fetching. Neither direction runs again before code comes back."""
+    with worlds(plain, Here) as (there, here):
+        src, work = source(there)
+        here.create("original", "ada", private=False)
+        copy = here.pull(address(there, "ada/src"))["id"]
+        here.synced(copy)
+        here.ask("bob", "POST", "repos/bob/copy/push_mirrors", {"remote_address": address(there, "ada/src"), "interval": "0"}, 200)
+        here.settled(copy, direction="push")
+        before = here.refs(copy)
+        there.commit(work, "more")
+        push(there, work, "src", "main")
+        here.close_gate("off", "after", "fetch")
+        here.sync("bob/copy")
+        here.reached("off")
+        here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": False}, 200)
+        here.open_gate("off")
+        for path in ["mirror-sync", "push_mirrors-sync"]:
+            here.ask("bob", "POST", f"repos/bob/copy/{path}", want=404)
+        here.own("bob", "GET", "bob/copy/mirrors", want=404)
+        here.ask("bob", "GET", "repos/bob/copy/keys", want=404)
+        wait(lambda: not here.is_busy(), why=here.state)
+        assert here.refs(copy) == before
+        here.close_gate("local", "before", "update-ref", here.directory(copy))
+        here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": True}, 200)
+        here.reached("local")
+        # A local copy already uses Bob's place, including for a fork or a second import.
+        here.ask("bob", "POST", "repos/ada/original/forks", {}, 503)
+        here.pull(address(there, "ada/src"), name="another", want=503)
+        here.open_gate("local")
+        here.synced(copy)
+        assert here.check(copy) == there.refs(src)
+
+
 def interrupted_fetch():
     with worlds(plain, Here) as (there, here):
         number, work = source(there)
@@ -534,7 +568,7 @@ def the_disk_is_full():
     assert r.returncode == 0, r.stderr[-3000:]
 
 
-TESTS = [pull_and_push, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
+TESTS = [pull_and_push, code_switch, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
 
 
 def main():

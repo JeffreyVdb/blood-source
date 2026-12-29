@@ -159,10 +159,21 @@ priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { 
     std.text.ascii_lower_str((said.to_str() ?? "").trim())
 }
 
+/// Setup and removal share the per-installation lock with update, then take the machine-wide lock.
+priv fn lock_runner(n: bs.runner.setup.Names) -> std.os.Fd needs { Machine } fails { Problem } {
+    let lock = bs.system.installation_lock(bs.system.runner_lock(n.name), true) catch {
+        e => fail Problem { what: if e.kind is .WouldBlock { "Another installation or update of ${n.name} is busy." } else { "Cannot lock ${n.name}: ${e.kind.message()}." }, next: "Nothing was changed." }
+    }
+    errdefer std.sys.Fs.close_quiet(move lock)
+    bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
+    lock
+}
+
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
     let n = names_of(a.as_name)?
     require_root("setup")?
-    bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
+    let lock = lock_runner(n)?
+    defer std.sys.Fs.close_quiet(move lock)
     let strangers = bs.runner.setup.strangers(n, a.ca_file is .Some(_))
     if !strangers.is_empty() {
         let next = "Nothing was changed. Look what it is, and remove it if nobody needs it. Then run this again."
@@ -385,7 +396,8 @@ priv fn untold(w: bs.runner.setup.Wanted, why: bs.runner.setup.Trouble) -> str {
 
 priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
     require_root("remove")?
-    bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
+    let lock = lock_runner(n)?
+    defer std.sys.Fs.close_quiet(move lock)
     let mark = bs.runner.setup.read_mark(n)
     if mark is .None {
         let had_leftover = bs.runner.setup.clear_leftover(n) catch { t => fail trouble_told(t) }

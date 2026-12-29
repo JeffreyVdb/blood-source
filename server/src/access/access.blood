@@ -121,6 +121,7 @@ pub struct Repository {
     pub is_wiki: bool = false,
     /// Whether its wiki is there: switched on, and not elsewhere.
     pub has_wiki: bool = true,
+    pub parts: Parts = Parts {},
     /// Whether everybody with a name who may read the wiki may write it.
     pub is_open_wiki: bool = false,
 }
@@ -319,6 +320,7 @@ priv fn on_wiki(who: Subject, action: Action, r: Repository) -> Verdict {
 }
 
 priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
+    if need_of(action, r.about) is .Some((part, _)) && !r.parts.offers(part, r.about) { return .Hide }
     if (action == .ReadWiki || action == .WriteWiki) && !r.has_wiki { return .Hide }
     if who is .Known { credential: .Job { rights, .. }, .. } { return if r.is_deleted { .Hide } else { job_on(rights, action, r) } }
     let has = permission(who, r)

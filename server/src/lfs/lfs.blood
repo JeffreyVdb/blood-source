@@ -251,7 +251,8 @@ priv fn person_of(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db } fails
 
 priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fails { Failure } {
     write({ tx => provide { sql.InTx(tx) } {
-        let _ = allowed(who, id, .AdminRepository)?
+        let r = allowed(who, id, .AdminRepository)?
+        if !r.has_code { fail Failure.NotFound }
         let _ = run(sql"UPDATE repositories SET has_lfs = $on WHERE id = $id")?
     } })?
 }
@@ -406,12 +407,13 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
     bs.large.keep(l, move i, { tx, _ => provide { sql.InTx(tx) } {
         // Many can have uploaded for this owner at once, a fork can have taken the room, or the repository has another owner now.
         // The same rule as at the beginning, so that nobody learns more from it. The row of the file itself is there already.
-        let owner = number(sql"SELECT COALESCE((SELECT owner_id FROM repositories WHERE id = $id), 0)")?
+        // For a wiki this checks the switch and address of its parent too.
+        let owner = reading(present, id)?.owner_id
         let is_full = limits.owner > 0 && !is_paid(present, owner, id, sha256)?
             && std.u64.saturating_add(used_by(owner)?, number(sql"SELECT COALESCE((SELECT size FROM large_files WHERE sha256 = $sha256), 0)")?.to_u64()) > limits.owner
         // It can have been deleted a moment ago, and then nothing is added to it.
         let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at, seen_in)
-            SELECT id, $sha256, 'upload', $by, $now, ${last_look(id)} FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
+            SELECT id, $sha256, 'upload', $by, $now, ${last_look(id)} FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_code = 1 AND has_lfs = 1
             ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL, seen_in = excluded.seen_in")?
         if n == 0 { fail Failure.NotFound }
         if is_full { fail Failure.OwnerFull { most: limits.owner } }

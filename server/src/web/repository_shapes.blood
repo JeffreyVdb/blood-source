@@ -146,19 +146,23 @@ pub fn ssh_url(site: str, r: bs.repositories.Repository) -> str needs { Front } 
 pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, owner: UserShape, site: str) -> RepositoryShape needs { Front } {
     let page = page_url(site, r)
     let api = api_url(site, r)
-    let changed = std.num.max(r.updated_at, r.pushed_at ?? 0)
+    let code = s.has_code
+    let synced = if code { time_or_none(r.mirrored_at) ?? NEVER } else { NEVER.clone() }
+    let changed = if code { std.num.max(r.updated_at, r.pushed_at ?? 0) } else { r.updated_at }
     let k = s.settings.clone()
     let has_wiki = k.has_wiki && k.wiki_address is .None
     let wiki = bs.repositories.Repository { name: "${r.name}${bs.repositories.WIKI}", ..r.clone() }
     RepositoryShape {
-        id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
-        private: r.is_private, fork: false, template: s.is_template, parent: .None, mirror: r.mirror_interval is .Some(_), size: (r.size + 1023) / 1024, language: "",
-        languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
+        id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: code && r.is_empty,
+        private: r.is_private, fork: false, template: code && s.is_template, parent: .None, mirror: code && r.mirror_interval is .Some(_),
+        size: if code { (r.size + 1023) / 1024 } else { 0 }, language: "",
+        languages_url: if code { "$api/languages" } else { "" }, html_url: page.clone(), url: api, link: "", ssh_url: if code { ssh_url(site, r) } else { "" }, clone_url: if code { "$page.git" } else { "" },
         original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
-        open_pr_counter: s.open_merge_requests, release_counter: s.releases, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
+        open_pr_counter: if code { s.open_merge_requests } else { 0 }, release_counter: if code { s.releases } else { 0 },
+        default_branch: if code { r.default_branch.clone() } else { "" }, archived: r.archived_at is .Some(_),
         created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),
         permissions: PermissionShape {
-            admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
+            admin: r.permission.includes(.Admin), push: code && r.permission.includes(.Write), pull: code && r.permission.includes(.Read),
         },
         // Issues that are somewhere else are issues too, for whoever only asks whether there are any.
         has_issues: k.has_issues || s.tracker is .Some(_),
@@ -171,18 +175,18 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         has_wiki: k.has_wiki, has_wiki_contents: has_wiki && s.wiki_branch is .Some(_),
         external_wiki: if k.wiki_address is .Some(a) && k.has_wiki { .Some(ExternalWiki { external_wiki_url: a.clone() }) } else { .None },
         wiki_branch: if has_wiki { s.wiki_branch.clone() ?? "main" } else { "" }, wiki_ssh_url: if has_wiki { ssh_url(site, wiki) } else { "" },
-        wiki_clone_url: if has_wiki { "$page.wiki.git" } else { "" }, globally_editable_wiki: has_wiki && k.wiki_is_open, has_pull_requests: k.has_merge_requests,
-        has_projects: k.has_board,
-        has_releases: k.has_releases, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
+        wiki_clone_url: if has_wiki { "$page.wiki.git" } else { "" }, globally_editable_wiki: has_wiki && k.wiki_is_open, has_pull_requests: code && k.has_merge_requests,
+        has_projects: k.has_board && (k.has_issues || (code && k.has_merge_requests)),
+        has_releases: code && k.has_releases, has_packages: false, has_actions: code && s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
         avatar_url: if s.picture is .Some(_) { "$site/repo-avatars/${r.owner}/${r.name}" } else { "" }, internal: false,
-        mirror_interval: if r.mirror_interval is .Some(ms) { bs.mirrors.show_interval(ms) } else { "" }, object_format_name: r.object_format.name(),
-        mirror_updated: time_or_none(r.mirrored_at) ?? NEVER, repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
-        autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
+        mirror_interval: if code && r.mirror_interval is .Some(ms) { bs.mirrors.show_interval(ms) } else { "" }, object_format_name: if code { r.object_format.name() } else { "" },
+        mirror_updated: synced.clone(), repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
+        autodetect_manual_merge: k.find_merged_by_hand, branch_count: if code { s.branches } else { 0 }, default_target_branch: "", has_code: code,
         // Whoever may read a repository may write issues, so there is no smaller circle.
-        issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: time_or_none(r.mirrored_at) ?? NEVER, projects_mode: "repo",
+        issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: synced, projects_mode: "repo",
         pull_requests_creation_restriction: "reader", squash_merge_commit_message: "",
     }
 }
@@ -270,7 +274,6 @@ mut owners: Map<i64, UserShape>, site: str) -> Option<RepositoryShape> needs { b
     let .Some(summary) = summaries.lookup(r.id) else { return .None }
     if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
     let shape = repository_shape(as_seen(r), summary_for(summary, r.rights), owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
-    shape.has_code = r.rights.code.includes(.Read)
     if r.permission is .Owner && summary.offer is .Some(o) {
         shape.repo_transfer = .Some(TransferShape {
             doer: account_shape(o.sender_id, o.sender, .Person, site)?, recipient: account_shape(o.receiver_id, o.receiver, .Organisation, site)?, teams: [],
@@ -294,6 +297,7 @@ priv fn summary_for(s: bs.settings.Summary, rights: bs.access.Rights) -> bs.sett
     let (issues, merges) = (rights.issues.includes(.Read), rights.merges.includes(.Read))
     let k = s.settings.clone()
     bs.settings.Summary {
+        has_code: s.has_code && rights.code.includes(.Read),
         settings: bs.settings.Kept {
             has_issues: k.has_issues && issues, has_merge_requests: k.has_merge_requests && merges,
             has_releases: k.has_releases && rights.releases.includes(.Read), has_wiki: k.has_wiki && rights.wiki.includes(.Read),

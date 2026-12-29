@@ -43,7 +43,7 @@ The server makes a page change through the same file editor as a code change. It
 
 The wiki is a separate part for teams (`repo.wiki`). A team can write the wiki without reading the code, or read the code without seeing the wiki. A private repository looks as if it has no wiki to a reader of the code alone.
 
-A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. A private repository's wiki answers exactly as a missing one does.
+A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, their API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. In settings, administrators can still delete the wiki, list deleted wikis and restore one. A private repository's wiki answers exactly as a missing one does.
 
 ## Deleting
 
@@ -118,3 +118,10 @@ Measured on 2026-12-28 on an Intel Core i9-14900KF with other work beside it, re
 ## What was tested
 
 `tests/wiki/run.py` checks who can read and write a wiki through Git over HTTP and SSH and through the API. `tests/web/daily.mjs` creates a page in the browser. `tests/wiki/kills.py` interrupts the server and Git while the first page is saved and while the wiki is deleted. It checks the recovered pages, refs, history and deliveries. `tests/wiki/full_disk.py` checks recovery when the disk fills up.
+
+## Import
+
+[`import apply`](IMPORT.md) verifies the old wiki as a separate bare Git
+tree and reads its branch from HEAD. It publishes the wiki, parent and LFS
+links in the same transaction. The old wiki needs the same object format
+as its parent. A verification failure leaves both unpublished.

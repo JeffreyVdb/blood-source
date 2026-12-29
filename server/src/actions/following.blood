@@ -61,7 +61,7 @@ priv fn may_matter(kind: str) -> bool {
 /// Whether the repository hears of this event at all.
 priv fn is_heard(e: bs.events.Event) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let .Some(id) = e.repository_id else { return false }
-    may_matter(e.kind) && has_actions(id)? && bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND actions_since < ${e.id}")? > 0
+    may_matter(e.kind) && has_actions(id)? && bs.hooks.still_shown(e)? && bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND actions_since < ${e.id}")? > 0
 }
 
 /// Goes through the next events. Answers whether there may be more. Those up to `old` are done with care: one of them may be what
@@ -194,6 +194,7 @@ priv fn parsed(f: Found) -> workflow.Workflow needs { Language } fails { workflo
 priv struct Kept { id: i64, path: str, is_on: bool }
 
 priv fn write_known(repository: i64, commit: str, all: [Known]) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
+    if !has_actions(repository)? { return }
     let now = bs.db.now()
     for k in all {
         let id = bs.work.insert(sql"INSERT INTO workflows (repository_id, path, name, mistake, commit_id, content, created_at, updated_at)

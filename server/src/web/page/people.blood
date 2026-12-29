@@ -93,7 +93,8 @@ priv fn list_repositories(call: httpd.Call, who: bs.access.Subject, text: str, f
 priv fn line(r: bs.repositories.Repository) -> RepoLine {
     RepoLine {
         owner: r.owner.clone(), name: r.name.clone(), description: r.description.clone(), private: r.is_private,
-        archived: r.archived_at is .Some(_), empty: r.is_empty, pushed_at: bs.web.time_or_none(r.pushed_at),
+        archived: r.archived_at is .Some(_), empty: r.rights.code.includes(.Read) && r.is_empty,
+        pushed_at: if r.rights.code.includes(.Read) { bs.web.time_or_none(r.pushed_at) } else { .None },
     }
 }
 

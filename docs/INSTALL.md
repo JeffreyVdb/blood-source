@@ -1,6 +1,6 @@
 # Install, upgrade, remove
 
-**There is no release yet.** The first one comes after an independent security review. Until then, installing the server with `install.sh` says so and changes nothing, and what works today is [a container built from source](#in-a-container), or [building it yourself](../CONTRIBUTING.md#set-up). For the command line only or a runner, `install.sh --binary` and `install.sh --runner` can fetch the program from a running server or from `--from DIR`.
+**There is no release yet.** The first one comes after an independent security review. Until then, installing the server with `install.sh` says so and changes nothing, and what works today is [a container built from source](#in-a-container), or [building it yourself](../CONTRIBUTING.md#set-up). For the command line only or a runner, `install.sh --binary` and `install.sh --runner` can fetch the program from a trusted running server with `--from-server --server URL`.
 
 | | Good for |
 |---|---|
@@ -289,7 +289,7 @@ less install.sh
 bash install.sh --binary --from-server --server https://git.example.com --code-file -
 ```
 
-For a direct download you trust the server for both the program and the checksum. Anyone on the way over plain HTTP can read the code and replace both. Use HTTPS outside loopback. Keep the code out of shell history and process lists with `--code-file -`.
+The installer downloads directly only with `--from-server`. The `--server URL` option alone selects the server whose version to match with a signed release. For a direct download you trust the server for both the program and the checksum. Anyone on the way over plain HTTP can read the code and replace both. Use HTTPS outside loopback. Keep the code out of shell history and process lists with `--code-file -`.
 
 It installs into `~/.local/bin`, or `/usr/local/bin` when run as root, or `--dir DIR`.
 
@@ -313,7 +313,7 @@ blood-source update
 
 Options: `--check`, `--version VERSION`, `--from DIR`, `--from-server URL`, `--code CODE`, `--code-file FILE`, `--ca-file FILE`, `--runner`, `--yes`, `--force` and `--json`.
 
-- For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. There is no published signed release yet.
+- For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. A signature identifies who signed a release and does not tell you whether it is the newest. Until the program includes a release key, use `--from-server URL` with a server you trust.
 - For `--from-server URL`, it downloads over HTTPS (or loopback HTTP for local testing) and verifies the SHA-256.
 - It swaps the program atomically. Keep the program and its directory writable only by the installing user.
 - Updating or installing an older command-line program or runner requires `--version VERSION`. The `--force` option only reinstalls the same version.

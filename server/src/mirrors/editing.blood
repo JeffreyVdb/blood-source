@@ -84,9 +84,11 @@ priv fn set_secrets(id: i64, is_ssh: bool, secret: str, repository: i64) needs {
 
 /// Nobody can push to the repository between its creation and the first sync.
 priv fn make_import(limits: Limits, who: bs.access.Subject, new: bs.repositories.New, w: Wish, is_once: bool) -> bs.repositories.Repository needs {
-    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage,
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage, bs.repositories.Locks,
 } fails { NotImported } {
     let (maker, place) = checked(limits, who, w) catch { e => fail NotImported.Mirror(e) }
+    let person = bs.repositories.begin_import(who) catch { e => fail NotImported.Repository(e) }
+    defer bs.repositories.Locks.end_making(person)
     let key = bs.repositories.prepare_new(who, new) catch { e => fail NotImported.Repository(e) }
     errdefer bs.repositories.give_up(key)
     let made = record_import(limits, who, new, key, maker, place, w, is_once)?
@@ -117,7 +119,7 @@ priv fn checked(limits: Limits, who: bs.access.Subject, w: Wish) -> (i64, Place)
 }
 
 priv fn add_push(limits: Limits, who: bs.access.Subject, repository: i64, w: Wish) -> Mirror needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault } fails { bs.work.Failure } {
-    let r = bs.work.allowed(who, repository, .AdminRepository)?
+    let r = administer(who, repository)?
     let maker = bs.work.doer(who)?
     check_wish(limits, w)?
     let place = place_for(limits, w.address ?? "", w)?
@@ -132,7 +134,7 @@ priv fn add_push(limits: Limits, who: bs.access.Subject, repository: i64, w: Wis
 priv fn change_in(limits: Limits, who: bs.access.Subject, repository: i64, id: i64, w: Wish) -> Mirror needs {
     sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault,
 } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    let _ = administer(who, repository)?
     let maker = bs.work.doer(who)?
     let before = find(repository, id)?
     if before.direction == PULL && (w.on_push is .Some(_) || w.branch_filter is .Some(_)) { fail bs.work.Failure.Bad(.MirrorPushOnly) }
@@ -174,7 +176,7 @@ pub struct Patch {
 }
 
 pub fn apply_in(who: bs.access.Subject, repository: i64, patch: Patch) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    let _ = administer(who, repository)?
     let m = find(repository, patch.id)?
     if m.direction != PULL || m.updated_at != patch.revision { fail bs.work.Failure.Bad(.NotMirror) }
     let now = bs.db.now()

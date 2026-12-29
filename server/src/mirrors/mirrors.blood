@@ -116,7 +116,7 @@ pub service Mirrors {
     fn fingerprint(key: str) -> str;
 }
 
-pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage } {
+pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage, bs.repositories.Locks } {
     fn prepare(who: bs.access.Subject, repository: i64, w: Wish) -> Patch fails { bs.work.Failure } {
         require_seeing(who, repository)?
         let found = bs.work.first<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.repository_id = $repository AND direction = 'pull'")?
@@ -141,14 +141,14 @@ pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, b
     }
     fn remove(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            let _ = administer(who, repository)?
             if bs.work.run(sql"DELETE FROM mirrors WHERE id = $id AND repository_id = $repository")? == 0 { fail bs.work.Failure.NotFound }
             tell_change(repository, id, who.account_id())?
         } })?
     }
     fn sync(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            let _ = administer(who, repository)?
             let m = find(repository, id)?
             if limits.per_owner == 0 || !m.is_active { fail bs.work.Failure.Conflict(.MirrorOff) }
             if m.offered_key != "" { fail bs.work.Failure.Conflict(.MirrorHostKey) }
@@ -157,7 +157,7 @@ pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, b
     }
     fn confirm(who: bs.access.Subject, repository: i64, id: i64, key: str) -> Mirror fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            let _ = administer(who, repository)?
             let m = find(repository, id)?
             if m.offered_key == "" || m.offered_key != key { fail bs.work.Failure.Conflict(.MirrorHostKeyOther) }
             let now = bs.db.now()
@@ -180,8 +180,28 @@ pub const SWEEP: str = "mirror.sweep"
 
 priv fn ask(id: i64, at: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { bs.tasks.add(SYNC, "$id", at) catch { e => fail bs.work.Failure.Database(e) } }
 
+/// Changing code invalidates work already out, even after a quick switch back on.
+/// Keep a request that was waiting or running, including a one-time import.
+pub fn switch_code(repository: i64, enabled: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    if !enabled {
+        let _ = bs.work.run(sql"UPDATE mirrors SET updated_at = max($now, updated_at + 1),
+            next_at = CASE WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(mirrors.id AS TEXT)
+                AND t.state IN ('running', 'waiting')) THEN $now ELSE next_at END WHERE repository_id = $repository")?
+        return
+    }
+    for id in bs.work.ids(sql"SELECT id FROM mirrors WHERE repository_id = $repository AND is_active = 1 AND offered_key = '' AND next_at <= $now")? {
+        ask(id, now)?
+    }
+}
+
+priv fn administer(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    bs.work.allowed(who, repository, .AdminRepository)?
+}
+
 priv fn require_seeing(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
+    let _ = administer(who, repository) catch {
         bs.work.Failure.Refused(.Archived) => return,
         e => fail e,
     }
@@ -213,7 +233,8 @@ priv fn tell_change(repository: i64, id: i64, by: Option<i64>) needs { sql.Db, s
 pub fn on_pushed(repository: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()
     for m in sql"SELECT id, failures, tried_at, next_at FROM mirrors WHERE repository_id = $repository AND direction = 'push' AND on_push = 1
-        AND is_active = 1 AND offered_key = ''".query_as<Eager>()?
+        AND is_active = 1 AND offered_key = ''
+        AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1 AND import_hold = 0)".query_as<Eager>()?
     {
         let from = if m.failures > 0 { m.next_at ?? now } else { (m.tried_at ?? 0) + GAP_MS }
         // The clock can have gone back.

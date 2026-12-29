@@ -168,8 +168,9 @@ priv fn pinned_ids(repository: i64, is_merge: bool) -> Vec<i64> needs { sql.Db }
 /// Whoever may delete issues sees them.
 priv fn list_deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Issue> needs { sql.Db } fails { bs.work.Failure } {
     let p = enter(who, repository)?
+    if !p.has(false) { fail bs.work.Failure.NotFound }
     p.require(.AdminRepository)?
-    let gone = sql"FROM issues i WHERE i.repository_id = $repository AND i.purge_after IS NOT NULL AND ${kinds(p)}"
+    let gone = sql"FROM issues i WHERE i.repository_id = $repository AND i.purge_after IS NOT NULL AND i.is_merge = 0"
     let total = bs.work.number(sql"SELECT count(*) $gone")?
     let ids = bs.work.ids(sql"SELECT i.id $gone ORDER BY i.deleted_at DESC, i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items: load_for(who, ids)?, total }
@@ -196,8 +197,7 @@ pub fn visible_among(who: bs.access.Subject, ids: Vec<i64>) -> Vec<i64> needs { 
 
 priv fn load_people(ids: Vec<i64>) -> Vec<bs.accounts.Account> needs { sql.Db } fails { bs.work.Failure } {
     if ids.is_empty() { return [] }
-    bs.work.all<bs.accounts.Account>(sql"SELECT a.id, ${bs.accounts.kind_column()}, a.name, a.full_name, a.description, a.website, a.location, NULL AS owner_id, 0 AS is_admin,
-        a.is_private, a.created_at, a.updated_at, NULL AS disabled_at FROM accounts a WHERE a.id IN ${among(ids)} AND a.deleted_at IS NULL")?
+    bs.work.all<bs.accounts.Account>(sql"SELECT * FROM ${bs.accounts.authors()} p WHERE p.id IN ${among(ids)}")?
 }
 
 /// The number of the account with this name. Everybody may know that it exists.

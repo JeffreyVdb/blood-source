@@ -284,7 +284,8 @@ export interface Machine {
 export interface Machines {
   list: Machine[];
   more: boolean;
-  site: string;
+  site: string | null;
+  has_release_key: boolean;
   version: string;
 }
 

@@ -84,6 +84,7 @@ pub shareable service Admin {
     /// One JSON object for another. The request has `"op": "admin"` and whatever else the command
     /// put there. An answer is at most [[MOST]] bytes long.
     fn answer(request: str) -> str fails { NotNow };
+    fn receive(stream: Stream) fails { NotNow };
 }
 
 /// What `blood-source worker` says when it has nothing to do.
@@ -168,6 +169,7 @@ priv enum Asked {
     Session(SessionRequest),
     Hook(HookRequest),
     Admin { text: str },
+    Import,
     Worker(WorkerCall),
     Ticket(TicketRequest),
 }
@@ -181,6 +183,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Ssh, "keys") => .Some(Asked.Keys(std.json.decode<KeysRequest>(text)?)),
             (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
+            (.Control, "import") => .Some(Asked.Import),
             (.Control, "admin") => .Some(Asked.Admin { text }),
             (.Worker, "ticket") => .Some(Asked.Ticket(std.json.decode<TicketRequest>(text)?)),
             (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),

@@ -12,7 +12,7 @@ namespace bs.mirrors
 
 pub bundle Syncing = {
     sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.vcs.Engine, bs.vcs.VersionControl, bs.worker.Builder, bs.pushes.Pushes, bs.repositories.Repositories, Turns,
-    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault,
+    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault, bs.repositories.Locks,
 }
 
 /// Before asking for a turn again: at least this long, and longer the more mirrors wait.
@@ -93,7 +93,13 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
         let j = if job is .Some(open) { open.clone() } else { prepare(l, o)? }
         job = .Some(j.clone())
         run_job(l, o, j, mut out)?
-        if o.direction == PULL { take_in(l, o, j, out)? } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused]) }
+        if o.direction == PULL {
+            // Only the local copy competes with forks and templates. Keep the fetched job while waiting for a place.
+            if !bs.repositories.Locks.begin_making(o.person, bs.vcs.Effort.long(1000).until) { return .Later { at: bs.db.now() + TURN_MS } }
+            defer bs.repositories.Locks.end_making(o.person)
+            require_same(o)?
+            take_in(l, o, j, out)?
+        } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused]) }
     }
     let took = ((std.sys.Clock.now() - begin) / 1_000_000).to_i64()
     let about: Vec<std.log.Field> = [.Int("mirror", o.id), .Int("repository", o.repository_id), .Str("direction", o.direction), .Int("milliseconds", took)]
@@ -237,7 +243,7 @@ priv fn clean(o: Order, words: str) -> str needs { bs.secrets.Vault } fails { St
 /// Whether the mirror is still what the job was made for.
 priv fn require_same(o: Order) needs { sql.Db } fails { Stop } {
     let same = database(try sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE m.id = ${o.id} AND m.updated_at = ${o.updated_at}
-        AND m.is_active = 1 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
+        AND m.is_active = 1 AND r.has_code = 1 AND r.import_hold = 0 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
     if same == 0 { fail Stop.Over }
 }
 
@@ -304,7 +310,8 @@ priv fn choose_default(o: Order, who: bs.access.Subject, head: str, has: std.Set
     let branch = head[start.len()..head.len()].clone()
     let found = database(try bs.repositories.look_up(who, o.repository_id))?
     if found is .Some(k) && k.repository.default_branch == branch { return }
-    match try bs.repositories.Repositories.update(who, o.repository_id, bs.repositories.Change { default_branch: .Some(branch) }) {
+    let change = bs.repositories.Change { default_branch: .Some(branch), from_mirror: .Some((o.id, o.updated_at)) }
+    match try bs.repositories.Repositories.update(who, o.repository_id, change) {
         .Err(.Database(e)) => fail Stop.Database(e),
         // A rule can have kept it out. The next sync tries again only if there is no default branch.
         _ => (),
@@ -401,7 +408,7 @@ pub fn sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Syncing } {
         for m in sql"SELECT m.id FROM mirrors m JOIN repositories r ON r.id = m.repository_id
             WHERE ${Turns.limits().per_owner > 0} AND m.next_at IS NOT NULL AND (m.next_at <= $now OR m.next_at > $now + max(m.interval_ms, ${bs.db.DAY}) + ${bs.db.MINUTE})
                 AND m.is_active = 1 AND m.offered_key = ''
-                AND r.archived_at IS NULL AND r.deleted_at IS NULL
+                AND r.has_code = 1 AND r.import_hold = 0 AND r.archived_at IS NULL AND r.deleted_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(m.id AS TEXT) AND t.state = 'running')
             ORDER BY m.next_at LIMIT 1000".query_as<Due>()? { bs.tasks.add(SYNC, "${m.id}", now)? }
         for j in bs.worker.open_jobs(l) {

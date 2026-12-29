@@ -232,6 +232,17 @@ What it does not give:
 3. A text under `background-work.worker*` in `locales/en-GB.po` and a branch in `TasksSection.tsx`, for the administrators' page.
 4. A test that gives the server a false result of this kind. `server/src/worker/testing/worker_trial.blood` has an example of a kind, and `jobs_tests.blood` of the lies.
 
+## Imported repositories
+
+[`import apply`](IMPORT.md) inserts the Git record directly. It emits no
+ordinary events. An imported repository and its wiki start with
+`import_hold` set and Actions off. The common `has_actions` check covers
+followers and schedules. The owner's explicit switch starts at the newest
+event. No old job, workflow, hook or schedule is enqueued. A new external
+integration needs separate approval and a fresh starting point. Local
+maintenance continues. File collection counts `import_files` until
+publication or abandonment.
+
 ## Who asks for work
 
 A change that needs work adds the task itself. Where that would tie the code of pushes to everything that follows from one, a thread reads the events and asks instead. Its place in the events moves in the same transaction as the tasks, so nothing is left out:

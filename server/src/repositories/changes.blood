@@ -35,6 +35,7 @@ priv fn room_for(who: bs.access.Subject, new: New) -> Owner needs { sql.Db } fai
     }
     require_creating(who, owner)?
     let (id, key) = (owner.id, bs.names.key(new.name))
+    check_reservation(id, key)?
     let taken = sql"SELECT count(*) FROM repositories WHERE owner_id = $id AND name_key = $key AND deleted_at IS NULL".scalar<i64>() catch {
         e => fail Failure.Database(e),
     }
@@ -118,20 +119,51 @@ priv fn check_texts(description: str, website: str) fails { Failure } {
 
 /// The database first, then `HEAD` in Git. The database is right: if a crash comes in between, the
 /// next comparison of the repository in `bs.pushes` sets `HEAD` again.
-priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository
+    needs { sql.Db, Storage, Locks, bs.pushes.Underway, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     check_texts(c.description ?? "", c.website ?? "")?
     if c.default_branch is .Some(branch) && !is_branch_name(branch) { fail Failure.BadBranch }
-    let (after, wiki) = change_locked(who, id, c)?
+    let (after, wiki) = change_when_ready(who, id, c)?
     if wiki is .Some(w) { follow_branch(w)? }
     after
 }
 
-priv fn change_locked(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Option<i64>)
-    needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
-    Locks.enter(id)
-    defer Locks.leave(id)
+priv fn hides_wiki(c: Change) -> bool { c.settings.has_wiki == .Some(false) || (c.settings.wiki_address ?? "") != "" }
+
+priv fn current_wiki(id: i64) -> Option<i64> needs { sql.Db } fails { Failure } {
+    sql"SELECT id FROM repositories WHERE wiki_of = $id AND deleted_at IS NULL".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
+}
+
+/// The wiki has its own pushes. Wait for them first, and keep new ones out without holding two locks.
+priv fn change_when_ready(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Option<i64>)
+    needs { sql.Db, Storage, Locks, bs.pushes.Underway, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let waits = c.has_code == .Some(false) || c.settings.has_merge_requests == .Some(false) || c.settings.has_releases == .Some(false)
+    if !waits && !hides_wiki(c) {
+        Locks.enter(id)
+        defer Locks.leave(id)
+        return change_locked(who, id, c, .None)?
+    }
+    let _ = administrator(who, id, c)?
+    let wiki: Option<i64> = if hides_wiki(c) { current_wiki(id)? } else { .None }
+    if wiki is .Some(w) { bs.pushes.Underway.hold_off(w) }
+    defer { if wiki is .Some(w) { bs.pushes.Underway.let_on(w) } }
+    if wiki is .Some(w) {
+        let _ = bs.pushes.between_changes(w, || Result<bool, bs.work.Failure>.Ok(true)) catch { _ => fail Failure.Busy }
+    }
+    let changed = bs.pushes.between_changes(id, || Result<Result<(Repository, Option<i64>), Failure>, bs.work.Failure>.Ok(try change_locked(who, id, c, wiki))) catch {
+        _ => fail Failure.Busy,
+    }
+    changed?
+}
+
+priv fn change_locked(who: bs.access.Subject, id: i64, c: Change, waited: Option<i64>) -> (Repository, Option<i64>)
+    needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     let key = prepare_wiki(who, id, c)?
-    let (before, after, wiki) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c, key)? } }) catch {
+    let (before, after, wiki) = write({ tx => provide { sql.InTx(tx) } {
+        // A first page or a restore could have given the repository another wiki while we waited.
+        if hides_wiki(c) && current_wiki(id)? != waited { fail Failure.Busy }
+        change_in(who, id, c, key)?
+    } }) catch {
         e => {
             if key is .Some(unused) { give_up(unused) }
             fail e
@@ -154,11 +186,16 @@ priv fn setting_failure(e: bs.work.Failure) -> Failure {
 
 /// The repository before and after all of `c`.
 priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) -> (Repository, Repository, Option<i64>) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if c.from_mirror is .Some((mirror, revision)) {
+        let current = sql"SELECT EXISTS(SELECT 1 FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE r.id = $id AND r.has_code = 1
+            AND r.import_hold = 0 AND m.id = $mirror AND m.updated_at = $revision AND m.is_active = 1 AND m.direction = 'pull')".scalar<i64>() catch { e => fail Failure.Database(e) }
+        if current == 0 { fail Failure.NotFound }
+    }
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
     // An archived one can be archived again, as long as nothing else is asked.
     let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
     let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
-        let now = allowed(who, id, .ReadRepository)?
+        let now = allowed(who, id, .SeeRepository)?
         (now.clone(), now)
     }
     if c.name is .Some(name) { after = rename_in(who, id, name)? }
@@ -174,10 +211,10 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) 
         bs.mirrors.apply_in(who, id, patch) catch { e => fail setting_failure(e) }
         after = seen(who, id)?
     }
-    if c.has_actions is .Some(on) {
-        bs.actions.switch_in(who, id, on) catch { e => fail setting_failure(e) }
-        after = seen(who, id)?
+    if c.has_code is .Some(_) || c.has_actions is .Some(_) {
+        bs.actions.switch_parts(who, id, c.has_code, c.has_actions) catch { e => fail setting_failure(e) }
     }
+    if c.has_code is .Some(_) || c.has_actions is .Some(_) || c.settings != (bs.settings.Change {}) { after = seen(who, id)? }
     if c.is_archived == .Some(true) { after = set_archived(who, id, true)? }
     (before, after, wiki)
 }
@@ -187,6 +224,7 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     let changed: Vec<str> = []
     let description = pick(c.description, before.description, "description", mut changed)
     let website = pick(c.website, before.website, "website", mut changed)
+    if c.default_branch is .Some(_) && !before.rights.code.includes(.Read) { fail Failure.NotFound }
     let branch = pick(c.default_branch, before.default_branch, "default_branch", mut changed)
     if branch != before.default_branch { require_branch(id, branch)? }
     let is_private = c.is_private ?? before.is_private
@@ -295,6 +333,7 @@ priv fn for_owner(move r: Result<(), bs.work.Failure>) fails { Failure } {
 /// Gives the repository another owner or name, and lets the old one lead to it.
 priv fn move_to(who: bs.access.Subject, before: Repository, owner: i64, name: str, kind: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
     let (id, key, at) = (before.id, bs.names.key(name), now())
+    check_reservation(owner, key)?
     let _ = run_named(sql"UPDATE repositories SET owner_id = $owner, name = $name, name_key = $key, updated_at = $at WHERE id = $id")?
     // The other order would end the redirect again when only upper and lower case changed.
     leave_redirect(before)?
@@ -310,7 +349,7 @@ priv struct CollaboratorRow { account_id: i64, name: str, permission: str }
 /// Whoever may administer the repository sees them, also while it is archived.
 priv fn list_collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> needs { sql.Db } fails { Failure } {
     let _ = allowed(who, id, .AdminRepository) catch {
-        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
         e => fail e,
     }
     let rows = sql"SELECT c.account_id, a.name, c.permission FROM collaborators c JOIN accounts a ON a.id = c.account_id
@@ -357,7 +396,7 @@ priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing
     let is_self = found is .Some(them) && doer(who) == .Some(them)
     if !is_self {
         let _ = allowed(who, id, .AdminRepository) catch {
-            Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+            Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
             e => fail e,
         }
     }
@@ -391,4 +430,9 @@ priv fn list_writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> V
         if seen(them, id)?.rights.of(part).includes(.Write) { out.push(c.id) }
     }
     out
+}
+
+priv fn check_reservation(owner: i64, key: str) needs { sql.Db } fails { Failure } {
+    let count = sql"SELECT count(*) FROM import_names WHERE owner_id=$owner AND name_key=$key".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if count > 0 { fail Failure.NameTaken }
 }

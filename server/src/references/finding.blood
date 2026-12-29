@@ -78,14 +78,14 @@ priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -
         CROSS JOIN repositories r ON r.id = f.id CROSS JOIN accounts o ON o.id = r.owner_id
         CROSS JOIN issues i ON i.repository_id = r.id AND i.number = g.number
         WHERE ${is_there()} AND r.deleted_at IS NULL AND $visible
-            AND NOT (g.word LIKE '#%' AND EXISTS (SELECT 1 FROM trackers t WHERE t.repository_id = $repository AND t.style = 'numeric'))")?
+            AND NOT (g.word LIKE '#%' AND EXISTS (SELECT 1 FROM trackers t WHERE t.repository_id = $repository AND t.is_on = 1 AND t.style = 'numeric'))")?
 }
 
 /// The condition that people can see the issue `i` of a repository `r` that they may read: it is not deleted,
 /// and that part of the repository is not switched off.
 pub fn is_there() -> sql.Query {
-    sql"(i.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = i.repository_id
-        AND CASE i.is_merge WHEN 1 THEN s.has_merge_requests ELSE s.has_issues END = 0))"
+    sql"(i.deleted_at IS NULL AND CASE i.is_merge WHEN 1 THEN ${bs.access.conversation_on(true)}
+        ELSE ${bs.access.conversation_on(false)} END)"
 }
 
 priv fn wanted_in(found: Vec<markdown.Candidate>, site: str) -> Vec<Wanted> {

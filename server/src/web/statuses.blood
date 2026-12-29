@@ -35,23 +35,18 @@ priv struct StatusShape {
     id: i64, context: str, status: str, description: str, target_url: str, url: str, creator: Option<bs.web.UserShape>, created_at: str, updated_at: str,
 }
 
-priv fn shapes_of(call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, all: [bs.statuses.Status]) -> Vec<StatusShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+priv fn shapes_of(call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, all: [bs.statuses.Status]) -> Vec<StatusShape> needs { bs.web.Services } fails { bs.web.Refusal } {
     let site = bs.web.site_url(call)
     let url = "${bs.web.api_url(site, at.it)}/statuses/${commit.hex()}"
-    let known: Map<i64, bs.web.UserShape> = Map.new()
+    let ids: Vec<i64> = []
+    for s in all { if s.creator_id is .Some(id) { ids.push(id) } }
+    let people = bs.web.persons(ids, site)?
     let out: Vec<StatusShape> = []
     for s in all {
-        if s.creator_id is .Some(id) && !known.contains(id) {
-            match try bs.accounts.Accounts.get(.Stranger, id) {
-                .Ok(a) => known.insert(id, bs.web.user_shape(a, "", site)),
-                .Err(.NotFound) => (),
-                .Err(e) => fail e,
-            }
-        }
         let when = bs.web.time_text(s.created_at)
         out.push(StatusShape {
             id: s.id, context: s.context.clone(), status: s.state.clone(), description: s.description.clone(), target_url: s.target_url.clone(),
-            url: url.clone(), creator: known.lookup(s.creator_id ?? 0), created_at: when.clone(), updated_at: when,
+            url: url.clone(), creator: if s.creator_id is .Some { .Some(people.shape(s.creator_id)) } else { .None }, created_at: when.clone(), updated_at: when,
         })
     }
     out

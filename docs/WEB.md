@@ -94,7 +94,7 @@ Both also have `time`, or `null` if the repository does not write down time: `ma
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `code`, `issues`, `merge_requests`, `board`, `wiki`, `releases`, `actions`. If the wiki is on another server, `repo.wiki_address` says where, and the tab leads there. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and its address answers 404 without it. The tab of Actions is there with `actions`, and otherwise only for those who can switch them on. The tab and addresses of releases work the same way with `releases`, except that readers see the tab only once a release is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
+`repo.has` says which parts a repository has: `code`, `issues`, `merge_requests`, `board`, `wiki`, `releases`, `actions`. If the wiki is on another server, `repo.wiki_address` says where, and the tab leads there. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and its address answers 404 without it. The tab of Actions is there only with `actions`. The tab and addresses of releases work the same way with `releases`, except that readers see the tab only once a release is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
 
 The pages of releases are never kept, because they show drafts to those who may write. The first page of a repository names the latest release, which is in its key.
 
@@ -174,7 +174,7 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 | `/actions/runs/{n}/jobs/{place}` | `job` | The same run and jobs, but not the other attempts, the steps of one of them, and where its log is. `#L12` and `#L12-L20` lead to lines |
 
 - **Lines of a log that are damaged** say so in their place, `[lines 5 to 9 are damaged]`, with the numbers of the page. The text of the log has the same words. Nobody asks for them a second time.
-- **Where Actions are off** these are 404, except for those who can switch them on. They get `on: false`, and the page offers the switch.
+- **Where Actions are off** these answer 404 for everybody. The switch is under settings.
 - **None of these answers is kept** in the cache of rendered pages, and neither are the pages of commits and merge requests: states change without a push, so the key of the cache would not change. An unchanged answer is still a 304.
 - **A summary** is Markdown that a job wrote. `pkg/markdown` renders it on the server like every other text of strangers. Annotations and lines are text and nothing else.
 - **States are asked for again** every few seconds while something runs and the page can be seen (`look-again.ts`). A tab in the background asks nothing.
@@ -368,7 +368,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `mirrors` ([below](#mirrors)), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (the saved `switches` below, dependencies, time tracking and tracker), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `mirrors` ([below](#mirrors)), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `secrets`, `runners`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `runners` (`machines`, and `queue`, the jobs that wait for one), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
@@ -385,6 +385,16 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 | `PUT accounts/{name}/emails/{id}/main` | Another main address |
 | `PUT accounts/{name}/emails/{id}/confirmed` | Administrators vouch for an address |
 | `POST identities` with `password`, `DELETE identities` with `issuer`, `subject`, `password` | Connecting and disconnecting the identity provider: [SIGN-IN.md](SIGN-IN.md) |
+
+### The switches for the parts of a repository
+
+The page for `/{owner}/{repo}/settings/issues` gets `switches` alongside `repo`. The seven booleans are `has_code`, `has_issues`, `has_pull_requests`, `has_projects` (the board), `has_releases`, `has_wiki` and `has_actions`. Packages are still to come. For the switches together in `IssuesSection.tsx`, use these saved values. For tabs and links keep using `repo.has`, which says what is available to this reader now. An active outside tracker counts as issues in `switches` and has its own link in `repo.has.tracker`. The settings page gets the saved `tracker` even while issues are off, so it can say whether the board will have cards when they come back.
+
+The section is called "Parts", and its address stays `/settings/issues`. It is the only place that switches a part: the wiki and Actions sections say whether theirs is on and link there. Below the switches, where the issues are and dependencies with time tracking are forms of their own. So `internal_tracker`, which together with `has_issues` means the issues on this server and forgets the address of another tracker, never goes along with a switch.
+
+Send just the changed fields in a flat object to `PATCH /api/v1/repos/{owner}/{repo}`. Reload the settings after success. The reply to PATCH is a repository with the effective values. Explain when code is keeping merge requests, releases, Actions and forks out of sight, or when the board is waiting for local issues or merge requests. Keep the saved choices visible. Warn before stopping jobs. See [what a switch does](SETTINGS.md#what-a-switch-does). While archived the switches are read-only (423). When a save fails, keep the edits and show the error.
+
+With code off, the home page is `without-code`, with a link to the switches for whoever administers the repository. Clone addresses, the object format and default branch are empty, and there are no branch names in general settings. Use `sections` to decide which settings to offer. The Actions section still gives the saved `on` and the wiki section gives its saved address.
 
 ### Mirrors
 

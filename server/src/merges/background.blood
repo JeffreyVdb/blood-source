@@ -58,16 +58,29 @@ pub fn note_followed(last: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.
     if last > 0 { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
 }
 
+/// Imported heads already have their permanent refs. Reading or editing
+/// their texts should not turn old branch differences into new activity.
+/// A new push, merge or explicit request to merge resumes normal following.
+priv fn follows_branches() -> sql.Query {
+    sql"(NOT EXISTS (SELECT 1 FROM import_refs f WHERE f.repository_id=i.repository_id AND f.name='refs/pull/'||i.number||'/head')
+        OR EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id=i.repository_id)
+        OR EXISTS (SELECT 1 FROM auto_merges a WHERE a.issue_id=i.id)
+        OR EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id=i.id))"
+}
+
 /// The repositories that have merge requests. After a start anything can be behind.
 pub fn with_merge_requests() -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.ids(sql"SELECT DISTINCT i.repository_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id ORDER BY i.repository_id")?
+    bs.work.ids(sql"SELECT DISTINCT i.repository_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id
+        WHERE ${follows_branches()} ORDER BY i.repository_id")?
 }
 
 /// The repositories where something can happen that merge requests have to follow: those that have them, and those that
 /// they come from.
 pub fn with_branches_of_merge_requests() -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.ids(sql"SELECT i.repository_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id
-        UNION SELECT head_repository_id FROM merge_requests WHERE head_repository_id IS NOT NULL")?
+        WHERE ${follows_branches()}
+        UNION SELECT m.head_repository_id FROM merge_requests m JOIN issues i ON i.id=m.issue_id
+        WHERE m.head_repository_id IS NOT NULL AND ${follows_branches()}")?
 }
 
 /// The repositories in which a merge is under way, or was cut short by something that did not end the server, such
@@ -112,6 +125,7 @@ priv fn are_behind(repository: i64) -> Vec<i64> needs { sql.Db } fails { bs.work
         WHERE m.issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1
                 UNION SELECT issue_id FROM merge_requests WHERE head_repository_id = $repository)
             AND i.deleted_at IS NULL
+            AND ${follows_branches()}
             AND (EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id = i.id)
                 OR (h.target IS NULL AND m.head_gone_at IS NULL)
                 OR (h.target = m.head_commit AND m.head_gone_at IS NOT NULL)
@@ -230,6 +244,7 @@ pub fn try_auto_merge(issue: i64, host: str) -> Attempt needs { Following } {
 }
 
 priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails { bs.work.Failure } {
+    if !following(issue)? { return .Waits { missing: .HeadNotFollowed } }
     // A push by somebody else ends it here.
     catch_up(issue)?
     let m = again(issue)?

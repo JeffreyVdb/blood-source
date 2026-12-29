@@ -308,7 +308,6 @@ not-in-person {} Sign in to do this. A token or a key is not enough.
 not-locked {} The conversation is not locked.
 not-pinned {} This is not pinned.
 not-possible-yet {"what":"attachments"} Blood Source does not have attachments yet.
-not-possible-yet {"what":"code-off"} Blood Source does not have repositories without code yet.
 not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
 not-possible-yet {"what":"imported-issues"} Blood Source does not have a way to copy issues, merge requests, releases and wikis from another server yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
@@ -482,6 +481,7 @@ too-many {"what":"waiting-runners","most":50} There can be at most 50 machines t
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
+too-many-directories {"most":4096} One edit can change at most 4096 directories, including the root.
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
 too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.

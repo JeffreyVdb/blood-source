@@ -11,6 +11,34 @@ pub enum Part { Code, Issues, Merges, Releases, Wiki, Projects, Packages, Action
 
 pub fn all_parts() -> Vec<Part> { [.Code, .Issues, .Merges, .Releases, .Wiki, .Projects, .Packages, .Actions] }
 
+/// The switches as saved. Closing one part does not change the switches it depends on.
+@derive(Copy, Eq, Show)
+pub struct Parts {
+    pub code: bool = true,
+    pub issues: bool = true,
+    pub tracker: bool = false,
+    pub merges: bool = true,
+    pub releases: bool = true,
+    pub wiki: bool = true,
+    pub projects: bool = true,
+    pub actions: bool = true,
+}
+
+/// What is there, also for owners and jobs. An external tracker counts for links, but has no local issues.
+pub fn Parts.offers(p: Parts, part: Part, about: About) -> bool {
+    let merges = p.code && p.merges
+    match part {
+        .Code => p.code,
+        .Issues => p.issues || (if about == .Either { merges } else { p.tracker }),
+        .Merges => merges,
+        .Releases => p.code && p.releases,
+        .Wiki => p.wiki,
+        .Projects => p.projects && (p.issues || merges),
+        .Actions => p.code && p.actions,
+        .Packages => true,
+    }
+}
+
 /// The right for each part.
 @derive(Copy, Eq, Show)
 pub struct Rights {
@@ -55,6 +83,7 @@ priv fn part_from(t: Ties, part: Part) -> Level { higher_level(level_of(whole_fr
 /// What `who` may do with one part of a repository, before looking at scopes, archiving or deletion.
 /// For showing it. To decide something, ask [[decide]].
 pub fn right(who: Subject, r: Repository, part: Part) -> Level {
+    if !r.parts.offers(part, .Issue) { return .None }
     // What a job may do with merge requests, its `permissions:` say by themselves.
     if part == .Merges && !is_job(who) && !given_for(who, r, .Code).includes(.Read) { return .None }
     given_for(who, r, part)
@@ -90,7 +119,10 @@ pub fn rights_of(who: Subject, r: Repository) -> Rights {
 }
 
 /// Whether `who` may know that the repository is there: that takes the right to read any part of it.
-priv fn may_see(who: Subject, r: Repository) -> bool { all_parts().any({ p => right(who, r, p).includes(.Read) }) }
+priv fn may_see(who: Subject, r: Repository) -> bool {
+    // Switching off a part never takes away SeeRepository, even if it is the only one this team has.
+    all_parts().any({ p => p != .Merges && given_for(who, r, p).includes(.Read) })
+}
 
 /// Which part an action is about, and what it takes there. `None` for what takes a permission for the whole.
 priv fn need_of(action: Action, about: About) -> Option<(Part, Level)> {

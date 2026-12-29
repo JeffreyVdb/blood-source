@@ -59,6 +59,7 @@ priv fn bring_back(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Repo
     let name = wanted ?? r.name.clone()
     bs.names.check_repository(name) catch { e => fail Failure.BadName(e) }
     let (key, at) = (bs.names.key(name), now())
+    check_reservation(r.owner_id, key)?
     let _ = run_named(sql"UPDATE repositories SET name = $name, name_key = $key, deleted_at = NULL, deleted_by = NULL, purge_after = NULL,
         updated_at = $at WHERE id = $id")?
     end_redirect(r.owner_id, key)?
@@ -83,7 +84,7 @@ priv fn purge_all() -> Purged needs { sql.Db, Storage, Locks, std.sys.Clock } fa
         defer Locks.leave(d.id)
         write({ tx => provide { sql.InTx(tx) } { drop_row(d, at, over)? } })?
     }
-    let keys = sql"SELECT storage_key AS key FROM purges ORDER BY created_at, storage_key".query_as<Key>() catch { e => fail Failure.Database(e) }
+    let keys = sql"SELECT storage_key AS key FROM purges WHERE created_at != $COPYING ORDER BY created_at, storage_key".query_as<Key>() catch { e => fail Failure.Database(e) }
     let out = Purged { gone: 0, waiting: 0, problems: [] }
     for k in keys {
         match try purge_one(k.key) {

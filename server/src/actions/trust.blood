@@ -102,7 +102,7 @@ priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.
 
 /// Whether Actions are switched on there. Where they are not, nobody sees anything of them.
 pub fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND import_hold = 0 AND has_actions = 1 AND has_code = 1")? > 0
 }
 
 /// Whether an account was disabled or deleted, or whoever an agent belongs to.
@@ -113,7 +113,7 @@ priv fn is_gone(account: i64) -> bool needs { sql.Db } fails { bs.work.Failure }
 
 /// Whether anything may begin there. In one that is archived nothing does, nor in one of a person who was disabled, or of their agent.
 pub fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1 AND deleted_at IS NULL AND archived_at IS NULL
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND import_hold = 0 AND has_actions = 1 AND has_code = 1 AND deleted_at IS NULL AND archived_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM accounts o WHERE (o.id = repositories.owner_id OR o.id = (SELECT owner_id FROM accounts WHERE id = repositories.owner_id)) AND o.disabled_at IS NOT NULL)")? > 0
 }
 

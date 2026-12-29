@@ -12,6 +12,10 @@ An import creates a private repository unless you ask for a public one. The repo
 - Branch and tag protection still apply. The other changes go through and the result names the refs that could not change. A new, empty repository can adopt the source's object format. Existing histories in SHA-1 and SHA-256 cannot be combined.
 - Converting a mirror keeps the repository and removes the pull settings and sign-in. A one-time copy does this automatically after a successful sync without refusals.
 
+As on other repositories you can switch merge requests, Actions and the wiki on and off separately. You can discuss a merge request on a pull mirror, but merging it here would change a branch. Switch off code to hide mirrors and stop both directions. A change to refs already admitted finishes first. Earlier work still in transit cannot update the repository or report a result. A push already sent can still reach the other server. When code returns, pending syncs start afresh.
+
+The command `blood-source import` leaves mirrors behind. While its hold is in force no mirror runs. Only explicitly enabling Actions lifts that hold.
+
 **Before enabling Actions**, consider who writes the workflows on the other server. A sync produces push events. With Actions enabled, those workflows can use this repository's secrets. The person responsible for the mirror has to retain write access for a run to continue.
 
 ## Sending to other servers
@@ -37,6 +41,8 @@ Passwords, tokens and private keys are encrypted with the installation key. The 
 ## What a sync needs
 
 [Configuration](CONFIGURATION.md) sets the size, time and silence limits, the free space to leave and the number of mirrors per owner. Setting `mirrors.per_owner` to zero stops both new and existing mirrors. Allow disk room for the incoming packs under `work/` and a separate copy plus indexes in the repository.
+
+Preparing the new repository and copying fetched objects into it share the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. Talking to a remote server takes a separate worker place so a slow server cannot hold up local copies.
 
 Three tasks can run at once, one per owner and per person, two per host. They have threads of their own, separate from packing. A Git process gets at most one sixth of the memory available to the worker service. A child of the server uses one eighteenth. Both also observe `git.memory_mb`. The service installed by default has a quarter of the machine's memory.
 
