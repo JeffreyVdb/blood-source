@@ -52,10 +52,15 @@ def sockets(pids):
     return [line for line in table.stdout.splitlines() if any(f"pid={pid}," in line for pid in pids)][:30]
 
 
+def identity(pid):
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    return int(fields[1]), int(fields[19])  # parent and start time
+
+
 def lfs_stacks(job, descendants):
     """Ask just the timed-out Git command's own LFS children for Go stacks."""
     sent = []
-    for pid in descendants - {job.pid}:
+    for pid in descendants.keys() - {job.pid}:
         with contextlib.suppress(OSError, ValueError, IndexError):
             # Pin the target before checking its executable and ancestry.
             fd = os.pidfd_open(pid)
@@ -64,8 +69,11 @@ def lfs_stacks(job, descendants):
                     continue
                 parent = pid
                 for _ in range(30):
-                    parent = int(Path(f"/proc/{parent}/stat").read_bytes().rsplit(b") ", 1)[1].split()[1])
-                    if parent == job.pid and job.poll() is None:
+                    current = identity(parent)
+                    if current != descendants.get(parent):
+                        break
+                    parent = current[0]
+                    if parent == job.pid and job.poll() is None and identity(parent) == descendants.get(parent):
                         signal.pidfd_send_signal(fd, signal.SIGQUIT)
                         sent.append(pid)
                         break
@@ -109,13 +117,16 @@ def state(data, process, lines=(), *, git_timeout=False):
             report.append(f"pid {process.pid}, exit {process.poll()}")
             pending = [process.pid]
         seen = set()
+        chain = {}
         while pending and len(seen) < 30:
             pid = pending.pop()
             if pid in seen:
                 continue
             seen.add(pid)
             proc = Path("/proc", str(pid))
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError, IndexError, ValueError):
+                if git_timeout:
+                    chain[pid] = identity(pid)
                 name = (proc / "comm").read_text().strip()
                 waits = collections.Counter()
                 for thread in (proc / "task").iterdir():
@@ -126,7 +137,7 @@ def state(data, process, lines=(), *, git_timeout=False):
         report.extend(sockets(seen))
         if git_timeout:
             with contextlib.suppress(OSError, ValueError):
-                report.extend(lfs_stacks(process, seen))
+                report.extend(lfs_stacks(process, chain))
     if data:
         try:
             with contextlib.closing(sqlite3.connect(f"file:{data}/blood-source.db?mode=ro", uri=True, timeout=0.1)) as db:
