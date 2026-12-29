@@ -50,6 +50,14 @@ priv fn sync_one(l: bs.store.Layout, id: i64) -> bs.tasks.Outcome needs { Syncin
     // It was checked when it was written down.
     let host = if (try read_address(o.address)) is .Ok(p) { p.host.clone() } else { o.address.clone() }
     if bs.worker.Crew.user() is .None { return .Later { at: bs.db.now() + TURN_MS } }
+    if o.wants_alone {
+        // Several mirrors of one person cannot each suspend ordinary work. The queue survives restarts.
+        let first = sql"SELECT m.id FROM tasks t JOIN mirrors m ON m.id = CAST(t.subject AS INTEGER) JOIN repositories r ON r.id = m.repository_id
+            WHERE t.kind = $SYNC AND t.state IN ('waiting','running') AND t.due_at <= ${bs.db.now() + TURN_MS}
+                AND m.wants_alone = 1 AND m.is_active = 1 AND m.offered_key = '' AND r.has_code = 1 AND r.import_hold = 0
+                AND r.archived_at IS NULL AND r.deleted_at IS NULL ORDER BY t.id LIMIT 1".scalar_opt<i64>()?
+        if first is .Some(other) && other != id { return .Later { at: bs.db.now() + TURN_MS } }
+    }
     let others = o.wants_alone && sql"SELECT EXISTS(SELECT 1 FROM tasks t JOIN mirrors m ON m.id = CAST(t.subject AS INTEGER)
         WHERE t.kind = $SYNC AND t.state = 'waiting' AND t.due_at <= ${bs.db.now() + TURN_MS} AND m.wants_alone = 0 AND m.is_active = 1)".scalar<i64>()? != 0
     if !Turns.enter(id, host, o.owner_id, o.person, o.wants_alone, others) {
@@ -181,8 +189,10 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
     if !bs.vcs.tips_fit(tips) { fail Stop.Reason(bs.vcs.TOO_LONG.clone()) }
     let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(),
         revision: o.updated_at, completed: o.completed, alone: o.wants_alone }
+    let ms = if o.wants_alone { duration(Turns.limits(), true) } else { Turns.ordinary_ms() }
+    if ms < 1000 { fail Stop.Halted }
     let about = bs.worker.About { kind: bs.worker.MIRROR.clone(), repository: o.repository_id, storage_key: o.storage_key.clone(),
-        limit_s: (duration(Turns.limits(), o.wants_alone) / 1000).to_i64(), mark: "m${o.id}" }
+        limit_s: (ms / 1000).to_i64(), mark: "m${o.id}" }
     bs.worker.make(l, about, { dir => bs.worker.write_snapshot(dir, errand, tips) }) catch {
         std.sys.IoError { kind, path } => fail Stop.Ours("could not make a directory for the work: ${bs.store.describe_system("write", std.sys.io(kind, path))}"),
         e => fail of_git(e),

@@ -241,7 +241,7 @@ def ssh_and_rights():
         src, work = source(there, private=True)
         copy = here.pull(there.url("ada/src", "ada", "ssh"))["id"]
         mirror = here.mirror("bob/copy")
-        there.ask("ada", "POST", "user/keys", {"title": "mirror", "key": mirror["public_key"]}, 201)
+        there.ask("ada", "POST", "repos/ada/src/keys", {"title": "mirror", "key": mirror["public_key"], "read_only": True}, 201)
         here.sync("bob/copy")
         here.synced(copy)
         assert here.check(copy) == there.refs(src)
@@ -387,7 +387,17 @@ def turns():
     """An owner with many large mirrors cannot take the whole worker. A retry alone survives a restart."""
     refuse = """case " $all " in
         *" ls-remote "*"/big/"*)
-            touch "$(dirname "$0")/started"
+            root=$(dirname "$0")
+            for arg in "$@"; do
+                case "$arg" in
+                    */big/*)
+                        if ! mkdir "$root/first-${arg##*/}" 2>/dev/null; then
+                            touch "$root/exclusive"
+                            while [ -e "$root/gate-alone" ]; do sleep 0.05; done
+                        fi ;;
+                esac
+            done
+            touch "$root/started"
             while [ -e "$(dirname "$0")/gate-big" ]; do sleep 0.05; done
             echo 'fatal: Out of memory' >&2
             exit 1 ;;
@@ -404,7 +414,17 @@ def turns():
         here.synced(small)
         assert here.check(small) == there.refs(number)
         assert len(here.jobs()) == 1
+        here.close_gate("alone", "before", "unused")
         here.open_gate("big")
+        wait((here.top / "exclusive").exists, why=here.state)
+        here.sync("ada/small", "ada")
+        # Wait until another owner's request actually tried and yielded its turn.
+        wait(lambda: here.query("""SELECT 1 FROM tasks t JOIN mirrors m ON t.subject = CAST(m.id AS TEXT)
+                                  WHERE m.repository_id = ? AND t.kind = 'mirror.sync' AND t.state = 'waiting' AND t.due_at > t.created_at""", small), why=here.state)
+        [only] = here.jobs()
+        assert json.loads(json.loads((here.data / "work/orders" / only / "order.json").read_text())["asked"])["alone"]
+        here.open_gate("alone")
+        here.synced(small)
         for copy in large:
             assert here.settled(copy)[2]
         times = here.query("SELECT alone_since FROM mirrors WHERE repository_id = ?", large[0])
@@ -635,12 +655,14 @@ def killed_while_pushing_out():
         here.start(**lookup(here.top), BS_TEST_DISCARD="1")
         assert here.server.process.wait(timeout=60) == -signal.SIGKILL
         assert here.jobs() and here.query("SELECT synced_at FROM mirrors")[0][0]
-        here.restart()
-        here.synced(mine, "push")
+        # Queue the next push before any worker can consume the outstanding task.
+        here.start(BLOOD_SOURCE_WORKER_USER="no-such-mirror-worker")
         assert here.commands("push") == 1 and there.check(target) == here.refs(mine)
         here.commit(work, "after restart")
         push(here, work, "own", "main", who="bob")
         here.ask("bob", "POST", "repos/bob/own/push_mirrors-sync")
+        assert here.server.stop() == 0
+        here.restart()
         here.synced(mine, "push")
         assert here.commands("push") == 2 and there.check(target) == here.refs(mine)
 

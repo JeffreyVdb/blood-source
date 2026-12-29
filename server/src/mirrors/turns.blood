@@ -4,6 +4,8 @@ namespace bs.mirrors
 pub shareable service Turns {
     fn limits() -> Limits;
     fn enter(mirror: i64, host: str, owner: i64, person: i64, alone: bool, others: bool) -> bool;
+    /// Time left for a new ordinary job before a reserved turn, in milliseconds.
+    fn ordinary_ms() -> u64;
     fn holds(mirror: i64, alone: bool) -> bool;
     fn leave(mirror: i64);
 }
@@ -12,8 +14,11 @@ priv struct Turn { mirror: i64, host: str, owner: i64, person: i64, alone: bool 
 priv struct Board {
     busy: Vec<Turn> = [],
     last_alone: bool = false,
-    /// Let the jobs still running finish before giving the worker to one mirror. If the task goes away, this expires.
+    /// Only the oldest exclusive task may reserve the worker. Asking again never extends either deadline.
+    waiting: i64 = 0,
+    seen_until: u64 = 0,
     drain_until: u64 = 0,
+    reserved_at: u64 = 0,
 }
 
 pub layer Turns.Live(config: Limits): Turns needs { std.sys.Clock } {
@@ -23,7 +28,13 @@ pub layer Turns.Live(config: Limits): Turns needs { std.sys.Clock } {
     fn limits() -> Limits { config }
     fn enter(mirror: i64, host: str, owner: i64, person: i64, alone: bool, others: bool) -> bool {
         let now = std.sys.Clock.now()
-        board.with_mutex({ mut b => take_turn(mut b, Turn { mirror, host: host.clone(), owner, person, alone }, others, now) })
+        board.with_mutex({ mut b => take_turn(mut b, Turn { mirror, host: host.clone(), owner, person, alone }, others, now, config.limit_ms) })
+    }
+    fn ordinary_ms() -> u64 {
+        let now = std.sys.Clock.now()
+        board.with_mutex({ mut b => if now >= b.seen_until { config.limit_ms } else {
+            std.num.min(config.limit_ms, std.u64.saturating_sub(b.reserved_at, now) / 1_000_000)
+        } })
     }
     fn holds(mirror: i64, alone: bool) -> bool { board.with_mutex({ mut b => b.busy.any({ t => t.mirror == mirror && t.alone == alone }) }) }
     fn leave(mirror: i64) { board.with_mutex({ mut b => b.busy.retain({ t => t.mirror != mirror }) }) }
@@ -32,13 +43,26 @@ pub layer Turns.Live(config: Limits): Turns needs { std.sys.Clock } {
 priv fn new_board() -> std.sync.Shared<std.sync.Mutex<Board>> { std.sync.Shared.new_mutex<Board>(Board {}) }
 priv fn drop_board(move b: std.sync.Shared<std.sync.Mutex<Board>>) { std.sync.Shared.release_mutex(move b) }
 
-priv fn take_turn(mut b: Board, want: Turn, others: bool, now: u64) -> bool {
+priv const PAUSE_NS: u64 = 5_000_000_000
+
+priv fn take_turn(mut b: Board, want: Turn, others: bool, now: u64, limit_ms: u64) -> bool {
+    if now >= b.seen_until { b.waiting = 0 }
     if want.alone {
-        if b.last_alone && others { return false }
-        if !b.busy.is_empty() { b.drain_until = now + 5_000_000_000; return false }
-        b.drain_until = 0
+        if (b.last_alone && others) || b.busy.any({ t => t.alone }) { return false }
+        if b.waiting == 0 {
+            b.waiting = want.mirror
+            b.drain_until = now + PAUSE_NS
+            // Leave a whole normal round before limiting the time of any later starts.
+            b.reserved_at = now + 2_000_000 * limit_ms
+        }
+        if b.waiting != want.mirror { return false }
+        b.seen_until = now + PAUSE_NS
+        if !b.busy.is_empty() { return false }
+        b.waiting = 0
+        b.seen_until = 0
     } else {
-        if now < b.drain_until || b.busy.len() >= bs.worker.JOB_THREADS { return false }
+        if b.waiting != 0 && (b.busy.is_empty() || now < b.drain_until || now + PAUSE_NS >= b.reserved_at) { return false }
+        if b.busy.len() >= bs.worker.JOB_THREADS { return false }
         let same: u64 = 0
         for t in b.busy {
             if t.alone || t.owner == want.owner || t.person == want.person || t.mirror == want.mirror { return false }

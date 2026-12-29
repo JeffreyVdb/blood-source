@@ -66,7 +66,8 @@ priv fn find_ticket(l: bs.store.Layout, limits: Limits, name: str) -> bs.worker.
         remote: .Some(bs.vcs.Remote {
             scheme: place.scheme, host: place.host, port: place.port.to_i64(), path: place.path, addresses: ["$ip" for ip in addresses],
             login: if o.login == "" && secret != "" { bs.vcs.TOKEN_LOGIN.clone() } else { o.login.clone() }, secret, private_key, host_key: o.host_key.clone(),
-            most_bytes: limits.most_bytes, keep_free: limits.keep_free, limit_ms: duration(limits, e.alone), silence_ms: limits.silence_ms,
+            most_bytes: limits.most_bytes, keep_free: limits.keep_free,
+            limit_ms: std.num.min(duration(limits, e.alone), job.limit_s.to_u64() * 1000), silence_ms: limits.silence_ms,
         }),
     }
 }
