@@ -75,9 +75,14 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             bs.web.reply_nothing(mut call)?
         },
         RENDERED => {
+            if preview_person(at.who) is .Some(person) {
+                if bs.images.ImageProxy.admit_preview(person) is .Some(seconds) {
+                    fail bs.accounts.Problem.AskedTooOften { seconds }
+                }
+            }
             let text = bs.web.read_large_json<TextSent>(mut call, MOST_TO_RENDER)?.text
             if text.len() > bs.wiki.MOST_PAGE { fail bs.web.refuse(422, .PageTooLarge { most: bs.wiki.MOST_PAGE }) }
-            bs.web.reply_json(mut call, 200, Rendered { html: bs.browse.draft(text, base_of(at.it)) })?
+            bs.web.reply_json(mut call, 200, Rendered { html: bs.browse.draft(text, preview_base_of(at.it)) })?
         },
         _ => (),
     }
@@ -98,9 +103,18 @@ priv struct TextSent { text: str }
 priv struct Rendered { html: str }
 
 /// Where links and pictures in the pages of the wiki of `r` lead.
-pub fn base_of(r: bs.repositories.Repository) -> bs.browse.Base {
+pub fn base_of(r: bs.repositories.Repository) -> bs.browse.Base needs { bs.images.ImageProxy } {
     let start = "/${r.owner}/${r.name}/wiki"
-    bs.browse.Base { links: "$start/", images: "$start/raw/", is_wiki: true }
+    bs.browse.Base { links: "$start/", images: "$start/raw/", is_wiki: true, proxy: bs.images.ImageProxy.markdown_proxy(0) }
+}
+
+priv fn preview_base_of(r: bs.repositories.Repository) -> bs.browse.Base needs { bs.images.ImageProxy } {
+    let start = "/${r.owner}/${r.name}/wiki"
+    bs.browse.Base { links: "$start/", images: "$start/raw/", is_wiki: true, proxy: bs.images.ImageProxy.markdown_proxy(bs.images.PREVIEW_MAX_URLS) }
+}
+
+priv fn preview_person(who: bs.access.Subject) -> Option<i64> {
+    match who { .Known { account, .. } if !who.is_operator() => .Some(account.belongs_to ?? account.id), _ => .None }
 }
 
 /// The wiki of the repository, or the answer that there is no such page.

@@ -65,10 +65,12 @@ pub enum Lane {
     Costly,
     /// Requests that wait for something to happen, and not for their client.
     Waiting,
+    /// Proxied external image fetches, parked without worker threads when queued.
+    Image,
 }
 
 /// Those with places.
-priv const PLACED: [Lane; 5] = [.Exchange, .Download, .Upload, .Costly, .Waiting]
+priv const PLACED: [Lane; 6] = [.Exchange, .Download, .Upload, .Costly, .Waiting, .Image]
 
 /// The limits of a server. Times are in milliseconds.
 pub struct Config {
@@ -83,6 +85,8 @@ pub struct Config {
     pub costly: u64 = 4,
     /// This one can be 0. Then nothing may go to [[Lane.Waiting]], because it would never get a place.
     pub waiting: u64 = 8,
+    /// Dedicated lane for external image proxy fetches. 0 disables the lane.
+    pub images: u64 = 0,
     /// A request that waited longer than this for a place in a lane is answered with 503.
     pub place_ms: u64 = 60_000,
     /// How far a client may be behind with its reply before a handler in [[Lane.Short]] has to wait.

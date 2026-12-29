@@ -243,6 +243,14 @@ test "the owner gets no address of a part that is off and the same data comes ba
         for key in ["has_code", "has_pull_requests", "has_actions", "has_releases"] { assert alone.contains("\"$key\":false") }
         let _ = expect(t, t.bob, "GET", "$one/issues/2", "", 200)?
         let _ = expect(t, t.bob, "GET", "$one/pulls/1", "", 404)?
+        let home = page_of(t, t.bob, "/bob/vault", 200)?
+        assert home.contains("without-code") && !home.contains("readme")
+        let own = "/api/blood-source/v1/repos/bob/vault"
+        let body = r#"{"text":"[Manual](README.md) ![Diagram](diagram.png)"}"#
+        let plain = expect(t, t.bob, "POST", "$own/rendered", body, 200)?
+        assert plain.contains("Manual") && plain.contains("Diagram") && !plain.contains("href=") && !plain.contains("src=")
+        let wiki = expect(t, t.bob, "POST", "$own/wiki/rendered", body, 200)?
+        assert wiki.contains("/bob/vault/wiki/README.md") && wiki.contains("/bob/vault/wiki/raw/diagram.png")
         let _ = expect(t, v.erin, "PATCH", one, off, 403)?
         let _ = expect(t, t.bob, "PATCH", one, off, 200)?
         let wrong: Vec<str> = []

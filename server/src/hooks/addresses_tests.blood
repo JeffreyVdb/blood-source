@@ -36,7 +36,7 @@ test "addresses of webhooks" {
         "", "https://", "http:///x", "ftp://example.com/", "file:///etc/passwd", "gopher://x", "//example.com", "example.com", "http:example.com", "https://user@example.com/",
         "https://user:pass@example.com/", "http://example.com@127.0.0.1/", "http://127.0.0.1#@example.com/", "http://example.com\\@127.0.0.1/", "http://exa mple.com/",
         "http://example.com/\r\nX: y", "http://example.com/\t", "http://é.example/", "http://example.com:0/", "http://example.com:65536/", "http://example.com:x/", "http://[::1", "http://[::1]x/",
-        "http://[fe80::1%25eth0]/", "http://[127.0.0.1]/", "http://::1/", "http://.example.com/", "http://a..b/", "http://%31/", "http://a/${"x".repeat(2048)}",
+        "http://[fe80::1%25eth0]/", "http://[127.0.0.1]/", "http://::1/", "http://.example.com/", "http://127.0.0.1../", "http://a..b/", "http://%31/", "http://a/${"x".repeat(2048)}",
     ] { assert parts(url) == "" }
 }
 

@@ -66,7 +66,7 @@ pub fn read_url(url: str) -> Option<Place> {
 /// Names, and the unusual ways to write an address of IPv4 too: the lookup turns those into the address
 /// that they stand for.
 priv fn is_host_name(host: str) -> bool {
-    if host == "" || host.len() > 253 || host.starts_with(".") || host.contains("..") { return false }
+    if host == "" || host.len() > 253 || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return false }
     for i in 0..host.len() {
         let c = host.byte(i)
         if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }
