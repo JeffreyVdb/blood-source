@@ -218,6 +218,11 @@ signal.pause()
             self.assertEqual(targets, ["pkg/http", "server/src/web"])
             self.assertEqual(suites, ["httpd", "repos"])
 
+            # The server suite reads the embedded page and streams its JavaScript during shutdown.
+            need_web, _, suites, _ = check_local.fast_targets(["server/src/cli/brief.blood"])
+            self.assertEqual(suites, ["server"])
+            self.assertTrue(need_web)
+
             self.assertEqual(check_local.parse_args(["--fast"]), (False, "fast", "auto"))
             self.assertEqual(check_local.parse_args(["--inside", "--vm"]), (True, "full", "on"))
             self.assertEqual(check_local.parse_args(["--no-vm"]), (False, "full", "off"))
