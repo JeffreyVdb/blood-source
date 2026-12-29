@@ -23,7 +23,7 @@ One binary, one data directory, and one process that writes the database. A seco
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
 | `tests/` | Tests from outside, in Python without dependencies: they start the real binary, kill it, fill its disk. |
-| `scripts/` | `setup`, `build`, `check`: the same commands on a laptop and in CI. [CI.md](CI.md) says what runs where. |
+| `scripts/` | `setup`, `build`, `check`, and the packers (`pack-web`, `pack-helper`, `pack-installer`): the same commands on a laptop and in CI. [CI.md](CI.md) says what runs where. |
 
 In `server/src/`, one directory per namespace:
 
@@ -73,6 +73,7 @@ In `server/src/`, one directory per namespace:
 | `bs.artifacts` | Files that jobs leave behind: uploads in blocks, addresses for them, limits, and when they go | 5 |
 | `bs.runner` | The program on the machine that does jobs, `blood-source runner`. It uses nothing of the server and no database, only `pkg/workflow`: [RUNNERS.md](RUNNERS.md) | 5 |
 | `bs.runner.setup` | Making a machine a runner and taking it back, its firewall rules, and the self-test. Each file has one part, and what computes is apart from what changes the machine | 5 |
+| `bs.update` | Self-update command (`blood-source update`) for standalone binaries and runners: checking, verifying and swapping the program | 5 |
 | `bs.tailnet` | Reading what the `tailscale` of this machine says, and the listener with which machines of a tailnet find the server | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
@@ -136,7 +137,9 @@ Only the holder of `lock` writes, except in `work/results/`, where the [worker](
 
 **A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
 
-**A lost key is not replaced by a new one.** The first start writes `secret-key`, before anything is encrypted with it. If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
+**The key must survive a power cut.** The first start writes and syncs the key in `tmp`, moves it to `secret-key` and syncs the data directory before anything is encrypted with it. Every start syncs that directory when it opens the store, in case the last start stopped just after the move. If writing or syncing fails, even on a server that has run for years, the server refuses to start. Check the disk and permissions, leave the key in place and start again.
+
+**A lost key is not replaced by a new one.** If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 

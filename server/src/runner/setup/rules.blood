@@ -16,6 +16,8 @@ pub struct Fence {
     pub routers: Vec<str> = [],
     /// Interfaces with a way to the internet that names no router, such as those of a VPN.
     pub devices: Vec<str> = [],
+    /// Networks at the other end of such an interface, without a router in between.
+    pub near: Vec<str> = [],
     pub refuse: Vec<str> = [],
 }
 
@@ -52,13 +54,14 @@ priv fn is_six(address: str) -> bool { address.contains(":") }
 
 priv fn list(all: Vec<str>) -> str { "{ ${std.text.join(all, ", ")} }" }
 
-/// The commands for `nft`. They replace the table in one step, so there is no moment without rules.
+/// The commands for `nft`. They replace the table in one step, so there is no moment without rules. `old` is the number of
+/// the table that goes, or 0 if there is none: then it fails if somebody made one with this name a moment ago.
 ///
 /// Every packet is looked at twice: before the machine changes where it goes (DNAT, as Docker does for its ports) and after.
-pub fn rules(f: Fence) -> str {
+pub fn rules(f: Fence, old: u64) -> str {
     let out: Vec<str> = [
-        "table inet ${f.table}",
-        "delete table inet ${f.table}",
+        if old > 0 { "delete table inet handle $old" } else { "" },
+        "create table inet ${f.table} { comment \"$COMMENT\"; }",
         "table inet ${f.table} {",
         "    chain fence {",
     ]
@@ -75,7 +78,10 @@ pub fn rules(f: Fence) -> str {
     fence.push("ip6 daddr ${list([translated(c) for c in CLOSED])} reject")
     fence.push("ip6 daddr != { 2000::/3, 64:ff9b::/96 } reject")
     fence.push("ip6 daddr ${list([c.clone() for c in CLOSED_6])} reject")
+    // ISATAP: an address of IPv4 behind any prefix (RFC 5214).
+    fence.push("ip6 daddr & ::fdff:ffff:0:0 == ::5efe:0:0 reject")
     for r in f.routers { fence.push("${ip_kind(r)} daddr $r reject") }
+    for r in f.near { fence.push("${ip_kind(r)} daddr $r reject") }
     if !f.devices.is_empty() { fence.push("oifname ${list(["\"$d\"" for d in f.devices])} accept") }
     // Machines in the network at hand can have public addresses, with IPv6 nearly always. The way to them has no router.
     let four = [r.clone() for r in f.routers if !is_six(r)]
@@ -118,6 +124,30 @@ pub fn read_resolvers(text: str) -> Vec<str> {
     out
 }
 
+/// How many rules [[rules]] makes. The listing of nft has one number for each.
+priv fn count_rules(text: str) -> u64 {
+    let out: u64 = 0
+    for line in text.split("\n") { if line.starts_with("        ") && !line.starts_with("        type ") { out += 1 } }
+    out
+}
+
+/// Networks on public addresses that are reached over one of `devices` without a router.
+pub fn read_near(text: str, devices: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let found = (try workflow.from_json(text)).ok() ?? workflow.Value.Null
+    let .List(all) = found else { return out }
+    for route in all {
+        let to = word_of(route, "dst")
+        if is_wide(to) || !devices.contains(word_of(route, "dev")) || word_of(route, "gateway") != "" || route.get("via") is .Some(_) { continue }
+        if word_of(route, "type") != "" && word_of(route, "type") != "unicast" { continue }
+        if bs.config.read_network(to) is .Some(_) && !out.contains(to) { out.push(to) }
+    }
+    out
+}
+
+/// Whether a route leads to the whole internet, or to a large part of it.
+priv fn is_wide(to: str) -> bool { ["default", "0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1", "2000::/3"].any({ d => d == to }) }
+
 /// Routers and interfaces to the internet, from `ip -json route show table all`.
 pub fn read_routes(text: str) -> (Vec<str>, Vec<str>) {
     let routers: Vec<str> = []
@@ -125,7 +155,7 @@ pub fn read_routes(text: str) -> (Vec<str>, Vec<str>) {
     let found = (try workflow.from_json(text)).ok() ?? workflow.Value.Null
     let .List(all) = found else { return (routers, devices) }
     for route in all {
-        if !["default", "0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1", "2000::/3"].any({ d => d == word_of(route, "dst") }) { continue }
+        if !is_wide(word_of(route, "dst")) { continue }
         if word_of(route, "type") != "" && word_of(route, "type") != "unicast" { continue }
         let hops: Vec<(str, str)> = [(word_of(route, "gateway"), word_of(route, "dev"))]
         if route.get("nexthops") is .Some(.List(many)) {

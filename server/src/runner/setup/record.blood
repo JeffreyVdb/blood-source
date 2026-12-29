@@ -1,0 +1,268 @@
+/// What setup makes on this machine, and how anybody can tell that it was setup.
+///
+/// The record is written before the first of these things is made, and says of each whether it is made or only going to be.
+/// A thing that is only going to be made may be there or not after an interruption, and somebody else may have made one with
+/// the same name meanwhile. So for those, what the thing itself says decides: see [[Part.is_marked]]. Whatever is neither in
+/// the record nor marked belongs to somebody else, and is neither changed nor removed.
+namespace bs.runner.setup
+
+@derive(std.Json, Eq, Show)
+pub struct Part {
+    /// `file`, `directory`, `group`, `account`, `subuid`, `subgid` or `table`.
+    pub kind: str,
+    /// Its path or name.
+    pub name: str,
+    /// What tells it from another one with this name: the number of a group, `uid:gid` of an account, `first:count` of ids,
+    /// the SHA-256 of a file that has no sign of its own, or two of them with a blank between while one replaces the other.
+    pub detail: str = "",
+    /// Whether it was there, made by setup, when this was written.
+    pub is_made: bool = false,
+}
+
+/// With this every record begins, so that also one that was cut short says whose it is.
+pub const MAKER: str = "blood-source runner setup"
+/// What records began with before they listed parts.
+priv const OLD_BEGINNING: str = "{\"version\":1,\"server\":\""
+/// The first words of what setup writes for systemd and Podman, and of runner.toml.
+priv const SIGNS: [str; 2] = ["# Written by \"blood-source runner setup\"", "# The settings of this runner. docs/RUNNERS.md explains them."]
+/// The description of the account in /etc/passwd, and the comment of the table.
+pub const COMMENT: str = "Made by blood-source runner setup"
+/// A file in the directory in /var/lib with [[COMMENT]] in it.
+priv const SIGN_FILE: str = "made-by-blood-source-runner-setup"
+/// The detail of that directory while it is still without that file, because an older version made it. Never in a record.
+priv const UNSIGNED: str = "unsigned"
+
+/// What /etc says about an installation.
+pub enum Record {
+    /// Nothing.
+    None,
+    /// There is a file, and it does not say what setup made.
+    Broken { is_ours: bool },
+    Whole(Wanted),
+}
+
+pub fn is_record(text: str) -> bool { text.starts_with("{\"made_by\":\"$MAKER\"") || text.starts_with(OLD_BEGINNING) }
+
+pub fn read_record(n: Names) -> Record needs { std.sys.Fs } {
+    if is_there(n.etc()) && !is_directory(n.etc()) { return .Broken { is_ours: false } }
+    if !is_plain(n.mark()) { return if is_there(n.mark()) { .Broken { is_ours: false } } else { .None } }
+    let text = text_of(n.mark())
+    if !is_record(text) { return .Broken { is_ours: false } }
+    let read: Option<Wanted> = (try std.json.decode<Wanted>(text)).ok()
+    if read is .Some(w) { .Whole(w.clone()) } else { .Broken { is_ours: true } }
+}
+
+/// What setup remembered. `None` if there is nothing of ours.
+pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } { match read_record(n) { .Whole(w) => .Some(w.clone()), _ => .None } }
+
+/// Whether the record says whose it is, also if the rest of it is lost.
+pub fn is_record_ours(n: Names) -> bool needs { std.sys.Fs } { is_directory(n.etc()) && is_plain(n.mark()) && is_record(text_of(n.mark())) }
+
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    st.kind == .Dir
+}
+
+priv fn is_plain(path: str) -> bool needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    st.kind == .File
+}
+
+/// The lines of a file such as /etc/group that belong to `name`.
+priv fn lines_of(file: str, name: str) -> Vec<str> needs { std.sys.Fs } { [l.clone() for l in text_of(file).split("\n") if l.starts_with("$name:")] }
+
+/// The third field of a line of /etc/group.
+priv fn number_in(line: str) -> str {
+    let parts = line.split(":")
+    if parts.len() > 2 { parts[2].clone() } else { "" }
+}
+
+/// Whether there is anything with this name, whoever made it.
+pub fn Part.is_there(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs } {
+    match p.kind {
+        "group" => !lines_of("/etc/group", p.name).is_empty(),
+        "account" => !lines_of("/etc/passwd", p.name).is_empty(),
+        "subuid" | "subgid" => !lines_of("/etc/${p.kind}", p.name).is_empty(),
+        "table" => table_text(p.name) != "",
+        _ => is_there(p.name),
+    }
+}
+
+/// Whether it still is what setup made, for one of which the record says so. That there is something with its name is not
+/// enough for files and directories: somebody can have put their own there since.
+priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } {
+    match p.kind {
+        "group" => p.detail != "" && lines_of("/etc/group", p.name).any({ l => number_in(l) == p.detail }),
+        "account" => {
+            let a = read_account(text_of("/etc/passwd"), p.name) ?? return false
+            "${a.uid}:${a.gid}" == p.detail
+        },
+        "subuid" | "subgid" => p.detail != "" && lines_of("/etc/${p.kind}", p.name).contains("${p.name}:${p.detail}"),
+        // People may change the settings, also their first line.
+        "file" => if p.name.ends_with("/runner.toml") { is_plain(p.name) } else { p.is_marked() },
+        "directory" => p.is_marked() || (p.detail == UNSIGNED && is_directory(p.name)),
+        _ => p.is_there(),
+    }
+}
+
+/// Whether the thing itself says that setup made it.
+pub fn Part.is_marked(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } {
+    match p.kind {
+        "account" => {
+            if p.detail != "" && !p.is_exact() { return false }
+            lines_of("/etc/passwd", p.name).any({ l => l.split(":").len() == 7 && l.split(":")[4] == COMMENT })
+        },
+        "table" => is_table_ours(table_text(p.name)),
+        "directory" => is_directory(p.name) && is_plain("${p.name}/$SIGN_FILE") && text_of("${p.name}/$SIGN_FILE").trim() == COMMENT,
+        "file" => {
+            if !is_plain(p.name) { return false }
+            let text = text_of(p.name)
+            if p.name.ends_with("/secret") { return text.starts_with("bs_run_") }
+            if p.name.ends_with("/ca.pem") { return p.detail != "" && p.detail.split(" ").contains(hash_of(text)) }
+            text.starts_with(if p.name.ends_with("/runner.toml") { SIGNS[1] } else { SIGNS[0] })
+        },
+        // These have no room for a sign. Their numbers were written down before they got them.
+        _ => p.is_exact(),
+    }
+}
+
+/// Whether it is there and may be changed or removed. Without a record, only call it for a part without a detail.
+pub fn Part.is_ours(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } { if p.is_made { p.is_exact() } else { p.is_there() && p.is_marked() } }
+
+/// For a person, with what to do about it.
+pub fn Part.for_person(p: Part) -> str {
+    match p.kind {
+        "group" => "the group ${p.name} (sudo groupdel ${p.name})",
+        "account" => "the account ${p.name} (sudo userdel ${p.name})",
+        "subuid" | "subgid" => "a line for ${p.name} in /etc/${p.kind} (take it out with an editor)",
+        "table" => "the table \"inet ${p.name}\" of nftables (sudo nft delete table inet ${p.name})",
+        // The record says that setup made it, and it does not look like that any more.
+        "file" if p.is_made => "${p.name}, which setup made and which is another file now (if somebody needs it, move it away. If it is only damaged, delete it: setup writes a new one)",
+        "directory" if p.is_made => "${p.name}, which setup made and which is without its file $SIGN_FILE now (if it is still the one of the runner: echo '$COMMENT' | sudo tee ${p.name}/$SIGN_FILE. Otherwise move it away)",
+        _ => p.name.clone(),
+    }
+}
+
+/// Everything outside of its own directories that setup makes, and those directories.
+pub fn parts_of(n: Names, has_ca: bool) -> Vec<Part> {
+    let out: Vec<Part> = [Part { kind: "group", name: n.name.clone() }, Part { kind: "account", name: n.name.clone() }]
+    for kind in ["subuid", "subgid"] { out.push(Part { kind: kind.clone(), name: n.name.clone() }) }
+    out.push(Part { kind: "directory", name: n.base() })
+    for path in n.unit_files() { out.push(Part { kind: "file", name: path.clone() }) }
+    out.push(Part { kind: "table", name: n.table() })
+    for path in [n.containers(), n.secret(), n.config()] { out.push(Part { kind: "file", name: path.clone() }) }
+    if has_ca { out.push(Part { kind: "file", name: n.ca() }) }
+    out
+}
+
+/// The files of systemd, in the order in which they are written.
+pub fn Names.unit_files(n: Names) -> Vec<str> {
+    let out = [m.file.clone() for m in n.mounts()]
+    for path in [n.slice_file(), n.jobs_file(), n.fence_file(), n.unit_file()] { out.push(path.clone()) }
+    out
+}
+
+pub fn Wanted.part(w: Wanted, kind: str, name: str) -> Option<Part> {
+    for p in w.parts { if p.kind == kind && p.name == name { return .Some(p.clone()) } }
+    .None
+}
+
+/// A record from before they listed parts, with those that are there. That setup looked for some of the names before it made
+/// anything; the rest has to show by itself that it is from setup.
+pub fn with_parts(n: Names, w: Wanted) -> Wanted needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } {
+    let out = w.clone()
+    if w.version >= VERSION { return out }
+    out.version = VERSION
+    out.parts = []
+    let account = account_of(n)
+    let range = range_of(n)
+    for p in parts_of(n, w.has_ca) {
+        if !p.is_there() || p.name == n.fence_file() { continue }
+        let detail = match p.kind {
+            "group" | "account" => if account is .Some(a) { if p.kind == "group" { "${a.gid}" } else { "${a.uid}:${a.gid}" } } else { continue },
+            "subuid" | "subgid" => if range is .Some(r) { if r.count != RANGE { continue } else { "${r.first}:${r.count}" } } else { continue },
+            "directory" => UNSIGNED,
+            // What it is now. Whether somebody changed it before, nobody can tell.
+            _ => if p.name == n.ca() { hash_of(text_of(p.name)) } else { "" },
+        }
+        let one = Part { kind: p.kind.clone(), name: p.name.clone(), detail, is_made: true }
+        if !one.is_exact() { continue }
+        out.parts.push(one)
+    }
+    out
+}
+
+/// What is there without a usable record and says by itself that it is from setup.
+pub fn marked(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } {
+    Wanted { parts: [p.clone() for p in parts_of(n, false) if p.is_there() && p.is_marked()] }
+}
+
+/// Where systemd looks for units, beside /etc/systemd/system.
+priv const UNIT_PLACES: [str; 6] = ["/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system"]
+
+/// Files outside our directories that must stay free, even after setup has written its record. Systemd enables
+/// just the service and the two mounts. A link to anything else is somebody else's.
+priv fn beside_parts(n: Names, w: Wanted, removing: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out = [path.clone() for path in beside_ids() if is_there(path)]
+    for path in n.unit_files() {
+        let unit = std.path.file_name(path) ?? continue
+        let link = "/etc/systemd/system/multi-user.target.wants/$unit"
+        if is_there(link) {
+            let target = std.sys.Fs.read_link(link) ?? ""
+            let enabled = path == n.unit_file() || path.ends_with(".mount")
+            if !enabled || w.part("file", path) is .None || (target != path && target != "../$unit") { out.push(link) }
+        }
+        if is_there(staged_for(path)) { out.push(staged_for(path)) }
+        // A drop-in or another copy stops setup. Removal leaves it where it is.
+        if removing { continue }
+        if is_there("$path.d") { out.push("$path.d") }
+        for place in UNIT_PLACES { for end in ["", ".d"] { if is_there("$place/$unit$end") { out.push("$place/$unit$end") } } }
+    }
+    out
+}
+
+/// What is there with a name that setup needs and was not made by setup, for a person to read. If there is anything, setup
+/// changes nothing.
+pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, copenssl.Sys } {
+    let record = read_record(n)
+    let w = if record is .Whole(old) { with_parts(n, old) } else { Wanted {} }
+    let out = beside_parts(n, w, false)
+    if is_there(staged_for(n.etc())) && !is_leftover(n) { out.push(staged_for(n.etc())) }
+    if record is .Whole(_) {
+        for p in parts_of(n, w.has_ca || takes_ca) {
+            if !p.is_there() { continue }
+            let known = w.part(p.kind, p.name) ?? p.clone()
+            if w.part(p.kind, p.name) is .None || !known.is_ours() { out.push(known.for_person()) }
+        }
+        return out
+    }
+    for p in parts_of(n, true) { if p.is_there() { out.push(p.for_person()) } }
+    if is_there(n.etc()) { out.push(n.etc()) }
+    if is_there(staged_for(n.base())) { out.push(staged_for(n.base())) }
+    if is_there(n.group()) { out.push("the control group ${n.group()}, which a unit uses (systemctl status ${n.slice()})") }
+    out
+}
+
+/// Whether the directory in which the record begins and ends its life has nothing else in it. A kill leaves that, and it can go.
+priv fn is_leftover(n: Names) -> bool needs { std.sys.Fs } {
+    let staged = staged_for(n.etc())
+    if !is_directory(staged) { return false }
+    let all = std.sys.Fs.list(staged) ?? return false
+    let begins = "{\"made_by\":\"$MAKER\""
+    all.all({ e =>
+        if e.name != "setup.json" && e.name != staged_for("setup.json") { false } else {
+            let text = text_of("$staged/${e.name}")
+            is_plain("$staged/${e.name}") && (is_record(text) || begins.starts_with(text))
+        }
+    })
+}
+
+/// Removes that directory. Answers whether there was one.
+pub fn clear_leftover(n: Names) -> bool needs { std.sys.Fs } fails { Trouble } {
+    let staged = staged_for(n.etc())
+    if !is_there(staged) || !is_leftover(n) { return false }
+    for name in ["setup.json", staged_for("setup.json")] { if is_there("$staged/$name") { std.sys.Fs.remove("$staged/$name") catch { e => fail trouble_of("What an interruption left cannot be removed", e) } } }
+    // Only an empty one goes.
+    std.sys.Fs.remove(staged) catch { e => fail trouble_of("What an interruption left cannot be removed", e) }
+    true
+}

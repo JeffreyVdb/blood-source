@@ -147,7 +147,7 @@ priv fn look_at(l: bs.store.Layout, r: Due, asked_at: Option<i64>) -> Option<i64
     let over = std.num.min(aged, look.begun_at)
     let how = Ending { before: asked_at ?? (over - bs.large.GRACE), is_asked: asked_at is .Some(_) }
     read_small_files(git, r.id, look)?
-    let old = candidates(r.id, look, how.before) catch { p => fail Trouble.Database(p) }
+    let old = candidates(r.id, look, how) catch { p => fail Trouble.Database(p) }
     if !old.is_empty() {
         let lost = search_thoroughly(git, r.id, look, old)?
         return end_look(git, r.id, look, then, how, lost)?
@@ -187,9 +187,14 @@ priv fn save(id: i64, sha256: str) -> sql.Query {
 priv struct Unseen { sha256: str }
 
 /// The files that this look did not find and that were unused for long enough before it.
-priv fn candidates(id: i64, look: Look, before: i64) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
+priv fn candidates(id: i64, look: Look, how: Ending) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
     [u.sha256.clone() for u in bs.db.all<Unseen>(sql"SELECT sha256 FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number}
-        AND added_at < ${look.begun_at} AND unused_since <= $before ORDER BY sha256")?]
+        AND added_at < ${look.begun_at} AND ${old_enough(how)} ORDER BY sha256")?]
+}
+
+/// A mark in the same millisecond as a request may have come later. The ordinary wait includes its last millisecond.
+priv fn old_enough(how: Ending) -> sql.Query {
+    if how.is_asked { sql"unused_since < ${how.before}" } else { sql"unused_since <= ${how.before}" }
 }
 
 /// Whether this look would mark a file.
@@ -268,16 +273,23 @@ priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [s
     let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
     if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return .None }
     let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
-    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = ${bs.db.waits_from()?} WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+    // A request can still run after the clock went back and caught up, even if writing its refusal failed.
+    // In this transaction a new mark cannot predate any such request. Leave the clock of other waits alone.
+    let since = bs.db.waits_from()?
+    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = max($since, COALESCE((
+            SELECT asked_at FROM lfs_removals WHERE repository_id = $id AND problem IS NOT $CLOCK_AHEAD
+            AND EXISTS (SELECT 1 FROM tasks WHERE kind = $FORGET AND subject = CAST($id AS TEXT))), $since))
+        WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
     let gone = Total { files: 0, bytes: 0 }
     // Asked again: an upload or a question of git-lfs can have saved it meanwhile.
     for sha256 in lost {
-        if bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND sha256 = $sha256 AND seen_in < ${look.number} AND unused_since <= ${how.before}")? == 0 { continue }
+        if bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND sha256 = $sha256 AND seen_in < ${look.number} AND ${old_enough(how)}")? == 0 { continue }
         gone.files += 1
         gone.bytes += bs.db.number(sql"SELECT size FROM large_files WHERE sha256 = $sha256")?
     }
     if how.is_asked {
-        let _ = bs.db.run(sql"UPDATE lfs_removals SET ended_at = $now, files = ${gone.files}, bytes = ${gone.bytes}, problem = NULL WHERE repository_id = $id")?
+        let _ = bs.db.run(sql"UPDATE lfs_removals SET ended_at = $now, files = ${gone.files}, bytes = ${gone.bytes}, problem = NULL
+            WHERE repository_id = $id AND asked_at = ${how.before} AND problem IS NOT $CLOCK_AHEAD")?
     }
     .Some(gone.files)
 }
@@ -290,6 +302,11 @@ priv fn unused_of(id: i64) -> Total needs { sql.Db } fails { Failure } {
 /// The task that somebody asks for who does not want to wait 30 days. Its subject is the number of a repository.
 pub const FORGET: str = "unused-files"
 
+/// Only a new request can clear this problem. Retrying the task after the clock catches up must not
+/// take files that got their mark after the request.
+priv const CLOCK_AHEAD: str = "clock-ahead"
+pub const ASK_AGAIN: str = "The server clock was ahead when you asked. The removal did not run. Ask again to remove unused files."
+
 /// A pass that somebody asked for, and what it did.
 @derive(Copy, Eq, Show, sql.Row)
 pub struct Removal {
@@ -301,13 +318,14 @@ pub struct Removal {
     pub bytes: i64,
     /// Whether the last one could not be done.
     pub has_failed: bool,
+    pub clock_ahead: bool,
     /// Whether one is waiting or going on.
     pub is_looking: bool,
 }
 
 priv fn removal_of(id: i64) -> Option<Removal> needs { sql.Db } fails { Failure } {
-    first<Removal>(sql"SELECT asked_at, ended_at, files, bytes, problem IS NOT NULL AS has_failed,
-        EXISTS (SELECT 1 FROM tasks WHERE kind = $FORGET AND subject = CAST(repository_id AS TEXT) AND state IN ('waiting', 'running')) AS is_looking
+    first<Removal>(sql"SELECT asked_at, ended_at, files, bytes, problem IS NOT NULL AS has_failed, problem IS $CLOCK_AHEAD AS clock_ahead,
+        problem IS NOT $CLOCK_AHEAD AND EXISTS (SELECT 1 FROM tasks WHERE kind = $FORGET AND subject = CAST(repository_id AS TEXT) AND state IN ('waiting', 'running')) AS is_looking
         FROM lfs_removals WHERE repository_id = $id")?
 }
 
@@ -317,23 +335,33 @@ priv fn ask_to_forget(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.C
     let now = bs.db.now()
     write({ tx => provide { sql.InTx(tx) } {
         let _ = allowed(who, id, .AdminRepository)?
-        let _ = run(sql"INSERT INTO lfs_removals (repository_id, asked_at) VALUES ($id, $now) ON CONFLICT (repository_id) DO UPDATE SET asked_at = excluded.asked_at")?
+        let _ = run(sql"INSERT INTO lfs_removals (repository_id, asked_at) VALUES ($id, $now) ON CONFLICT (repository_id) DO UPDATE SET asked_at = excluded.asked_at, problem = NULL")?
         bs.tasks.add(FORGET, "$id", now) catch { e => fail Failure.Database(.Database(e)) }
     } })?
 }
 
 @derive(sql.Row)
-priv struct Asked { storage_key: str, asked_at: i64 }
+priv struct Asked { storage_key: str, asked_at: i64, clock_ahead: bool }
 
 /// The look that [[ask_to_forget]] asks for. It takes away what was marked when somebody asked, after the thorough search and with everything that
 /// [[conclude]] checks.
 pub fn forget_asked(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { Looking } {
     let id = std.num.parse_i64(w.subject) ?? return .Failed { reason: "\"${w.subject}\" is not the number of a repository." }
-    let done = try {
-        let row = bs.db.first<Asked>(sql"SELECT r.storage_key, k.asked_at FROM lfs_removals k JOIN repositories r ON r.id = k.repository_id
-            WHERE r.id = $id AND r.deleted_at IS NULL") catch { p => fail Trouble.Database(p) }
-        let .Some(a) = row else { return .Done }
-        look_at(l, Due { id, storage_key: a.storage_key.clone() }, .Some(a.asked_at))?
+    let row = bs.db.first<Asked>(sql"SELECT r.storage_key, k.asked_at, k.problem IS $CLOCK_AHEAD AS clock_ahead FROM lfs_removals k JOIN repositories r ON r.id = k.repository_id
+        WHERE r.id = $id AND r.deleted_at IS NULL") catch {
+        // Without asked_at we cannot tell which request to report a problem for.
+        p => return .Failed { reason: bs.system.without_hazards(p.message()) },
+    }
+    let .Some(a) = row else { return .Done }
+    if a.clock_ahead { return .Failed { reason: ASK_AGAIN.clone() } }
+    if a.asked_at > bs.db.now() { return refuse_removal(id, a.asked_at) }
+    let done = try look_at(l, Due { id, storage_key: a.storage_key.clone() }, .Some(a.asked_at))
+    // The clock can also have gone back during the search. Never retry that request on a later set of marks.
+    if !(done is .Ok(.Some(_))) && a.asked_at > bs.db.now() {
+        if done is .Err(e) {
+            std.Log.log(.Error, "large files", "could not search the repository for unused files", [.Int("repository", id), .Str("reason", trouble_reason(e))])
+        }
+        return refuse_removal(id, a.asked_at)
     }
     match done {
         .Ok(.Some(gone)) => {
@@ -342,26 +370,40 @@ pub fn forget_asked(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome ne
         },
         .Ok(.None) => {
             let reason = "Something was pushed meanwhile, Git and the record differ, or the clock went back. Nothing was removed."
-            note_problem(id, reason)
+            note_problem(id, a.asked_at, reason)
             .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
         },
         .Err(.Git(.Halted)) => .Later { at: bs.db.now() },
         .Err(.Git(.Busy)) => {
             let reason = "No place for Git was free. Nothing was removed."
-            note_problem(id, reason)
+            note_problem(id, a.asked_at, reason)
             .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
         },
         .Err(.Git(.Unsteady { detail })) => {
             let reason = "Packs or objects of the repository changed meanwhile: ${bs.system.without_hazards(detail)}. Nothing was removed."
-            note_problem(id, reason)
+            note_problem(id, a.asked_at, reason)
             .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
         },
         .Err(e) => {
-            let reason = bs.system.without_hazards(match e { .Git(g) => g.what(), .Database(d) => d.message() })
-            note_problem(id, reason)
+            let reason = trouble_reason(e)
+            note_problem(id, a.asked_at, reason)
             .Failed { reason }
         },
     }
 }
 
-priv fn note_problem(id: i64, reason: str) needs { sql.Db } { let _ = (try bs.db.run(sql"UPDATE lfs_removals SET problem = $reason WHERE repository_id = $id")).is_ok() }
+priv fn trouble_reason(e: Trouble) -> str {
+    bs.system.without_hazards(match e { .Git(g) => g.what(), .Database(d) => d.message() })
+}
+
+priv fn refuse_removal(id: i64, asked: i64) -> bs.tasks.Outcome needs { sql.Db } {
+    // Somebody may already have asked again while this task was running.
+    let _ = bs.db.run(sql"UPDATE lfs_removals SET problem = $CLOCK_AHEAD, ended_at = NULL, files = 0, bytes = 0
+        WHERE repository_id = $id AND asked_at = $asked") catch { p => return .Failed { reason: bs.system.without_hazards(p.message()) } }
+    .Failed { reason: ASK_AGAIN.clone() }
+}
+
+priv fn note_problem(id: i64, asked: i64, reason: str) needs { sql.Db } {
+    let _ = (try bs.db.run(sql"UPDATE lfs_removals SET problem = $reason
+        WHERE repository_id = $id AND asked_at = $asked AND problem IS NOT $CLOCK_AHEAD")).is_ok()
+}

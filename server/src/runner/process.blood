@@ -8,6 +8,8 @@ pub shareable extern service Sys {
     fn spawn(words: [u8], args: u64, vars: u64, in: i32, out: i32, err: i32) -> i64 = "bs_runner_spawn"
     fn watch(pid: i32) -> i32 = "bs_runner_watch"
     fn signal(pid: i32, signal: i32) -> i32 = "bs_runner_signal"
+    fn signal_one(pid: i32, signal: i32) -> i32 = "bs_runner_signal_one"
+    fn grow(fd: i32, size: u64) -> i32 = "bs_runner_grow"
     fn reap(pid: i32, wait: i32) -> i32 = "bs_runner_reap"
     fn open(root: [u8], path: [u8], how: i32, links: i32, mode: u32) -> i32 = "bs_runner_open"
     fn lock(fd: i32, shared: i32) -> i32 = "bs_runner_lock"
@@ -16,6 +18,8 @@ pub shareable extern service Sys {
     fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
     fn close(fd: i32) -> i32 = "bs_runner_close"
     fn write_at(fd: i32, text: [u8], at: u64) -> i64 = "bs_runner_write_at"
+    fn free(path: [u8]) -> u64 = "bs_runner_free"
+    fn allocated(path: [u8]) -> u64 = "bs_runner_allocated"
 }
 
 /// What this needs of the machine. `std.os.Libc` and `std.sys.Env` are not in it, because
@@ -62,6 +66,8 @@ pub linear struct Running {
     priv left: std.bytes.Bytes,
     priv at: u64 = 0,
     priv said: std.bytes.Bytes,
+    /// The beginning of `said` was dropped.
+    priv is_cut: bool = false,
     priv status: Option<u32> = .None,
 }
 
@@ -215,12 +221,19 @@ pub fn Running.hear(mut r: Running, mut into: std.bytes.Bytes, ms: u64) -> Heard
 priv fn Running.hear_errors(mut r: Running) needs { Host } {
     if r.errors < 0 { return }
     if !drain(r.errors, mut r.said, 262_144) { r.close_at(AT_ERRORS) }
-    if r.said.len() > 2 * MOST_ERRORS { r.said.consume(r.said.len() - MOST_ERRORS) }
+    if r.said.len() > 2 * MOST_ERRORS {
+        r.said.consume(r.said.len() - MOST_ERRORS)
+        r.is_cut = true
+    }
 }
 
-/// The end of what it wrote to its errors.
-pub fn Running.errors(r: Running) -> str { std.text.from_utf8_lossy(r.said).trim().clone() }
+/// The end of what it wrote to its errors, in whole lines: of half a line nobody could tell whether there is a secret in it.
+pub fn Running.errors(r: Running) -> str {
+    let begin = if r.is_cut { std.num.min(std.bytes.find_byte(r.said, 0, r.said.len(), '\n') + 1, r.said.len()) } else { 0 }
+    std.text.from_utf8_lossy(r.said.view_range(begin, r.said.len())).trim().clone()
+}
 
+/// For it and what it started, as far as that did not go its own way.
 pub fn Running.signal(r: Running, signal: i32) needs { Sys } { if r.status is .None { let _ = Sys.signal(r.pid, signal) } }
 
 /// Kills it if it still runs, and leaves nothing of it.
@@ -238,12 +251,24 @@ pub fn Running.end(move r: Running) needs { Host } {
 }
 
 /// How a program went that was waited for.
-pub struct Outcome { pub code: u32, pub output: std.bytes.Bytes, pub errors: str, pub is_late: bool = false }
+pub struct Outcome {
+    pub code: u32,
+    pub output: std.bytes.Bytes,
+    pub errors: str,
+    pub is_late: bool = false,
+    /// Why it was stopped before its end, if somebody else wanted that.
+    pub stopped: str = "",
+}
 
 pub fn Outcome.text(o: Outcome) -> str { std.text.from_utf8_lossy(o.output).trim().clone() }
 
 /// Runs a program to its end, for at most `limit_ms`, and keeps at most `most` bytes of its output.
 pub fn run_program(p: Program, limit_ms: u64, most: u64) -> Outcome needs { Host } fails { Trouble } {
+    run_program_while(p, limit_ms, most, { => Option<str>.None })?
+}
+
+/// The same, and stops it with everything that it started as soon as `why_over` says why.
+pub fn run_program_while(p: Program, limit_ms: u64, most: u64, why_over: () -> Option<str>) -> Outcome needs { Host } fails { Trouble } {
     let until = std.u64.saturating_add(now_ms(), limit_ms)
     let r = start(p)?
     let output = std.bytes.Bytes.new()
@@ -252,7 +277,11 @@ pub fn run_program(p: Program, limit_ms: u64, most: u64) -> Outcome needs { Host
         if now >= until || output.len() > most {
             break Outcome { code: 256 + KILL.to_u32(), output: output.clone(), errors: r.errors(), is_late: now >= until }
         }
-        if r.hear(mut output, until - now) is .Ended { code } { break Outcome { code, output: output.clone(), errors: r.errors() } }
+        if why_over() is .Some(why) {
+            r.signal(KILL)
+            break Outcome { code: 256 + KILL.to_u32(), output: output.clone(), errors: r.errors(), stopped: why }
+        }
+        if r.hear(mut output, std.num.min<u64>(until - now, 200)) is .Ended { code } { break Outcome { code, output: output.clone(), errors: r.errors() } }
         continue
     }
     Running.end(move r)
@@ -262,7 +291,7 @@ pub fn run_program(p: Program, limit_ms: u64, most: u64) -> Outcome needs { Host
 /// Milliseconds on a clock that only moves forward.
 pub fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 /// Milliseconds since 1970.
-pub fn time_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+pub fn time_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 /// Starts a program that goes on when this one ends, gives it all of its input, and answers its number. What it prints
 /// goes where the errors of this one go. Later [[is_over]] has to be asked, or it stays in the list of the system.

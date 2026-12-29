@@ -1,0 +1,83 @@
+namespace bs.runner
+
+/// What `hide` has to answer, found by trying every form at every place.
+fn slowly(forms: Vec<str>, line: str) -> str {
+    let out = ""
+    let until: u64 = 0
+    for at in 0..line.len() {
+        let found: u64 = 0
+        for f in forms { if line[at..line.len()].starts_with(f) { found = std.num.max(found, f.len()) } }
+        if found > 0 {
+            if at >= until { out.push(HIDDEN) }
+            until = std.num.max(until, at + found)
+        }
+        if at >= until { out.push(line[at..at + 1].clone()) }
+    }
+    out
+}
+
+/// A text of `a` and `b` that the bits of `n` choose.
+fn letters(n: u64, length: u64) -> str {
+    let out = ""
+    for i in 0..length { out.push(if (n >> i) & 1 == 1 { "a" } else { "b" }) }
+    out
+}
+
+test "forms that begin with each other and overlap are all found" {
+    // Numbers that are far apart, and the same each time.
+    let n: u64 = 1
+    for round in 0u64..60 {
+        let masks = Masks.new()
+        let forms: Vec<str> = []
+        for _ in 0..round {
+            n = (n * 48_271) % 2_147_483_647
+            let one = letters(n >> 4, 3 + n % 9)
+            forms.push(one.clone())
+            // The encodings have other letters, so in this text only the values themselves are found.
+            assert masks.add(one)
+        }
+        for _ in 0u64..20 {
+            n = (n * 48_271) % 2_147_483_647
+            let line = "${letters(n, 30)}x${letters(n >> 3, 20)}"
+            assert masks.hide_text(line) == slowly(forms, line)
+        }
+    }
+}
+
+test "however many values there are, each is hidden" {
+    // The lines of a large key, and what comes after it.
+    let lines: Vec<str> = ["line/${n}_sec" for n in 0u64..3500]
+    let masks = Masks.new()
+    assert masks.know(["bs_job_first", std.text.join(lines, "\n"), "the-one-at-the-end"])
+    assert masks.hide_text("a bs_job_first b the-one-at-the-end c") == "a *** b *** c"
+    for n in [0u64, 1, 1999, 2000, 3499] {
+        assert masks.hide_text("> line/${n}_sec <") == "> *** <"
+        assert !masks.hide_text(std.enc.base64_str(std.bytes.of_str("line/${n}_sec"), .Standard)).contains("bGluZS")
+    }
+    assert masks.hide_text("line/3500_sec") == "line/3500_sec"
+}
+
+test "values that do not fit are never left out silently" {
+    let masks = Masks.new()
+    assert masks.add("a-first-value")
+    // Put the counters just below each limit without allocating hundreds of MiB.
+    masks.added_bytes = MOST_ADDED_BYTES - 1
+    assert !masks.add("another-value")
+    masks.added_bytes = 0
+    masks.added = MOST_ADDED_FORMS - 1
+    assert !masks.add("another-value")
+    assert masks.hide_text("a-first-value another-value") == "*** another-value"
+}
+
+test "lines that are too short to be looked for" {
+    let masks = Masks.new()
+    assert masks.know(["ab\ncd", "longer\r\nxy\r\n"])
+    // As one line, in every way that a shell has.
+    for text in ["ab\ncd", "ab cd", "abcd", "ab\\ncd", "longer xy", "longerxy", "longer"] { assert masks.hide_text("<$text>") == "<***>" }
+    // As lines of their own, if there is no longer one that would be hidden.
+    assert shown(std.bytes.of_str("ab"), masks) == "***" && shown(std.bytes.of_str(" cd "), masks) == "***"
+    assert shown(std.bytes.of_str("        ab        "), masks) == "***"
+    assert shown(std.bytes.of_str("xy"), masks) == "xy" && shown(std.bytes.of_str("abc"), masks) == "abc"
+    // A word of a command is not a line of a log.
+    assert !masks.is_in("ab")
+}

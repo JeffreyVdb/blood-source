@@ -9,7 +9,7 @@
 /// caches/<hash of the repository>/
 ///   <number>.json                    an entry. It is complete, or this file is not there
 ///   <number>.data                    its content, as the action sent it
-///   <number>.part                    one that is being sent
+///   <job>-<number>.part              one that is being sent. It goes with its job
 ///   <number>.used                    when it was used
 /// ```
 ///
@@ -22,6 +22,9 @@ priv const MOST_KEYS: u64 = 10
 /// Entries that one job may have open at the same time.
 priv const MOST_OPEN: u64 = 32
 priv const SOCKET: str = "cache.sock"
+/// Entries that one repository, and that all together may have. Each takes some room and some time, however small it is.
+priv const MOST_CACHES: u64 = 1000
+priv const MOST_CACHES_IN_ALL: u64 = 10_000
 
 /// What the process gets through its input.
 @derive(std.Json)
@@ -33,8 +36,7 @@ pub struct Entry { pub id: u64, pub scope: str, pub key: str, pub version: str, 
 /// Starts the process, and opens the port in the container of the job.
 pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } {
     let .Some(scope) = j.given.cache.clone() else { return }
-    let secret = random_name(40)?
-    j.masks.add(secret)
+    let secret = j.cache_secret.clone()
     let task = Task { secret: secret.clone(), repository: scope.repository.clone(), write: scope.write.clone(), read: scope.read.clone() }
     j.cache_pid = start_apart(own_words("cache", j.place, j.config_path), j.podman.env, std.json.encode<Task>(task))?
     let until = now_ms() + 20_000
@@ -59,9 +61,43 @@ pub fn Job.end_cache(mut j: Job) needs { Host } {
         let _ = Sys.reap(j.cache_pid, 1)
     }
     j.cache_pid = 0
+    drop_unfinished(j.home, j.given.id)
 }
 
 // What is on the disk
+
+/// Removes what a job began to send and did not finish.
+pub fn drop_unfinished(h: Home, job: u64) needs { Host } {
+    for (path, whose, _) in unfinished_in(h.caches()) { if whose == .Some(job) { std.sys.Fs.remove(path) ?? () } }
+}
+
+/// The same for all jobs that are over.
+pub fn drop_old_unfinished(h: Home, alive: Vec<u64>) needs { Host } {
+    for (path, whose, _) in unfinished_in(h.caches()) {
+        let is_needed = if whose is .Some(job) { alive.contains(job) } else { false }
+        if !is_needed { std.sys.Fs.remove(path) ?? () }
+    }
+}
+
+/// Everything unfinished of all repositories: where it is, of which job, and how long it is.
+priv fn unfinished_in(root: str) -> Vec<(str, Option<u64>, u64)> needs { Host } {
+    let out: Vec<(str, Option<u64>, u64)> = []
+    let dirs: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
+    for d in dirs {
+        if !(d.kind is .Dir) { continue }
+        let files: Vec<std.sys.DirEntry> = std.sys.Fs.list("$root/${d.name}") ?? []
+        for f in files {
+            if !f.name.ends_with(".part") { continue }
+            let path = "$root/${d.name}/${f.name}"
+            let size = (std.sys.Fs.stat(path) ?? continue).len
+            let dash = f.name.find("-") ?? 0
+            // slice: before a sign that was found, or nothing.
+            let whose: Option<u64> = try std.num.parse_u64(f.name[0..dash].clone())
+            out.push((path, whose, size))
+        }
+    }
+    out
+}
 
 /// Which refs may be asked for: `key` as a whole in each ref, then as the beginning of a key, then the next key. In one
 /// ref the newest entry wins.
@@ -100,42 +136,61 @@ priv fn used_at(dir: str, e: Entry) -> i64 needs { std.sys.Fs } {
 
 priv fn remove_entry(dir: str, id: u64) needs { std.sys.Fs } {
     // The entry first: without it, the content is nothing.
-    for end in ["json", "data", "used", "part"] { std.sys.Fs.remove("$dir/$id.$end") ?? () }
+    for end in ["json", "data", "used"] { std.sys.Fs.remove("$dir/$id.$end") ?? () }
 }
 
-/// Which entries go, so that what stays takes at most `most`: those that were not used for the longest time.
-pub fn too_many(all: Vec<(i64, u64, u64)>, most: u64) -> Vec<u64> {
+/// Which entries go, so that at most `count` stay and take at most `most`: those that were not used for the longest time.
+pub fn too_many(all: Vec<(i64, u64, u64)>, most: u64, count: u64) -> Vec<u64> {
     let sorted = all.clone()
     sorted.sort()
     let sum: u64 = 0
     for (_, _, size) in sorted { sum = std.u64.saturating_add(sum, size) }
     let out: Vec<u64> = []
     for (_, place, size) in sorted {
-        if sum <= most { break }
+        if sum <= most && all.len() - out.len() <= count { break }
         sum = std.u64.saturating_sub(sum, size)
         out.push(place)
     }
     out
 }
 
-/// Makes room: first in the repository, then in all of them.
-priv fn make_room_for_caches(root: str, own: str, most_of_one: u64, most: u64) needs { Host } fails { Trouble } {
+/// Everything that changes how much the caches take happens with this.
+priv fn lock_caches(root: str) -> Held needs { Host } fails { Trouble } {
     let until = now_ms() + 30_000
-    let held = loop {
-        if take_lock("$root/lock")? is .Some(h) { break h }
-        if now_ms() > until { return }
+    loop {
+        if take_lock("$root/lock")? is .Some(h) { return h }
+        if now_ms() > until { fail Trouble { what: "The caches are busy" } }
         pause(50)
-        continue
     }
-    trim_caches(root, [own.clone()], most_of_one)
+}
+
+/// Makes a file that is being sent long enough for its next part, if all that is unfinished then takes at most `most`.
+pub fn reserve_room(root: str, path: str, to: u64, most: u64) needs { Host } fails { Trouble } {
+    let held = lock_caches(root)?
+    let done: Result<(), Trouble> = try {
+        let all: u64 = 0
+        let own: u64 = 0
+        for (one, _, size) in unfinished_in(root) { if one == path { own = size } else { all = std.u64.saturating_add(all, size) } }
+        if std.u64.saturating_add(all, std.num.max(own, to)) > most { fail Trouble { what: "Too much is being saved at the same time" } }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, PRIVATE_FILE) catch { e => fail trouble_of("The cache cannot be written", e) }
+        let is_long = Sys.grow(fd.borrow().raw_fd(), to) == 0
+        std.sys.Fs.close_quiet(move fd)
+        if !is_long { fail Trouble { what: "The cache cannot be written" } }
+    }
+    Held.release(move held)
+    match done { .Ok(_) => (), .Err(e) => fail e }
+}
+
+/// Makes room: first in the repository, then in all of them. The caller holds the lock.
+priv fn make_room_for_caches(root: str, own: str, most_of_one: u64, most: u64) needs { Host } {
+    trim_caches([own.clone()], most_of_one, MOST_CACHES)
     let dirs: Vec<str> = []
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
     for d in all { if d.kind is .Dir { dirs.push("$root/${d.name}") } }
-    trim_caches(root, dirs, most)
-    Held.release(move held)
+    trim_caches(dirs, most, MOST_CACHES_IN_ALL)
 }
 
-priv fn trim_caches(root: str, dirs: Vec<str>, most: u64) needs { Host } {
+priv fn trim_caches(dirs: Vec<str>, most: u64, count: u64) needs { Host } {
     let entries: Vec<(str, u64)> = []
     let known: Vec<(i64, u64, u64)> = []
     for dir in dirs {
@@ -144,17 +199,16 @@ priv fn trim_caches(root: str, dirs: Vec<str>, most: u64) needs { Host } {
             known.push((used_at(dir, e), entries.len(), e.size))
             entries.push((dir.clone(), e.id))
         }
-        // What a crash left behind. A job does not take longer than a few days.
+        // Content without an entry, which a crash left behind. While the lock is held, nobody is about to make its entry.
         let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
         for f in files {
             let dot = f.name.find(".") ?? f.name.len()
             let id = std.num.parse_u64(f.name[0..dot].clone()) ?? continue
             if here.any({ e => e.id == id }) { continue }
-            let written = (std.sys.Fs.stat("$dir/${f.name}") ?? continue).modified.ns
-            if time_ms() - written / 1_000_000 > 604_800_000 { std.sys.Fs.remove("$dir/${f.name}") ?? () }
+            std.sys.Fs.remove("$dir/${f.name}") ?? ()
         }
     }
-    for place in too_many(known, most) { remove_entry(entries[place].0, entries[place].1) }
+    for place in too_many(known, most, count) { remove_entry(entries[place].0, entries[place].1) }
 }
 
 // The process
@@ -187,6 +241,8 @@ pub fn with_part(parts: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<(u64, u64)> 
 priv shareable service Shelves {
     fn task() -> Task;
     fn dir() -> str;
+    /// Where the content of an entry is as long as it is being sent.
+    fn part(id: u64) -> str;
     fn root() -> str;
     fn limits() -> (u64, u64);
     fn open(one: Open) -> bool;
@@ -195,11 +251,12 @@ priv shareable service Shelves {
     fn close(id: u64) -> Option<Open>;
 }
 
-priv layer Shelves.Live(own: Task, place: str, home: str, one: u64, all: u64): Shelves {
+priv layer Shelves.Live(own: Task, job: str, place: str, home: str, one: u64, all: u64): Shelves {
     let opened: std.sync.Shared<std.sync.Mutex<Vec<Open>>> = new_opened()
     defer drop_opened(move opened)
     fn task() -> Task { Task { secret: own.secret.clone(), repository: own.repository.clone(), write: own.write.clone(), read: own.read.clone() } }
     fn dir() -> str { place.clone() }
+    fn part(id: u64) -> str { "$place/$job-$id.part" }
     fn root() -> str { home.clone() }
     fn limits() -> (u64, u64) { (one, all) }
     fn open(one: Open) -> bool { opened.with_mutex({ mut o => add_open(mut o, one) }) }
@@ -258,7 +315,8 @@ pub fn serve_cache(c: Config, directory: str, input: str) needs {
     let limits = httpd.Config { workers: 4, exchanges: 8, downloads: 4, costly: 1, max_connections: 256, drain_ms: 1000 }
     let served = scope {
         let watch = fork { end_with_job("$directory/lock") }
-        let out = provide { Shelves.Live(task, place, home.caches(), c.cache_repository_size, c.cache_size), CacheSite } { try httpd.serve(httpd.listen_on(move socket), stopper, limits) }
+        let job = std.path.file_name(directory) ?? ""
+        let out = provide { Shelves.Live(task, job, place, home.caches(), c.cache_repository_size, c.cache_size), CacheSite } { try httpd.serve(httpd.listen_on(move socket), stopper, limits) }
         // The other thread has nothing to finish.
         if out is .Ok(_) { std.sys.Process.exit(0) }
         watch.join_ok()
@@ -368,7 +426,9 @@ priv fn receive_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fa
     if !Shelves.known(id) { return refuse(mut call, 404, "This cache is not being saved")? }
     if to > Shelves.limits().0 { return refuse(mut call, 413, "The cache is larger than this runner allows, ${Shelves.limits().0} bytes")? }
     call.limit_body(.Some(to - from))
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${Shelves.dir()}/$id.part"), .ReadWriteCreate, PRIVATE_FILE) catch { _ => return refuse(mut call, 507, "There is no room for this cache")? }
+    let part = Shelves.part(id)
+    reserve_room(Shelves.root(), part, to, Shelves.limits().0) catch { e => return refuse(mut call, 507, "There is no room for this cache: ${e.what}")? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .ReadWriteCreate, PRIVATE_FILE) catch { _ => return refuse(mut call, 507, "There is no room for this cache")? }
     defer std.sys.Fs.close_quiet(move fd)
     let at = from
     let piece = std.bytes.Bytes.new()
@@ -393,24 +453,33 @@ priv fn commit_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fai
     let size = (std.json.decode<Size>(std.text.from_utf8_lossy(bytes)) catch { _ => return refuse(mut call, 400, "It is not said how large the cache is")? }).size
     let .Some(o) = Shelves.close(id) else { return refuse(mut call, 404, "This cache is not being saved")? }
     let dir = Shelves.dir()
-    let part = "$dir/$id.part"
+    let part = Shelves.part(id)
     let is_whole = o.parts.len() == 1 && o.parts[0].0 == 0 && o.parts[0].1 == size
     if !is_whole {
         std.sys.Fs.remove(part) ?? ()
         return refuse(mut call, 400, "Not every part of the cache arrived")?
     }
     let e = Entry { id, scope: Shelves.task().write, key: o.key.clone(), version: o.version.clone(), size, made_at: time_ms() }
+    // What was being sent counts as unfinished until this, and as an entry from then on.
+    let held = lock_caches(Shelves.root()) catch {
+        _ => {
+            std.sys.Fs.remove(part) ?? ()
+            return refuse(mut call, 507, "There is no room for this cache")?
+        },
+    }
     let is_kept = try {
         std.sys.Fs.rename(part, "$dir/$id.data")?
         true
     } catch { std.sys.IoError { .. } => false }
     // With this file it is an entry, and before it nobody finds it.
-    if !is_kept || (try write_durable("$dir/$id.json", std.json.encode<Entry>(e))).is_err() {
-        remove_entry(dir, id)
+    let is_there = is_kept && (try write_durable("$dir/$id.json", std.json.encode<Entry>(e))).is_ok()
+    let (one, all) = Shelves.limits()
+    if is_there { make_room_for_caches(Shelves.root(), dir, one, all) } else { remove_entry(dir, id) }
+    Held.release(move held)
+    if !is_there {
+        std.sys.Fs.remove(part) ?? ()
         return refuse(mut call, 507, "There is no room for this cache")?
     }
-    let (one, all) = Shelves.limits()
-    make_room_for_caches(Shelves.root(), dir, one, all) ?? ()
     call.reply(http.Response.empty(204))?
 }
 
