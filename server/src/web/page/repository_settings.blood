@@ -23,6 +23,7 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "people", needs: .Admin },
         Section { name: "wiki", needs: .Admin },
         Section { name: "keys", needs: .Admin },
+        Section { name: "mirrors", needs: .Admin },
         Section { name: "large-files", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
         Section { name: "actions", needs: .Admin },
@@ -69,6 +70,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         },
         "people" => people(mut call, move head, me, r)?,
         "wiki" => wiki(mut call, move head, me, r)?,
+        "mirrors" => mirrors(mut call, move head, me, r)?,
         "large-files" => large_files(mut call, move head, shown.at)?,
         "hooks" => {
             let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
@@ -233,6 +235,30 @@ priv struct Tags { page: str, section: str, sections: Vec<str>, repo: bs.web.pag
 
 @derive(std.Json)
 priv struct Keys { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, keys: Vec<bs.web.deploykeys.OwnKey> }
+
+// Mirrors
+
+/// `mirror` is the one of the address. There is none in the list, for a new one, and below `/mirrors/pull` once the
+/// repository follows no other any more.
+@derive(std.Json)
+priv struct MirrorsView { on: bool, most: u64, list: Vec<bs.web.mirrors.OwnMirror>, mirror: Option<bs.web.mirrors.OwnMirror> }
+
+@derive(std.Json)
+priv struct MirrorSettings { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, mirrors: MirrorsView }
+
+priv fn mirrors(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let all = bs.web.from_work(try bs.mirrors.Mirrors.list(me.subject, r.id))?
+    let id = call.param_named("id") ?? ""
+    let section = match id { "" => "mirrors", "new" => "mirror-new", _ => "mirror" }
+    let mirror: Option<bs.web.mirrors.OwnMirror> = .None
+    if section == "mirror" {
+        let wanted = if id == "pull" { 0 } else { bs.web.number(call, "id")? }
+        for m in all { if m.id == wanted || (id == "pull" && m.direction == bs.mirrors.PULL) { mirror = .Some(bs.web.mirrors.own_shape(m)) } }
+        if mirror is .None && id != "pull" { fail bs.web.missing() }
+    }
+    let view = MirrorsView { on: bs.web.Front.has_mirrors(), most: bs.mirrors.MOST_PUSH, list: bs.web.mirrors.own_shapes(all), mirror }
+    bs.web.page.reply(mut call, MirrorSettings { page: PAGE, section, sections: h.sections, repo: h.repo, mirrors: view })?
+}
 
 // Large files
 

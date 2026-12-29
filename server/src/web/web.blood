@@ -178,6 +178,8 @@ pub service Front {
     fn ssh() -> SshAddress;
     /// How many days artifacts and logs of jobs stay.
     fn days() -> (i64, i64);
+    /// Whether mirrors are allowed at all.
+    fn has_mirrors() -> bool;
     /// The running server binary measured at startup, if available.
     fn self_binary() -> Option<SelfBinary>;
 }
@@ -187,6 +189,7 @@ pub layer FrontOf(setup: Setup): Front {
     fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
     fn ssh() -> SshAddress { setup.ssh.clone() }
     fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
+    fn has_mirrors() -> bool { setup.mirrors.per_owner > 0 }
     fn self_binary() -> Option<SelfBinary> { setup.self_binary.clone() }
 }
 

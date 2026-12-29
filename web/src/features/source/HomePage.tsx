@@ -20,6 +20,7 @@ import './source.css';
 const WithoutCode = lazy(() => import('./WithoutCode'));
 const EmptyRepository = lazy(() => import('./EmptyRepository'));
 const LatestRelease = lazy(() => import('./LatestRelease'));
+const MirrorNote = lazy(() => import('./MirrorNote'));
 const Topics = lazy(() => import('./Topics'));
 
 /** The first page of a repository: what it is, and its files at the default branch. */
@@ -56,6 +57,9 @@ function Home(props: { data: HomeAnswer }) {
   return (
     <>
       <About data={props.data} />
+      <Show when={props.data.repo.mirror}>
+        {(mirror) => <MirrorNote repo={props.data.repo} mirror={mirror()} />}
+      </Show>
       <SourceTools
         repo={props.data.repo}
         point={props.data.point}

@@ -132,6 +132,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Bob is no agent of hers.
         ("GET /api/blood-source/v1/page/user/settings/agents/{username}", 401, 404),
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
+        ("GET /api/blood-source/v1/page/repo/migrate", 401, 200),
         ("GET /api/blood-source/v1/page/org/create", 401, 200),
 
         // Gitea's projects of organisations and accounts. There are none.

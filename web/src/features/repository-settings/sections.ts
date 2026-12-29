@@ -1,6 +1,7 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/repository-settings';
 import { HOOK_SECTIONS } from '../hooks/sections';
+import { MIRROR_SECTIONS } from '../mirrors/sections';
 import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
@@ -53,6 +54,7 @@ export const SECTIONS: Section[] = [
     words: t.deployKeys,
     component: sectionPage(lazy(() => import('./KeysSection'))),
   },
+  ...MIRROR_SECTIONS,
   {
     name: 'large-files',
     words: t.largeFiles,
