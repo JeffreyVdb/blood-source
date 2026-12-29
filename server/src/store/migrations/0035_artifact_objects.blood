@@ -1,0 +1,48 @@
+/// Only artifacts finalized with S3 enabled have a row. It survives the deletion of its artifact:
+/// even a PUT interrupted before its reply may have made an object that we must delete.
+namespace bs.store
+
+priv const M0035: str = r#"
+-- Retain a key through repository purge for the last DELETE. Repository ids are never reused.
+CREATE TABLE artifact_buckets (
+    repository_id INTEGER NOT NULL,
+    owner_id      INTEGER NOT NULL,
+    destination   TEXT NOT NULL,
+    sealed        BLOB NOT NULL,
+    PRIMARY KEY (repository_id, owner_id, destination)
+) STRICT, WITHOUT ROWID;
+
+-- Missing means the server default. A NULL destination means local storage.
+CREATE TABLE artifact_storage (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    destination   TEXT,
+    owner_id      INTEGER,
+    CHECK ((owner_id IS NULL) = (destination IS NULL)),
+    FOREIGN KEY (repository_id, owner_id, destination) REFERENCES artifact_buckets (repository_id, owner_id, destination)
+) STRICT;
+
+CREATE TABLE artifact_objects (
+    artifact_id      INTEGER PRIMARY KEY CHECK (artifact_id > 0),
+    destination      TEXT NOT NULL,
+    object_key       TEXT NOT NULL UNIQUE CHECK (length(object_key) = 64 AND object_key NOT GLOB '*[^0-9a-f]*'),
+    verified         INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+    -- NULL only for objects sent with the server's credentials.
+    store_repository INTEGER,
+    store_owner      INTEGER,
+    CHECK ((store_repository IS NULL) = (store_owner IS NULL)),
+    FOREIGN KEY (store_repository, store_owner, destination) REFERENCES artifact_buckets (repository_id, owner_id, destination)
+) STRICT;
+CREATE INDEX artifact_objects_bucket ON artifact_objects (store_repository, store_owner, destination);
+
+-- Settings are replaced with DELETE and INSERT in one transaction. Whichever reference goes last
+-- (setting or object) also forgets the credentials.
+CREATE TRIGGER forget_artifact_setting AFTER DELETE ON artifact_storage WHEN OLD.destination IS NOT NULL BEGIN
+    DELETE FROM artifact_buckets WHERE repository_id = OLD.repository_id AND owner_id = OLD.owner_id AND destination = OLD.destination
+        AND NOT EXISTS (SELECT 1 FROM artifact_objects WHERE store_repository = OLD.repository_id AND store_owner = OLD.owner_id AND destination = OLD.destination);
+END;
+CREATE TRIGGER forget_artifact_bucket AFTER DELETE ON artifact_objects WHEN OLD.store_repository IS NOT NULL BEGIN
+    DELETE FROM artifact_buckets WHERE repository_id = OLD.store_repository AND owner_id = OLD.store_owner AND destination = OLD.destination
+        AND NOT EXISTS (SELECT 1 FROM artifact_storage WHERE repository_id = OLD.store_repository AND owner_id = OLD.store_owner AND destination = OLD.destination)
+        AND NOT EXISTS (SELECT 1 FROM artifact_objects WHERE store_repository = OLD.store_repository AND store_owner = OLD.store_owner AND destination = OLD.destination);
+END;
+"#

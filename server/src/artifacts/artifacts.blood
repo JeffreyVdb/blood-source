@@ -29,6 +29,8 @@ pub struct Artifact {
     pub finished_at: i64,
     pub expires_at: i64,
     pub is_gone: bool,
+    /// A download may need a connection to the object store, even for an empty artifact.
+    pub in_bucket: bool,
 }
 
 pub fn Artifact.is_zip(a: Artifact) -> bool { a.media_type == ZIP }
@@ -77,8 +79,8 @@ pub fn Failure.message(f: Failure) -> str {
 }
 
 /// What the settings say.
-@derive(Copy, Eq, Show)
 pub struct Rules {
+    pub store: Option<bs.config.S3> = .None,
     /// How many days an artifact stays, and the most that a workflow can ask for.
     pub artifact_days: i64 = 90,
     pub log_days: i64 = 365,
@@ -99,11 +101,22 @@ pub const SPARE: u64 = 200_000_000
 pub linear struct Upload { priv fd: std.os.Fd, priv artifact: i64, priv block: i64, priv size: i64, priv written: i64 }
 
 /// An artifact on its way to somebody. Deleting it meanwhile does not disturb this.
-pub linear struct Reading { priv fd: std.os.Fd, priv artifact: i64, priv size: u64, priv at: u64, priv hash: std.crypto.Sha256, priv sha256: Vec<u8> }
+pub linear struct Reading {
+    priv fd: Option<std.os.Fd>,
+    priv remote: copenssl.Download,
+    priv artifact: i64,
+    priv size: u64,
+    priv at: u64,
+    priv hash: std.crypto.Sha256,
+    priv sha256: Vec<u8>,
+}
 
 pub fn Reading.size(r: Reading) -> u64 { r.size }
 
 pub service Artifacts {
+    fn storage(who: bs.access.Subject, repository: i64) -> Storage fails { bs.work.Failure };
+    fn set_storage(who: bs.access.Subject, repository: i64, input: StorageInput) fails { bs.work.Failure };
+
     // For the job that runs, about its own run
 
     /// Begins one, and answers where to send it.
@@ -142,7 +155,7 @@ pub service Artifacts {
 
     // For whoever got one from above
 
-    fn open(a: Artifact) -> Reading fails { Failure };
+    fn open(a: Artifact, head_only: bool) -> Reading fails { Failure };
     /// The next piece, and 0 at the end. The last one comes only if the whole file is what it was.
     fn read(mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 fails { Failure };
     fn close(move r: Reading);
@@ -167,10 +180,13 @@ pub struct Cleaned {
 
 /// The files below `<data>/artifacts/`.
 pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
-    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Spaces, Turns, bs.logs.Logs,
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Spaces, Turns, bs.logs.Logs, copenssl.Sys, bs.secrets.Vault,
 } {
+    fn storage(who: bs.access.Subject, repository: i64) -> Storage fails { bs.work.Failure } { storage_of(who, repository, rules.store.is_some())? }
+    fn set_storage(who: bs.access.Subject, repository: i64, input: StorageInput) fails { bs.work.Failure } { change_storage(who, repository, input)? }
+
     fn create(job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address fails { Failure } { create_one(rules, job, name, media_type, expires_at)? }
-    fn finalize(job: Job, name: str, size: i64, sha256: Option<str>) -> i64 fails { Failure } { finalize_one(l, job, name, size, sha256)? }
+    fn finalize(job: Job, name: str, size: i64, sha256: Option<str>) -> i64 fails { Failure } { finalize_one(l, rules.store, job, name, size, sha256)? }
     fn of_run(job: Job, name: Option<str>, id: Option<i64>) -> Vec<Artifact> fails { Failure } { newest_of_run(job.run, name, id)? }
     fn address(job: Job, name: str) -> Address fails { Failure } { address_for(job, name)? }
     fn delete_own(job: Job, name: str) -> i64 fails { Failure } { delete_named(job, name)? }
@@ -190,7 +206,7 @@ pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
     fn named(who: bs.access.Subject, repository: i64, run_number: i64, name: str) -> Artifact fails { Failure } { named_for(who, repository, run_number, name)? }
     fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { Failure } { delete_for(who, repository, id)? }
 
-    fn open(a: Artifact) -> Reading fails { Failure } { open_file(l, a)? }
+    fn open(a: Artifact, head_only: bool) -> Reading fails { Failure } { open_file(l, rules.store, a, head_only)? }
     fn read(mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 fails { Failure } { read_piece(l, mut r, mut into, most)? }
     fn close(move r: Reading) { close_file(move r) }
 
@@ -202,16 +218,27 @@ pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
 pub shareable service Turns {
     fn enter(artifact: i64);
     fn leave(artifact: i64);
+    /// Unlike a local file descriptor, a remote reader needs the object to stay until it closes.
+    fn hold(artifact: i64);
+    fn release(artifact: i64);
+    fn is_held(artifact: i64) -> bool;
 }
 
 pub layer Turns.Live: Turns needs { std.sys.Clock } {
     let taken: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_taken()
+    let readers: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_taken()
+    defer drop_taken(move readers)
     defer drop_taken(move taken)
 
     fn enter(artifact: i64) {
         while !taken.with_mutex({ mut ids => take(mut ids, artifact) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
     }
     fn leave(artifact: i64) { taken.with_mutex({ mut ids => ids.retain({ id => id != artifact }) }) }
+    fn hold(artifact: i64) { readers.with_mutex({ mut ids => ids.push(artifact) }) }
+    fn release(artifact: i64) {
+        readers.with_mutex({ mut ids => if ids.find_index({ id => id == artifact }) is .Some(i) { let _ = (try ids.remove(i)).is_ok() } })
+    }
+    fn is_held(artifact: i64) -> bool { readers.with_mutex({ ids => ids.contains(artifact) }) }
 }
 
 /// The one before can be at it for seconds.

@@ -22,6 +22,7 @@ pub fn on_transferred(repository: i64) needs { sql.Db, std.sys.Clock } fails { b
     stop_all(repository, "The repository went to another owner.")?
     let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
     let _ = bs.work.run(sql"UPDATE repositories SET actions_since = $last WHERE id = $repository")?
+    let _ = bs.work.run(sql"DELETE FROM artifact_storage WHERE repository_id = $repository")?
     let _ = bs.work.run(sql"DELETE FROM action_trust WHERE repository_id = $repository")?
     let _ = bs.work.run(sql"UPDATE jobs SET owner_id = (SELECT owner_id FROM repositories WHERE id = $repository) WHERE repository_id = $repository")?
 }

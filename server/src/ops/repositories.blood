@@ -348,6 +348,11 @@ priv fn take_file(job: Job, name: str, older: Option<Older>, mut out: Copied, mu
 priv fn link_same(from: str, old: str, had: File, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let same = try { std.sys.Fs.stat(from)?.len == had.size && last_bytes(from)? == last_bytes(old)? }
     if !(same is .Ok(true)) { return false }
+    link_checked(old, had, to)?
+}
+
+/// Verify the link itself against the manifest before including it in a new backup.
+priv fn link_checked(old: str, had: File, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     // Fails where a file system has no links, or where a file has as many as it can.
     if (try std.sys.Fs.link_os(std.path.OsPath.from_str(old), std.path.OsPath.from_str(to))).is_err() { return false }
     if (try digest(to)) is .Ok(d) && d.size == had.size && d.sha256 == had.sha256 { return true }

@@ -1,0 +1,84 @@
+/// One task per object serializes PUT and DELETE. The task is committed with the upload, before
+/// the first request. A failed PUT may still have put an object in the bucket.
+namespace bs.artifacts
+
+pub const STORE: str = "artifact.store"
+
+priv fn object_of(id: i64) -> Option<Object> needs { sql.Db } fails { Failure } {
+    let select = objects()
+    row<Object>(sql"$select WHERE o.artifact_id = $id")?
+}
+
+priv fn ask_to_store(id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    bs.tasks.add(STORE, "$id", bs.db.now()) catch { e => fail Failure.Work(.Database(e)) }
+}
+
+/// On restart let a repaired configuration or network take effect at once. The task queue preserves its
+/// own delay for work that was interrupted.
+pub fn resume() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    let _ = sql"UPDATE tasks SET due_at = $now WHERE kind = $STORE AND state = 'waiting' AND cut_short = 0 AND due_at > $now".exec()?
+}
+
+priv bundle Transfer = { sql.Db, std.sys.Fs, std.sys.Clock, copenssl.Sys, bs.secrets.Vault, bs.vcs.Engine, Turns }
+
+pub fn store_object(w: bs.tasks.Work, l: bs.store.Layout, store: Option<bs.config.S3>) -> bs.tasks.Outcome needs { Transfer } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    if id <= 0 { return .Failed { reason: "An artifact number was expected." } }
+    try {
+        if transfer(l, store, id)? == .InUse { return .Later { at: bs.db.now() + 5000 } }
+        bs.tasks.Outcome.Done
+    } catch {
+        e => if bs.vcs.Engine.is_halted() { .Later { at: bs.db.now() } } else { .Again { at: bs.tasks.next_try(w, 1000), reason: e.message() } },
+    }
+}
+
+priv fn transfer(l: bs.store.Layout, store: Option<bs.config.S3>, id: i64) -> bs.repositories.Removal needs { Transfer } fails { Failure } {
+    let .Some(o) = object_of(id)? else { return .Gone }
+    let s = at_store(store, o)?
+    let a = row<Sent>(sql"SELECT id, state, size, sha256 FROM artifacts WHERE id = $id")?
+    if a is .Some(ready) && ready.state == "ready" {
+        let path = l.artifact(id)
+        let hash = std.enc.hex_str(ready.sha256 ?? [])
+        if !o.verified {
+            upload_object(s, o, path, ready.size, hash)?
+        } else {
+            // Do not download the object over and over during a long backup. This is just a probe:
+            // release the lock before the GET, then take it again for the actual removal.
+            let lock = removal_lock(l) catch { e => fail from_disk("check the backup lock", e) }
+            let .Some(fd) = move lock else { return .InUse }
+            std.sys.Fs.close_quiet(move fd)
+        }
+        // Also check again if we were stopped after recording success, or a backup held the staged file.
+        let result = verify_object<Failure>(store, o, ready.size, hash, { _ =>
+            if bs.vcs.Engine.is_halted() { return .Err(Failure.Closed) }
+            .Ok(())
+        })?
+        if result is .Err(e) { fail e }
+        // If a repository key rotated during the upload, retry with the new one before letting go of the file.
+        let changed = run(sql"UPDATE artifact_objects SET verified = 1 WHERE artifact_id = $id AND object_key = ${o.object_key}
+            AND EXISTS (SELECT 1 FROM artifacts WHERE id = $id AND state = 'ready')
+            AND (store_repository IS NULL OR EXISTS (SELECT 1 FROM artifact_buckets b
+                WHERE b.repository_id = store_repository AND b.owner_id = store_owner AND b.destination = artifact_objects.destination AND b.sealed = ${o.sealed}))")?
+        if changed != 1 { return .InUse }
+        // The commit above is durable before unlink. An open local download keeps its descriptor.
+        return discard_file(l, id)?
+    }
+    // Only the existing triggers can give up a file. This record survives the purge of a repository.
+    if a is .Some(found) && found.state != "gone" || number(sql"SELECT count(*) FROM job_file_removals WHERE kind = 'artifact' AND subject = $id")? == 0 {
+        fail Failure.Broken { reason: "There is no removal record for S3 artifact $id." }
+    }
+    // This takes the exclusive maintenance lock. A backup that started before deletion has to finish
+    // first. Any backup that starts from here on can only see the artifact gone.
+    if Turns.is_held(id) || discard_file(l, id)? == .InUse { return .InUse }
+    delete_object(s, o)?
+    write_rows<()>({ tx => provide { sql.InTx(tx) } {
+        let _ = run(sql"DELETE FROM artifact_objects WHERE artifact_id = $id")?
+        let _ = run(sql"DELETE FROM job_file_removals WHERE kind = 'artifact' AND subject = $id")?
+    } })?
+    .Gone
+}
+
+priv fn discard_file(l: bs.store.Layout, id: i64) -> bs.repositories.Removal needs { std.sys.Fs } fails { Failure } {
+    remove_artifact(l, id) catch { e => fail from_disk("delete the staged file of artifact $id", e) }
+}

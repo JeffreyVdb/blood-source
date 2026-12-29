@@ -38,6 +38,7 @@ pub struct Examination {
 
 /// What `examine` looks at.
 pub struct Patient {
+    pub store: Option<bs.config.S3> = .None,
     /// The data directory.
     pub data: str,
     /// The configuration file that was read, if there was one.

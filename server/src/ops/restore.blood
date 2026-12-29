@@ -137,6 +137,11 @@ priv fn fill_parts(from: str, m: Manifest, to: bs.store.Layout, purpose: Purpose
     for part in parts() { restore_part(part, from, m.files, to, purpose)? }
     let problems: Vec<str> = []
     for part in parts() { problems.append_move(check_part(part, m, to, purpose, git)) }
+    if problems.is_empty() && m.schema >= WITH_OBJECTS {
+        detach_objects(to.database) catch {
+            e => fail Error { what: "Could not detach the restored artifacts from S3. ${bs.store.describe_failure(e)}", next: unfinished_advice(to.root) },
+        }
+    }
     problems
 }
 

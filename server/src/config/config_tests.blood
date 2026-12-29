@@ -342,3 +342,32 @@ test "markdown.image_proxy accepts true and false as TOML booleans, strings, or 
         assert mistakes(Input {}).contains("markdown.image_proxy (from BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY)")
     }
 }
+
+test "the artifact bucket needs HTTPS and a private file with two lines" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("s3")?
+        defer { tmp.close()? }
+        let path = tmp.join("keys")?
+        let config = tmp.join("config.toml")?
+        let input = Input { file: .Some(config.clone()) }
+        let valid = "[actions]\nartifact_storage='s3'\ns3_endpoint='https://localhost:9000'\ns3_bucket='builds'\ns3_region='us-west-004'\ns3_credentials_file='$path'\n"
+        std.sys.write_text(config, valid)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, b"example-id.cloud_1\nsecret/with+signs=\n")?
+        let loaded = load(input)?
+        assert loaded.config.artifact_store is .Some(s) && s.key_id == "example-id.cloud_1" && s.destination() == "https://localhost:9000/builds/us-west-004"
+        for shown in loaded.shown { assert !shown.value.contains("secret/") && !shown.value.contains("example-id") }
+        for (original, bad) in [("https:", "http:"), ("builds", "../other"), ("us-west-004", "east/s3"), ("9000", "9000/path"), ("'s3'", "'other'")] {
+            std.sys.write_text(config, valid.replace(original, bad))?
+            assert mistakes(input).contains("actions.")
+        }
+        std.sys.write_text(config, valid)?
+        std.os.fchmod(fd.borrow().raw_fd(), 420)?
+        assert mistakes(input).contains("s3_credentials_file")
+        std.os.fchmod(fd.borrow().raw_fd(), 384)?
+        std.sys.write_text(path, "example-id\nsecret/with+signs=\nextra\n")?
+        let why = mistakes(input)
+        assert why.contains("s3_credentials_file") && !why.contains("secret/") && !why.contains("example-id")
+    }
+}

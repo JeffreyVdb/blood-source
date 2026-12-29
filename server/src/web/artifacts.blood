@@ -81,8 +81,10 @@ priv const PIECE: u64 = 65_536
 /// Sends the file. It is always for saving, and nothing in it runs, whatever the job said that it is.
 pub fn send(mut call: httpd.Call, a: bs.artifacts.Artifact) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     if a.is_gone { fail bs.web.refuse(410, .ArtifactGone) }
-    if call.method() != .Head { bs.web.leave_pages(mut call, .Some(std.num.max(a.size, 0).to_u64()))? }
-    let content = opened(move try bs.artifacts.Artifacts.open(a))?
+    if a.in_bucket {
+        call.move_to(if a.size > bs.vcs.MOST_IN_ROOM.to_i64() { .Costly } else { .Download })?
+    } else { bs.web.leave_pages(mut call, .Some(std.num.max(a.size, 0).to_u64()))? }
+    let content = opened(move try bs.artifacts.Artifacts.open(a, call.method() is .Head))?
     let sent = try send_pieces(mut call, mut content, a)
     bs.artifacts.Artifacts.close(move content)
     if sent is .Err(e) { fail e }

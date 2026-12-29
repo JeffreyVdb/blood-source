@@ -34,7 +34,8 @@ priv fn write_rows<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.D
 
 priv fn columns() -> sql.Query {
     sql"SELECT a.id, a.run_id AS run, r.number AS run_number, a.job_id AS job, a.name, a.media_type, a.size, COALESCE(a.sha256, x'') AS sha256,
-        a.created_at, COALESCE(a.finished_at, a.created_at) AS finished_at, a.expires_at, a.state = 'gone' AS is_gone
+        a.created_at, COALESCE(a.finished_at, a.created_at) AS finished_at, a.expires_at, a.state = 'gone' AS is_gone,
+        EXISTS (SELECT 1 FROM artifact_objects o WHERE o.artifact_id = a.id) AS in_bucket
         FROM artifacts a JOIN runs r ON r.id = a.run_id"
 }
 
@@ -134,7 +135,9 @@ priv fn readable_at(secret: str, artifact: i64) -> Artifact needs { sql.Db, std.
 @derive(sql.Row)
 priv struct Sent { id: i64, state: str, size: i64, sha256: Option<Vec<u8>> }
 
-priv fn finalize_one(l: bs.store.Layout, job: Job, name: str, size: i64, sha256: Option<str>) -> i64 needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { Failure } {
+priv fn finalize_one(
+    l: bs.store.Layout, store: Option<bs.config.S3>, job: Job, name: str, size: i64, sha256: Option<str>,
+) -> i64 needs { sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
     let now = bs.db.now()
     write_rows<i64>({ tx => provide { sql.InTx(tx) } {
         require_running(job)?
@@ -145,10 +148,13 @@ priv fn finalize_one(l: bs.store.Layout, job: Job, name: str, size: i64, sha256:
         if sent.size != size || (sha256 is .Some(want) && std.text.ascii_lower_str(want) != found) {
             fail Failure.Bad { why: "What arrived is not what was sent: ${sent.size} bytes with SHA-256 $found." }
         }
+        // A lost response can bring a second finalize after the local file has already gone to S3.
+        if sent.state == "ready" && object_of(sent.id)? is .Some(o) && o.verified { return sent.id }
         // A backup has only those that are ready. So one that was sent before a restore is not there after it.
         let there = std.sys.Fs.stat(l.artifact(sent.id)) catch { e => fail from_disk("find an artifact that was sent", e) }
         if there.len.to_i64() != size { fail Failure.Broken { reason: "${l.artifact(sent.id)} has ${there.len} bytes, and it had $size." } }
         let _ = run(sql"UPDATE artifacts SET state = 'ready', finished_at = $now WHERE id = ${sent.id} AND state = 'stored'")?
+        if sent.state == "stored" { choose_store(store, job.repository, sent.id)? }
         sent.id
     } })?
 }

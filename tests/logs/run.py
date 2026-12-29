@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from ages import trust_the_clock  # noqa: E402
+from logs import s3  # noqa: E402
 from logs.jobs import Jobs, wait_until  # noqa: E402
 from merges.full_disk import Disk  # noqa: E402
 
@@ -458,6 +459,7 @@ def main():
         try:
             rights_end_while_waiting(top / "rights")
             Torment(top).run()
+            s3.check(top / "s3", Torment(top / "s3"))
         finally:
             status = disk.wait() if disk else 0
         assert status == 0, "the test of a full disk failed"

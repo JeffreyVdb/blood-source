@@ -270,6 +270,9 @@ They arrive with the protocol of `@actions/artifact`. We looked at its source (M
 2. Each block reserves its room in the database, in the limits of the repository and on the disk, before its first byte is written. So uploads side by side cannot pass a limit. A block is acknowledged once it is on the disk.
 3. The list of blocks makes one file of them: joined, hashed, synced, renamed to its number, and then the row. This needs room for the artifact twice for a while.
 4. `FinalizeArtifact` compares the size and the hash. From then on the artifact is there.
+5. For [S3](CONFIGURATION.md#s3-storage-for-artifacts), the same transaction records the destination and a random object name and queues `artifact.store`. The job can finish immediately. The server sends the file, reads it back and checks the length and SHA-256 before removing its local copy. A failed transfer leaves the file available on disk while the task retries. A long outage can fill the disk.
+
+Runners and readers always use the server. They never receive bucket credentials or links to the bucket. Uploads of a block or a whole file allow up to two minutes without progress after the server checks the upload address. The same size and retention limits apply to both stores.
 
 - A name is there once for each attempt of a run. `overwrite` deletes first. One that was cut short makes room for the same job at once, and for other jobs when that job is over.
 - A run sees the artifacts of its own attempts and no others. If two attempts have the same name, the newer one counts.
@@ -319,6 +322,16 @@ Mask the whole value of `ACTIONS_RUNTIME_TOKEN` and the token in it.
 ## Settings
 
 Actions are **off** in a repository until its owner turns them on. A repository that already has workflows would otherwise start them all on the day of the upgrade, and its merge requests would wait for checks that no machine can run. The switch is in the settings of the repository. Switching off code has the same effect as switching off Actions and keeps the saved choice. Only future schedules run when both are on again.
+
+### Artifact storage
+
+Under **Settings → Actions**, a repository administrator can use the server default, keep artifacts on disk or enter a private S3 bucket. For example, on Backblaze B2 enter the [regional endpoint, region, bucket and both application keys](CONFIGURATION.md#s3-storage-for-artifacts). Only public HTTPS destinations are allowed here. The server encrypts the credentials and never sends them back to the page. Saving checks the settings. The first upload checks access to the bucket.
+
+The choice applies as each upload finishes. Older artifacts stay at their original destinations. Keep their keys valid until deletion finishes. To rotate credentials, save both keys again for the same endpoint, region and bucket. For a bucket that still holds older artifacts, use **Keys for older artifacts** to replace its credentials without changing where new uploads go.
+
+A transfer of ownership resets the choice to the server default. The new owner can still download and delete existing artifacts. Blood Source keeps the previous credentials solely for those objects. The new owner cannot see or replace those keys, even when choosing the same bucket for new uploads. The former owner still controls the old bucket.
+
+`PUT /api/blood-source/v1/repos/{owner}/{repo}/actions/artifact-storage` takes `{"mode":"default"}`, `{"mode":"local"}` or `{"mode":"s3","endpoint":"https://s3.us-west-004.backblazeb2.com","region":"us-west-004","bucket":"my-private-builds","key_id":"…","secret":"…"}`. To update only the keys for a previous bucket, send its full settings with `"mode":"rotate"`. A successful change returns 204. An archived repository must be unarchived first.
 
 ## Built so far
 

@@ -462,8 +462,8 @@ test "issue search indexes stay consistent across edits, soft deletes, purges an
 
 test "issue search migration backfills existing rows and rolled-back writes keep FTS5 external-content integrity" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
-        // Apply migrations up through 34, seed issues & comments BEFORE migration 35, then apply 35.
-        let before = [m.clone() for m in bs.store.migrations() if m.version <= 34]
+        // Apply migrations up through 35, seed issues & comments BEFORE migration 36, then apply 36.
+        let before = [m.clone() for m in bs.store.migrations() if m.version <= 35]
         let _ = sql.migrate(before)?
         bs.repositories.add_accounts()?
         let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES

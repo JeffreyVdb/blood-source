@@ -17,6 +17,7 @@ priv const ARTIFACTS: str = "artifacts"
 /// The first versions of the database with jobs, and with artifacts.
 priv const WITH_JOBS: i64 = 13
 priv const WITH_ARTIFACTS: i64 = 16
+priv const WITH_OBJECTS: i64 = 35
 
 /// A job that could have a log.
 @derive(Eq, sql.Row)
@@ -43,14 +44,19 @@ priv struct KnownArtifact {
 @derive(Eq, sql.Row)
 priv struct KnownRemoval { kind: str, subject: i64 }
 
-priv struct KnownJobs { logs: Vec<KnownLog> = [], artifacts: Vec<KnownArtifact> = [], removals: Vec<KnownRemoval> = [] }
+priv struct KnownJobs {
+    logs: Vec<KnownLog> = [],
+    artifacts: Vec<KnownArtifact> = [],
+    removals: Vec<KnownRemoval> = [],
+    objects: Map<i64, bs.artifacts.Object>,
+}
 
 priv fn known_jobs(path: str) -> KnownJobs needs { csqlite.Sys } fails { csqlite.Failure } {
     let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
         try {
-            let out = KnownJobs {}
+            let out = KnownJobs { objects: Map.new() }
             let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
             if version < WITH_JOBS { return out }
             out.logs = sql"SELECT j.id, j.log_lines AS lines, j.log_gone_at IS NOT NULL AS is_gone, a.name || '/' || r.name AS title
@@ -58,6 +64,11 @@ priv fn known_jobs(path: str) -> KnownJobs needs { csqlite.Sys } fails { csqlite
             if version < WITH_ARTIFACTS { return out }
             out.artifacts = sql"SELECT f.id, f.name, f.size, lower(hex(COALESCE(f.sha256, x''))) AS sha256, f.state, a.name || '/' || r.name AS title
                 FROM artifacts f JOIN repositories r ON r.id = f.repository_id JOIN accounts a ON a.id = r.owner_id ORDER BY f.id".query_as<KnownArtifact>()?
+            if version >= WITH_OBJECTS {
+                for o in bs.artifacts.objects().query_as<bs.artifacts.Object>()? {
+                    out.objects.insert(o.artifact_id, o.clone())
+                }
+            }
             out.removals = sql"SELECT kind, subject FROM job_file_removals".query_as<KnownRemoval>()?
             out
         } catch {
@@ -172,12 +183,19 @@ priv fn wrong_with(path: str, k: KnownLog, full: bool) -> Option<str> needs { st
     .None
 }
 
-priv fn copy_artifacts(from: bs.store.Layout, to: str, older: Option<Older>) -> Copied needs { Machine } fails { Error } {
+priv fn copy_artifacts(from: bs.store.Layout, to: str, older: Option<Older>, store: Option<bs.config.S3>) -> Copied needs { Machine, copenssl.Sys } fails { Error } {
     let out = Copied {}
-    let all = [k.clone() for k in jobs_in(to)?.artifacts if k.state == "ready"]
+    let known = jobs_in(to)?
     try {
-        for k in all {
+        for k in known.artifacts {
+            if k.state != "ready" { continue }
             let source = std.path.join(from.root, k.path())
+            if known.objects.get_view(k.id) is .Some(o) && o.verified {
+                let target = target_in(to, k.path())?
+                if saved_object(k, older, source, target, mut out)? { continue }
+                provide { bs.secrets.Vault.In(from) } { copy_object(store, o, k, target, mut out)? }
+                continue
+            }
             if (try std.sys.Fs.exists(source)) is .Ok(false) {
                 out.damaged.push(damaged(k.path(), artifact_words(k), "Its file is missing."))
                 continue
@@ -203,6 +221,57 @@ priv fn copy_artifacts(from: bs.store.Layout, to: str, older: Option<Older>) -> 
         e => fail refused("copy the artifacts in ${from.artifacts}", e, "No backup was made."),
     }
     out
+}
+
+/// A checked copy saves an S3 GET. An interrupted removal can also leave a good staged file.
+priv fn saved_object(k: KnownArtifact, older: Option<Older>, source: str, target: str, mut out: Copied) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = k.path()
+    if older is .Some(o) && !o.damaged.contains(path) && o.files.lookup(path) is .Some(had)
+        && had.size.to_i64() == k.size && had.sha256 == k.sha256 && link_checked(std.path.join(o.dir, path), had, target)? {
+        out.linked += had.size
+        out.files.push(had.clone())
+        return true
+    }
+    if !((try std.sys.Fs.exists(source)) is .Ok(true)) { return false }
+    match try copy_file(source, target, false) {
+        .Ok(sum) => if sum.size.to_i64() == k.size && sum.sha256 == k.sha256 {
+            out.files.push(File { path, size: sum.size, sha256: sum.sha256.clone() })
+            return true
+        },
+        .Err(e) => if e.path == target { fail e },
+    }
+    std.sys.Fs.remove(target)?
+    false
+}
+
+/// Always materialize objects as local files. Never publish a partial download under the expected hash.
+priv fn copy_object(
+    store: Option<bs.config.S3>, o: bs.artifacts.Object, k: KnownArtifact, target: str, mut out: Copied,
+) needs { std.sys.Fs, std.sys.Clock, copenssl.Sys, bs.secrets.Vault } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let result = bs.artifacts.verify_object<std.sys.IoError>(store, o, k.size, k.sha256, { piece => try write_chunk(fd, target, piece) }) catch {
+        e => {
+            std.sys.Fs.remove(target)?
+            out.damaged.push(damaged(k.path(), artifact_words(k), e.message()))
+            return
+        },
+    }
+    if result is .Err(e) { fail e }
+    out.files.push(File { path: k.path(), size: k.size.to_u64(), sha256: k.sha256.clone() })
+}
+
+/// A restored installation owns only its local copies. Drop even pending PUTs and removals so that a
+/// restore using the same credentials can never replace or delete an object of the original server.
+priv fn detach_objects(path: str) needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Write, readers: 0 })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            let _ = sql"DELETE FROM tasks WHERE kind = ${bs.artifacts.STORE}".exec()?
+            let _ = sql"DELETE FROM artifact_objects".exec()?
+        } catch { _ => fail csqlite.Control.last_failure() }
+    }
 }
 
 /// Adds the files that cannot be in the directory `top` of a backup.

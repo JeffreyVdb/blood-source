@@ -12,6 +12,8 @@ namespace bs.tasks
 pub enum Lane {
     /// It asks other servers and waits for them.
     Network,
+    /// Long artifact transfers have their own threads so that webhooks do not wait.
+    Artifacts,
     /// Short work with the database, and small changes of refs.
     Data,
     /// The server reads whole repositories, for minutes or longer.

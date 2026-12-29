@@ -1,7 +1,7 @@
 /// Trigram FTS5 indexes for fast substring search across issue titles, bodies, and comments.
 namespace bs.store
 
-priv const M0035: str = r#"
+priv const M0036: str = r#"
 CREATE VIRTUAL TABLE issues_fts USING fts5(title, body, content='issues', content_rowid='id', tokenize='trigram');
 INSERT INTO issues_fts (rowid, title, body) SELECT id, title, body FROM issues;
 

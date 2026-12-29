@@ -70,6 +70,12 @@ Blood Source takes each setting from the first place that has it:
 | `actions.artifact_days` | `BLOOD_SOURCE_ACTIONS_ARTIFACT_DAYS` | none | `90` | How many days artifacts of jobs are kept, 1 to 3650. A workflow can ask for fewer with `retention-days`, never for more |
 | `actions.log_days` | `BLOOD_SOURCE_ACTIONS_LOG_DAYS` | none | `365` | How many days after its end the log of a job is kept, 1 to 3650 |
 | `actions.artifacts_mb` | `BLOOD_SOURCE_ACTIONS_ARTIFACTS_MB` | none | `10240` | How many MiB all artifacts of one repository may have together, up to 104857600. More are refused until old ones are deleted or their time is over. `0` takes none |
+| `actions.artifact_storage` | `BLOOD_SOURCE_ACTIONS_ARTIFACT_STORAGE` | none | `local` | Where new artifacts go by default, `local` or [`s3`](#s3-storage-for-artifacts) |
+| `actions.s3_endpoint` | `BLOOD_SOURCE_ACTIONS_S3_ENDPOINT` | none | not set | HTTPS address of the S3 service, without a path |
+| `actions.s3_region` | `BLOOD_SOURCE_ACTIONS_S3_REGION` | none | not set | Region used to sign requests |
+| `actions.s3_bucket` | `BLOOD_SOURCE_ACTIONS_S3_BUCKET` | none | not set | Name of a private bucket |
+| `actions.s3_credentials_file` | `BLOOD_SOURCE_ACTIONS_S3_CREDENTIALS_FILE` | none | not set | Absolute path to a private file with the access key ID and secret on separate lines |
+| `actions.s3_ca_file` | `BLOOD_SOURCE_ACTIONS_S3_CA_FILE` | none | not set | Optional absolute path to the CA certificates for this service |
 | `runners.binaries` | `BLOOD_SOURCE_RUNNERS_BINARIES` | none | not set | Absolute path to a trusted directory of [runner downloads for the other architecture](RUNNERS.md#serving-both-architectures), organised by commit |
 | `runners.discovery` | `BLOOD_SOURCE_RUNNERS_DISCOVERY` | none | `off` | Where machines of your Tailscale network find this server when they become runners: `off`, `tailscale` for port 3417 of this machine's own address there, or an address and port of Tailscale. It answers only which server this is and a request to join, and only to machines that Tailscale knows. [RUNNERS.md](RUNNERS.md#finding-the-server-with-tailscale) |
 | `runners.tailscale` | `BLOOD_SOURCE_RUNNERS_TAILSCALE` | none | `tailscale` | The program of Tailscale: a name to look for in the directories of the system, or an absolute path |
@@ -85,6 +91,25 @@ Blood Source takes each setting from the first place that has it:
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## S3 storage for artifacts
+
+By default the server keeps Actions artifacts on disk. A repository administrator can choose another destination in [Settings → Actions](ACTIONS.md#settings). To change the default for the whole server, set the following in the configuration file. This example uses a [Backblaze B2 endpoint](https://www.backblaze.com/docs/cloud-storage-call-the-s3-compatible-api). Use the endpoint and region of your own bucket.
+
+```toml
+[actions]
+artifact_storage = "s3"
+s3_endpoint = "https://s3.us-west-004.backblazeb2.com"
+s3_region = "us-west-004"
+s3_bucket = "my-private-builds"
+s3_credentials_file = "/etc/blood-source/artifact-keys"
+```
+
+- Create a private bucket. The service must accept HTTPS path-style requests with AWS Signature Version 4, a single PUT, and GET and HEAD with a content length. Allow the key to read, write and delete objects under `artifacts/`. Blood Source never needs to list the bucket.
+- As the user running the server, create the credentials file with mode `0600`. Put the access key ID on the first line and the secret access key on the second, without quotes or labels. On B2 use the application key ID and application key. Session tokens are unsupported.
+- Run `blood-source serve --check` with the same configuration. It checks the settings locally. After restarting, upload an artifact and check the background tasks and `blood-source doctor --full` to verify access. Allow room on disk for [uploads and retries](ACTIONS.md#artifacts) and for [backups](BACKUP.md#make-a-backup).
+- Keep the same server endpoint, region and bucket until all artifacts using them have expired and their deletions have finished. You can replace the credentials and restart. Switching the server to `local` requires removing its S3 settings and will leave any remaining objects there inaccessible.
+- Expiry sends DELETE without a version ID. [B2 hides the current version](https://www.backblaze.com/apidocs/s3-delete-object). Set [lifecycle rules for hidden versions](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules) to release their space. Keep current objects until Blood Source deletes them.
 
 ## Memory for Git
 
