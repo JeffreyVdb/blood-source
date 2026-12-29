@@ -51,13 +51,44 @@ pub enum EditProblem {
     NotAFile { path: TreePath },
     /// No file can be called this, see [[TreePath.is_writable]].
     BadPath { path: TreePath },
+    /// The edit touches too many directories, including their parents.
+    TooManyDirectories { most: u64 },
     /// Everything would be as it is already.
     NothingChanged,
+}
+
+/// Room for a thousand paths with four directories each and no common ancestor but the root.
+priv const MAX_EDIT_DIRECTORIES: u64 = 4096
+
+/// Count before opening a tree or writing the first blob. Once we reach a directory we have
+/// counted, we have counted all its parents too.
+priv fn check_directories(edits: [Edit]) fails { EditProblem } {
+    let dirs: Set<TreePath> = Set.new()
+    for e in edits {
+        match e {
+            .Create { path, .. } | .Update { path, .. } | .Delete { path, .. } => count_parents(mut dirs, path)?,
+            .Move { from, to, .. } => {
+                count_parents(mut dirs, from)?
+                count_parents(mut dirs, to)?
+            },
+        }
+    }
+}
+
+priv fn count_parents(mut dirs: Set<TreePath>, path: TreePath) fails { EditProblem } {
+    let here = path.clone()
+    loop {
+        let .Some((dir, _)) = here.split() else { return }
+        if !dirs.insert(dir.clone()) { return }
+        if dirs.len() > MAX_EDIT_DIRECTORIES { fail .TooManyDirectories { most: MAX_EDIT_DIRECTORIES } }
+        here = dir
+    }
 }
 
 /// Makes the commit. It is on disk when this returns, but no ref leads to it yet, and what no ref
 /// leads to is removed after some weeks: call [[VersionControl.change_refs]] next.
 priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machine } fails { Error, EditProblem } {
+    check_directories(new.edits)?
     if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
     let trees = Trees { repo: repo.clone(), dirs: [], places: std.Map.new(), wrote: [] }
     let old: Option<ObjectId> = .None
@@ -73,7 +104,7 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
     if old == .Some(tree) { fail .NothingChanged }
     let commit = write_commit_object(repo, tree, new)?
     trees.wrote.push(commit)
-    sync_loose(repo, trees.wrote)?
+    sync_loose(repo, trees.wrote, Effort.long(MERGE_MS))?
     Written { commit, tree }
 }
 
@@ -81,6 +112,7 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
 /// question makes sure that nothing is left which only `from` has.
 priv fn write_beginning(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId needs { Machine } fails { Error, EditProblem } {
     if new.parent is .Some(_) { fail invalid("The first commit has no parent.") }
+    check_directories(new.edits)?
     if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
     let both = Repository { dir: into.dir.clone(), beside: .Some(from.dir.clone()), until: into.until }
     let trees = Trees { repo: both.clone(), dirs: [], places: std.Map.new(), wrote: [] }
@@ -268,26 +300,48 @@ pub fn Trees.write(mut t: Trees) -> ObjectId needs { Machine } fails { Error } {
         let id = t.write_tree(i)?
         t.dirs[above].entries[place].id = id
     }
-    t.write_tree(0)?
+    let top = t.write_tree(0)?
+    t.check_entries()?
+    top
 }
 
+/// Unlike mktree, hash-object syncs the file before another process can find it by its id.
 pub fn Trees.write_tree(mut t: Trees, i: u64) -> ObjectId needs { Machine } fails { Error } {
     let input = std.bytes.Bytes.new()
+    let names: Set<Text> = Set.new()
+    t.dirs[i].entries.sort_by({ a, b => tree_order(a.name.bytes(), a.kind is .Directory, b.name.bytes(), b.kind is .Directory) })
     for e in t.dirs[i].entries {
-        let (mode, kind) = match e.kind {
-            .File => ("100644", "blob"),
-            .Program => ("100755", "blob"),
-            .Link => ("120000", "blob"),
-            .Directory => ("040000", "tree"),
-            .Submodule => ("160000", "commit"),
+        if !names.insert(e.name.clone()) { fail damaged_tree() }
+        let mode = match e.kind {
+            .File => "100644", .Program => "100755", .Link => "120000", .Directory => "40000", .Submodule => "160000",
         }
-        input.push_str("$mode $kind ${e.id.hex()}\t")
+        input.push_str("$mode ")
         input.push_bytes(e.name.bytes())
         input.push_byte(0)
+        // slice: an id holds either 20 or 32 bytes.
+        input.push_bytes(e.id.bytes[0..e.id.size.to_u64()])
     }
-    let id = id_said(ask(t.repo, Command { args: ["mktree", "-z"] }, input.view_of())?)?
+    let id = id_said(ask(t.repo, Command { args: ["hash-object", "-t", "tree", "-w", "--stdin"] }, input.view_of())?)?
     t.wrote.push(id)
     id
+}
+
+/// Check what mktree used to check, in one process for all the directories. A submodule lives elsewhere.
+pub fn Trees.check_entries(t: Trees) needs { Machine } fails { Error } {
+    let objects = open_objects(t.repo)?
+    defer Talk.stop(move objects)
+    for d in t.dirs {
+        for e in d.entries {
+            if !(e.kind is .Submodule) { ask_object(mut objects, true, std.bytes.of_str(e.id.hex())) }
+        }
+        flush_questions(mut objects)
+        for e in d.entries {
+            if e.kind is .Submodule { continue }
+            let .Some(head) = read_head(mut objects)? else { fail damaged_tree() }
+            let want = if e.kind is .Directory { ObjectKind.Tree } else { ObjectKind.Blob }
+            if head.kind != want { fail damaged_tree() }
+        }
+    }
 }
 
 /// Git reads the tag again before it writes it, and refuses one that is not well formed or whose
@@ -299,7 +353,7 @@ priv fn write_tag_object(repo: Repository, new: NewTag) -> ObjectId needs { Mach
     let end = if new.message.ends_with("\n") { "" } else { "\n" }
     let text = "object ${new.target.hex()}\ntype $kind\ntag ${new.name.short()}\ntagger ${person_line(new.tagger)}\n\n${new.message}$end"
     let id = id_said(ask(repo, Command { args: ["mktag"] }, std.bytes.of_str(text))?)?
-    sync_loose(repo, [id])?
+    sync_loose(repo, [id], Effort.long(MERGE_MS))?
     id
 }
 

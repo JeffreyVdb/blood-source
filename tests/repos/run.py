@@ -341,6 +341,19 @@ class Repositories(Case):
 
 
 class Files(Case):
+    def test_directory_limit_before_writing(self):
+        self.create()
+        tip = self.write("base", "base")["commit"]["sha"]
+        repo = self.directory()
+        objects = ("cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+        before = git(repo, *objects)
+        # 512 paths with eight directories each, plus the root, is one over the limit.
+        files = [{"operation": "create", "path": f"{n}/a/b/c/d/e/f/g/file", "content": b64("new")} for n in range(512)]
+        answer = self.ask("bob", "POST", "repos/bob/tool/contents", {"files": files}, 422)
+        self.assertEqual(answer["code"], "too-many-directories")
+        self.assertEqual(git(repo, "rev-parse", "refs/heads/main"), tip)
+        self.assertEqual(git(repo, *objects), before)
+
     def test_changing_files(self):
         self.create()
         one = "repos/bob/tool"
