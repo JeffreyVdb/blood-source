@@ -188,16 +188,36 @@ signal.pause()
         import check_local
         saved = {k: os.environ.pop(k) for k in ("CHECK_DATE", "CHECK_VM", "EXTERNAL_SUITES") if k in os.environ}
         try:
-            self.assertFalse(check_local.needs_vm(["web/src/App.tsx", "server/src/web/issues.blood"]))
-            self.assertTrue(check_local.needs_vm(["install.sh"]))
-            self.assertTrue(check_local.needs_vm(["server/src/worker/jobs.blood"]))
-            self.assertTrue(check_local.needs_vm(["scripts/build"]))
+            # Only clearly non-VM paths may skip the disposable guest; clean main and code/script/test edits run it.
+            self.assertFalse(check_local.needs_vm(["docs/CI.md", "web/src/App.tsx", "ui/blood.css", "locales/en-GB.po", "bench/README.md", "design/colors.json", "README.md"]))
+            self.assertTrue(check_local.needs_vm([]))
             self.assertTrue(check_local.needs_vm(None))
+            for path in (
+                "install.sh", "server/src/worker/jobs.blood", "server/src/web/issues.blood",
+                "pkg/csqlite/src/csqlite.blood", "scripts/build-helpers", "tests/accounts/run.py", "web/package-lock.json",
+            ):
+                self.assertTrue(check_local.needs_vm([path]), path)
+
+            # Combined slot + VM memory budget never oversubscribes host RAM.
+            self.assertEqual(check_local.memory_budget(16, 8), (1, 7, 1))
+            self.assertEqual(check_local.memory_budget(24, 16), (1, 7, 1))
+            self.assertEqual(check_local.memory_budget(31, 32), (2, 7, 1))
+            self.assertEqual(check_local.memory_budget(36, 32), (2, 7, 2))
+            self.assertEqual(check_local.memory_budget(48, 32), (3, 7, 2))
+
             need_web, targets, suites, need_blood = check_local.fast_targets(["server/src/worker/jobs.blood", "tests/lfs/full_disk.py"])
             self.assertFalse(need_web)
             self.assertTrue(need_blood)
             self.assertEqual(targets, ["server/src/worker"])
             self.assertEqual(suites, ["lfs", "worker"])
+
+            # server/src/web maps to repos (not browser web), keeping need_web False.
+            need_web, targets, suites, need_blood = check_local.fast_targets(["server/src/web/signin.blood", "pkg/http/src/http.blood"])
+            self.assertFalse(need_web)
+            self.assertTrue(need_blood)
+            self.assertEqual(targets, ["pkg/http", "server/src/web"])
+            self.assertEqual(suites, ["httpd", "repos"])
+
             self.assertEqual(check_local.parse_args(["--fast"]), (False, "fast", "auto"))
             self.assertEqual(check_local.parse_args(["--inside", "--vm"]), (True, "full", "on"))
             self.assertEqual(check_local.parse_args(["--no-vm"]), (False, "full", "off"))
@@ -205,19 +225,61 @@ signal.pause()
             os.environ.update(saved)
             sys.path.remove(str(ROOT / "scripts/lib"))
 
-    def test_pack_web_preserves_mtime_when_unchanged(self):
+    def test_pack_web_preserves_mtime_and_packed_web_checks_content(self):
         self.write("THIRD-PARTY-NOTICES.md", "MIT\n")
         self.write("web/dist/index.html", "<!doctype html><title>x</title>\n")
+        self.write("web/dist/assets/app.js", "console.log(1);\n")
         r1 = self.run_it("scripts/pack-web")
         self.assertEqual(r1.returncode, 0, r1.stderr)
         inc = self.dir / "server/generated/web.inc"
         stamp = self.dir / "build/web.packed"
         self.assertTrue(inc.is_file() and stamp.is_file())
+        self.assertTrue(stamp.read_text(encoding="utf-8").startswith("packed "))
         os.utime(inc, (1_700_000_000, 1_700_000_000))
         r2 = self.run_it("scripts/pack-web")
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("(unchanged)", r2.stdout)
         self.assertEqual(int(inc.stat().st_mtime), 1_700_000_000)
+
+        # Fake blood + installer/helper scripts so scripts/build --packed-web stops right after the guard.
+        version = re.search(r'toolchain:\s*"([^"]+)"', (self.dir / "workspace.blood").read_text())[1]
+        home = self.dir / "home"
+        blood = home / ".blood" / "toolchains" / f"v{version}" / "blood"
+        blood.parent.mkdir(parents=True)
+        blood.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        blood.chmod(0o755)
+        for name in ("scripts/pack-helper", "scripts/pack-installer", "scripts/sysroot"):
+            p = self.dir / name
+            p.write_text("#!/bin/sh\necho /tmp\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        def build_packed():
+            return self.run_it("scripts/build", "--packed-web", HOME=str(home), BLOOD_SOURCE_CACHE=str(home / "cache"))
+
+        # Valid packed content succeeds.
+        self.assertEqual(build_packed().returncode, 0)
+
+        # Stale asset edit (even with older mtime) is refused.
+        asset = self.dir / "web/dist/assets/app.js"
+        asset.write_text("console.log(2);\n", encoding="utf-8")
+        os.utime(asset, (1_600_000_000, 1_600_000_000))
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Re-packing makes it valid again; editing THIRD-PARTY-NOTICES.md is refused.
+        self.assertEqual(self.run_it("scripts/pack-web").returncode, 0)
+        self.assertEqual(build_packed().returncode, 0)
+        self.write("THIRD-PARTY-NOTICES.md", "MIT + Apache\n")
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Direct tampering with web.inc is refused.
+        self.assertEqual(self.run_it("scripts/pack-web").returncode, 0)
+        inc.write_text(inc.read_text(encoding="utf-8") + "\n/* tampered */\n", encoding="utf-8")
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Placeholder from --empty is always refused even when web/dist/index.html exists.
+        self.assertEqual(self.run_it("scripts/pack-web", "--empty").returncode, 0)
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), "empty")
+        self.fails(build_packed(), "not packed or is out of date")
         self.assertGreater(stamp.stat().st_mtime, 1_700_000_000)
 
 

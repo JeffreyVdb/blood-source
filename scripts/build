@@ -53,10 +53,34 @@ case $web in
     build) build_web ;;
     empty) pack_empty_web ;;
     packed)
-        if [ ! -f "$root/web/dist/index.html" ] || [ ! -f "$root/server/generated/web.inc" ] ||
-            { [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ] && [ ! "$build_dir/web.packed" -nt "$root/web/dist/index.html" ]; }; then
-            die "the web interface is not packed. Run scripts/check web, or leave --packed-web out."
-        fi
+        python3 - "$root" <<'PY' || die "the web interface is not packed or is out of date. Run scripts/check web, or leave --packed-web out."
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+dist = root / "web" / "dist"
+notices = root / "THIRD-PARTY-NOTICES.md"
+inc = root / "server" / "generated" / "web.inc"
+stamp = root / "build" / "web.packed"
+if not (dist / "index.html").is_file() or not notices.is_file() or not inc.is_file() or not stamp.is_file():
+    sys.exit(1)
+recorded = stamp.read_text(encoding="utf-8").strip()
+if not recorded.startswith("packed "):
+    sys.exit(1)
+files = [
+    ("/" + p.relative_to(dist).as_posix(), p.read_bytes())
+    for p in dist.rglob("*") if p.is_file()
+]
+files.append(("/licences.txt", notices.read_bytes()))
+files.sort(key=lambda item: item[0])
+h = hashlib.sha256()
+for path, raw in files:
+    h.update(f"{path}\0{len(raw)}\0".encode("utf-8"))
+    h.update(raw)
+inc_bytes = inc.read_bytes()
+h.update(f"web.inc\0{len(inc_bytes)}\0".encode("utf-8"))
+h.update(inc_bytes)
+if recorded != f"packed {h.hexdigest()}":
+    sys.exit(1)
+PY
         ;;
 esac
 cc=$(prepare_cc "$target")

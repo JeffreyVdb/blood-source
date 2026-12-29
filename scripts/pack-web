@@ -147,7 +147,18 @@ if (changed) {
 }
 const stamp = join(root, 'build', 'web.packed');
 mkdirSync(dirname(stamp), { recursive: true });
-writeFileSync(stamp, `${empty ? 'empty' : files.length}\n`);
+if (empty) {
+  writeFileSync(stamp, 'empty\n');
+} else {
+  const hash = createHash('sha256');
+  for (const [path, bytes] of files) {
+    hash.update(`${path}\0${bytes.length}\0`);
+    hash.update(bytes);
+  }
+  hash.update(`web.inc\0${Buffer.byteLength(output, 'utf8')}\0`);
+  hash.update(output, 'utf8');
+  writeFileSync(stamp, `packed ${hash.digest('hex')}\n`);
+}
 
 console.log(
   empty

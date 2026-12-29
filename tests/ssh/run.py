@@ -75,6 +75,16 @@ def wait_for(text, path, count=1, seconds=90):
         time.sleep(0.05)
 
 
+def wait_for_line(match, path, count=1, seconds=90, label="matching line"):
+    end = time.monotonic() + seconds
+    while True:
+        log = inside(f"cat {path}").stdout
+        if sum(1 for line in log.splitlines() if match(line)) >= count:
+            return
+        assert time.monotonic() < end, f"waited for {label} in vain: {log[-2000:]}"
+        time.sleep(0.05)
+
+
 def start_desk():
     inside(": > /tmp/desk.log; chmod 666 /tmp/desk.log")
     inside(f"exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
@@ -191,14 +201,15 @@ def git_clones_and_pushes():
 
 
 def a_client_that_vanishes_ends_its_session():
-    before = inside("cat /tmp/desk.log").stdout.count("client left")
+    is_ours = lambda line: "test/quiet" in line and "client left" in line  # noqa: E731
+    before = sum(1 for line in inside("cat /tmp/desk.log").stdout.splitlines() if is_ours(line))
     script = f"""cd
-        ssh {OPTIONS} -i keys/ed25519 git@127.0.0.1 "git-upload-pack 'test/quiet'" < /dev/null 2> said & p=$!
+        ssh {OPTIONS} -i keys/rsa git@127.0.0.1 "git-upload-pack 'test/quiet'" < /dev/null 2> said & p=$!
         until grep -q quiet said; do kill -0 "$p" || {{ cat said; exit 1; }}; sleep 0.05; done
         kill -9 "$p"
     """
     inside(script, user="client")
-    wait_for("client left", "/tmp/desk.log", before + 1)
+    wait_for_line(is_ours, "/tmp/desk.log", before + 1, label="test/quiet client left")
 
 
 def without_a_server_people_learn_why():

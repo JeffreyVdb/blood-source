@@ -241,7 +241,7 @@ test "small packs become one, and large ones stay" {
             let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
             let tip: Option<ObjectId> = .None
             let dropped: u64 = 0
-            for i in 0..6 {
+            for i in 0..12 {
                 tip = .Some(commit_on(repo, tip, i.to_i64(), "$i", [write_file(path("f$i"), "$i")])?)
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, tip)], "")?
                 let r = repack(repo, false, 0)?
@@ -249,8 +249,8 @@ test "small packs become one, and large ones stay" {
                 dropped += r.old.len()
                 assert VersionControl.count_objects(repo)?.packs <= 5
             }
-            assert dropped >= 4 && VersionControl.fsck(repo, .Full)?.is_empty()
-            assert VersionControl.count_commits(repo, must(tip)?, .None, .None, 99)?.number == 6
+            assert dropped > 5 && VersionControl.fsck(repo, .Full)?.is_empty()
+            assert VersionControl.count_commits(repo, must(tip)?, .None, .None, 99)?.number == 12
             // The server stops: nothing more begins, and other work goes on.
             Engine.halt()
             assert (try pack_all(repo, 0, 0)) is .Err(.Halted)

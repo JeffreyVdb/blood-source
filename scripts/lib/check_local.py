@@ -11,23 +11,37 @@ import sys
 import time
 from pathlib import Path
 
-VM_EXACT = {
-    "install.sh", "compose.yaml", "Containerfile", ".dockerignore",
-    "workspace.blood", "server/package.blood", "server/src/main.blood",
-    "scripts/prepare-install", "scripts/prepare-runner", "scripts/build",
-    "scripts/ci-prepare", "scripts/setup", "scripts/pack-release",
-    "scripts/pack-sbom", "scripts/sign-release", "scripts/lib/common.sh",
-    "scripts/lib/check_vm.py", "scripts/lib/Containerfile.vm",
-    ".github/workflows/install.yml",
+SLOT_GB = 7
+VM_GB = 5
+RESERVE_GB = 9
+TWO_GUEST_MIN_GB = 36
+
+# Only paths that provably never affect the installed server binary, helper binary, scripts, or VM tests
+# may skip the disposable guest in full `scripts/check`. Everything else (and clean `origin/main`) runs it.
+VM_SKIP_EXACT = {
+    "AGENTS.md", "CONTRIBUTING.md", "DESIGN.md", "LICENSE", "PRODUCT.md", "README.md", "SECURITY.md",
 }
-VM_PREFIXES = (
-    "contrib/", "tests/install/", "tests/runner_setup/", "scripts/sysroot",
-    "server/src/cli/", "server/src/config/", "server/src/ops/",
-    "server/src/store/", "server/src/worker/", "server/src/runner/",
-    "server/src/runners/",
-)
+VM_SKIP_PREFIXES = ("docs/", "locales/", "web/src/", "ui/", "bench/", "design/")
 WEB_PREFIXES = ("web/", "ui/", "locales/", "design/", "scripts/pack-web", "scripts/pack-i18n", "scripts/pack-notices")
 HELPER_SUITES = {"link", "oidc", "ops", "repositories", "ssh", "store", "worker"}
+
+
+def mem_available_gb():
+    """Live available RAM in GiB from /proc/meminfo, or None if unreadable."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        return None
+    return None
+
+
+def memory_budget(total_gb, cpus):
+    """Unified RAM budget across check slots (7 GiB each) and Podman VM guests (5 GiB each)."""
+    vm_slots = 2 if total_gb >= TWO_GUEST_MIN_GB else 1
+    slots = max(1, min(3, (total_gb - RESERVE_GB - vm_slots * VM_GB) // SLOT_GB, cpus // 4))
+    return slots, SLOT_GB, vm_slots
 
 
 def changed_files():
@@ -43,9 +57,9 @@ def changed_files():
 
 
 def needs_vm(changed):
-    if os.getenv("CHECK_DATE") or os.getenv("CHECK_VM") == "1" or changed is None:
+    if os.getenv("CHECK_DATE") or os.getenv("CHECK_VM") == "1" or not changed:
         return True
-    return any(p in VM_EXACT or p.startswith(VM_PREFIXES) for p in changed)
+    return not all(p in VM_SKIP_EXACT or p.startswith(VM_SKIP_PREFIXES) for p in changed)
 
 
 def parse_args(argv):
@@ -83,12 +97,20 @@ def limited(argv):
             sys.exit("Full disk tests need unprivileged user namespaces. See docs/CI.md.")
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "blood-source"
     cache.mkdir(parents=True, exist_ok=True)
-    # Reserve room for disposable guests and the desktop. Every checkout shares the same slots.
+    # Reserve room for disposable guests, the desktop, and other active threads. Every checkout shares the same slots.
     memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**30
-    slots = max(1, min(3, (memory - 9) // 7, (os.cpu_count() or 1) // 4))
-    limit_gb = 8 if memory >= 30 else 7
+    slots, limit_gb, _ = memory_budget(memory, os.cpu_count() or 1)
+    need_avail = (limit_gb + 1) if mode != "fast" else 5
     available = sorted(os.sched_getaffinity(0))
+    warned = False
     while True:
+        avail = mem_available_gb()
+        if avail is not None and avail < need_avail:
+            if not warned:
+                print(f"Waiting for free memory ({avail:.1f} GiB available, need {need_avail} GiB)...", flush=True)
+                warned = True
+            time.sleep(2)
+            continue
         for index in range(slots):
             with (cache / f"slot-{index}").open("a") as lock:
                 try:
@@ -97,7 +119,7 @@ def limited(argv):
                     continue
                 cores = available[index::slots][:8] if len(available) >= slots * 4 else available[:8]
                 print(f"Local checks ({mode}), slot {index + 1}/{slots}, cores {cores}, mem {limit_gb}G, load {os.getloadavg()}", flush=True)
-                return subprocess.call(["systemd-run", "--user", "--scope", "-q", f"-p", f"MemoryMax={limit_gb}G", "-p", "MemorySwapMax=0",
+                return subprocess.call(["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={limit_gb}G", "-p", "MemorySwapMax=0",
                                         "nice", "taskset", "-c", ",".join(map(str, cores)), sys.executable, "-I", __file__, "--inside", *argv])
         time.sleep(1)
 
@@ -125,7 +147,7 @@ def fast_targets(changed):
             suites.add("scripts")
         elif parts[0] == "pkg" and len(parts) >= 2:
             targets.add(f"pkg/{parts[1]}")
-            if parts[1] == "httpd":
+            if parts[1] in ("httpd", "http"):
                 suites.add("httpd")
             elif parts[1] == "csqlite":
                 suites.add("store")
@@ -135,14 +157,18 @@ def fast_targets(changed):
                 targets.add(f"server/src/{mod}")
             else:
                 full_unit = True
-            if mod in all_suites:
-                suites.add(mod)
-            elif mod == "web":
+            if mod in ("web", "images"):
                 suites.add("repos")
+            elif mod in all_suites:
+                suites.add(mod)
             elif mod in ("runners", "runner"):
                 suites.add("runner")
-            elif mod == "browse":
+            elif mod in ("browse", "vcs"):
                 suites.add("git")
+            elif mod == "access":
+                suites.add("accounts")
+            elif mod == "cli":
+                suites.add("server")
             elif mod in ("large", "files"):
                 suites.add("lfs")
         elif path.startswith("web/") or path.startswith("ui/"):
@@ -159,7 +185,7 @@ def check_fast():
     began = time.monotonic()
     for key in ("CI", "GITHUB_ACTIONS", "BLOOD_SOURCE_TEST_ROOT", "RUNNER_TEST_STORE"):
         os.environ.pop(key, None)
-    os.environ.update(LANG="C.UTF-8", LC_ALL="C.UTF-8")
+    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     changed = changed_files()
     need_web, blood_targets, suites, need_blood = fast_targets(changed)
     print(f"Fast check: {len(changed) if changed is not None else 'all'} changed files, web={need_web}, blood_targets={blood_targets or ('all' if need_blood else 'none')}, suites={suites}", flush=True)
@@ -206,7 +232,7 @@ def check(vm_mode):
     changed = changed_files()
     use_vm = vm_mode == "on" or (vm_mode == "auto" and needs_vm(changed))
     if not use_vm:
-        print("Skipping VM guest checks (no install/runner/ops/build files changed vs origin/main; pass --vm to force).", flush=True)
+        print("Skipping VM guest checks (only docs/locales/web/ui/bench/design files changed vs origin/main; pass --vm to force).", flush=True)
     el9 = "quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621"
     machine = "scripts/lib/check_vm.py"
     suites = [p.parent.name for p in sorted(Path("tests").glob("*/run.py")) if p.parent.name not in ("smoke", "runner_setup")]

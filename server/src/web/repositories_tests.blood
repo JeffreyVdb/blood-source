@@ -60,11 +60,20 @@ priv fn repo_place(t: Town, name: str) -> (i64, str) needs { csqlite.Sys, std.te
 }
 
 priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(to)?
+    let dir_mode = std.sys.Fs.stat(from)?.mode.to_u32() & 511
+    std.sys.Fs.create_dir_mode(to, dir_mode)?
     for e in std.sys.Fs.list(from)? {
         let src = "$from/${e.name}"
         let dst = "$to/${e.name}"
-        if e.kind is .Dir { copy_tree(src, dst)? } else { std.sys.Fs.write(dst, std.sys.Fs.read(src)?)? }
+        if e.kind is .Dir {
+            copy_tree(src, dst)?
+        } else {
+            let mode = std.sys.Fs.stat(src)?.mode.to_u32() & 511
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dst), .ReadWriteCreate, 384)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.sys.Fs.read(src)?)?
+            std.sys.set_file_mode(fd, mode)?
+        }
     }
 }
 
@@ -83,7 +92,7 @@ priv fn furnish_from_template(t: Town, tpl_id: i64, tpl_key: str, name: str, is_
         try {
             let _ = sql"INSERT INTO refs (repository_id, name, target) SELECT $id, name, target FROM refs WHERE repository_id = $tpl_id".exec()?
             let _ = sql"INSERT INTO events (kind, repository_id, account_id, happened_at, detail)
-                SELECT kind, $id, account_id, happened_at, detail FROM events WHERE repository_id = $tpl_id AND kind = 'push' LIMIT 1".exec()?
+                SELECT kind, $id, account_id, happened_at, detail FROM events WHERE repository_id = $tpl_id AND kind = 'push' ORDER BY id".exec()?
             let _ = sql"UPDATE repositories SET has_actions = 1, pushed_at = (SELECT pushed_at FROM repositories WHERE id = $tpl_id) WHERE id = $id".exec()?
         }
     }

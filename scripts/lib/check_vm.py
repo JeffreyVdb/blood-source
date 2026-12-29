@@ -93,12 +93,40 @@ def prepare():
         (work / "changes.img").replace(BASE)
 
 
+VM_GB = 5
+TWO_GUEST_MIN_GB = 36
+
+
+def mem_available_gb():
+    """Live available RAM in GiB from /proc/meminfo, or None if unreadable."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        return None
+    return None
+
+
+def vm_slot_count(total_gb):
+    return 2 if total_gb >= TWO_GUEST_MIN_GB else 1
+
+
 @contextlib.contextmanager
 def vm_slot():
-    """Allow up to two disposable guests in parallel when the host has enough RAM."""
+    """Allow up to two disposable guests within the shared host RAM budget, waiting if live RAM is low."""
     memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**30
-    slots = 2 if memory >= 24 else 1
+    slots = vm_slot_count(memory)
+    need_gb = VM_GB + 2
+    warned = False
     while True:
+        avail = mem_available_gb()
+        if avail is not None and avail < need_gb:
+            if not warned:
+                print(f"Waiting for free memory before booting VM guest ({avail:.1f} GiB available, need {need_gb} GiB)...", flush=True)
+                warned = True
+            time.sleep(2)
+            continue
         for index in range(slots):
             lock = (CACHE / f"vm-slot-{index}").open("a")
             try:

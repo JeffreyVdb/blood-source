@@ -9,6 +9,7 @@ after a `kill -9`. The clean-up works on a full disk or leaves everything as it 
 """
 
 import collections
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -23,7 +24,8 @@ from accounts import run as accounts  # noqa: E402
 from lfs.world import World, sha, until  # noqa: E402
 from merges.full_disk import PAGE, Disk, enter_namespace  # noqa: E402
 
-STEPS = [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 44, 56, 72, 96]
+STEPS = [*range(0, 40), *range(40, 120, 8)]
+ATTACHMENT_STEPS = [*range(0, 40, 2), *range(40, 120, 16)]
 SIZE = 10 * PAGE
 
 
@@ -37,14 +39,15 @@ def there(w, repository, data):
     return has
 
 
-def uploads(top, counts):
-    disk = Disk(top / "data")
+def uploads(top, indexed_steps, cleanup_pages):
+    counts = collections.Counter()
+    disk = Disk(top / "data", size="40m")
     w = World(top, ssh=False, config="[large_files]\nkeep_free_mb = 0\n")
     try:
         w.start()
         r = w.create("tool")["id"]
         kept = []
-        for step, pages in enumerate(STEPS):
+        for step, pages in indexed_steps:
             data = os.urandom(SIZE)
             # A server that stops shortens the log of the database, so every page that it needs has to be found.
             w.restart()
@@ -73,7 +76,7 @@ def uploads(top, counts):
         for data in kept:
             assert there(w, r, data)
         # The clean-up needs room for the database only.
-        for pages in (0, 1, 4, 40):
+        for pages in cleanup_pages:
             w.server.stop()
             for data in kept[:3]:
                 w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(data))
@@ -97,6 +100,7 @@ def uploads(top, counts):
             for data in kept:
                 assert there(w, r, data)
             counts["clean-ups"] += 1
+        return counts
     except BaseException:
         print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
         raise
@@ -105,9 +109,10 @@ def uploads(top, counts):
         disk.close()
 
 
-def attachments(top, counts):
+def attachments(top, pages_list):
     """The same for files at an issue."""
-    disk = Disk(top / "data")
+    counts = collections.Counter()
+    disk = Disk(top / "data", size="40m")
     w = World(top, ssh=False, config="[large_files]\nkeep_free_mb = 0\n")
 
     def attach(data):
@@ -116,7 +121,7 @@ def attachments(top, counts):
         w.start()
         w.create("tool")
         w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
-        for pages in (0, 2, 4, 6, 10, 14, 18, 22, 26, 32, 44, 64, 96):
+        for pages in pages_list:
             data = os.urandom(SIZE)
             w.restart()
             disk.leave(pages * PAGE)
@@ -134,6 +139,7 @@ def attachments(top, counts):
             [(uuid,)] = w.query("SELECT uuid FROM attachments WHERE sha256 = ?", sha(data))
             assert w.call("GET", f"attachments/{uuid}", None, "bob")[1] == data
             assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
+        return counts
     except BaseException:
         print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
         raise
@@ -210,10 +216,27 @@ def main():
         print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
         return
     top, counts = Path(tempfile.mkdtemp(prefix="bs-lfs-full-")), collections.Counter()
-    for name, test in (("one", lambda at: uploads(at, counts)), ("two", two_people), ("three", lambda at: attachments(at, counts))):
-        (top / name).mkdir()
-        test(top / name)
-    shutil.rmtree(top, ignore_errors=True)
+    indexed = list(enumerate(STEPS))
+    jobs = (
+        ("one-a", lambda at: uploads(at, indexed[:25], (0, 1, 2))),
+        ("one-b", lambda at: uploads(at, indexed[25:], (4, 8, 40))),
+        ("two", two_people),
+        ("three", lambda at: attachments(at, ATTACHMENT_STEPS)),
+    )
+
+    def run_job(item):
+        name, test = item
+        place = top / name
+        place.mkdir()
+        return test(place)
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
+            for part in pool.map(run_job, jobs):
+                if part:
+                    counts += part
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
     for word, count in sorted(counts.items()):
         print(f"        {count:5} {word}")
     assert counts["attached"] > 3 and sum(n for word, n in counts.items() if word.startswith("attaching")) > 3, "the disk was not full at the right moments"

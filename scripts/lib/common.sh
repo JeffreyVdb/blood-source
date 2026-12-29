@@ -138,26 +138,28 @@ prepare_cc() { # target
 
 # Installs the web interface's packages, unless those of this lock file are there already.
 install_web() {
-    local sum cached lock_file
+    local sum node_key stamp cached lock_file
     [ -f "$root/web/package.json" ] || die "web/package.json is missing"
     have npm || die "npm is needed for web/. Run scripts/setup for help."
     sum=$(sha256sum < "$root/web/package-lock.json" | awk '{ print $1 }')
-    if [ "$(cat "$root/web/node_modules/.blood-source-lock" 2>/dev/null)" = "$sum" ]; then
+    node_key=$(printf '%s-%s' "$(node -v)" "$(uname -m)" | tr -cs 'A-Za-z0-9._-' '-')
+    stamp=${node_key}-${sum}
+    if [ "$(cat "$root/web/node_modules/.blood-source-lock" 2>/dev/null)" = "$stamp" ]; then
         return
     fi
     if [ -z "${CI:-}" ]; then
-        cached=$cache_dir/web/node_modules-$sum
+        cached=$cache_dir/web/node_modules-$stamp
         lock_file=$cache_dir/web/.lock
         mkdir -p "$cache_dir/web"
         (
             flock 9
-            if [ "$(cat "$cached/.blood-source-lock" 2>/dev/null)" != "$sum" ]; then
+            if [ "$(cat "$cached/.blood-source-lock" 2>/dev/null)" != "$stamp" ]; then
                 local staging
                 staging=$(mktemp -d "$cache_dir/web/.stage-XXXXXX")
                 trap 'rm -rf "$staging"' EXIT
                 cp "$root/web/package.json" "$root/web/package-lock.json" "$staging/"
                 (cd "$staging" && npm ci --no-audit --no-fund)
-                printf '%s\n' "$sum" > "$staging/node_modules/.blood-source-lock"
+                printf '%s\n' "$stamp" > "$staging/node_modules/.blood-source-lock"
                 rm -rf "$cached"
                 mv "$staging/node_modules" "$cached"
             fi
@@ -168,7 +170,7 @@ install_web() {
     fi
     (cd "$root/web" && npm ci --no-audit --no-fund)
     mkdir -p "$root/web/node_modules"
-    printf '%s\n' "$sum" > "$root/web/node_modules/.blood-source-lock"
+    printf '%s\n' "$stamp" > "$root/web/node_modules/.blood-source-lock"
 }
 
 # Builds the web interface and packs it for the server.
