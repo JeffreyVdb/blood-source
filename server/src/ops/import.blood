@@ -24,6 +24,7 @@ pub struct ImportPlan {
     pub counts: Vec<ImportCount> = [],
     pub problems: Vec<str> = [],
     pub losses: Vec<str> = [],
+    pub changes: Vec<str> = [],
     pub limits: Vec<str> = [],
 }
 
@@ -79,6 +80,8 @@ pub struct OldRepository {
     pub discussion: Discussion = Discussion {},
     pub picture: Option<OldPicture> = .None,
     pub options: Options = Options {},
+    pub copy_variables: bool = false,
+    pub omitted_keys: Vec<i64> = [],
     pub grants: Vec<OldGrant> = [],
 }
 
@@ -148,11 +151,34 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
         }
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+    if inspect_target && (plan.accounts.any({ a => a.picture is .Some }) || plan.repositories.any({ r => r.picture is .Some })) {
+        let paths = located(old_paths(old, config, choices.anonymous)?, plan.source)
+        if (try bs.vcs.find_git(bs.vcs.EngineOptions {})) is .Ok(engine) {
+            provide { bs.vcs.Engine.Of(engine) } { review_pictures(old, paths, mut plan) }
+        } else {
+            for i in 0..plan.accounts.len() { plan.accounts[i].picture = .None }
+            for i in 0..plan.repositories.len() { plan.repositories[i].picture = .None }
+            plan.losses.push("Cannot start the picture decoder. All pictures left out. Check the Git installation.")
+        }
+    }
+    let pictures: u64 = 0
+    let hooks: u64 = 0
+    for a in plan.accounts { if a.picture is .Some { pictures += 1 } }
+    for r in plan.repositories {
+        if !r.selected { continue }
+        if r.picture is .Some { pictures += 1 }
+        hooks += r.options.hooks.len()
+    }
+    if pictures > 0 { plan.changes.push("Pictures re-encoded as square JPEG images: $pictures.") }
+    if hooks > 0 { plan.changes.push("Nameless repository webhooks given a name: $hooks.") }
     for item in plan.counts {
         match item.kind {
+            "Variables" => if item.count > 0 {
+                plan.changes.push("Review Actions variables before import. Someone may have stored a secret in a variable. Values are readable by administrators and by jobs once Actions is enabled.")
+            },
             "Repository origins" => plan.losses.push("Repositories whose previous service and address stay out: ${item.count}."),
             "Notifications" | "Watches" | "Issue watches" | "Read markers" | "Mention markers" | "Stars"
-            | "Site and account webhooks" | "Email addresses" | "Administrators" | "Variables" => plan.losses.push("${item.kind}: ${item.count} left out."),
+            | "Site and account webhooks" | "Email addresses" | "Administrators" | "Site and account variables" => plan.losses.push("${item.kind}: ${item.count} left out."),
             _ => (),
         }
     }
@@ -325,16 +351,13 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
         inventory(old, found, mut plan) catch {
             _ => fail database_problem(csqlite.Control.last_failure(), "The source has damaged or unsupported records, or exceeds the inventory limits."),
         }
-        old_portraits(old, found, mut plan)?
+        old_portraits(mut plan)?
         let options: u64 = 0
         let total: u64 = 0
         for i in 0..plan.repositories.len() {
             let r = plan.repositories[i].clone()
             let name = sql"SELECT coalesce(substr(avatar,1,65),'') FROM repository WHERE id=${r.id}".scalar<str>() catch { _ => fail cannot_send() }
-            if name != "" {
-                r.picture = try old_picture(old, found.pictures, name)
-                if r.picture is .Some(p) { plan.file_bytes = plan.file_bytes.checked_add(p.size) ?? fail cannot_send() }
-            }
+            if name != "" { r.picture = .Some(OldPicture { name, oid: "", size: 0 }) }
             if plan.repositories[i].decision != "Copy" { continue }
             let .Ok(settings) = try options_for(r, plan.source) else {
                 plan.repositories[i].decision = "Cannot read settings, protections or integrations"
@@ -342,7 +365,8 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
                 continue
             }
             r.options = settings
-            if name != "" && r.picture is .None { r.options.losses.push("Missing, unsupported or unsafe repository picture.") }
+            warn_branch(mut r.options, r.branch)
+            if r.branch != "main" && has_main(old, found, r) { warn_branch(mut r.options, "main") }
             options += std.json.encode(r.options).len()
             if options > IMPORT_MESSAGE { fail import_error("Repository settings exceed 8 MiB.") }
             plan.repositories[i] = r.clone()
@@ -353,6 +377,7 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
             }
             total += discussion.losses.len() + discussion.notes.len() + discussion.uploads.len()
             if total > 50000 { fail import_error("Too many attachments or losses for one reviewed plan.") }
+            for change in discussion.changes { plan.changes.push("${r.name}: $change") }
             for note in discussion.notes { plan.losses.push("${r.name}: $note") }
             plan.repositories[i].discussion = discussion
         }

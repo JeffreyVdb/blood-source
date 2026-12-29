@@ -34,6 +34,8 @@ priv fn reserve(source: str, owner: i64, old: i64, name: str) needs { sql.Db } f
 @derive(sql.Row)
 priv struct Source { id: str, digest: str }
 
+priv const EARLIER_IMPORT: str = "This destination already has an import from this source with protocol 2. What was imported stays unchanged. Use a fresh destination for the complete import."
+
 /// Owners can be supplied later for entries which had none. Freeze every
 /// other choice and check the owner separately against the saved mapping.
 priv fn roster_digest(begin: Introduction) -> str {
@@ -43,8 +45,10 @@ priv fn roster_digest(begin: Introduction) -> str {
         identity.accounts[i].owner = ""
         identity.accounts[i].owner_id = 0
         identity.accounts[i].decision = ""
+        identity.accounts[i].picture = .None
+        identity.accounts[i].missing_picture = false
     }
-    fingerprint(std.json.encode(identity))
+    "3/${fingerprint(std.json.encode(identity))}"
 }
 
 /// A replay does not re-grant a role somebody here has taken away.
@@ -60,6 +64,7 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>, portraits:
     let existing = bs.db.first<Source>(sql"SELECT id,digest FROM import_sources WHERE marks=$marks")?
     let now = bs.db.now()
     let source = if existing is .Some(row) {
+        if bs.store.is_sha256(row.digest) { fail decline(EARLIER_IMPORT) }
         if row.digest != digest { fail mismatch() }
         row.id.clone()
     } else {
@@ -109,7 +114,7 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>, portraits:
         } else if a.joined_id > 0 {
             account = .Some(a.joined_id)
         }
-        if account is .Some(id) && portraits.lookup(a.id) is .Some(picture) && (existing is .None || a.kind == "organisation") {
+        if account is .Some(id) && portraits.get_view(a.id) is .Some(picture) && (existing is .None || a.kind == "organisation") {
             publish_picture(.Some(id), .None, picture, now)?
         }
         if existing is .Some {
@@ -140,7 +145,7 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>, portraits:
     }
     for s in begin.roster.secrets {
         if existing is .Some { break }
-        if s.name == "" || s.name.len() > 256 || bs.system.has_invisible(s.name) || s.owner < 0 || s.project < 0 { fail mismatch() }
+        if !bs.values.is_name(s.name) || s.owner < 0 || s.project < 0 || (s.owner == 0) == (s.project == 0) { fail mismatch() }
         let _ = bs.db.run(sql"INSERT INTO import_secret_names(source,old_owner,old_repository,name) VALUES($source,${s.owner},${s.project},${s.name})")?
     }
     for a in begin.accounts {

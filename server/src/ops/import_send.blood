@@ -13,7 +13,7 @@ priv struct Introduction {
 }
 
 @derive(std.Json)
-priv struct Registered { source: str, skipped: Vec<u64> }
+priv struct Registered { source: str, skipped: Vec<u64>, omitted: Vec<i64> }
 
 @derive(std.Json)
 priv struct Piece { name: str, size: u64 }
@@ -91,11 +91,17 @@ priv fn reply(fd: std.os.Fd, last: bool) -> str needs { bs.link.Caller } fails {
     bs.link.import_reply(fd, last) catch { e => fail import_error(e.message()) }
 }
 
+@derive(Copy, std.Json)
+priv struct Protocol { protocol: i64 }
+
 priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
     let buf = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
     let n = Disk.import_read(-1, file, mut buf.slice_mut(0, buf.len()))
     if n <= 0 { fail import_error("Cannot read the reviewed plan. Use a regular file of at most 8 MiB.") }
     if !small_message(buf.view_range(0, n.to_u64())) { fail import_error("The reviewed file exceeds the plan limits.") }
+    if (try std.json.decode_bytes<Protocol>(buf.view_range(0, n.to_u64()))) is .Ok(v) && v.protocol == 2 {
+        fail import_error("This plan uses protocol 2. Create a new plan. Existing imports stay unchanged.")
+    }
     let plan = std.json.decode_bytes<ImportPlan>(buf.view_range(0, n.to_u64())) catch { _ => fail import_error("Cannot read this version of the plan.") }
     let seal = plan.seal.clone()
     plan.seal = ""
@@ -107,6 +113,7 @@ priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
 
 pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { Machine, bs.link.Caller } fails { Error } {
     let plan = read_review(file)?
+    if plan.problems.contains(EARLIER_IMPORT) { fail import_error(EARLIER_IMPORT) }
     let state: [u64; 15] = [0; 15]
     let fresh = make_plan(plan.directory, plan.config, data, work, plan.choices, false, mut state)?
     if fresh.evidence != plan.evidence || plan.roster.marks == "" || fresh.accounts.len() != plan.accounts.len()
@@ -117,11 +124,19 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
         let expected = fresh.accounts[i].clone()
         expected.joined_id = plan.accounts[i].joined_id
         expected.owner_id = plan.accounts[i].owner_id
+        if !same_picture(expected.picture, plan.accounts[i].picture) { fail cannot_send() }
+        expected.picture = plan.accounts[i].picture.clone()
+        expected.missing_picture = plan.accounts[i].missing_picture
         if std.json.encode(expected) != std.json.encode(plan.accounts[i]) {
             fail import_error("Resolve account names in a new plan before applying it.")
         }
     }
     for i in 0..plan.repositories.len() {
+        if !same_picture(fresh.repositories[i].picture, plan.repositories[i].picture) { fail cannot_send() }
+        if plan.repositories[i].selected && !plan.repositories[i].omitted_keys.is_empty() && !plan.choices.accept_losses { fail cannot_send() }
+        fresh.repositories[i].copy_variables = plan.repositories[i].copy_variables
+        fresh.repositories[i].omitted_keys = plan.repositories[i].omitted_keys.clone()
+        fresh.repositories[i].picture = plan.repositories[i].picture.clone()
         if plan.repositories[i].selected && std.json.encode(fresh.repositories[i]) != std.json.encode(plan.repositories[i]) { fail cannot_send() }
     }
     let old = Disk.import_root(plan.directory)
@@ -153,13 +168,17 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
         roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
     send_note(fd, std.json.encode(begin))?
+    let response = reply(fd, false)?
+    let wanted = std.json.decode<Vec<i64>>(response) catch { _ => fail cannot_send() }
+    let needed: std.Set<i64> = std.Set.new()
+    for id in wanted { needed.insert(id) }
     for a in begin.accounts {
-        if a.picture is .Some(p) && (a.joined_id > 0 || (a.kind == "organisation" && a.owner_id > 0)) {
-            if read_old(old, "${paths.accounts}/${p.name}", p.oid, { b => send_bytes(fd, b)? })? != p.size { fail cannot_send() }
-        }
+        if a.picture is .Some(p) && needed.contains(a.id) { send_picture(fd, old, paths.accounts, p)? }
     }
-    let saved = std.json.decode<Registered>(reply(fd, false)?) catch { _ => fail cannot_send() }
-    let result = Applied { source: saved.source.clone(), losses: plan.losses.clone() }
+    let accepted = reply(fd, false)?
+    let saved = std.json.decode<Registered>(accepted) catch { _ => fail cannot_send() }
+    let result = Applied { source: saved.source.clone(), losses: plan.losses.clone(), changes: plan.changes.clone() }
+    for id in saved.omitted { result.losses.push("Account $id: could not read or decode the picture. Left out.") }
     for i in saved.skipped {
         let alias = plan.roster.redirects.get_view(i) ?? fail cannot_send()
         let loss = alias_loss(alias)
@@ -176,6 +195,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
         let status = reply(fd, false)?
         if status == "unchanged" { result.unchanged += 1; continue }
         if status != "send" { result.problems.push("${r.name}: $status"); continue }
+        if r.copy_variables { send_note(fd, variable_message(r)?)? }
         let sent = git_files(old, paths, r.name, r.format, { bytes => send_bytes(fd, bytes)? })?
         if sent != r.git { fail cannot_send() }
         send_note(fd, "")?
@@ -198,7 +218,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             if size != upload.file.size.to_u64() { fail cannot_send() }
         }
         if r.picture is .Some(p) {
-            if read_old(old, "${paths.pictures}/${p.name}", p.oid, { b => send_bytes(fd, b)? })? != p.size { fail cannot_send() }
+            send_picture(fd, old, paths.pictures, p)?
         }
         if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source) != paths
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git
@@ -208,6 +228,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
         if done == "copied" || done.starts_with("copied ") {
             result.copied += 1
             for oid in done.split(" ") {
+                if oid == "picture" { result.losses.push("${r.name}: could not read or decode the picture. Left out."); continue }
                 if oid != "copied" { result.losses.push("${r.name}: recorded commit $oid was already missing on the old server.") }
             }
         } else { result.problems.push("${r.name}: $done") }

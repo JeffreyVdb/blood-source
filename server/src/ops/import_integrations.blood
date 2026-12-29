@@ -60,13 +60,14 @@ priv fn old_integrations(id: i64, mut o: Options) needs { sql.Db } fails { sql.E
     }
 }
 
-priv fn publish_integrations(id: i64, o: Options) needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+priv fn publish_integrations(id: i64, o: Options, omitted: Vec<i64>) needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
     if o.keys.len() > bs.deploykeys.MOST_KEYS || o.hooks.len() > bs.hooks.MOST_HOOKS { fail bad_input() }
     for k in o.keys {
+        if omitted.contains(k.id) { continue }
         if !valid_key(k) { fail bad_input() }
         let key = bs.keys.parse(k.line) catch { _ => fail bad_input() }
         let mark = bs.keys.fingerprint(key)
-        if bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE fingerprint=$mark")? != 0 { fail mismatch() }
+        if bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE fingerprint=$mark")? != 0 { fail decline("Deploy key ${k.id} now belongs to a local account. Make a new plan.") }
         let _ = bs.db.run(sql"INSERT INTO deploy_keys(repository_id,title,kind,content,fingerprint,can_write,is_active,created_at)
             VALUES($id,${k.title},${key.kind},${key.content},$mark,${k.mode==2},0,${creation(k.created)?})")?
     }
@@ -95,7 +96,7 @@ priv fn missing_values(source: str, old: i64, owner: Option<i64>, repository: Op
     if rows.is_empty() { return }
     if rows.len() > bs.values.MOST_VALUES { fail bad_input() }
     for row in rows {
-        if !bs.values.is_name(row.entry) { continue }
+        if !bs.values.is_name(row.entry) { fail bad_input() }
         let name = std.text.ascii_upper_str(row.entry)
         let _ = bs.db.run(sql"INSERT INTO action_values(account_id,repository_id,kind,name,created_at,updated_at)
             VALUES($owner,$repository,'secret',$name,$now,$now) ON CONFLICT DO NOTHING")?

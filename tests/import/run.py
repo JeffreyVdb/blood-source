@@ -25,8 +25,8 @@ import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 
 
-def example(old):
-    sample = json.loads((HERE / "17.0.5.json").read_text())
+def example(old, version="17.0.5"):
+    sample = json.loads((HERE / f"{version}.json").read_text())
     (old / "data").mkdir(parents=True)
     (old / "app.ini").write_text(
         CONFIG + "[service]\nREQUIRE_SIGNIN_VIEW=true\n[security]\nSECRET_KEY=example-never-show\n"
@@ -165,6 +165,27 @@ def main(top):
     )
 
 
+def rule_order(top):
+    old = top / "ordered"
+    with contextlib.closing(example(old, "28.5.0")) as db:
+        history(old, db)
+        for number, name, checks in ((4, "release/first", 0), (5, "old/[a]", 0), (6, "checked", 1)):
+            db.execute("INSERT INTO protected_branch SELECT * FROM protected_branch WHERE id=3")
+            db.execute("""UPDATE protected_branch SET id=?,priority=?,branch_name=?,enable_status_check=?,
+                       status_check_contexts='["build/?"]' WHERE rowid=last_insert_rowid()""", (number, number, name, checks))
+        db.commit()
+    cmd = [BINARY, "import", "plan", "--from", old, "--config", old / "app.ini", "--data", top / "empty", "--json"]
+    plan = json.loads(subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout)
+    options = plan["repositories"][3]["options"]
+    rules = {b["pattern"]: b for b in options["branches"]}
+    assert "release/*" in rules and "release/first" not in rules
+    assert rules["old/**"]["push"] == "nobody"
+    for pattern in ("old/**", "checked"):
+        rule = rules[pattern]
+        assert rule["merge"] == "listed" and rule["admins"] and rule["bypass"] == "nobody"
+        assert not any(e["rule"] == rule["id"] and e["what"] == "merge" and e["people"] for e in options["exceptions"])
+
+
 def history(old, db):
     """Build real packs and a commit reachable only through a review."""
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
@@ -227,6 +248,19 @@ def publication(top):
                           ref_repo_id=4,ref_issue_id=4,ref_comment_id=0,ref_action=1 WHERE rowid=last_insert_rowid()""",
                        (ident, kind))
         db.execute("UPDATE attachment SET uploader_id=3 WHERE id=2")
+        for number, release, name in ((4, 1, "notes.txt"), (5, 1, "notes-2.txt"), (6, 2, "draft.txt")):
+            uuid = f"00000000-0000-4000-8000-{number:012d}"
+            db.execute("INSERT INTO attachment SELECT * FROM attachment WHERE id=1")
+            db.execute("UPDATE attachment SET id=?,release_id=?,name=?,uuid=? WHERE rowid=last_insert_rowid()",
+                       (number, release, name, uuid))
+            path = old / "data/attachments/0/0" / uuid
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes([number]) * 5)
+        for column in ("owner_id", "repo_id", "name", "data"):
+            db.execute(f"ALTER TABLE action_variable ADD COLUMN {column}")
+        db.execute("INSERT INTO action_variable VALUES (1,0,4,'WHERE_TO','example-private-value')")
+        db.execute("UPDATE repository SET avatar=? WHERE id=3", ("b" * 32,))
+        (old / "data/repo-avatars" / ("b" * 32)).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(25))
         db.execute("INSERT INTO issue SELECT * FROM issue WHERE id=2")
         db.execute('UPDATE issue SET id=700,"index"=2147483646,name="" WHERE rowid=last_insert_rowid()')
         db.commit()
@@ -237,6 +271,7 @@ def publication(top):
 
     def call(*args, status=0):
         result = subprocess.run([BINARY, "--data", new, *args], capture_output=True, timeout=45, check=False)
+        assert b"example-private-value" not in result.stdout + result.stderr
         assert result.returncode == status, (result.returncode, result.stderr, result.stdout[:300] if args[0] == "import" else "")
         return result.stdout
 
@@ -281,7 +316,9 @@ def publication(top):
         plan.write_bytes(call(*make, "--owner", "Vessel=alice", "--public", "Ada/Stamp"))
         result = json.loads(call(*apply))
         assert result["copied"] == 4 and result["unchanged"] == 1, result
-        assert rows("SELECT count(*) FROM large_files") == [(2,)]
+        assert any("Stamp" in x and "picture" in x for x in result["losses"])
+        assert any("notes.txt" in x and "notes-3.txt" in x for x in result["changes"])
+        assert rows("SELECT count(*) FROM large_files") == [(5,)]
         assert rows("SELECT count(*) FROM lfs_files") == [(2,)]
         assert rows("""SELECT f.is_private, f.stays_private, p.name FROM repositories f
                        JOIN repositories p ON p.id=f.fork_of""") == [(1, 1, "Red.Cell")]
@@ -302,10 +339,12 @@ def publication(top):
         assert rows("SELECT count(*) FROM commit_statuses WHERE historical=1") == [(3,)]
         assert rows("SELECT count(*) FROM line_comments") == [(3,)]
         assert rows("SELECT sum(maintainers_may_edit) FROM merge_requests") == [(0,)]
-        assert rows("SELECT count(*) FROM attachment_uses") == [(3,)]
+        assert rows("SELECT count(*) FROM attachment_uses") == [(6,)]
         assert rows("SELECT tag,is_draft,is_prerelease FROM releases ORDER BY tag") == [("v1", 0, 0), ("v2", 1, 1)]
-        assert rows("""SELECT r.tag,a.is_asset FROM attachment_uses u JOIN attachments a ON a.id=u.attachment_id
-                       JOIN releases r ON r.id=u.release_id""") == [("v1", 1)]
+        assert rows("""SELECT r.tag,a.name FROM attachment_uses u JOIN attachments a ON a.id=u.attachment_id
+                       JOIN releases r ON r.id=u.release_id WHERE a.is_asset ORDER BY a.id""") == [
+                           ("v1", "notes.txt"), ("v1", "notes-3.txt"), ("v1", "notes-2.txt"), ("v2", "draft.txt")]
+        assert rows("SELECT name,value FROM action_values WHERE kind='variable'") == [("WHERE_TO", "example-private-value")]
         assert rows("SELECT count(*) FROM revisions") == [(3,)]
         assert rows("SELECT name,sealed FROM action_values WHERE kind='secret'") == [("BUILD_KEY", None)]
         assert rows("SELECT title,is_active,can_write FROM deploy_keys") == [("Build", 0, 0)]
@@ -380,6 +419,18 @@ def publication(top):
                 assert file.status == expected, file.status
                 if expected == 200:
                     assert file.read() == b"xxxxx"
+        assert server.ask("PUT", base + "collaborators/cy", {"permission": "read"}, **auth)[0] == 204
+        token = call("admin", "token", "create", "cy", "--name", "reader", "--scopes", "all").decode().strip().splitlines()[-1]
+        reader = {"Authorization": "token " + token}
+        assert server.ask("GET", base[:-1], **reader)[0] == 200
+        draft = rows("SELECT uuid FROM attachments WHERE name='draft.txt'")[0][0]
+        for headers, expected in ((reader, 404), (auth, 200)):
+            with contextlib.closing(http.client.HTTPConnection(server.address, timeout=20)) as client:
+                client.request("GET", "/attachments/" + draft, headers=headers)
+                file = client.getresponse()
+                assert file.status == expected, file.status
+                if expected == 200:
+                    assert file.read() == bytes([6]) * 5
         # Keep the imported approvals requirement and isolate it from the signature check.
         assert server.ask("PATCH", base + "branch_protections/main", {"require_signed_commits": False}, **auth)[0] == 200
         status, result, _ = server.ask("POST", base + "pulls/4/merge", {"Do": "merge"}, **auth)
@@ -410,21 +461,31 @@ def publication(top):
 
     new = top / "without-rights"
     call("admin", "person", "create", "alice", "--admin")
-    call("admin", "person", "create", "bob")
+    # A local administrator who could not read the variable on the old server.
+    call("admin", "person", "create", "bob", "--admin")
     make.remove("--with-rights")
     plan.write_bytes(call(*make, "--owner", "Vessel=alice"))
     server = accounts.Server(new, **os.environ)
     try:
         result = json.loads(call(*apply))
         assert result["copied"] == 5 and any("grants omitted" in s for s in result["losses"]), result
+        assert rows("SELECT push FROM protected_branches WHERE pattern='release/*'") == [("listed",)]
+        assert not rows("SELECT 1 FROM protected_branch_lists")
+        assert not rows("SELECT 1 FROM action_values WHERE kind='variable'")
         for table in ("collaborators", "team_members", "team_repositories"):
             assert not rows(f"SELECT 1 FROM {table}"), table
     finally:
         server.stop()
+    with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as db:
+        db.execute("UPDATE import_sources SET digest=substr(digest,3)")
+        db.commit()
+    legacy = json.loads(call(*make, "--owner", "Vessel=alice", status=3))
+    assert any("protocol 2" in message for message in legacy["problems"])
     print("Import publication passed with Git, wiki, LFS, rights, restart, interrupted transfers, full disk and replay.")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bs-import-") as directory:
         main(Path(directory))
+        rule_order(Path(directory))
         publication(Path(directory))

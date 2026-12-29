@@ -11,6 +11,7 @@ pub struct Discussion {
     pub uploads: Vec<OldUpload> = [],
     pub losses: Vec<str> = [],
     pub notes: Vec<str> = [],
+    pub changes: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -122,10 +123,49 @@ priv fn upload_digest(root: i32, paths: OldPaths, row: OldEntry) -> OldUpload ne
     OldUpload { old_id: row.id, uuid: row.uuid.clone(), file: OldLarge { oid: std.enc.hex_str(hash.finish()), size: row.size } }
 }
 
+/// Reserve even later names before numbering repeats. The order used below
+/// is attachment rowid order, the same for planning and sending.
+priv struct AssetNames { reserved: std.Set<str>, seen: std.Set<str>, next: std.Map<str, u64> }
+
+@derive(sql.Row)
+priv struct AssetName { release: i64, name: str }
+
+priv fn asset_names(id: i64) -> AssetNames needs { sql.Db } fails { Error } {
+    let names = AssetNames { reserved: std.Set.new(), seen: std.Set.new(), next: std.Map.new() }
+    let rows = sql"SELECT release_id AS release, name FROM attachment WHERE repo_id=$id AND release_id>0
+        AND typeof(release_id)='integer' AND typeof(name)='text' AND length(cast(name AS blob))<=1024 LIMIT 10001".query_as<AssetName>() catch { _ => fail cannot_send() }
+    if rows.len() > 10000 { fail import_error("More than 10,000 release files in one repository.") }
+    for row in rows {
+        if (try bs.attachments.asset_name(row.name)) is .Ok(name) { names.reserved.insert("${row.release}/$name") }
+    }
+    names
+}
+
+priv fn available(mut names: AssetNames, release: i64, name: str) -> str {
+    let key = "$release/$name"
+    if names.seen.insert(key.clone()) { return name.clone() }
+    let dot = name.rfind(".") ?? 0
+    // slice: the ASCII full stop starts a character.
+    let ending = if dot > 0 { name[dot..name.len()].clone() } else { "" }
+    let stem = if dot > 0 { bs.system.beginning(name, dot) } else { name.clone() }
+    let n: u64 = names.next.lookup(key) ?? 2
+    loop {
+        let suffix = "-$n"
+        let tail = bs.system.beginning(ending, 255 - suffix.len())
+        let candidate = "${bs.system.beginning(stem, 255 - suffix.len() - tail.len())}$suffix$tail"
+        n += 1
+        if names.reserved.insert("$release/$candidate") {
+            names.next.insert(key, n)
+            return candidate
+        }
+    }
+}
+
 priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: str, send: |str| -> () from { send } fails E) -> Discussion needs {
     sql.Db, Disk, std.sys.Fs,
 } fails { Error, E } {
     let result = Discussion {}
+    let assets = asset_names(r.id)?
     let valid = history()
     let heads: Vec<i64> = []
     let hash = std.crypto.Sha256.new()
@@ -150,7 +190,16 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
                 first = false
                 cursor = line.cursor
                 let reason = "invalid fields"
+                let entry = line.entry.clone()
                 if (try std.json.decode<OldEntry>(line.entry)) is .Ok(row) {
+                    if kind == "attachment" && row.number > 0 && (try bs.attachments.asset_name(row.title)) is .Ok(name) {
+                        let free = available(mut assets, row.number, name)
+                        if free != row.title {
+                            result.changes.push("Release ${row.number}, file ${row.id}: ${bs.system.visible_line(row.title)} renamed to $free.")
+                            row.title = free
+                            entry = std.json.encode(row)
+                        }
+                    }
                     reason = check_entry(mut valid, row, r)
                     if reason == "" && (kind == "issue" || kind == "issue_index") && row.number > result.last { result.last = row.number }
                     if reason == "" && row.original != "" { foreign_rows += 1 }
@@ -180,8 +229,8 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
                     result.losses.push("$kind ${line.old_id} (row $cursor): $reason")
                     continue
                 }
-                if line.entry.len() > IMPORT_MESSAGE - 4 { fail limit }
-                if batch.len() + line.entry.len() > IMPORT_MESSAGE - 4 {
+                if entry.len() > IMPORT_MESSAGE - 4 { fail limit }
+                if batch.len() + entry.len() > IMPORT_MESSAGE - 4 {
                     batch = "[$batch]"
                     size += batch.len()
                     if size > DISCUSSION_BYTES { fail limit }
@@ -190,7 +239,7 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
                     batch = ""
                 }
                 if batch != "" { batch.push(",") }
-                batch.push(line.entry)
+                batch.push(entry)
                 result.count += 1
             }
             if batch != "" {

@@ -51,6 +51,7 @@ pub struct Roster {
 @derive(std.Json)
 pub struct Applied {
     pub source: str = "",
+    pub changes: Vec<str> = [],
     pub copied: u64 = 0,
     pub unchanged: u64 = 0,
     pub skipped: u64 = 0,
@@ -89,11 +90,28 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
     if roster.teams.len() > 10000 || roster.members.len() > 20000 || roster.redirects.len() > 10000 || roster.secrets.len() > 10000 {
         fail sql.Error.Internal
     }
+    let names: std.Set<str> = std.Set.new()
+    let kept: Vec<OldSecret> = []
+    let previous = ""
+    let count: u64 = 0
     for s in roster.secrets {
-        if !bs.values.is_name(s.name) || (s.owner == 0) == (s.project == 0) {
-            plan.losses.push("An Actions secret has an unsupported name or scope. Name kept in the import record only.")
+        let home = if s.project > 0 { "repository ${s.project}" } else { "account ${s.owner}" }
+        if !bs.values.is_name(s.name) || s.owner < 0 || s.project < 0 || (s.owner == 0) == (s.project == 0) {
+            plan.losses.push("Actions secret in $home: unsupported name or scope. Left out.")
+            continue
         }
+        let name = std.text.ascii_upper_str(s.name)
+        if !names.insert("$home/$name") { plan.losses.push("Actions secret $name in $home: duplicate joined."); continue }
+        if home != previous { count = 0; previous = home.clone() }
+        if count >= bs.values.MOST_VALUES {
+            plan.losses.push("Actions secret $name in $home: above the limit, left out.")
+            continue
+        }
+        count += 1
+        kept.push(OldSecret { owner: s.owner, project: s.project, name: name.clone() })
+        plan.losses.push("Actions secret $name in $home: name only. An existing local value stays.")
     }
+    roster.secrets = kept
     plan.roster = roster
     let forgejo = plan.source.starts_with("Forgejo")
     let rights = if forgejo { sql"default_permissions=0" } else { sql"anonymous_access_mode=0 AND everyone_access_mode=0" }
@@ -190,14 +208,6 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
             if a.kind != "person" || renames.contains(a.name) { fail import_error("Join only people, without renaming them.") }
             a.decision = "Join to ${a.join}"
         }
-        if a.missing_picture {
-            plan.losses.push("${a.name}: missing, unsupported or unsafe picture.")
-            if !plan.choices.accept_losses { fail import_error("${a.name}: review the missing picture and use --accept-losses to omit it.") }
-        }
-        if a.picture is .Some {
-            if a.join != "" { plan.losses.push("${a.name}: keep any existing local picture.") }
-            else if a.kind != "organisation" || a.owner == "" { plan.losses.push("${a.name}: picture left out without a mapped account.") }
-        }
         if blocked.contains(a.id) && !plan.choices.accept_losses {
             a.owner = ""
             a.decision = "Leave out until --accept-losses is given"
@@ -246,6 +256,10 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
     let source = if supported {
         sql"SELECT id FROM import_sources WHERE marks=${plan.roster.marks}".scalar_opt<str>()? ?? ""
     } else { "" }
+    if source != "" {
+        let digest = sql"SELECT digest FROM import_sources WHERE id=$source".scalar<str>()?
+        if bs.store.is_sha256(digest) { import_problem(mut plan, EARLIER_IMPORT) }
+    }
     for i in 0..plan.accounts.len() {
         let a = plan.accounts[i].clone()
         let key = bs.names.key(a.target)
@@ -262,6 +276,12 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
             if org is .Some(id) { owners.insert(a.id, id) }
         }
         let known = source != "" && sql"SELECT count(*) FROM import_accounts WHERE source=$source AND old_id=${a.id}".scalar<i64>()? == 1
+        if a.picture is .Some && ((known && sql"SELECT count(*) FROM import_accounts
+            WHERE source=$source AND old_id=${a.id} AND account_id IS NOT NULL".scalar<i64>()? > 0)
+            || (a.joined_id > 0 && sql"SELECT count(*) FROM avatars WHERE account_id=${a.joined_id}".scalar<i64>()? > 0)) {
+            a.picture = .None
+            plan.losses.push("${a.name}: registered account or existing picture left unchanged.")
+        }
         if !known && a.join == "" && sql"SELECT (SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL)
             + (SELECT count(*) FROM account_redirects WHERE name_key=$key)".scalar<i64>()? > 0 {
             a.decision = if a.kind == "person" { "Taken. Join explicitly or rename" } else { "Taken. Choose another name" }
@@ -279,6 +299,30 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
         let r = plan.repositories[i].clone()
         let id = owners.lookup(r.owner) ?? 0
         let name = bs.names.key(r.target)
+        if r.selected && !r.options.variables.is_empty() {
+            let names = std.text.join(r.options.variables, ", ")
+            if keep_variables(r, plan.accounts, id)? {
+                plan.repositories[i].copy_variables = true
+                plan.changes.push("${r.name}: copy Actions variables $names. Actions stay off.")
+            } else {
+                plan.losses.push("${r.name}: Actions variables $names left out. A local owner or administrator may have wider access.")
+            }
+        }
+        if r.selected {
+            for k in r.options.keys {
+                let key = bs.keys.parse(k.line) catch { _ => fail sql.Error.Internal }
+                let mark = "SHA256:${std.enc.base64_str(std.crypto.sha256(key.blob), .StandardNoPad)}"
+                if sql"SELECT count(*) FROM ssh_keys WHERE fingerprint=$mark".scalar<i64>()? > 0 {
+                    plan.repositories[i].omitted_keys.push(k.id)
+                    plan.losses.push("${r.name}: deploy key ${k.id} (${bs.system.visible_line(k.title)}) belongs to a local account. Left out.")
+                    if !plan.choices.accept_losses {
+                        plan.repositories[i].selected = false
+                        plan.repositories[i].decision = "Review the deploy keys or use --accept-losses"
+                        import_problem(mut plan, "${r.name}: ${plan.repositories[i].decision}.")
+                    }
+                }
+            }
+        }
         if source != "" && sql"SELECT count(*) FROM import_repositories WHERE source=$source AND old_id=${r.id}".scalar<i64>()? > 0 { continue }
         if id > 0 && sql"SELECT (SELECT count(*) FROM repositories WHERE owner_id=$id AND name_key=$name AND deleted_at IS NULL)
             + (SELECT count(*) FROM repository_redirects WHERE owner_id=$id AND name_key=$name)".scalar<i64>()? > 0 {

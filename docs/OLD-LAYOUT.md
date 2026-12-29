@@ -340,6 +340,34 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   These experiments do not establish layouts for external storage,
   non-SQLite databases, federation or older upgrades.
 
+## Actions variables
+
+I used four more local containers of the versions above. Bo created a
+private repository. Through `POST /api/v1/repos/Bo/Maple/actions/variables/SAMPLE`
+I supplied a made-up name and value. I checked for that value in
+`GET /api/v1/repos/Bo/Maple/actions/variables` under each account, then
+repeated with Cy added through the collaborators API as an administrator
+(`collaboration.mode` 3). In a separate run Bo created the repository in a
+private organisation Bo owned. I checked the corresponding organisation
+repository path the same way.
+
+| Reader | Forgejo 17.0.5 and 16.0.7 | Gitea 28.5.0 | Gitea 1.27.3 |
+|---|---|---|---|
+| Owner, organisation owner or site administrator | value | value | value |
+| Repository administrator | 403 | value | 403 |
+| Unrelated person | 404 | 404 | 404 |
+
+I repeated the personal repository trial on Gitea 28.0.0 through
+28.4.0. The owner and site administrator could read the value throughout.
+The repository administrator got 403 through 28.3.0 and could read the
+value from 28.4.0. Database version 358 covers both results.
+
+All four stored the repository variable as text in `action_variable.data`
+with `owner_id` zero, `repo_id` the repository number and `name` the variable
+name. Gitea 28 also had a description column. The organisation owner
+was a member of its team with `authorize` 4. These checks cover direct API
+access. No runner took part. Avoid printing values or dumping the table.
+
 ## What the protection rules allowed
 
 On each of the four versions above I made a separate repository on a

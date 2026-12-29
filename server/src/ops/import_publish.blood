@@ -103,7 +103,7 @@ priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.ac
 
 priv struct Ready { key: str, refs: str, wiki: str, pages: str }
 
-priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants, picture: Vec<u8>) needs {
+priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants, picture: Vec<u8>, variables: Vec<OldVariable>) needs {
     sql.Db, std.sys.Clock, bs.secrets.Secrets,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
     let Ready { key, refs, wiki, pages } = ready
@@ -137,6 +137,7 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
     if !picture.is_empty() { publish_picture(.None, .Some(id), picture, now)? }
     publish_settings(source, r, id, rights, now)?
     publish_rights(source, r, id, owner, rights, now)?
+    publish_variables(source, r, id, owner, variables, now)?
     publish_discussion(source, r, key, id)?
     let local = local_digest(id, links, old)?
     if local == "" { fail mismatch() }

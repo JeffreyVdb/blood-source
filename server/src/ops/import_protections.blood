@@ -18,7 +18,7 @@ pub struct OldTag { pub id: i64, pub pattern: str, pub created: i64, pub updated
 /// component, two across slashes. Check names use a star across slashes.
 priv fn simple_pattern(text: str) -> bool {
     let literal = text.strip_suffix("**") ?? text.strip_suffix("*") ?? text.clone()
-    text.len() - literal.len() <= 2 && !literal.contains("*") && !bs.system.has_hazard(text)
+    text.len() - literal.len() <= 2 && !literal.contains("*") && !bs.system.has_invisible(text)
         && !text.contains("?") && !text.contains("[") && !text.contains("]") && !text.contains("{") && !text.contains("}") && !text.contains("\\")
 }
 
@@ -45,6 +45,7 @@ priv fn known_files(text: str) -> bool {
 /// prefix (or a regex without a literal start) cannot narrow a denial.
 priv fn closed_pattern(text: str, tag: bool) -> str {
     let stars = if tag { "*" } else { "**" }
+    if bs.system.has_invisible(text) { return stars.clone() }
     for i in 0..text.len() {
         let c = text.byte(i)
         if c == '*' || c == '?' || c == '[' || c == '{' || c == '\\' {
@@ -70,7 +71,12 @@ priv fn close_rule(mut b: OldBranch) {
     b.bypass = "nobody"
 }
 
-priv fn old_protections(id: i64, product: str, mut o: Options) needs { sql.Db } fails { sql.Error } {
+priv fn rule_time(value: i64, r: OldRepository) -> i64 {
+    if value > 0 && value <= 253402300799 { value } else { r.created }
+}
+
+priv fn old_protections(r: OldRepository, product: str, mut o: Options) needs { sql.Db } fails { sql.Error } {
+    let id = r.id
     let forgejo = product.starts_with("Forgejo")
     let extra = if product.starts_with("Gitea 28") { sql"block_on_codeowner_reviews" } else { sql"0" }
     let order = if forgejo { sql"id" } else { sql"priority,id" }
@@ -101,6 +107,9 @@ priv fn old_protections(id: i64, product: str, mut o: Options) needs { sql.Db } 
     for row in rules {
         let b = row.clone()
         let rule = "Branch rule ${b.id} (${bs.system.visible_line(b.pattern)})"
+        b.created = rule_time(b.created, r)
+        b.updated = rule_time(b.updated, r)
+        if b.created != row.created || b.updated != row.updated { o.notes.push("$rule: repository date used for missing or invalid rule date.") }
         if !bs.protection.is_branch_pattern(b.pattern) || !simple_pattern(b.pattern) {
             b.pattern = closed_pattern(b.pattern, false)
             close_rule(mut b)
@@ -128,26 +137,31 @@ priv fn old_protections(id: i64, product: str, mut o: Options) needs { sql.Db } 
         }
         o.branches.push(b)
     }
-    let exact = o.branches.any({ b => b.pattern == "main" })
-    let covered = false
-    for b in o.branches {
-        if (exact && b.pattern != "main") || !bs.protection.fits(b.pattern, "main") { continue }
-        covered = true
-        if b.push != "nobody" || b.exceptions != "" {
-            o.notes.push("Rule ${b.id} (${b.pattern}) allows direct pushes to main. Check its permissions and file exceptions.")
-        }
-        break
-    }
-    if !covered { o.notes.push("No rule protects main. Review write access before allowing pushes.") }
     for row in tags {
         let t = row.clone()
+        t.created = rule_time(t.created, r)
+        t.updated = rule_time(t.updated, r)
+        if t.created != row.created || t.updated != row.updated { o.notes.push("Tag rule ${t.id}: repository date used for missing or invalid rule date.") }
         if t.pattern.starts_with("/") || !bs.protection.is_tag_pattern(t.pattern) || !simple_pattern(t.pattern) {
             let name = bs.system.visible_line(t.pattern)
             t.pattern = closed_pattern(t.pattern, true)
             t.allowed = "nobody"
             o.notes.push("Tag rule ${t.id} ($name): no exceptions on ${t.pattern} because the pattern is uncertain.")
         }
-        if !o.tags.any({ earlier => earlier.pattern == t.pattern }) { o.tags.push(t) }
+        let duplicate = false
+        for i in 0..o.tags.len() {
+            if o.tags[i].pattern != t.pattern { continue }
+            duplicate = true
+            let previous = o.tags[i].id
+            let message = "Tag rule ${t.id} (${t.pattern}) duplicates $previous."
+            if o.tags[i].allowed == t.allowed { o.notes.push("$message Kept once.") }
+            else {
+                o.tags[i].allowed = "nobody"
+                o.notes.push("$message Different exception lists. Allow nobody for this pattern.")
+            }
+            break
+        }
+        if !duplicate { o.tags.push(t) }
     }
 }
 
@@ -171,4 +185,31 @@ priv fn publish_protections(id: i64, o: Options, rights: Grants) needs { sql.Db 
             VALUES($id,${t.pattern},${creation(t.created)?},${creation(t.updated)?}) RETURNING id", .NameTaken)?
         publish_exceptions(o, t.id, rule, true, rights)?
     }
+}
+
+priv fn warn_branch(mut o: Options, name: str) {
+    let shown = bs.system.visible_line(name)
+    let exact = o.branches.any({ b => b.pattern == name })
+    for b in o.branches {
+        if (exact && b.pattern != name) || !bs.protection.fits(b.pattern, name) { continue }
+        let rule = "Rule ${b.id} (${b.pattern})"
+        if b.push != "nobody" || b.exceptions != "" {
+            o.notes.push("$rule allows direct pushes to $shown. Check permissions and file exceptions.")
+        }
+        if b.force != "nobody" { o.notes.push("$rule allows forced pushes to $shown. Check permissions.") }
+        return
+    }
+    o.notes.push("No rule protects $shown. Review write access before allowing pushes.")
+}
+
+priv fn has_main(root: i32, paths: OldPaths, r: OldRepository) -> bool needs { Disk } {
+    let dir = "${paths.repositories}/${bs.names.key(r.name)}.git"
+    let none = std.bytes.Bytes.new()
+    if Disk.import_read(root, "$dir/refs/heads/main", mut none.slice_mut(0, 0)) > 0 { return true }
+    let bytes = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
+    let size = Disk.import_read(root, "$dir/packed-refs", mut bytes.slice_mut(0, bytes.len()))
+    if size <= 0 { return false }
+    let text = std.bytes.to_str(bytes.view_range(0, size.to_u64())) ?? return false
+    for line in text.lines() { if line.ends_with(" refs/heads/main") { return true } }
+    false
 }

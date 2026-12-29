@@ -46,6 +46,10 @@ priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error }
         let missing = missing_in(table, "")?
         if missing != "" { return missing }
     }
+    if sql"SELECT EXISTS(SELECT 1 FROM action_variable)".scalar<i64>()? != 0 {
+        let missing = missing_in("action_variable", "id repo_id owner_id name data")?
+        if missing != "" { return missing }
+    }
     for (table, fields) in [
         ("user", "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description use_custom_avatar avatar"),
         ("user_redirect", "lower_name redirect_user_id"), ("repo_redirect", "owner_id lower_name redirect_repo_id"),
@@ -142,7 +146,7 @@ priv fn old_version() -> Result<str, str> needs { sql.Db } fails { sql.Error } {
 }
 
 @derive(sql.Row)
-priv struct OldPerson { id: i64, name: str, kind: i64, created: i64, updated: i64, title: str, description: str }
+priv struct OldPerson { id: i64, was_public: bool, name: str, kind: i64, created: i64, updated: i64, title: str, description: str }
 
 @derive(sql.Row)
 priv struct OldProject {
@@ -154,6 +158,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
     let people = sql"SELECT CASE WHEN typeof(id)='integer' THEN id ELSE -1 END AS id,
         CASE WHEN typeof(name)='text' AND length(CAST(name AS blob)) <= 256
             AND instr(name,char(0))=0 AND name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN name ELSE '' END AS name,
+        CASE WHEN type=1 AND visibility=0 THEN 1 ELSE 0 END AS was_public,
         CASE WHEN typeof(type)='integer' THEN type ELSE -1 END AS kind,
         CASE WHEN typeof(created_unix)='integer' THEN created_unix ELSE 0 END AS created,
         CASE WHEN type=1 AND typeof(updated_unix)='integer' THEN updated_unix ELSE 0 END AS updated,
@@ -173,6 +178,9 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             import_problem(mut plan, "Account ${p.id} needs a supported name and kind.")
             "Review manually"
         } else if p.kind == 0 { "Keep as a name unless explicitly joined" } else { "Review organisation visibility and rights" }
+        if p.was_public {
+            plan.changes.push("${bs.system.visible_line(p.name)}: public organisation imported privately. Its owner can set visibility to public with PATCH /api/v1/orgs/{org} under the new name.")
+        }
         plan.accounts.push(OldAccount { id: p.id, name: bs.system.visible_line(p.name), kind, decision,
             created: p.created, updated: p.updated, title: p.title.clone(), description: p.description.clone() })
     }
@@ -261,6 +269,12 @@ priv fn count_tables() -> Vec<(str, str)> {
 priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
     for (kind, table) in count_tables() {
         plan.counts.push(ImportCount { kind: kind.clone(), count: sql"SELECT count(*) FROM ${sql.ident(table)}".scalar<i64>()? })
+    }
+    let variables = sql"SELECT count(*) FROM action_variable".scalar<i64>()?
+    if variables > 10000 { fail sql.Error.Internal }
+    if variables > 0 {
+        let other = sql"SELECT count(*) FROM action_variable WHERE owner_id IS NOT 0 OR repo_id IS NULL OR repo_id<=0".scalar<i64>()?
+        plan.counts.push(ImportCount { kind: "Site and account variables", count: other })
     }
     let parts: Vec<(str, sql.Query)> = [
         ("Read markers", sql"SELECT count(*) FROM issue_user WHERE is_read=1"),

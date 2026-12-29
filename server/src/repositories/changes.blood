@@ -106,6 +106,10 @@ priv fn leave_redirect(r: Repository) needs { sql.Db, std.sys.Clock } fails { Fa
 
 priv fn check_texts(description: str, website: str) fails { Failure } {
     if description.len() > MOST_IN_DESCRIPTION { fail Failure.TooLong { field: .Description, most: MOST_IN_DESCRIPTION } }
+    check_website(website)?
+}
+
+pub fn check_website(website: str) fails { Failure } {
     if website.len() > MOST_IN_WEBSITE { fail Failure.TooLong { field: .Website, most: MOST_IN_WEBSITE } }
     if website.is_empty() { return }
     // It becomes a link, so nothing like "javascript:".

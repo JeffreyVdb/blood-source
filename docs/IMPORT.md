@@ -70,7 +70,9 @@ The report itself lists private names. Keep it private.
   and 1 means no plan could be made. Exit 2 is a usage error. With `--json`,
   `accounts` and `repositories` have the old id and a decision each.
   `checked_destination` says whether names were compared. `counts` pairs each
-  kind with a number. `limits` and `problems` are sentences. The report lists
+  kind with a number. Review `changes` for renamed files, private
+  organisations and other adjustments. Both commands report them separately
+  from losses. `limits` and `problems` are sentences. The report lists
   the first 200 problems and counts the rest in `omitted_problems`.
 
 ## Reading without changing anything
@@ -210,8 +212,9 @@ Options that name people or repositories can be repeated.
 * Review `losses` before using `--accept-losses`. An unsupported title or
   description leaves the affected organisation or repository out by
   default. With consent, the text is left empty and the rest is copied.
-  Unsupported pictures, topics, integrations and external wiki or tracker
-  links also appear in the per-repository losses.
+  Unsupported topics, integrations and external wiki or tracker links
+  also appear in the per-repository losses. Picture failures are reported
+  separately and never require consent.
 * A reported loss of existing discussion data also requires consent.
   Review the per-repository `discussion.losses` separately from the notes.
   A recorded commit already missing on the old server has no bytes to copy.
@@ -226,13 +229,26 @@ Published releases and drafts keep their tag, target, title, notes, author,
 prerelease flag and files. Only Gitea 28 supplied a separate publication
 time. Otherwise the release date serves for both dates. A row for a tag
 alone adds no release. Git supplies the tags. No publishing event runs.
+**Imported release files may exceed the limits for new uploads.** If files
+of one release have the same name, the first keeps it. The next gets
+`-2` before the last extension, then `-3` and so on, skipping all names
+already used by that release. A long stem is shortened at a character
+boundary to fit 255 bytes. Review the old and new names in `changes`.
+
+Organisations start private, including those that were public. After all
+repositories are in place, an owner can send `{"visibility":"public"}` to
+`PATCH /api/v1/orgs/{org}` using the new organisation name. Public
+repositories have their own visibility.
 
 Review topics, website, enabled parts, time tracking, dependencies, merge
 methods and defaults. Automatic detection of manual merges stays off.
 Imported templates in Git remain files. Check inherited rights and any
 setting absent from the plan against local defaults before opening access.
 
-The report warns if main lacks a rule or a rule allows direct pushes.
+The report checks the default branch and, if different and present,
+`main`. It distinguishes a missing rule, direct pushes and forced pushes.
+Repeated tag rules with different lists allow nobody. Missing or invalid
+rule dates use the repository creation time.
 A push forbidden on the old branch remains forbidden. Writers keep the
 rights given to all writers. For lists of pushers, mergers, reviewers,
 tag exceptions and Gitea force pushes or bypasses, only people joined
@@ -252,19 +268,46 @@ patterns prevent pushes and merges, unknown file exceptions are dropped.
 Untranslatable required checks or code owners prevent merges. Review the
 administrator override and the reported changes before granting access.
 
-The command reads local account and repository pictures. The server
-regenerates them with the same decoder as a new upload. An existing
-picture wins. An unmatched person gets no profile. Account pictures
-together can use at most 256 MiB in transfer and 32 MiB after decoding.
+The command checks pictures for selected repositories and newly mapped
+accounts with the same isolated decoder the server uses for uploads.
+Pictures become square JPEG images. Existing account pictures win.
+Unmatched people get no profile. Account pictures together can use at
+most 256 MiB in transfer and 32 MiB after decoding. Each input must fit
+10,000,000 bytes. Planning stops starting account decodes after 30 seconds
+and all decodes after 60 seconds. The server also stops starting account
+decodes after 30 seconds. A single check may still finish, with up to two
+seconds to get a slot and 15 seconds for the decoder. Missing, changed,
+undecodable and over-limit pictures are reported and omitted. They do
+not block a repository.
 Each repository may have up to 100 branch rules, 50 tag rules, 50 hooks
 and 50 deploy keys. Settings must fit in the 8 MiB plan.
 
 Repository webhooks and deploy keys arrive disabled. A webhook needs a
 new address, options and credentials. Only supported events survive.
-Site and account webhooks, mirrors and Actions variables stay out. Only
-public deploy keys arrive. Secret names have no value. Supply fresh
-values before turning on Actions. Check any existing local values on a
-joined account.
+Nameless hooks get a name. Site and account webhooks and mirrors stay out.
+Only public deploy keys arrive. A fingerprint already held by a local
+account is a reported loss. Supply fresh secrets before turning on Actions.
+The plan lists valid, distinct secret names in capitals, at most 100 per
+scope. Existing values on a joined account stay unchanged.
+
+**Check Actions variables for misplaced secrets.** Site and account
+variables stay out. Repository variables go only to a repository whose
+owners and administrators, including site administrators, explicitly join
+to people with access on the source. The command checks these readers
+against the [observed permissions](OLD-LAYOUT.md#actions-variables).
+It accepts active, unrestricted site administrators and owners. A
+repository administrator alone does not qualify. Some Gitea versions
+with the same database version disagree about access for that role.
+The server checks again in the publication transaction. Otherwise values
+stay out or, if readers changed during the transfer, publication stops for
+that repository. Variables are plain text. Administrators can read them
+immediately. Jobs, including approved outside runs, can receive them once
+Actions is enabled. No job starts on import.
+
+The plan contains names and a digest, never the values. Protect the plan.
+The limit is 10,000 source variables. For each repository the importer
+keeps up to 100 valid distinct names, 64 KiB per value and 1 MiB together.
+It reports refused names and values by name only.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -420,6 +463,12 @@ push. A wiki follows the same checks as its repository.
 
 ### Publication, interruption and replay
 
+Plans and imports here use protocol 3. If this source has already been
+registered with protocol 2, the importer refuses to extend it. Existing
+imports stay in place. Renaming a repository cannot change the source
+registration. Use a fresh destination and a new plan for the complete
+import, then verify the result before changing over.
+
 A source id is bound to the product and the numbers and creation seconds
 of the first two available accounts. These layouts supplied no reliable
 non-secret installation UUID. These marks can coincide or change after a
@@ -447,8 +496,9 @@ Restart with the same plan. At most the interrupted repository, including
 its wiki and LFS objects, needs to be transferred again. The command still
 rechecks the source. The server compares the source digest and local
 metadata, ordinary and retained refs and LFS links against the publication
-record. The digest includes the validated discussion batches, grants and
-file hashes. Local changes to the corresponding rows invalidate the
+record. The digest includes the validated discussion batches, grants,
+file hashes and settings. Release and protection lists are read in pages
+of 128 through the last row. For credentials only presence is recorded. Local changes to the corresponding rows invalidate the
 receipt in the same transaction. Team membership, grants and permissions
 are also checked against the last published team digest. A match needs no write. A changed or deleted repository is reported
 and left alone. There is no update or deletion from a later source yet.
