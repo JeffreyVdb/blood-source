@@ -115,6 +115,14 @@ priv fn read_format(text: str) -> Result<bs.system.LogFormat, str> {
     }
 }
 
+priv fn read_bool(text: str) -> Result<bool, str> {
+    match text {
+        "true" => .Ok(true),
+        "false" => .Ok(false),
+        _ => .Err("Write true or false."),
+    }
+}
+
 /// The path goes into a line for sshd, inside quotes and through a shell, so only characters that mean
 /// nothing there are allowed. `bs.link` checks that again before it writes the line.
 priv fn read_socket(text: str) -> Result<Option<str>, str> {

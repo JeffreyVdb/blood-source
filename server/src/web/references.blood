@@ -33,9 +33,14 @@ priv struct MentionShape {
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     if id == RENDERED {
         let at = bs.web.repository_at(call, .Discuss)?
+        if preview_person(at.who) is .Some(person) {
+            if bs.images.ImageProxy.admit_preview(person) is .Some(seconds) {
+                fail bs.accounts.Problem.AskedTooOften { seconds }
+            }
+        }
         let text = bs.web.read_large_json<TextSent>(mut call, MOST_BODY)?.text
         if text.len() > MOST_TEXT { fail bs.web.refuse(422, .BadField { field: "text" }) }
-        let html = bs.web.from_work(try bs.references.References.render(at.who, at.it.id, text, bs.web.site_url(call)))?
+        let html = bs.web.from_work(try bs.references.References.render_preview(at.who, at.it.id, text, bs.web.site_url(call)))?
         bs.web.reply_json(mut call, 200, Rendered { html })?
         return
     }
@@ -44,6 +49,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let found = bs.web.from_work(try bs.references.References.mentions(at.who, at.it.id, bs.web.number(call, "index")?, page))?
     bs.web.set_page_headers(mut call, page, found.total)
     bs.web.reply_json(mut call, 200, [shape(m) for m in found.items])?
+}
+
+priv fn preview_person(who: bs.access.Subject) -> Option<i64> {
+    match who { .Known { account, .. } if !who.is_operator() => .Some(account.belongs_to ?? account.id), _ => .None }
 }
 
 priv fn shape(m: bs.references.Mention) -> MentionShape {
