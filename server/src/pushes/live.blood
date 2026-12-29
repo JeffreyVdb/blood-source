@@ -228,11 +228,53 @@ priv fn announce(running: Running, quarantine: Option<str>, changes: [Change], a
             wanted[i].forced = forced
         }
     }
+    announce_checked(running, path, quarantine, wanted, aim)?
+}
+
+priv fn announce_checked(running: Running, path: str, quarantine: Option<str>, wanted: [Change], aim: Aim) needs { Parts } fails { Failure } {
     let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
     while true {
         let .Some(name) = try_announce(running, path, quarantine, wanted, aim)? else { return }
         if std.sys.Clock.now() >= until { fail Failure.Busy { name } }
         std.time.sleep(std.time.millis(PAUSE_MS))
+    }
+}
+
+/// Checks branch protection / merge rules for `wanted` before recording the announcement.
+priv fn check_aim(
+    who: bs.access.Subject, r: bs.repositories.Repository, path: str, quarantine: Option<str>, wanted: [Change], aim: Aim,
+) -> Option<bs.protection.Ruling> needs { Parts } fails { Failure } {
+    match aim {
+        .Refs | .Release(_) => {
+            bs.protection.check_push(who, r, bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, wanted)?
+            .None
+        },
+        .Merge(m) => {
+            let said = Git.rule(who, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
+            if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
+            .Some(said)
+        },
+    }
+}
+
+/// Re-checks rights inside the write transaction and records proposed changes plus merge/release intent.
+priv fn record_announced(
+    current: bs.access.Subject, repository: i64, push: i64, wanted: [Change], aim: Aim, mirror: Option<Source>, ruling: Option<bs.protection.Ruling>,
+) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if aim is .Merge(m) && ruling is .Some(said) { still_allowed(current, repository, m, said)? } else {
+        let _ = if mirror is .Some(source) { led(current, repository, source)? } else { writable(current, repository, .Some(wanted.to_vec()))? }
+    }
+    insert_proposed(push, wanted)?
+    match aim {
+        .Refs => (),
+        .Merge(m) => insert_merge(repository, push, wanted, m)?,
+        .Release(p) => {
+            if wanted.len() != 1 { fail Failure.NotUnderWay }
+            bs.releases.announce(current, repository, push, wanted[0].new ?? "", p) catch {
+                bs.work.Failure.Database(e) => fail database(e),
+                e => fail Failure.Release(e),
+            }
+        },
     }
 }
 
@@ -252,15 +294,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     // Records what happened to these refs before, so that the table has their present values.
     let compared = compare(repository, .None)?
     if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
-    let ruling: Option<bs.protection.Ruling> = .None
-    match aim {
-        .Refs | .Release(_) => bs.protection.check_push(who, r, bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, wanted)?,
-        .Merge(m) => {
-            let said = Git.rule(who, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
-            if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
-            ruling = .Some(said)
-        },
-    }
+    let ruling = check_aim(who, r, path, quarantine, wanted, aim)?
     // Git cannot create main/child beside main, or the reverse. Catch that while the pack is
     // still private. With several changes Git can delete the other ref or accept part of the push.
     if quarantine is .Some(_) && wanted.len() == 1 && wanted[0].old is .None {
@@ -276,21 +310,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     write({ tx => provide { sql.InTx(tx) } {
         // Rights are taken away without the lock. The rules are the same as above: see `between_changes`.
         let current = still(running)?
-        if aim is .Merge(m) && ruling is .Some(said) { still_allowed(current, repository, m, said)? } else {
-            let _ = if running.mirror is .Some(source) { led(current, repository, source)? } else { writable(current, repository, .Some(wanted.to_vec()))? }
-        }
-        insert_proposed(push, wanted)?
-        match aim {
-            .Refs => (),
-            .Merge(m) => insert_merge(repository, push, wanted, m)?,
-            .Release(p) => {
-                if wanted.len() != 1 { fail Failure.NotUnderWay }
-                bs.releases.announce(current, repository, push, wanted[0].new ?? "", p) catch {
-                    bs.work.Failure.Database(e) => fail database(e),
-                    e => fail Failure.Release(e),
-                }
-            },
-        }
+        record_announced(current, repository, push, wanted, aim, running.mirror, ruling)?
     } })?
     Underway.allow(push)
     .None
@@ -426,38 +446,16 @@ priv fn try_begin_and_announce(
     unlock(repository, path, 0)
     let compared = compare(repository, .None)?
     if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
-    let ruling: Option<bs.protection.Ruling> = .None
-    match aim {
-        .Refs | .Release(_) => bs.protection.check_push(current, r, bs.vcs.Repository { dir: path.clone(), incoming: .None }, wanted)?,
-        .Merge(m) => {
-            let said = Git.rule(current, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
-            if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
-            ruling = .Some(said)
-        },
-    }
+    let ruling = check_aim(current, r, path, .None, wanted, aim)?
     let push_id = write({ tx => provide { sql.InTx(tx) } {
         let again = bs.identify.renewed(who, .None) catch {
             bs.accounts.Problem.Database(e) => fail database(e),
             e => fail Failure.Git { reason: "could not look up who pushes: $e" },
         } ?? fail Failure.Refused(.SignIn)
-        if aim is .Merge(m) && ruling is .Some(said) { still_allowed(again, repository, m, said)? } else {
-            let _ = if mirror is .Some(source) { led(again, repository, source)? } else { writable(again, repository, .Some(wanted.to_vec()))? }
-        }
         let at = now()
         let row = sql"INSERT INTO pushes (repository_id, account_id, answered_by, via, ssh_key_id, token_id, job_id, started_at, state)
             VALUES ($repository, $by, $answer, 'api', NULL, $token, ${who.job()}, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
-        insert_proposed(row.id, wanted)?
-        match aim {
-            .Refs => (),
-            .Merge(m) => insert_merge(repository, row.id, wanted, m)?,
-            .Release(p) => {
-                if wanted.len() != 1 { fail Failure.NotUnderWay }
-                bs.releases.announce(again, repository, row.id, wanted[0].new ?? "", p) catch {
-                    bs.work.Failure.Database(e) => fail database(e),
-                    e => fail Failure.Release(e),
-                }
-            },
-        }
+        record_announced(again, repository, row.id, wanted, aim, mirror, ruling)?
         row.id
     } })?
     Underway.add(Running { push: push_id, repository, who: who.clone(), key: .None, mirror, secret: secret.clone() })
@@ -485,7 +483,7 @@ priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Chan
         let announced = try {
             let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
             let _ = Underway.ask(b.push)
-            announce(running, .None, changes, aim)?
+            announce_checked(running, b.path, .None, wanted, aim)?
         }
         if announced is .Err(e) {
             let _ = end(b.push, "failed")?

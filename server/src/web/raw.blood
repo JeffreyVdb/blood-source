@@ -54,6 +54,37 @@ priv fn send(mut call: httpd.Call, file: bs.large.File, how: bs.web.Sent) needs 
     }
 }
 
+/// Sends a Git blob `id` whose initial bytes are already in `start`, honoring HTTP `Range`
+/// requests and moving off the short-request lane based on total traversal work (`part.to`).
+priv fn reply_blob(mut call: httpd.Call, at: bs.web.At, id: bs.vcs.ObjectId, start: bs.files.Content, how: bs.web.Sent)
+    needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let sent = bs.web.Sent { accept_ranges: true, ..how.clone() }
+    match bs.web.wanted_range(call, id.hex(), start.size) {
+        .Outside => {
+            let _ = call.set_header("Content-Range", "bytes */${start.size}")
+            call.reply(http.Response.empty(416))?
+        },
+        .Some(part) => {
+            if part.to <= start.bytes.len() {
+                // slice: `part.from <= part.to <= start.bytes.len()`.
+                return bs.web.reply_bytes_part(mut call, 206, .Some("bytes ${part.from}-${part.to - 1}/${start.size}"), start.bytes[part.from..part.to], sent)?
+            }
+            // Streaming a range traverses and discards bytes up to `part.to`, so lane selection uses `part.to`.
+            bs.web.leave_pages(mut call, .Some(part.to))?
+            let content = bs.web.opened(try bs.files.open(at.git, id))?
+            bs.web.reply_stream_range(mut call, move content, part.from, part.to, start.size, sent)?
+        },
+        .Whole => {
+            if start.size == start.bytes.len() {
+                return bs.web.reply_bytes_part(mut call, 200, .None, start.bytes, sent)?
+            }
+            bs.web.leave_pages(mut call, .Some(start.size))?
+            let content = bs.web.opened(try bs.files.open(at.git, id))?
+            bs.web.reply_stream(mut call, move content, sent)?
+        },
+    }
+}
+
 priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let path = bs.web.path_at(call)?
     let commit = bs.web.find_point(at, call.query("ref") ?? "")?.commit
@@ -71,32 +102,8 @@ priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web
         // Only now: somebody can have uploaded the file since the client got the pointer.
         if bs.web.is_known(mut call, entry.id.hex())? { return }
     }
-    let how = bs.web.Sent {
-        content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()), accept_ranges: true,
-    }
-    match bs.web.wanted_range(call, entry.id.hex(), start.size) {
-        .Outside => {
-            let _ = call.set_header("Content-Range", "bytes */${start.size}")
-            return call.reply(http.Response.empty(416))?
-        },
-        .Some(part) => {
-            if part.to <= start.bytes.len() {
-                // slice: `part.from <= part.to <= start.bytes.len()`.
-                return bs.web.reply_bytes_part(mut call, 206, .Some("bytes ${part.from}-${part.to - 1}/${start.size}"), start.bytes[part.from..part.to], how)?
-            }
-            bs.web.leave_pages(mut call, .Some(part.to - part.from))?
-            let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
-            return bs.web.reply_stream_range(mut call, move content, part.from, part.to, start.size, how)?
-        },
-        .Whole => {
-            if start.size == start.bytes.len() {
-                return bs.web.reply_bytes_part(mut call, 200, .None, start.bytes, how)?
-            }
-            bs.web.leave_pages(mut call, .Some(start.size))?
-            let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
-            bs.web.reply_stream(mut call, move content, how)?
-        },
-    }
+    let how = bs.web.Sent { content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()) }
+    reply_blob(mut call, at, entry.id, start, how)?
 }
 
 /// The same at the addresses of the web interface, where pictures of a README come from. They get their real
@@ -128,10 +135,7 @@ pub fn reply_file(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, 
             let _ = call.set_header("Cache-Control", "private, max-age=31536000, immutable")
         }
     }
-    let sent = shown(start, name)
-    bs.web.leave_pages(mut call, .Some(start.size))?
-    let content = bs.web.opened(try bs.files.open(at.git, id))?
-    bs.web.reply_stream(mut call, move content, sent)?
+    reply_blob(mut call, at, id, start, shown(start, name))?
 }
 
 /// How a browser gets a file that begins like this.

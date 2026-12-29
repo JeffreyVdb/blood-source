@@ -446,14 +446,58 @@ test "issue search indexes stay consistent across edits, soft deletes, purges an
             assert found(ann(), Filter { text: "nebula_ring", ..two.clone() })?.is_empty()
             let _ = Issues.undelete_comment(ann(), 2, c.id)?
             assert found(ann(), Filter { text: "nebula_ring", ..two.clone() })? == [b.id]
-            // Direct issue purge and cascading repository delete both keep FTS5 integrity clean.
+            // Direct issue purge and cascading repository delete both keep FTS5 consistent with external content (rank=1).
             let _ = Issues.comment(ann(), 2, a.number, "Cascade comment text")?
+            let _ = sql"INSERT INTO issues_fts(issues_fts, rank) VALUES('integrity-check', 1)".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts, rank) VALUES('integrity-check', 1)".exec()?
             let _ = sql"DELETE FROM issues WHERE id = ${b.id}".exec()?
-            let _ = sql"INSERT INTO issues_fts(issues_fts) VALUES('integrity-check')".exec()?
-            let _ = sql"INSERT INTO timeline_fts(timeline_fts) VALUES('integrity-check')".exec()?
+            let _ = sql"INSERT INTO issues_fts(issues_fts, rank) VALUES('integrity-check', 1)".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts, rank) VALUES('integrity-check', 1)".exec()?
             let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
-            let _ = sql"INSERT INTO issues_fts(issues_fts) VALUES('integrity-check')".exec()?
-            let _ = sql"INSERT INTO timeline_fts(timeline_fts) VALUES('integrity-check')".exec()?
+            let _ = sql"INSERT INTO issues_fts(issues_fts, rank) VALUES('integrity-check', 1)".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts, rank) VALUES('integrity-check', 1)".exec()?
+        }
+    }
+}
+
+test "issue search migration backfills existing rows and rolled-back writes keep FTS5 external-content integrity" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        // Apply migrations up through 34, seed issues & comments BEFORE migration 35, then apply 35.
+        let before = [m.clone() for m in bs.store.migrations() if m.version <= 34]
+        let _ = sql.migrate(before)?
+        bs.repositories.add_accounts()?
+        let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES
+            (2, '2.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 1, 'Open', 'open', 0, 'main', 1, 1)", [])?
+        let _ = sql.exec("INSERT INTO issues (id, repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES
+            (10, 2, 1, 0, 'Legacy quartz title', 'Legacy body with topaz99', 1, 1, 1)", [])?
+        let _ = sql.exec("INSERT INTO timeline (id, issue_id, kind, actor_id, body, created_at, updated_at) VALUES
+            (20, 10, 'comment', 1, 'Legacy comment with garnet77', 1, 1)", [])?
+        let _ = sql.migrate(bs.store.migrations())?
+        let _ = sql"INSERT INTO issues_fts(issues_fts, rank) VALUES('integrity-check', 1)".exec()?
+        let _ = sql"INSERT INTO timeline_fts(timeline_fts, rank) VALUES('integrity-check', 1)".exec()?
+        provide { Issues.Live } {
+            let two = Filter { repository: .Some(2), state: .All }
+            assert found(ann(), Filter { text: "quartz", ..two.clone() })? == [10]
+            assert found(ann(), Filter { text: "topaz99", ..two.clone() })? == [10]
+            assert found(ann(), Filter { text: "garnet77", ..two.clone() })? == [10]
+            // Simulate an interrupted/rolled-back write transaction mutating issues and comments.
+            let tx = sql.Db.begin(.Immediate)?
+            provide { sql.InTx(tx) } {
+                let _ = sql"INSERT INTO issues (id, repository_id, number, is_merge, title, body, author_id, created_at, updated_at)
+                    VALUES (11, 2, 2, 0, 'Rolled back title', 'ephemeral_token', 1, 2, 2)".exec()?
+                let _ = sql"UPDATE issues SET body = 'aborted_edit' WHERE id = 10".exec()?
+                let _ = sql"INSERT INTO timeline (id, issue_id, kind, actor_id, body, created_at, updated_at)
+                    VALUES (21, 10, 'comment', 1, 'aborted_comment', 2, 2)".exec()?
+                let _ = sql"DELETE FROM issues WHERE id = 10".exec()?
+            }
+            sql.Db.rollback(tx)?
+            let _ = sql"INSERT INTO issues_fts(issues_fts, rank) VALUES('integrity-check', 1)".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts, rank) VALUES('integrity-check', 1)".exec()?
+            assert found(ann(), Filter { text: "ephemeral_token", ..two.clone() })?.is_empty()
+            assert found(ann(), Filter { text: "aborted_edit", ..two.clone() })?.is_empty()
+            assert found(ann(), Filter { text: "aborted_comment", ..two.clone() })?.is_empty()
+            assert found(ann(), Filter { text: "topaz99", ..two.clone() })? == [10]
+            assert found(ann(), Filter { text: "garnet77", ..two.clone() })? == [10]
         }
     }
 }

@@ -266,7 +266,6 @@ priv fn shown_many(
         comments_by.insert(lc.issue_id, lc.n)
     }
     let heads: std.Map<i64, Option<bs.repositories.Repository>> = std.Map.new()
-    heads.insert(repo.id, .Some(repo.clone()))
     let items: Vec<Shown> = []
     for m in rows {
         let head: Option<bs.repositories.Repository> = match m.head_repository_id {

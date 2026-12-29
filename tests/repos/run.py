@@ -476,15 +476,61 @@ class Files(Case):
         status, body, headers = self.raw(None, "HEAD", "/api/v1/repos/bob/tool/raw/b.bin")
         self.assertEqual((status, body, headers["Content-Length"]), (200, b"", "2"))
         self.assertEqual(headers["Accept-Ranges"], "bytes")
-        # Byte range within the initial prefix, streaming range past 8 KiB, and out-of-range 416.
-        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/a.html", Range="bytes=0-6")
-        self.assertEqual((status, body, headers["Content-Range"]), (206, b"<script", f"bytes 0-6/{len(page)}"))
+        # Byte ranges on both API (/api/v1/repos/.../raw|media) and browser-facing (/{owner}/{repo}/raw|media/branch/...) URLs.
         big = b"0123456789" * 1000
         self.write("big.txt", big)
-        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/big.txt", Range="bytes=9000-9009")
-        self.assertEqual((status, body, headers["Content-Range"]), (206, b"0123456789", f"bytes 9000-9009/{len(big)}"))
-        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/a.html", Range="bytes=999-")
-        self.assertEqual((status, headers["Content-Range"]), (416, f"bytes */{len(page)}"))
+        for prefix in ["/api/v1/repos/bob/tool/raw", "/api/v1/repos/bob/tool/media", "/bob/tool/raw/branch/main", "/bob/tool/media/branch/main"]:
+            status, body, headers = self.raw(None, "GET", f"{prefix}/a.html", Range="bytes=0-6")
+            self.assertEqual((status, body, headers["Content-Range"], headers["Accept-Ranges"]), (206, b"<script", f"bytes 0-6/{len(page)}", "bytes"), prefix)
+            status, body, headers = self.raw(None, "GET", f"{prefix}/big.txt", Range="bytes=9000-9009")
+            self.assertEqual((status, body, headers["Content-Range"]), (206, b"0123456789", f"bytes 9000-9009/{len(big)}"), prefix)
+            status, body, headers = self.raw(None, "GET", f"{prefix}/a.html", Range="bytes=999-")
+            self.assertEqual((status, headers["Content-Range"]), (416, f"bytes */{len(page)}"), prefix)
+        # M2: A 1-byte suffix range near the end of a >1 MiB blob traverses the full blob and must leave the
+        # short-request page lane for the download lane so ordinary pages stay responsive.
+        huge = b"A" * (2 * 1024 * 1024 - 1) + b"Z"
+        self.write("huge.bin", huge)
+        self.server.stop()
+        self.server = self.serve(BLOOD_SOURCE_HTTP_WORKERS="1", BLOOD_SOURCE_HTTP_DOWNLOADS="1")
+        import socket
+        host, port = self.server.address.split(":")
+        stalled = socket.create_connection((host, int(port)), timeout=10)
+        suffix = socket.create_connection((host, int(port)), timeout=10)
+        try:
+            stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            stalled.sendall(b"GET /api/v1/repos/bob/tool/raw/huge.bin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            # Read just the response headers so the server's single .Download slot blocks writing the 2 MiB body.
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = stalled.recv(256)
+                self.assertTrue(chunk)
+                buf += chunk
+            self.assertIn(b"200 OK", buf.splitlines()[0])
+            last_byte = len(huge) - 1
+            suffix.sendall(f"GET /bob/tool/raw/branch/main/huge.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes={last_byte}-{last_byte}\r\nConnection: close\r\n\r\n".encode())
+            # Must queue behind the busy .Download lane rather than completing in .Short.
+            suffix.settimeout(0.2)
+            with self.assertRaises(socket.timeout):
+                suffix.recv(1)
+            # Ordinary page/API requests on the single .Short worker still answer immediately while the suffix waits.
+            self.assertEqual(self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool")[0], 200)
+            self.assertEqual(self.raw(None, "GET", "/api/v1/repos/bob/tool")[0], 200)
+            # Release the stalled download; the queued suffix range now completes with 206 and the final byte.
+            stalled.close()
+            suffix.settimeout(10)
+            reply = b""
+            while True:
+                part = suffix.recv(4096)
+                if not part:
+                    break
+                reply += part
+            head, body = reply.split(b"\r\n\r\n", 1)
+            self.assertIn(b"206 Partial Content", head.splitlines()[0])
+            self.assertIn(f"Content-Range: bytes {last_byte}-{last_byte}/{len(huge)}".encode(), head)
+            self.assertEqual(body, b"Z")
+        finally:
+            stalled.close()
+            suffix.close()
         self.ask("bob", "PATCH", "repos/bob/tool", {"private": True})
         # Knowing the version does not replace the right to read it.
         self.assertEqual(self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/b.bin", If_None_Match=tag)[0], 404)

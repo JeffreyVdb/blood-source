@@ -1,0 +1,68 @@
+/// Permission tests for batched merge-request listing vs detail lookup.
+namespace bs.merges
+
+@derive(sql.Row, Copy)
+priv struct RowId { id: i64 }
+
+priv layer NoEngine: bs.vcs.Engine {
+    fn found() -> bs.vcs.Found { bs.vcs.Found { program: "", version: bs.vcs.Version { major: 2, minor: 50 }, short: 1, long: 1 } }
+    fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
+    fn try_square() -> bool { true }
+    fn give_back(_: bs.vcs.Slot) { () }
+    fn sign(_: [u8]) -> Option<str> { .None }
+    fn is_signed(_: bs.vcs.SshSignature, _: [u8]) -> bs.vcs.Checked { .Unable }
+    fn halt() { () }
+    fn is_halted() -> bool { false }
+    fn begin_change(_: str) { () }
+    fn end_change(_: str) { () }
+    fn note_broken(_: str) { () }
+    fn begin_cleaning(_: str, _: bool) -> bool { false }
+    fn end_cleaning(_: str, _: bool) { () }
+    fn hold(_: str) { () }
+    fn let_go(_: str) { () }
+    fn is_held(_: str) -> bool { false }
+    fn begin_deleting(_: str) -> bool { false }
+    fn end_deleting(_: str) { () }
+}
+
+test "batched merge-request listing enforces ReadRepository on the head repository just like detail" {
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine, bs.vcs.Git,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/tmp/test-merges-storage")),
+            bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.pushes.Git.Real, bs.pushes.Pushes.Live,
+            bs.merges.Merges.Live,
+        } {
+            bs.fixtures.prepare()?
+            let ann = bs.fixtures.person("ann")?
+            let repo = bs.fixtures.repository(ann, "secret", true)?
+            let now = bs.db.now()
+            let base_sha = "1111111111111111111111111111111111111111"
+            let head_sha = "2222222222222222222222222222222222222222"
+            let _ = sql"INSERT INTO refs (repository_id, name, target) VALUES ($repo, 'refs/heads/main', $base_sha), ($repo, 'refs/heads/feat', $head_sha)".exec()?
+            let issue_id = sql"INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at)
+                VALUES ($repo, 1, 1, 'Private PR', '', $ann, $now, $now) RETURNING id".returning_one<RowId>()?.id
+            let _ = sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, head_commit, merge_base, checked_base, checked_head, checked_result)
+                VALUES ($issue_id, 'main', $repo, 'feat', $head_sha, $base_sha, $base_sha, $head_sha, 'clean')".exec()?
+
+            // 1. A job credential with pull-requests:read and NO contents permission on a private repo
+            // has .ReadMerges without .ReadRepository, so BOTH list and detail must omit `head`.
+            let (_, pulls_token) = bs.fixtures.job(repo, false, "{\"pull-requests\":\"read\"}")?
+            let .Some(pulls_caller) = bs.identify.Identify.caller(.Token { secret: pulls_token })? else { assert false; return }
+            let job_listed = Merges.list(pulls_caller.subject, repo, Filter {})?
+            let job_single = Merges.get(pulls_caller.subject, repo, 1)?
+            assert job_listed.items.len() == 1
+            assert job_single.head is .None
+            assert job_listed.items[0].head is .None
+
+            // 2. With repository contents read permission, both list and detail include `head`.
+            let (_, code_token) = bs.fixtures.job(repo, false, "{\"pull-requests\":\"read\",\"contents\":\"read\"}")?
+            let .Some(code_caller) = bs.identify.Identify.caller(.Token { secret: code_token })? else { assert false; return }
+            let listed_ok = Merges.list(code_caller.subject, repo, Filter {})?
+            let single_ok = Merges.get(code_caller.subject, repo, 1)?
+            assert listed_ok.items.len() == 1
+            assert single_ok.head is .Some(h) && h.id == repo
+            assert listed_ok.items[0].head is .Some(h) && h.id == repo
+        }
+    }
+}
