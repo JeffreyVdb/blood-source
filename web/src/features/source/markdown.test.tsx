@@ -89,8 +89,10 @@ describe('Markdown', () => {
       '<pre class="code"><code>fn main() {}\n</code></pre><pre class="plain">plain text</pre>',
     );
     try {
+      await vi.waitFor(() => {
+        expect(view.place.querySelectorAll('button.code-copy')).toHaveLength(1);
+      });
       const buttons = view.place.querySelectorAll<HTMLButtonElement>('button.code-copy');
-      expect(buttons).toHaveLength(1);
       expect(
         view.place.querySelector('pre.plain')!.parentElement?.classList.contains('code-block'),
       ).toBe(false);
@@ -98,7 +100,7 @@ describe('Markdown', () => {
       expect(button.getAttribute('aria-label')).toBe('Copy code');
       button.click();
       await Promise.resolve();
-      await Promise.resolve();
+      flush();
       expect(copyText).toHaveBeenCalledWith('fn main() {}\n');
       expect(button.dataset.state).toBe('copied');
       expect(button.querySelector('[role="status"]')!.textContent).toBe('Copied');

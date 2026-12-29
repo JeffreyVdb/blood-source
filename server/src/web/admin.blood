@@ -39,7 +39,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let page = bs.web.wanted_page(call)
             let found = bs.accounts.Accounts.list(who, bs.accounts.Filter { kind: .Some(.Organisation) }, page)?
             bs.web.set_page_headers(mut call, page, found.total)
-            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a) for a in found.items])?
+            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a, bs.web.site_url(call)) for a in found.items])?
         },
         CREATE => {
             let new = bs.web.read_json<New>(mut call)?

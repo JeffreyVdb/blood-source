@@ -125,7 +125,6 @@ priv struct RuleBody {
 /// Fails for what we would not enforce.
 priv fn wish_of(b: RuleBody) -> bs.protection.Wish fails { bs.web.Refusal } {
     for (field, asked) in [
-        ("require_signed_commits", b.require_signed_commits ?? false),
         ("block_on_codeowner_reviews", b.block_on_codeowner_reviews ?? false),
         ("require_merge_queue", b.require_merge_queue ?? false),
         ("merge_queue", b.merge_queue is .Some(_)),
@@ -150,7 +149,8 @@ priv fn wish_of(b: RuleBody) -> bs.protection.Wish fails { bs.web.Refusal } {
         approvals: b.required_approvals, dismiss_stale: b.dismiss_stale_approvals, ignore_stale: b.ignore_stale_approvals,
         ignore_pusher: b.ignore_pusher_approvals,
         block_on_changes: b.block_on_rejected_reviews, block_on_requests: b.block_on_official_review_requests,
-        block_on_outdated: b.block_on_outdated_branch, needs_checks: b.enable_status_check, checks: b.status_check_contexts.clone(),
+        block_on_outdated: b.block_on_outdated_branch, require_signed: b.require_signed_commits,
+        needs_checks: b.enable_status_check, checks: b.status_check_contexts.clone(),
         protected_files: b.protected_file_patterns.clone(), unprotected_files: b.unprotected_file_patterns.clone(),
         applies_to_admins: if b.apply_to_admins is .Some(on) { .Some(on) } else { b.block_admin_merge_override },
     }
@@ -235,7 +235,7 @@ pub fn shape_of(r: bs.protection.Rule) -> RuleShape {
         approvals_whitelist_teams: teams(r, .Approve), required_approvals: r.approvals, enable_status_check: r.needs_checks,
         status_check_contexts: r.checks.clone(), block_on_rejected_reviews: r.block_on_changes, block_on_official_review_requests: r.block_on_requests,
         block_on_outdated_branch: r.block_on_outdated, block_on_codeowner_reviews: false, dismiss_stale_approvals: r.dismiss_stale,
-        ignore_stale_approvals: r.ignore_stale, ignore_pusher_approvals: r.ignore_pusher, require_signed_commits: false, protected_file_patterns: r.protected_files.clone(),
+        ignore_stale_approvals: r.ignore_stale, ignore_pusher_approvals: r.ignore_pusher, require_signed_commits: r.require_signed, protected_file_patterns: r.protected_files.clone(),
         unprotected_file_patterns: r.unprotected_files.clone(), apply_to_admins: r.applies_to_admins, block_admin_merge_override: r.applies_to_admins,
         require_merge_queue: false, merge_queue: .None, created_at: bs.web.time_text(r.created_at), updated_at: bs.web.time_text(r.updated_at),
     }

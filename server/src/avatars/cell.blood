@@ -1,0 +1,70 @@
+/// The picture of an account that has none: the cell that the web interface shows for it, without the letters.
+namespace bs.avatars
+
+/// Like `CELLS` and `INKS` in web/src/design/Avatar.tsx. The numbers are those of `.shape-N` and `.ink-N` in ui/blood.css.
+priv const FORMS: [[f64; 8]; 6] = [
+    [53.0, 47.0, 58.0, 42.0, 48.0, 56.0, 44.0, 52.0], [46.0, 54.0, 44.0, 56.0, 56.0, 46.0, 54.0, 44.0], [58.0, 42.0, 46.0, 54.0, 44.0, 52.0, 48.0, 56.0],
+    [44.0, 56.0, 55.0, 45.0, 52.0, 42.0, 58.0, 48.0], [50.0, 50.0, 42.0, 58.0, 58.0, 48.0, 52.0, 42.0], [56.0, 44.0, 50.0, 50.0, 42.0, 58.0, 46.0, 54.0],
+]
+priv const INKS: [[u8; 3]; 5] = [[0x8f, 0x0a, 0x20], [0x3a, 0x05, 0x10], [0xff, 0x52, 0x57], [0x8a, 0x2c, 0x3a], [0xff, 0xe1, 0xda]]
+priv const SIDE: u32 = 96
+
+/// The same for the same name as in the browser: FNV-1a with 32 bits.
+priv fn number_of(name: str) -> u32 {
+    let sum: u32 = 0x811c9dc5
+    for c in std.text.ascii_lower_str(name).chars() { sum = ((sum ^ c).to_u64() * 0x01000193 % 4_294_967_296).to_u32() }
+    sum
+}
+
+/// Which of the cells a name has. Few enough that a browser needs each only once.
+pub fn cell_of(name: str) -> u32 {
+    let n = number_of(name)
+    n % 6 * 5 + n / 6 % 5
+}
+
+/// Draws cell number `which` as PNG.
+pub fn cell(which: u32) -> Vec<u8> {
+    let form = FORMS[(which / 5 % 6).to_u64()]
+    let ink = INKS[(which % 5).to_u64()]
+    let pixels: Vec<u8> = Vec.with_capacity<u8>((SIDE * SIDE * 4).to_u64())
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            // Four by four points of each pixel, so that the edge is smooth.
+            let hits: u32 = 0
+            for i in 0..16u32 {
+                let across = (x.to_f64() + (i % 4).to_f64() / 4.0 + 0.125) * 100.0 / SIDE.to_f64()
+                let down = (y.to_f64() + (i / 4).to_f64() / 4.0 + 0.125) * 100.0 / SIDE.to_f64()
+                if is_inside(form, across, down) { hits += 1 }
+            }
+            for c in ink { pixels.push(c) }
+            pixels.push((hits * 255 / 16).to_u8())
+        }
+    }
+    (try image.png_encode(image.Image { w: SIDE, h: SIDE, pixels })).ok() ?? []
+}
+
+/// Whether a point lies in a box of 100 by 100 with corners as `border-radius` has them: four radii across, then four down, each from the
+/// top left one on clockwise.
+priv fn is_inside(form: [f64; 8], x: f64, y: f64) -> bool {
+    let corners: [(f64, f64, f64, f64); 4] = [
+        (x, y, form[0], form[4]), (100.0 - x, y, form[1], form[5]), (100.0 - x, 100.0 - y, form[2], form[6]), (x, 100.0 - y, form[3], form[7]),
+    ]
+    for (across, down, wide, high) in corners {
+        if across < wide && down < high {
+            let (a, d) = ((wide - across) / wide, (high - down) / high)
+            if a * a + d * d > 1.0 { return false }
+        }
+    }
+    true
+}
+
+test "names have the cell that the browser shows for them" {
+    // web/src/design/parts.test.ts has the same numbers.
+    assert number_of("ada") == 943_263_163 && number_of("Engine") == 3_993_360_443 && number_of("bob-2") == 4_129_317_227
+    assert cell_of("Ada") == cell_of("ada")
+    for n in 0..30u32 {
+        let made = image.probe(cell(n), image.Caps.default())
+        assert made is .Some(h) && h.w == SIDE && h.h == SIDE && h.format == .Png
+    }
+    assert is_inside(FORMS[0], 50.0, 50.0) && !is_inside(FORMS[0], 1.0, 1.0) && !is_inside(FORMS[0], 99.0, 99.0)
+}

@@ -14,3 +14,6 @@ export const changeAndMove = (repo: Repo, body: object) =>
   change('PATCH', repoApi(repo), body, { forget: [] });
 
 export const isOwner = (repo: Repo) => repo.permission === 'owner';
+
+/** What Forgejo has no address for. */
+export const ownRepoApi = (repo: Repo) => `/api/blood-source/v1/repos${repoAddress(repo)}`;

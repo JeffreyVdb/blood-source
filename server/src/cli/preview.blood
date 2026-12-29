@@ -7,16 +7,19 @@ pub struct PreviewArguments {
     pub edge: u64,
     @cli.Command(value_name: "NUMBER", help: "An open descriptor to read the picture from, instead of the standard input")
     pub descriptor: Option<u64>,
+    @cli.Command(help: "Cut it to a square around its middle")
+    pub square: bool,
 }
 
 priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem } {
     // The picture can come from anybody, so from here on this process can only read what is open, count, and write its answer. What the
     // system does not know of that is left out, see docs/LARGE-FILES.md.
     let _ = bs.vcs.Sys.confine()
+    let source = if a.descriptor is .Some(_) { "through the file descriptor given with --descriptor" } else { "on the standard input" }
     let picture = read_picture(a.descriptor ?? 0) catch {
-        _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB on the standard input." },
+        _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB $source." },
     }
-    let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge)) ?? return .Found
+    let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge), a.square) ?? return .Found
     if (try std.sys.Stdio.write_out(small)) is .Ok(_) { .Fine } else { .Failed }
 }
 

@@ -1,23 +1,18 @@
 import { useLocation } from '@solidjs/router';
-import * as copyTexts from '#texts/copy';
 import * as t from '#texts/source';
-import { createEffect, Show } from 'solid-js';
-import icons from '../../../../ui/icons.svg?no-inline';
+import { createEffect, getOwner, runWithOwner, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
 import type { Image, Readme as ReadmeData } from '../../api/shapes-source';
 import { encodePath, repoAddress } from '../../app/addresses';
-import { copyText } from '../../design/copy';
 import { Icon } from '../../design/Icon';
 import { Rendered } from '../../design/Rendered';
 
 /** Files as they are come from the server, not from a page of the interface. */
-const FILES = /^\/([^/]+\/[^/]+\/(raw|media|archive)|attachments)\//;
+const FILES = /^\/([^/]+\/[^/]+\/(raw|media|archive|wiki\/raw)|attachments)\//;
 /** Signed same-origin proxy path for external images in rendered Markdown. */
 const PROXIED_IMAGE = /^\/api\/blood-source\/v1\/image\/[0-9a-f]{64}\/([A-Za-z0-9_-]+)$/;
 /** The server puts this before the name of every heading, so that none is taken for one of ours. */
 const PREFIX = 'user-content-';
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const COPIED_MS = 2000;
 
 /**
  * Markdown with links that work: to its headings, to other pages here, and to files. Its images
@@ -25,6 +20,7 @@ const COPIED_MS = 2000;
  */
 export function Markdown(props: { html: string; images?: Image[] }) {
   const location = useLocation();
+  const owner = getOwner();
   let box: HTMLElement | undefined;
   createEffect(
     () => props.html,
@@ -32,7 +28,17 @@ export function Markdown(props: { html: string; images?: Image[] }) {
       if (!box) return;
       for (const link of box.querySelectorAll('a'))
         if (FILES.test(link.getAttribute('href') ?? '')) link.rel = 'external';
-      return addCopyButtons(box);
+      if (!box.querySelector('pre.code')) return;
+      const target = box;
+      let cancelled = false;
+      let stop: (() => void) | undefined;
+      void import('./codeCopy').then(({ addCopyButtons }) => {
+        if (!cancelled) stop = runWithOwner(owner, () => addCopyButtons(target));
+      });
+      return () => {
+        cancelled = true;
+        stop?.();
+      };
     },
   );
   // Before the page is drawn, so nothing moves.
@@ -111,60 +117,6 @@ interface Why {
 }
 const BROKEN: Why = { about: t.imageBroken, withoutWords: t.imageBrokenWithoutWords };
 const IN_LFS: Why = { about: t.imageInLfs, withoutWords: t.imageInLfsWithoutWords };
-
-function iconUse(name: string): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'icon');
-  svg.setAttribute('aria-hidden', 'true');
-  const use = document.createElementNS(SVG_NS, 'use');
-  use.setAttribute('href', `${icons}#${name}`);
-  svg.append(use);
-  return svg;
-}
-
-/** Gives each highlighted code block a button to copy its text. */
-function addCopyButtons(box: HTMLElement): () => void {
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  for (const pre of box.querySelectorAll('pre.code')) {
-    if (pre.parentElement?.classList.contains('code-block')) continue;
-    const wrap = document.createElement('div');
-    wrap.className = 'code-block';
-    pre.replaceWith(wrap);
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'icon-button code-copy';
-    button.setAttribute('aria-label', t.copyCode);
-    button.title = t.copyCode;
-    const status = document.createElement('span');
-    status.className = 'sr';
-    status.setAttribute('role', 'status');
-    button.append(iconUse('copy'), status);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    button.addEventListener('click', async () => {
-      const ok = await copyText((pre.querySelector('code') ?? pre).textContent ?? '');
-      button.dataset.state = ok ? 'copied' : 'failed';
-      button.firstElementChild?.replaceWith(iconUse(ok ? 'check' : 'close'));
-      status.textContent = ok ? copyTexts.copied : copyTexts.notCopied;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timers.delete(timer);
-      }
-      timer = setTimeout(() => {
-        if (timer !== undefined) timers.delete(timer);
-        timer = undefined;
-        delete button.dataset.state;
-        button.firstElementChild?.replaceWith(iconUse('copy'));
-        status.textContent = '';
-      }, COPIED_MS);
-      timers.add(timer);
-    });
-    wrap.append(pre, button);
-  }
-  return () => {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
-  };
-}
 
 function decodeProxiedImage(src: string): string | undefined {
   const encoded = PROXIED_IMAGE.exec(src)?.[1];

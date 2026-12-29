@@ -31,7 +31,7 @@ pub fn reply_organisations(mut call: httpd.Call, who: bs.access.Subject, account
     let page = bs.web.wanted_page(call)
     let found = bs.organisations.Organisations.of_account(who, account, page)?
     bs.web.set_page_headers(mut call, page, found.total)
-    bs.web.reply_json(mut call, 200, [bs.web.membership_shape(m) for m in found.items])?
+    bs.web.reply_json(mut call, 200, [bs.web.membership_shape(m, bs.web.site_url(call)) for m in found.items])?
 }
 
 @derive(std.Json)

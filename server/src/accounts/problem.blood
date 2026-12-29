@@ -30,6 +30,9 @@ pub enum Problem {
     /// A deleted organisation can only come back if one of its owners is there.
     NoOwner,
     AlreadyMember,
+    /// It is empty, too long, or has characters that do not show.
+    BadTeamName { most: u64 },
+    TeamNameTaken,
     /// An agent cannot be where its person is not, or have a higher role.
     AgentBeyondPerson,
 
@@ -102,8 +105,8 @@ pub fn Problem.sort(p: Problem) -> Sort {
         .Refused(_) | .NeedsInvitation | .InvitationForEmail | .BadInvitation | .BadSetupCode | .SetupClosed | .Disabled | .SignInAgain => .Forbidden,
         .NameTaken | .EmailTaken | .PrimaryEmail | .OwnsRepositories { .. } | .LastAdministrator | .LastOwner { .. } => .Conflict,
         .PersonDeleted | .NoOwner => .Conflict,
-        .AlreadyMember | .IdentityTaken | .LastWayIn | .TokenNameTaken | .KeyTaken | .TooMany { .. } => .Conflict,
-        .BadName(_) | .BadText { .. } | .BadWebsite | .BadEmail | .WrongKind | .AgentBeyondPerson | .BadExpiry { .. } => .Invalid,
+        .AlreadyMember | .IdentityTaken | .LastWayIn | .TokenNameTaken | .TeamNameTaken | .KeyTaken | .TooMany { .. } => .Conflict,
+        .BadName(_) | .BadText { .. } | .BadTeamName { .. } | .BadWebsite | .BadEmail | .WrongKind | .AgentBeyondPerson | .BadExpiry { .. } => .Invalid,
         .BadPassword | .BadReturnAddress | .BadScope { .. } | .BadKey(_) => .Invalid,
         .Throttled { .. } | .AskedTooOften { .. } => .TooOften,
         .Busy | .Database(.Busy) | .Database(.Timeout) => .Later,
@@ -131,6 +134,8 @@ pub fn Problem.code(p: Problem) -> bs.errors.Code {
         .PersonDeleted => .PersonDeleted,
         .NoOwner => .NoOwner,
         .AlreadyMember => .AlreadyMember,
+        .BadTeamName { most } => .BadTeamName { most },
+        .TeamNameTaken => .TeamNameTaken,
         .AgentBeyondPerson => .AgentBeyondPerson,
         .BadInvitation => .BadInvitation,
         .BadSetupCode => .BadSetupCode,

@@ -150,7 +150,7 @@ class Repositories(Case):
         self.assertEqual((made["html_url"], made["clone_url"]), (f"{site}/bob/tool", f"{site}/bob/tool.git"))
         self.assertEqual(made["ssh_url"], "git@127.0.0.1:bob/tool.git")
         for body, want in [({"name": "TOOL"}, 409), ({"name": "a/b"}, 422), ({}, 422), ({"name": "x", "license": "MIT"}, 422),
-                           ({"name": "x", "template": True}, 422), ({"name": "x", "object_format_name": "sha512"}, 422),
+                           ({"name": "x", "object_format_name": "sha512"}, 422),
                            ({"name": "x", "gitignores": "Go"}, 422)]:
             self.ask("bob", "POST", "user/repos", body, want)
 
@@ -158,7 +158,7 @@ class Repositories(Case):
         changed = self.ask("bob", "PATCH", one, {"description": "Does it", "website": "https://t.example", "private": False}, 200, "Repository")
         self.assertEqual((changed["description"], changed["private"], changed["id"]), ("Does it", False, made["id"]))
         # Before the first push, any branch can become the default.
-        for body, want in [({"default_branch": "none"}, 200), ({"has_wiki": True}, 422), ({"mirror_interval": "8h"}, 422), ({"has_wiki": False}, 200)]:
+        for body, want in [({"default_branch": "none"}, 200), ({"has_wiki": True}, 200), ({"mirror_interval": "8h"}, 422), ({"has_wiki": False}, 200)]:
             self.ask("bob", "PATCH", one, body, want)
         # Everything or nothing.
         self.create("other")
@@ -210,8 +210,9 @@ class Repositories(Case):
             old, never = self.raw(who, "GET", "/api/v1/repos/bob/tool"), self.raw(who, "GET", "/api/v1/repos/bob/never")
             self.assertEqual((old[0], old[1]), (never[0], never[1]))
             self.assertEqual(old[0], 404)
-        self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "carol"}, 422)
         self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "nobody"}, 404)
+        self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "carol"}, 201)
+        self.assertEqual(self.ask("bob", "GET", "repos/acme/machine")["full_name"], "acme/machine")
 
     def test_who_has_access(self):
         self.create("tool", private=True, auto_init=True)

@@ -16,7 +16,8 @@ Decided for phase 4 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 | `bs.reviews` | Reviews, requests for them, comments at lines |
 | `bs.protection` | Protected branches |
 | `bs.statuses` | What checks say about commits |
-| `bs.forks` | Forks |
+| `bs.forks` | Forks, and repositories made from a template |
+| `bs.starters` | Which files of a template are filled in, and with what. Text in, text out |
 | `bs.settings` | What a repository has and how it merges |
 | `bs.hooks` | Webhooks and what they sent |
 
@@ -31,13 +32,14 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 | `ManageIssues` | Write | `write:issue` | Labels, milestones, assignees, the board, pins, locks, and the issues and comments of others |
 | `Propose` | Read, and an account | `write:repository` | Opening a merge request and reviewing one |
 
-- Merge requests are read with `ReadRepository` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
+- The table is about the whole repository. A team can also give rights for issues, merge requests and the board one by one, see [Who may do what](GIT-AND-ACCOUNTS.md#who-may-do-what). The board then needs `ReadProjects` or `WriteProjects`, and shows only the cards whose kind somebody may read. Moving a card to a column that closes it needs `ManageIssues` for it as well.
+- Merge requests are read with `ReadMerges` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Both need the right to read the code. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
 - The author of a merge request may edit, close and reopen it.
 - Deleting an issue needs `AdminRepository`; deleting a comment, its author or `ManageIssues`.
 - A locked issue takes comments and reactions only from those who have `ManageIssues`. Everybody can still take back a reaction of their own.
 - **Who can be asked for a review, or assigned**, must not tell who else can read a private repository. Whoever may write there hears it. Everybody else can only name the owner, members that they can see, and people who already said or did something there. All others get the same answer as a name that does not exist. That somebody runs the server is told to administrators of the server only.
 - If a part is off (`has_issues` and so on), its addresses answer 404 to everybody, and its rows stay.
-- **One repository never tells about another.** A list, count or search over several repositories has `bs.access.repositories_with_visible_issues` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
+- **One repository never tells about another.** A list, count or search over several repositories has `bs.access.visible_conversations`, `repositories_with_visible_merges` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
 
 ## Issues
 
@@ -52,6 +54,36 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 **Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back. With a merge request that is purged go the refs that lead to its commits.
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
+
+**Dependencies.** `issue_dependencies` says which issue or merge request waits for which other one, also in another repository. The API has them under `dependencies` and `blocks`, the pages in `links`.
+
+- Adding or removing one needs `ManageIssues` or `WriteRepository` where the one that waits is, and reading the other one. At most 100 on each side.
+- While one of them is open, an issue cannot be closed as `done`, nor can a merge request be closed: 412 with `dependencies-open`. The same holds on the board. `not-planned` and `duplicate` work all the same, because nobody is going to do it then. A commit or merge request that would close it leaves it open.
+- A merge request that waits is held back like by a rule of its branch: whoever may merge past the rule may merge past this too, and an order to merge automatically waits. Closing the last one tries that order again.
+- **What somebody may not read does not exist for them:** it is in no list, no count and no timeline, and it does not hold them back. `updated_at` tells that something happened, so a link changes it only between two issues, or two merge requests, of one repository: everybody who may read the one may read the other.
+- Nothing can wait for itself in a circle, as far as whoever adds the link may read. What is deleted counts too, since it can come back. A circle through something hidden is not refused, since the refusal would tell of it, and neither is one behind the first 10,000 that are looked at. So there can be circles, and nothing may depend on there being none: whatever follows links ends all the same, and one of the circle can always be closed as `not-planned`, or lose its link.
+- `repository_settings.has_dependencies` turns it off for what waits in that repository. Then the addresses are 404, nothing is held back, and nothing is deleted.
+- There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
+
+**Time.** `spent_times` has entries: who, on what, how long, and when. `stopwatches` has at most one row for each account, `issues.estimate` how long it should take. All in seconds.
+
+- Adding needs `ManageIssues` or `WriteRepository` in that repository, or only `Discuss` if `only_writers_track` is off. Whoever administers the repository can add for somebody else who may write there. The estimate needs what a due date needs.
+- Whoever may read an issue sees all of its times, since the timeline tells of them anyway.
+- An entry has 1 second to 366 days, and one account at most 1,000 entries on one issue. So no sum can overflow.
+- People remove their own entries, and whoever administers the repository any. The timeline keeps how long they were.
+- Starting the stopwatch somewhere else stops it and adds its time there. A token that is not good for the other place gets 409 with `stopwatch-elsewhere`, so that nobody loses time by it. If the person themselves may no longer add time there, the stopwatch is dropped.
+- Our pages say in `began` which stopwatch they stop or throw away. If another one was started since, that one goes on, and the answer is 409 with `outdated`. Without `began` the addresses mean the one that runs, as in the APIs of Forgejo and Gitea.
+- Whoever closes or merges stops their own stopwatch there, and its time is added. If they have 1,000 entries already, it goes on.
+- `repository_settings.tracks_time` turns it off. Then the addresses are 404, and what was written down stays.
+- There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
+
+**Another tracker.** `trackers` has a row for a repository whose issues are somewhere else: its address, how the address of an issue is made, and what in a text is one (`bs.settings`, `tracker.blood`).
+
+- With such a row `has_issues` is 0, so the issues here are as if they were switched off. Both change in one transaction. Nothing is deleted. Labels and milestones stay for merge requests.
+- An issue is `#12`, `ABC-12`, or what a regular expression finds. In texts, titles of merge requests and messages of commits it becomes a link, in the pages that show them whole. Whoever may not read the issues of the repository gets no such links and does not learn the address.
+- With numbers, `#12` always means the other tracker, also in commits. So it closes nothing here. `!12` is still a merge request, and `owner/name#12` something on this server.
+- Addresses begin with `http://` or `https://` and a host. A port, if given, is a number from 1 to 65535. A fragment after `#` is allowed. In the address of an issue, `{user}`, `{repo}` and `{index}` stand behind the host, and what replaces them is encoded, so that a text cannot choose where a link leads.
+- Finding links has 0.1 seconds for the whole page, from the first search. Each text gets at most 500 links across all its Markdown stretches. The subject and body of a commit count together. A regular expression has at most 255 bytes and skips lines of more than 2,000 bytes. What is left stays text.
 
 **Changing from another service.** Whoever has a transaction open calls the functions of `bs.issues` that are not in its service: `begin`, `edit`, `close`, `reopen`, `note`. They write the timeline and the event, move the card and read the references. They do not ask about rights, the caller does. Only `begin` asks whether somebody may set labels, assignees, a milestone or a date. Deleting a label or a milestone is noted in each issue that had it.
 
@@ -77,6 +109,11 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 | `review-dismissed`, `review-restored` | `{"review": id, "reason"}`, `{"review": id}` when a dismissal is undone |
 | `merged` | `{"method", "commit", "onto", "by_hand"}` |
 | `auto-merge`, `auto-merge-ended` | `{"method"}`, `{"reason"}` |
+| `dependency-added`, `dependency-removed` | `{"issue": id}`: this one waits for that one. Only for those who may read it |
+| `blocks-added`, `blocks-removed` | `{"issue": id}`: that one waits for this one. The same |
+| `time-added` | `{"time": id, "account", "seconds", "at", "stopwatch": whether it comes from one}` |
+| `time-removed` | `{"account", "seconds"}` |
+| `estimate` | `{"from", "to"}`, 0 for none |
 
 References from elsewhere are not in the timeline: they are found in `issue_references` when somebody looks, because each person may see different ones.
 
@@ -99,7 +136,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 - **It is sent so that nothing in it can run here.** The type is what the first bytes prove, never what the name says: an HTML page is plain text. A policy forbids scripts and everything from elsewhere, also in an SVG. What is neither text nor a picture is a download.
 - **Limits:** 100 MB for a file and 5 GB for all files of one person with their agents ([CONFIGURATION.md](CONFIGURATION.md#settings)), 50 files at one text, with those listed below it, and 200 of one person that no text uses yet. Uploads share their places and their free space on the disk with Git LFS.
 - **Downloads are counted**, but not a picture that a page shows, a part of a file, or a small copy.
-- **Something else with files**, such as a release, gets a column of its own in `attachment_uses`. The rest stays as it is.
+- **Something else with files** gets a column of its own in `attachment_uses`, as [releases](RELEASES-AND-TOPICS.md#files) have. The rest stays as it is.
 
 ## Board
 
@@ -239,8 +276,11 @@ If a password got in, change it.
 - Pushing, forcing, deleting, merging, approving and merging past the rule each have who may: nobody, whoever may write, or those in a list. Deleting and merging past the rule begin with nobody. Forcing needs the right to push too.
 - A role in a list includes the roles above it. An agent needs to be allowed itself, and its person too.
 - **Protected files** cannot be changed by a push, whoever pushes. **Unprotected files** can be changed also by those who may not push, if the push changes nothing else and neither creates nor forces the branch. What counts is the difference between before and after, for a new branch the one from where it left the default branch.
+- **Signed commits only** (`require_signed`): every commit that the branch gets needs a signature that says for certain who made it, see [Signed commits](GIT-AND-ACCOUNTS.md#signed-commits). It holds for pushes, forced ones too, and for changes through the API, whoever makes them. A new branch is asked for the commits that the default branch does not have, and in an empty repository for all. What the branch had before is not looked at.
+- For a merge it holds for all commits of the merge request, whatever the method. A squash would hide who made them. What the server makes itself, it signs. If it cannot, it refuses, and only a fast-forward is left. Whoever may merge past the rules can do that here too.
+- Checking signatures has 30 seconds for at most 1,000 distinct new commits (1 MiB each, 256 MiB together) across all branches of a push. A commit shared by several counts once. A merge has the same limits. Beyond them the commits have to come in smaller parts.
 - Renaming a branch deletes one name and creates another, and both rules hold. Making another branch the default changes no branch.
-- A switch for something that is not enforced (code owners, signed commits, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- A switch for something that is not enforced (code owners, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
 - **Deploy keys** that may write count among "whoever may write". Where some are listed, a switch of its own lists all of them at once, for pushing and for forcing. They never delete a protected branch by a list, merge or approve.
 - **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes. What Actions report, the server writes itself (`bs.statuses.report`), without an account. Nobody else can report under a context that a run of that commit uses.
 
@@ -259,7 +299,7 @@ If a password got in, change it.
 
 ## Protected tags
 
-`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is.
+`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is, releases included ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)).
 
 - A rule has a pattern and those whom it lets through. Everybody else is refused, whoever administers the repository included: they can list themselves, and then everybody who may see the rules sees it. A rule that lists nobody lets nobody through.
 - Where several rules fit a tag, it is enough to be listed in one of them. So `v*` for nobody and `/^v[0-9]+$/` for the release team go together.
@@ -280,6 +320,40 @@ If a password got in, change it.
 - "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing. It is a push of whoever asks. If the original is private and the fork public, nothing is copied. If both are private, the fork stays private from then on.
 - While files are copied, `maintenance.lock` is held shared, as by a backup. So nobody deletes a pack or the original in the middle. Copying needs as much free space as the original has, and 100 MB more.
 - Whether the original can be read, and whether it is private, is asked again in the transaction that writes the row.
+
+## Templates
+
+A repository that is marked as a template can be the beginning of others. The new one gets what somebody chooses, and is on its own after that: it is no fork, and nothing leads back but an event in the log.
+
+| What | Who may take it | What happens to it |
+|---|---|---|
+| Files | Whoever may read the code | Those of the default branch, as one commit by whoever asks, signed by the server. Nothing of the history comes along, and nothing of what is left out: only the objects that the new commit needs are copied. Of Git LFS, the files that this commit names, also those that were pushed a moment before |
+| Labels | Whoever may read issues or merge requests | Those of the repository, not those of its organisation |
+| Rules for branches and tags | Its administrators | With the same owner, as they are. With another one, all lists of people and roles are empty, and that means nobody |
+| Webhooks | Its administrators, because an address can be a secret by itself | Without secret and authorization header. One that had any is switched off until somebody enters it again: the receiver would otherwise get calls that it cannot check |
+
+Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets, variables and runners of Actions, and everything else are never copied. Workflows do not run for the first commit.
+
+- **Private stays private.** What comes from a private template can only be public if whoever asks may write to the template. For everybody else the new repository is private for ever, as a fork is (`stays_private`), and a template that has to stay private passes that on.
+- **All rights are asked twice:** before the work, and in the transaction that writes the rows. So are the name, and whether it is still a template.
+- **Nothing is there by half.** The files are written beside, synced and moved into place, and then everything goes into the database at once. A crash before that leaves a directory that nobody knows, and the next start removes it, as with a fork. It runs in the request, as forking does.
+- **It has 60 seconds** for everything together: waiting for its turn, comparing, filling in, Git, looking for large files, and the database. Once they are over, it stops at the step where it is, and deletes what it made. Each person makes one at a time, and their agents count as they do. The whole server makes two at once, and eight more people can wait.
+- An archived template can still be used.
+
+**Filling in names.** The file `.forgejo/template` or `.gitea/template` has one pattern in each line. The first of the two that is there counts, and the new repository gets neither. `*` and `?` stand for anything but `/`, `**` for anything, and `[a-z]`, `{a,b}` and `\` work as usual. `#` begins a comment. In files that fit a pattern, the variables below are filled in, and also in their paths. Files that fit no pattern stay as they are, byte for byte. After a line `[exclude]`, patterns name files that the new repository does not get. `[expand]` goes back to filling in.
+
+| Variable | Is |
+|---|---|
+| `REPO_NAME`, `REPO_OWNER` | The new repository and its owner |
+| `REPO_DESCRIPTION`, `REPO_LINK`, `REPO_HTTPS_URL`, `REPO_SSH_URL` | Its description, `/owner/name`, and the addresses for cloning |
+| `TEMPLATE_NAME` and so on | The same of the template |
+| `YEAR`, `MONTH`, `DAY`, `MONTH_ENGLISH` | The day in UTC: `2026`, `03`, `09`, `March` |
+
+`REPO_NAME`, `REPO_OWNER`, `TEMPLATE_NAME`, `TEMPLATE_OWNER` and `MONTH_ENGLISH` also have the endings `_SNAKE`, `_KEBAB`, `_CAMEL`, `_PASCAL`, `_LOWER`, `_UPPER` and `_TITLE`. A variable is written `$REPO_NAME` or `${REPO_NAME}`. `$$REPO_NAME` keeps `$REPO_NAME` as a text, and unknown ones stay as they are. What is filled in is not looked at again.
+
+Binary files and what a link points to are not filled in. Submodules stay as they are named.
+
+**Limits.** The file has at most 64 KiB, with 100 patterns of 255 bytes, each with up to 32 alternatives. At most 1,000 files are filled in or left out, of at most 1 MiB each and 64 MiB together after filling in, in a template of at most 100,000 files. Comparing all paths with all patterns may take 1,000,000,000 steps, which is counted before anything is written. A step is one letter of a path at one place of a pattern where it can be. A pattern that begins with other letters than the path costs one step, and only many patterns with several `**` come near the limit. With or without the file, the new commit may have at most 1,000 distinct Git LFS pointers, counted by hash and size, and the work has to finish in 60 seconds. The disk needs as much free space as the template has, and 100 MB more. What is wrong with a template is said with its line or file, and nothing is made.
 
 ## Webhooks
 
@@ -347,7 +421,7 @@ Whoever administers a repository sets up its webhooks, and sees their log also w
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`, `merge.head-shared` (`shared`: true or false). Webhooks do not send the last one. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. Of Actions: `secret.changed`, `variable.changed` and `runner.changed`, which never have a value in them, `run.created` and `run.changed` (`run`, `number`, `state`, `result`), `job.changed` (`run`, `number`, `job`, `place`, `state`, `result`). Webhooks do not send those of runs and jobs yet. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`, `merge.head-shared` (`shared`: true or false). Webhooks do not send the last one. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `repository.made-from-template` (`template`, for the log only: webhooks do not send it), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. Of Actions: `secret.changed`, `variable.changed` and `runner.changed`, which never have a value in them, `run.created` and `run.changed` (`run`, `number`, `state`, `result`), `job.changed` (`run`, `number`, `job`, `place`, `state`, `result`). Webhooks do not send those of runs and jobs yet. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
 
 `.edited` has `from_title` or `from_body` if they changed, and for a merge request `from_base`. Labels, assignees and milestones have `added` and `removed`, as numbers. `.closed` has the `reason`, and `by_issue` if another issue or merge request closed it. `settings.changed` has `changed`, the names of the settings.
 

@@ -65,7 +65,8 @@ test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
 
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
+            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
             bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
         } {
             provide { bs.images.ImageProxy.Live(true, TEST_IMAGE_KEY.to_vec(), []) } {
@@ -140,7 +141,8 @@ test "README page rewrites external badge URL to signed proxy route and serves S
         let setup = Setup { data: data.clone(), prebake_assets: false }
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
+            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
             bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
         } {
             provide { bs.images.ImageProxy.Live(true, TEST_IMAGE_KEY.to_vec(), []) } {

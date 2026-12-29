@@ -1,0 +1,17 @@
+/// Issues and merge requests that wait for others. docs/ISSUES-AND-MERGE-REQUESTS.md explains them.
+namespace bs.store
+
+priv const M0022: str = r#"
+-- `issue_id` is not done before `blocker_id` is closed. The two can be in different repositories.
+CREATE TABLE issue_dependencies (
+    issue_id      INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+    blocker_id    INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+    created_by    INTEGER REFERENCES accounts (id),
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (issue_id, blocker_id),
+    CHECK (issue_id <> blocker_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX issue_dependencies_by_blocker ON issue_dependencies (blocker_id);
+
+ALTER TABLE repository_settings ADD COLUMN has_dependencies INTEGER NOT NULL DEFAULT 1 CHECK (has_dependencies IN (0, 1));
+"#

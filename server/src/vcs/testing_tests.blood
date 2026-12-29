@@ -86,3 +86,8 @@ priv struct Absent {}
 
 /// What is there, or the test fails.
 priv fn must<T: std.Clone>(x: Option<T>) -> T fails { Absent } { x.clone() ?? fail Absent {} }
+
+/// So that Git itself makes something in the name of `p`.
+priv fn person_vars(role: str, p: Person) -> Vec<str> {
+    ["GIT_${role}_NAME=${p.name.lossy()}", "GIT_${role}_EMAIL=${p.email.lossy()}", "GIT_${role}_DATE=@${p.seconds} ${zone_text(p.zone)}"]
+}

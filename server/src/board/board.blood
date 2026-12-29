@@ -111,7 +111,7 @@ pub struct Totals { pub open: i64, pub closed: i64 }
 @derive(Copy, Eq, Show)
 pub enum Unplaced { Issues, Merges, Both }
 
-/// Reading needs `ReadIssues`, and changing `ManageIssues`. If the repository has no board, there is nothing.
+/// Reading needs `ReadProjects` and changing `WriteProjects`, and both `ReadIssues` for the cards. If the repository has no board, there is nothing.
 pub service Board {
     /// All columns, each with at most `most` cards.
     fn show(who: bs.access.Subject, repository: i64, most: u64) -> Shown fails { bs.work.Failure };
@@ -228,11 +228,25 @@ priv fn has_parts(repository: i64) -> Has needs { sql.Db } fails { bs.work.Failu
         FROM repository_settings WHERE repository_id = $repository")? ?? usual
 }
 
-/// Fails as if there were nothing if the repository has no board.
-priv fn parts_of(repository: i64) -> Has needs { sql.Db } fails { bs.work.Failure } {
+/// What of the board `who` sees, if they may do `action` with it. Fails as if there were nothing if the repository
+/// has no board, or they may read neither issues nor merge requests.
+priv fn parts_for(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> Has needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    let .Some(k) = found else { fail bs.work.Failure.NotFound }
+    bs.work.require(bs.access.decide(who, .ReadIssues, .Repository(k.facts)))?
+    bs.work.require(bs.access.decide(who, action, .Repository(k.facts)))?
     let has = has_parts(repository)?
     if !has.board { fail bs.work.Failure.NotFound }
-    has
+    Has { board: true, issues: has.issues && reads(who, k.facts, .Issue), merges: has.merges && reads(who, k.facts, .Merge) }
+}
+
+priv fn reads(who: bs.access.Subject, facts: bs.access.Repository, about: bs.access.About) -> bool {
+    bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about, ..facts })) == .Allow
+}
+
+priv fn target_of(who: bs.access.Subject, repository: i64, about: bs.access.About) -> bs.access.Target needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    if found is .Some(k) { .Repository(bs.access.Repository { about, ..k.facts }) } else { fail bs.work.Failure.NotFound }
 }
 
 /// The condition that people can see the issue `i` at all.

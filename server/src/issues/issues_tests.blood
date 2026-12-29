@@ -236,6 +236,21 @@ test "labels, exclusive ones, and those of the organisation" {
     }
 }
 
+test "a reader outside a private organisation sees shared labels only on discussions they can read" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        let _ = sql"UPDATE accounts SET is_private = 1 WHERE id = 5".exec()?
+        let _ = sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (3, 3, 'read', 1)".exec()?
+        provide { Issues.Live, Labels.Live } {
+            let shared = Labels.create(ann(), .Organisation(5), LabelChange { name: .Some("wide"), color: .Some("123456") })?
+            let _ = Issues.open(bob(), 3, New { title: "one", labels: [.Id(shared.id)] })?
+            assert Labels.usable(eve(), 3)? == [shared.clone()]
+            let _ = bs.settings.change_in(ann(), 3, bs.settings.Change { has_issues: .Some(false) })?
+            assert Labels.usable(eve(), 3)?.is_empty() && Labels.shared_counted(eve(), 3)?.is_empty()
+        }
+    }
+}
+
 test "milestones, assignees, dates and pins" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         prepare()?

@@ -17,6 +17,8 @@ pub struct Place {
     pub site: str = ""
     /// Signing configuration for proxying external images. Without this, external images become links.
     pub proxy: Option<ImageProxy> = .None
+    /// The page of a wiki: `[[Page]]` is a link, and `#part` behind any link within it is a heading.
+    pub is_wiki: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -86,7 +88,7 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
     put_path(place.folder, path, mut out)
     if image { return .Inside }
     put_address(d[mark..hash], false, mut out)
-    if hash < d.len { put_fragment(d[hash + 1..d.len], names_markdown(path), mut out) }
+    if hash < d.len { put_fragment(d[hash + 1..d.len], place.is_wiki || names_markdown(path), mut out) }
     .Inside
 }
 

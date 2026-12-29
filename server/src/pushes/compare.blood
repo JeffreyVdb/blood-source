@@ -126,6 +126,10 @@ priv fn write_findings(repository: i64, found: Findings, ending: Option<(i64, st
             bs.work.Failure.Database(e) => fail database(e),
             e => fail Failure.Git { reason: "a merge could not be recorded: $e" },
         }
+        bs.releases.settle(repository, push, e.changes) catch {
+            bs.work.Failure.Database(e) => fail database(e),
+            e => fail Failure.Git { reason: "a release could not be recorded: $e" },
+        }
     }
     if found.unknown.is_empty() { return }
     let row = sql"INSERT INTO pushes (repository_id, via, started_at, finished_at, state)

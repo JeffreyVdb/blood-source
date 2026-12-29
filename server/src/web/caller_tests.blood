@@ -97,7 +97,7 @@ test "failures of the services become statuses and codes" {
         (.NotFound, 404, "not-found"), (.Refused(.SignIn), 401, "sign-in-first"), (.BadName(.Empty), 422, "name-missing"),
         (.NameTaken, 409, "name-taken"), (.TooLong { field: .Description, most: 9 }, 422, "text-too-long"), (.BadWebsite, 422, "bad-website"),
         (.BadBranch, 422, "bad-branch-name"), (.NoSuchBranch, 422, "default-branch-missing"), (.NoSuchAccount, 404, "no-such-account"),
-        (.BadReceiver, 422, "bad-receiver"), (.BadCollaborator, 422, "bad-collaborator"), (.Storage { reason: "<evil>" }, 500, "server-failed"),
+        (.OfferedAlready, 409, "offered-already"), (.TooManyOffers { most: 20 }, 422, "too-many"), (.BadCollaborator, 422, "bad-collaborator"), (.Storage { reason: "<evil>" }, 500, "server-failed"),
         (.Database(.Timeout), 503, "busy"),
     ]
     for (f, status, code) in from_repository { check_refusal(refusal_of_repository(f), status, code) }

@@ -44,7 +44,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         return
     }
     let reads = id == SHOW || id == UNPLACED || id == CARDS
-    let at = bs.web.repository_at(call, if reads { .ReadIssues } else { .ManageIssues })?
+    let at = bs.web.repository_at(call, if reads { .ReadProjects } else { .WriteProjects })?
     match id {
         SHOW => show(mut call, at)?,
         UNPLACED => unplaced(mut call, at)?,
@@ -175,7 +175,7 @@ pub fn board_shape(at: bs.web.At, most: u64) -> BoardShape needs { bs.board.Boar
     }
     let stored = columns.any({ c => c.id > 0 })
     // For showing only. Each change is decided by itself.
-    let editable = at.it.permission.includes(.Write) && at.it.archived_at is .None
+    let editable = at.it.rights.projects.includes(.Write) && at.it.archived_at is .None
     BoardShape { columns, unplaced: found.unplaced, stored, editable }
 }
 

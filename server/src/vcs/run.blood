@@ -10,18 +10,25 @@ pub struct Repository {
     /// `GIT_QUARANTINE_PATH`. Reading then sees them too.
     pub incoming: Option<str> = .None,
     /// The directory of another repository whose objects can be read as if they were here: to compare
-    /// with a fork before anything of it was fetched. Nothing may be written with this set.
+    /// with a fork before anything of it was fetched. What is written with this set may need the other repository, so only
+    /// [[write_beginning]] does it, and brings everything afterwards.
     pub beside: Option<str> = .None,
     /// Questions about it may use much memory, because one that may not was not enough. Only
     /// [[in_room]] sets it.
     pub is_roomy: bool = false,
     /// An open file that every process inherits which works in it, with a number of 10 or more, or -1.
     pub claim: i32 = -1,
-    /// When every command of Git in it has to be over, however long each may take. [[Repository.within]] sets it.
+    /// When every command of Git in it has to be over, however long each may take. [[Repository.within]] or [[Repository.during]] sets it.
     pub until: Option<u64> = .None,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
+/// The same, for work that has to be over with `effort`.
+pub fn Repository.during(r: Repository, effort: Effort) -> Repository {
+    let out = r.clone()
+    out.until = .Some(effort.until)
+    out
+}
 
 /// The same repository, for work that may take so long in all. After that every command fails with [[Error.TooSlow]].
 pub fn Repository.within(r: Repository, ms: u64) -> Repository { Repository { until: .Some(std.u64.saturating_add(now_ns(), ns_of(ms))), ..r.clone() } }
@@ -185,7 +192,7 @@ priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Mac
         },
     }
     child.quota = cmd.quota
-    if cmd.until is .Some(until) { child.until_ns = .Some(until) }
+    if cmd.until is .Some(end) { child.until_ns = .Some(end) }
     child.is_change = changed is .Some(_)
     if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.

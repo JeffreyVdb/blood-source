@@ -1,0 +1,52 @@
+/// The key with which the server signs the commits that it makes.
+namespace bs.signing
+
+/// What the private half belongs to, for the vault.
+priv const WHAT: str = "signing-key"
+priv const SEED_BYTES: u64 = 32
+
+@derive(sql.Row)
+priv struct Row { sealed: Vec<u8> }
+
+@derive(sql.Row)
+priv struct PublicRow { public: str }
+
+/// The key to sign with from now on. The first start makes one, and so does the first one after the key for secrets was
+/// replaced: with the old one nobody can sign any more, and its public half still says what it signed.
+///
+/// Without a key for secrets it is `None`, and then nothing is signed. That key can come back from a backup.
+pub fn own_key() -> Option<bs.vcs.SigningKey> needs { sql.Db, std.sys.Clock, copenssl.Sys, bs.secrets.Vault, std.Log } {
+    match try find_or_make() {
+        .Ok(key) => .Some(key),
+        .Err(reason) => {
+            std.Log.log(.Error, "signing", "commits that the server makes are not signed", [.Str("reason", reason.reason)])
+            .None
+        },
+    }
+}
+
+priv struct NoKey { reason: str }
+
+priv fn find_or_make() -> bs.vcs.SigningKey needs { sql.Db, std.sys.Clock, copenssl.Sys, bs.secrets.Vault, std.Log } fails { NoKey } {
+    let rows = bs.work.all<Row>(sql"SELECT sealed FROM signing_keys ORDER BY id DESC") catch { e => fail NoKey { reason: "$e" } }
+    for r in rows {
+        let .Ok(text) = try bs.secrets.Vault.unseal(r.sealed, WHAT) else { continue }
+        let .Ok(seed) = try std.enc.hex_decode_vec(text) else { continue }
+        if seed.len() == SEED_BYTES { return bs.vcs.SigningKey { seed } }
+    }
+    let random = copenssl.random(SEED_BYTES) catch { f => fail NoKey { reason: f.why.clone() } }
+    let key = bs.vcs.SigningKey { seed: random.view_of().to_vec() }
+    let (public, fingerprint) = bs.vcs.public_line(key) catch { f => fail NoKey { reason: f.why.clone() } }
+    // It fails without a usable key for secrets.
+    let sealed = bs.secrets.Vault.seal(std.enc.hex_str(key.seed), WHAT) catch { e => fail NoKey { reason: e.reason.clone() } }
+    let _ = bs.work.run(sql"INSERT INTO signing_keys (public, fingerprint, sealed, created_at) VALUES ($public, $fingerprint, $sealed, ${bs.db.now()})") catch {
+        e => fail NoKey { reason: "$e" },
+    }
+    std.Log.log(.Info, "signing", "made a key to sign commits with", [.Str("fingerprint", fingerprint)])
+    key
+}
+
+/// The public halves of all keys that this server signed with, the newest first, each as a line for a file of public keys.
+pub fn public_keys() -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
+    [r.public.clone() for r in bs.work.all<PublicRow>(sql"SELECT public FROM signing_keys ORDER BY id DESC")?]
+}

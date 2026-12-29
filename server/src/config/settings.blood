@@ -50,6 +50,8 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "large_files.uploads_per_person", default: "8", about: "How many of those one person may send, with their agents, from 1 to 1024. git-lfs sends 8 at once." },
         Setting { key: "attachments.file_mb", default: "100", about: "How many MB one file at an issue or comment may have, from 1 to 1000000." },
         Setting { key: "attachments.person_mb", default: "5000", about: "How many MB of those one person may upload, with their agents. 0 sets no limit." },
+        Setting { key: "releases.file_mb", default: "2000", about: "How many MB one file of a release may have, from 1 to 1000000." },
+        Setting { key: "releases.owner_mb", default: "50000", about: "How many MB the releases in the repositories of one owner may have together, including deleted files for 30 days. 0 sets no limit." },
         Setting { key: "lfs.file_mb", default: "5000", about: "How many MB one file of Git LFS may have, from 1 to 1000000." },
         Setting { key: "lfs.owner_mb", default: "50000", about: "How many MB of Git LFS the repositories of one owner may have together. 0 sets no limit." },
         Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
@@ -81,6 +83,7 @@ pub struct Config {
     pub markdown: MarkdownConfig,
     pub large_files: LargeFilesConfig,
     pub attachments: AttachmentsConfig,
+    pub releases: ReleasesConfig,
     pub lfs: LfsConfig,
     /// Where webhooks may go although it is internal.
     pub allowed_hosts: Hosts,
@@ -145,6 +148,8 @@ pub struct GitConfig {
 }
 
 @derive(Copy)
+pub struct ReleasesConfig { pub file_mb: u64, pub owner_mb: u64 }
+
 pub struct AttachmentsConfig {
     pub file_mb: u64,
     /// For all files of one person and their agents, or 0 for no limit.
@@ -256,6 +261,10 @@ priv fn read_config(mut r: Reader) -> Config {
         attachments: AttachmentsConfig {
             file_mb: take(mut r, "attachments.file_mb", { text => read_number(text, 1, 1_000_000) }) ?? 1,
             person_mb: take(mut r, "attachments.person_mb", { text => read_number(text, 0, 1_000_000_000) }) ?? 0,
+        },
+        releases: ReleasesConfig {
+            file_mb: take(mut r, "releases.file_mb", { text => read_number(text, 1, 1_000_000) }) ?? 1,
+            owner_mb: take(mut r, "releases.owner_mb", { text => read_number(text, 0, 1_000_000_000) }) ?? 0,
         },
         lfs: LfsConfig {
             file_mb: take(mut r, "lfs.file_mb", { text => read_number(text, 1, 1_000_000) }) ?? 1,

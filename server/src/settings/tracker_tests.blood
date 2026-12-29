@@ -1,0 +1,17 @@
+/// What is an issue of an external tracker, and which trackers there can be.
+namespace bs.settings
+
+priv fn numbered() -> Tracker { Tracker { url: "https://t.example/x", format: "https://t.example/{user}/{repo}/{index}", style: .Numeric, pattern: "" } }
+
+test "a tracker takes the place of the issues here" {
+    let there = numbered()
+    let (k, t) = merged(Kept {}, .None, Change { tracker: .Some(there.clone()) })?
+    assert !k.has_issues && t == .Some(there.clone())
+    // Whoever only says that there are issues does not say where.
+    let (k, t) = merged(k, t, Change { has_issues: .Some(true), has_board: .Some(false) })?
+    assert !k.has_issues && t == .Some(there.clone())
+    let (k, t) = merged(k, t, Change { has_issues: .Some(true), is_built_in: true })?
+    assert k.has_issues && t is .None
+    let (k, t) = merged(Kept { has_issues: false }, .Some(there), Change { has_issues: .Some(false) })?
+    assert !k.has_issues && t is .None
+}

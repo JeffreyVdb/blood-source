@@ -17,23 +17,25 @@ priv struct ReferenceRow {
 
 /// The entries between two moments, without those that `who` may not read. They are left out here, before
 /// anything is counted.
-priv fn seen_entries(who: bs.access.Subject, issue: i64, after: i64, until: i64) -> sql.Query {
+priv fn seen_entries(p: Place, issue: i64, after: i64, until: i64) -> sql.Query {
+    let who = p.who.clone()
     sql"FROM (SELECT t.id, 0 AS is_reference, t.created_at FROM timeline t
-            WHERE t.issue_id = $issue AND t.deleted_at IS NULL AND t.updated_at >= $after AND t.updated_at <= $until
+            WHERE t.issue_id = $issue AND t.deleted_at IS NULL AND t.updated_at >= $after AND t.updated_at <= $until AND ${is_link_seen(p)}
         UNION ALL
         SELECT f.id, 1, f.created_at FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id
             LEFT JOIN repository_settings s ON s.repository_id = r.id
             LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN timeline e ON e.id = f.from_timeline_id
             WHERE f.target_id = $issue AND f.created_at >= $after AND f.created_at <= $until AND e.deleted_at IS NULL
                 AND ((f.commit_id IS NOT NULL AND ${bs.access.visible_repositories(who)})
-                    OR (i.id <> $issue AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})))"
+                    OR (i.id <> $issue AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.visible_conversations(who)})))"
 }
 
 /// How many entries come before `entry`, or nothing if `who` does not see it.
 priv fn find_place(who: bs.access.Subject, repository: i64, number: i64, entry: i64) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
-    let issue = enter(who, repository)?.find(number, false)?.id
+    let p = enter(who, repository)?
+    let issue = p.find(number, false)?.id
     let (is_reference, id) = if entry > REFERENCES_FROM { (true, entry - REFERENCES_FROM) } else { (false, entry) }
-    let all = seen_entries(who, issue, 0, std.i64.MAX)
+    let all = seen_entries(p, issue, 0, std.i64.MAX)
     let there = bs.work.ids(sql"SELECT created_at AS id $all WHERE id = $id AND is_reference = $is_reference")?
     let .Some(at) = there.get_view(0) else { return .None }
     .Some(bs.work.number(sql"SELECT count(*) $all WHERE (created_at, is_reference, id) < (${at.to_owned()}, $is_reference, $id)")?)
@@ -42,8 +44,9 @@ priv fn find_place(who: bs.access.Subject, repository: i64, number: i64, entry: 
 priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> needs {
     sql.Db,
 } fails { bs.work.Failure } {
-    let issue = enter(who, repository)?.find(number, false)?.id
-    let all = seen_entries(who, issue, since ?? 0, before ?? std.i64.MAX)
+    let p = enter(who, repository)?
+    let issue = p.find(number, false)?.id
+    let all = seen_entries(p, issue, since ?? 0, before ?? std.i64.MAX)
     let total = bs.work.number(sql"SELECT count(*) $all")?
     let spots = bs.work.all<Spot>(sql"SELECT id, is_reference $all ORDER BY created_at, is_reference, id LIMIT ${page.size()} OFFSET ${page.offset()}")?
 
@@ -58,7 +61,7 @@ priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, sinc
     if !others.is_empty() {
         for r in bs.work.all<ReferenceRow>(sql"SELECT f.id, f.from_issue_id, f.from_timeline_id, f.commit_id, f.closes, f.actor_id, f.created_at, o.name AS owner, r.name AS repository
             FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id JOIN accounts o ON o.id = r.owner_id WHERE f.id IN ${among(others)}")? {
-            known.insert(REFERENCES_FROM + r.id, reference_of(r)?)
+            known.insert(REFERENCES_FROM + r.id, reference_of(who, r)?)
         }
     }
     let items: Vec<Entry> = []
@@ -66,13 +69,13 @@ priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, sinc
     bs.db.Listed { items, total }
 }
 
-priv fn reference_of(r: ReferenceRow) -> Entry needs { sql.Db } fails { bs.work.Failure } {
+priv fn reference_of(who: bs.access.Subject, r: ReferenceRow) -> Entry needs { sql.Db } fails { bs.work.Failure } {
     let detail = std.json.object()
     detail.push("closes", std.json.Value.Bool { value: r.closes })
     if r.from_timeline_id is .Some(id) { detail.push("comment", std.json.Value.from_i64(id)) }
     Entry {
         id: REFERENCES_FROM + r.id, kind: "referenced", actor: r.actor_id, body: "", version: 1, detail: detail.finish(), created_at: r.created_at,
-        updated_at: r.created_at, edited_at: .None, issue: if r.from_issue_id is .Some(id) { .Some(load(id)?) } else { .None },
+        updated_at: r.created_at, edited_at: .None, issue: if r.from_issue_id is .Some(id) { .Some(load_seen(who, id)?) } else { .None },
         commit: if r.commit_id is .Some(id) { .Some(Commit { id: id.clone(), owner: r.owner.clone(), repository: r.repository.clone() }) } else { .None },
     }
 }
@@ -85,13 +88,17 @@ priv fn entry_of(who: bs.access.Subject, r: EntryRow) -> Entry needs { sql.Db } 
         // By what it was closed can be in a repository that `who` may not read. Then there is only the reason.
         let plain = std.json.object()
         if detail.get_view("reason") is .Some(reason) { plain.push("reason", reason.to_owned()) }
-        if number_in(detail, "issue") is .Some(id) && !visible_among(who, [id])?.is_empty() { issue = .Some(load(id)?) }
+        if number_in(detail, "issue") is .Some(id) && !visible_among(who, [id])?.is_empty() { issue = .Some(load_seen(who, id)?) }
         if number_in(detail, "repository") is .Some(id) && detail.get_view("commit") is .Some(c) && c.as_str() is .Some(text) {
             let place = bs.work.first<Whose>(sql"SELECT o.name AS owner, r.name AS repository FROM repositories r JOIN accounts o ON o.id = r.owner_id
                 WHERE r.id = $id AND ${bs.access.visible_repositories(who)}")?
             if place is .Some(p) { commit = .Some(Commit { id: text.clone(), owner: p.owner.clone(), repository: p.repository.clone() }) }
         }
         detail = plain.finish()
+    } else if r.kind is "dependency-added" | "dependency-removed" | "blocks-added" | "blocks-removed" {
+        // [[seen_entries]] left out those with an issue that `who` may not read.
+        if number_in(detail, "issue") is .Some(id) { issue = .Some(load_seen(who, id)?) }
+        detail = std.json.object().finish()
     }
     Entry {
         id: r.id, kind: r.kind.clone(), actor: r.actor_id, body: r.body.clone(), version: r.version, detail, created_at: r.created_at,

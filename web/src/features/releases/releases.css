@@ -1,0 +1,201 @@
+/* Releases. Violet belongs to them and to tags, and the display face to their names. */
+.release-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2) var(--s4);
+}
+.releases {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s5);
+}
+.release > .release-head {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  padding: var(--s4) var(--s5);
+  border-bottom: 0;
+  font-weight: 400;
+}
+.release-cell {
+  width: 44px;
+  height: 44px;
+}
+.release-cell path {
+  fill: var(--blush);
+  stroke: var(--nucleus);
+  stroke-width: 1.5;
+}
+.release-cell circle {
+  fill: var(--nucleus);
+}
+.release-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  min-width: 0;
+}
+.release-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: 400 var(--t-page) / 1.15 var(--display);
+}
+.release-name a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.release-name a:hover {
+  text-decoration: underline;
+}
+.release-about {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s4);
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.release.sheet > header.release-head > .release-about {
+  margin: 0;
+}
+.release-about > a {
+  color: inherit;
+}
+.release-tag-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
+  color: var(--ink);
+  font-weight: 600;
+}
+.release-notes {
+  padding: var(--s4) var(--s5) var(--s5);
+  border-top: 1px solid var(--line);
+}
+.release-files {
+  border-top: 1px solid var(--line);
+}
+.release-files > .rows > li {
+  padding-inline: var(--s5);
+}
+.release-files > .rows > li,
+.asset-rows > li {
+  flex-wrap: nowrap;
+}
+:is(.release-files, .asset-rows) :is(.icon, svg) {
+  flex: none;
+}
+.asset-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s3);
+  min-width: 0;
+}
+.file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.release-files .end {
+  display: flex;
+  flex: none;
+  gap: var(--s4);
+}
+.file-size {
+  min-width: 5.5em;
+  text-align: end;
+}
+.asset-rows .end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s3);
+}
+/* The words stand on plain Scarlet, with the picture beside them. */
+.no-releases {
+  align-content: center;
+  min-height: 420px;
+  padding-inline-end: calc(420px + var(--s5));
+  background-image: url('../../../../ui/art/release.webp');
+  background-position: right center;
+  background-size: 420px 420px;
+}
+[dir='rtl'] .no-releases {
+  background-position: left center;
+}
+/* Writing one. */
+.write-release {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s6);
+  max-width: 900px;
+}
+.release-tag-fields,
+.release-assets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.release-assets > [role='alert']:empty {
+  display: none;
+}
+.asset-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: var(--s4);
+  border: 1.5px dashed var(--control-edge);
+  border-radius: var(--r-sheet);
+}
+.asset-drop.over {
+  background: var(--plasma);
+  color: var(--clot);
+}
+.asset-drop.over .muted {
+  color: inherit;
+}
+@media (max-width: 900px) {
+  .no-releases,
+  [dir='rtl'] .no-releases {
+    align-content: start;
+    padding: var(--s5) var(--s5) min(100vw, 380px);
+    background-position: center bottom;
+    background-size: 100% auto;
+  }
+}
+@media (max-width: 640px) {
+  .release > .release-head {
+    grid-template-columns: 36px minmax(0, 1fr);
+    padding-inline: var(--s4);
+  }
+  .release-cell {
+    width: 36px;
+    height: 36px;
+  }
+  .release-name {
+    font-size: 1.625rem;
+  }
+  .release-about {
+    grid-column: 1 / -1;
+  }
+  .release > .release-head > .button {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .release-notes,
+  .release-files > .rows > li {
+    padding-inline: var(--s4);
+  }
+  .file-downloads {
+    display: none;
+  }
+}

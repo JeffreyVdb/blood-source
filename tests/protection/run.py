@@ -8,12 +8,18 @@ git and OpenSSH only.
 """
 
 import concurrent.futures
+import os
+import select
+import shutil
+import signal
+import subprocess
 import sys
 import threading
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import stops  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from git.world import SSHD, World  # noqa: E402
 from repos.run import differences  # noqa: E402
@@ -199,8 +205,7 @@ class Rules(Case):
         self.tool(w)
         w.ask("bob", "POST", RULES, {"rule_name": "kept", "required_approvals": 1}, 201)
         kept = w.ask("bob", "GET", f"{RULES}/kept")
-        for field, on in (("require_signed_commits", True),
-                          ("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
+        for field, on in (("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
             for method, path, more in (("POST", RULES, {"rule_name": "new"}), ("PATCH", f"{RULES}/kept", {})):
                 message = self.refused(w, "bob", method, path, {**more, "required_approvals": 5, field: on}, 422, "rule-not-enforced")
                 self.assertIn(field, message)
@@ -441,6 +446,96 @@ class Merging(Case):
         w.ask("carol", "POST", f"{ONE}/pulls/1/merge", {"Do": "merge"}, 200)
         w.ask("bob", "PATCH", f"{RULES}/main", {"ignore_pusher_approvals": False}, 200)
         w.ask("carol", "POST", f"{ONE}/pulls/2/merge", {"Do": "merge"}, 200)
+
+
+class Signing(Case):
+    """Branches that only take signed commits, and the commits that the server signs."""
+
+    def sign(self, w, here, who, address=None, key=None, **more):
+        """From here on, commits in this clone are by `who` and signed with their key."""
+        address = address or f"{who}@example.org"
+        for name, value in {"user.name": who, "user.email": address, "gpg.format": "ssh", "user.signingkey": key or w.key(who), "commit.gpgsign": "true", **more}.items():
+            w.git(None, "config", name, value, cwd=here)
+        # The helper of these tests names the people in the environment, which would win.
+        self.names = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in (("NAME", who), ("EMAIL", address))}
+
+    def commit(self, w, here, text, **more):
+        (here / text).write_text(text)
+        w.git(None, "add", "-A", cwd=here)
+        w.git(None, "commit", "-q", "-m", text, cwd=here, **{**self.names, **more})
+        return w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+
+    def by_git(self, w, here, id):
+        """What the real Git says of a commit of the server, with the keys that the server gives everybody."""
+        status, keys, _ = w.raw("GET", "/api/v1/signing-key.ssh")
+        self.assertEqual(status, 200, keys)
+        allowed = w.top / "allowed"
+        allowed.write_text("".join(f'* namespaces="git" {line}\n' for line in keys.decode().splitlines()))
+        w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), id, cwd=here)
+        return w.git(None, "-c", f"gpg.ssh.allowedSignersFile={allowed}", "verify-commit", id, cwd=here, ok=None)
+
+    def test_only_signed_commits(self):
+        w = self.world()
+        made, here = self.tool(w)
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
+        self.sign(w, here, "carol")
+        signed = self.commit(w, here, "signed")
+        url = w.url("bob/tool", "carol", "http")
+        w.git("carol", "push", url, "main", cwd=here)
+        self.commit(w, here, "plain", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false")
+        w.git("carol", "push", url, "main", cwd=here, ok=False)
+        self.assertEqual(w.check(made)["refs/heads/main"], signed)
+
+    def test_killed_while_making_the_signing_key(self):
+        with tempfile.TemporaryDirectory(prefix="bs-sign-") as top:
+            w = World(Path(top), people=("bob",), ssh=False)
+            library = stops.build(w.top)
+            self.assertTrue(library, "These tests need a C compiler")
+            # No server has run here yet. Stop before each file change up to the commit of the signing key.
+            before = w.data.rename(w.top / "before")
+            self.assertFalse((before / "secret-key").exists())
+            here = w.make(commits=0)
+            made = b"made a key to sign commits with"
+            for n in range(1, 1000):
+                shutil.copytree(before, w.data)
+                env = {"PATH": os.environ["PATH"], **stops.at(library, w.program(), n)}
+                with subprocess.Popen(w.command(), env=env, stderr=subprocess.PIPE) as process:
+                    log = bytearray()
+                    try:
+                        while made not in log:
+                            self.assertNotIn(b'"msg":"listening"', log, n)
+                            self.assertTrue(select.select([process.stderr], [], [], 60)[0], n)
+                            part = os.read(process.stderr.fileno(), 8192)
+                            if not part:
+                                break
+                            log.extend(part)
+                    finally:
+                        process.kill()
+                        process.wait()
+                    self.assertEqual(process.returncode, -signal.SIGKILL, (n, log[-1000:]))
+                key = w.data / "secret-key"
+                previous = key.read_bytes() if key.exists() else None
+                committed = w.query("SELECT public FROM signing_keys")
+                try:
+                    w.start()
+                    self.assertEqual((key.stat().st_mode & 0o777, key.stat().st_size), (0o600, 32))
+                    if previous is not None:
+                        self.assertTrue(key.read_bytes() == previous, n)
+                    self.assertFalse((w.data / "tmp/secret-key").exists())
+                    keys = w.query("SELECT public FROM signing_keys")
+                    self.assertEqual(len(keys), 1)
+                    if committed:
+                        self.assertEqual(keys, committed)
+                    w.create("tool", auto_init=True)
+                    sha = w.ask("bob", "GET", f"{ONE}/commits?limit=1")[0]["sha"]
+                    self.assertEqual(self.by_git(w, here, sha).returncode, 0, n)
+                finally:
+                    w.close()
+                if made in log:
+                    self.assertTrue(committed)
+                    return
+                shutil.rmtree(w.data)
+            self.fail("the first start never finished making its key")
 
 
 class Statuses(Case):

@@ -18,6 +18,7 @@ import { Time } from '../../design/Time';
 import { DeleteRef, mayChange, NewTag } from '../branches/RefDialogs';
 import { SearchField } from '../branches/SearchField';
 import { named } from '../commits/CommitRow';
+import { releaseAddress, releasesAddress } from '../releases/addresses';
 import '../commits/history.css';
 import '../branches/refs.css';
 
@@ -96,7 +97,7 @@ function Tags(props: { data: TagsData }) {
 
 function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
   const archive = (end: string) =>
-    `${repoAddress(props.repo)}/archive/${encodePath(props.tag.name)}${end}`;
+    `${repoAddress(props.repo)}/archive/refs/tags/${encodePath(props.tag.name)}${end}`;
   const who = () => props.tag.note?.tagger ?? props.tag.commit?.author;
   const when = () => props.tag.note?.tagged_at ?? props.tag.commit?.committed_at;
   return (
@@ -111,6 +112,15 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
               </a>
             </Show>
           </span>
+          <Show when={props.tag.release}>
+            {(release) => (
+              <a class="release-of-tag" href={releaseAddress(props.repo, props.tag.name)}>
+                {release().draft
+                  ? t.draftOf({ name: () => <bdi>{release().name}</bdi> })
+                  : t.releaseOf({ name: () => <bdi>{release().name}</bdi> })}
+              </a>
+            )}
+          </Show>
         </div>
         <Show when={props.tag.note?.message}>
           {(message) => (
@@ -147,7 +157,17 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
             </a>
           </Menu>
         </Show>
-        <Show when={mayChange(props.repo)}>
+        <Show when={props.repo.may_write_releases && !props.tag.release}>
+          <a
+            class="button quiet"
+            href={`${releasesAddress(props.repo)}/new?${new URLSearchParams({ tag: props.tag.name })}`}
+            aria-label={t.makeReleaseOf({ tag: props.tag.name })}
+          >
+            {t.makeRelease}
+          </a>
+        </Show>
+        {/* The server keeps the tag of a published release. */}
+        <Show when={mayChange(props.repo) && (!props.tag.release || props.tag.release.draft)}>
           <button
             class="icon-button"
             type="button"
