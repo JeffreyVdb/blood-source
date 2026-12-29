@@ -17,7 +17,7 @@ priv fn parts_team(t: Town) -> str needs { Machine } fails { http.RouteConflict 
 priv fn needed_at(line: str) -> str {
     let place = if line.ends_with(" ") { "" } else { line.split(" ")[1].clone() }
     let administers = ["/actions/secrets", "/actions/variables", "/actions/runners", "/runners"].any({ a => place.starts_with(a) })
-        || ["PUT /large-files", "DELETE /large-files/unused", "POST /large-files/history", "PAGE /issues/deleted"].any({ l => l == line })
+        || ["PUT /large-files", "DELETE /large-files/unused", "POST /large-files/history"].any({ l => l == line })
     if administers { return "" }
     // It writes to the code, and that is asked first.
     if line == "POST /pulls/{index}/merge" || place == "/pulls/{index}/branch" { return "code" }
@@ -207,6 +207,27 @@ test "the teams of the API can be made, changed and given repositories, and noth
     }
 }
 
+/// The exceptions are explicit. Every new address is compared with a missing repository unless it is named here.
+priv fn stays_when_off(line: str) -> bool {
+    match line {
+        "GET " | "PAGE " | "PATCH " | "DELETE " | "POST /avatar" | "DELETE /avatar" | "GET /assignees" | "GET /stargazers" | "GET /subscribers"
+        | "GET /topics" | "PUT /topics" | "PUT /topics/{topic}" | "DELETE /topics/{topic}"
+        | "GET /transfer" | "POST /transfer" | "DELETE /transfer" | "POST /transfer/accept" | "POST /transfer/reject"
+        | "GET /collaborators" | "GET /collaborators/{collaborator}" | "GET /collaborators/{collaborator}/permission"
+        | "PUT /collaborators/{collaborator}" | "DELETE /collaborators/{collaborator}" | "GET /teams" | "GET /teams/{team}" | "PUT /teams/{team}" | "DELETE /teams/{team}"
+        | "PAGE /settings" | "PAGE /settings/{section}" | "PAGE /settings/hooks/{id}" | "PAGE /settings/hooks/{id}/deliveries/{uuid}"
+        | "GET /hooks" | "POST /hooks" | "GET /hooks/{id}" | "PATCH /hooks/{id}" | "DELETE /hooks/{id}" | "POST /hooks/{id}/tests"
+        | "GET /hooks/{id}/deliveries" | "GET /hooks/{id}/deliveries/{uuid}" | "POST /hooks/{id}/deliveries/{uuid}/repeat"
+        | "GET /runners" | "GET /runners/{id}" | "POST /runners/codes" | "POST /runners/{id}/approve" | "POST /runners/{id}/refuse" | "PATCH /runners/{id}" | "DELETE /runners/{id}"
+        | "GET /actions/runners" | "POST /actions/runners" | "GET /actions/runners/jobs" | "GET /actions/runners/registration-token" | "POST /actions/runners/registration-token"
+        | "GET /actions/runners/{id}" | "PATCH /actions/runners/{id}" | "DELETE /actions/runners/{id}"
+        | "GET /actions/secrets" | "PUT /actions/secrets/{name}" | "DELETE /actions/secrets/{name}"
+        | "GET /actions/variables" | "GET /actions/variables/{name}" | "PUT /actions/variables/{name}" | "POST /actions/variables/{name}" | "DELETE /actions/variables/{name}"
+        | "DELETE /wiki" | "GET /deleted-wikis" | "POST /deleted-wikis/{id}/undelete" => true,
+        _ => false,
+    }
+}
+
 test "the owner gets no address of a part that is off and the same data comes back" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
@@ -229,8 +250,7 @@ test "the owner gets no address of a part that is off and the same data comes ba
             if !is_about_repository(r) { continue }
             let name = line_of(r)
             let path = place_of(t, "vault", r)?
-            if path.contains("/settings") || path.contains("/hooks") { continue }
-            if !is_about_issues(r) && !path.contains("/large-files") && needed_at(name) == "" { continue }
+            if stays_when_off(name) { continue }
             let method = http.method_name(r.method)
             let got = send(t, t.bob, method, path, body_for(r))?
             let never = send(t, t.bob, method, path.replace("/bob/vault", "/bob/never"), body_for(r))?
