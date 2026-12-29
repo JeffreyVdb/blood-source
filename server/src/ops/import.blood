@@ -165,8 +165,13 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     let pictures: u64 = 0
     let hooks: u64 = 0
     for a in plan.accounts { if a.picture is .Some { pictures += 1 } }
-    for r in plan.repositories {
-        if !r.selected { continue }
+    for i in 0..plan.repositories.len() {
+        let r = plan.repositories[i]
+        if !r.selected {
+            plan.repositories[i].discussion.changes = []
+            continue
+        }
+        for change in r.discussion.changes { plan.changes.push("${r.name}: $change") }
         if r.picture is .Some { pictures += 1 }
         hooks += r.options.hooks.len()
         for k in r.options.keys {
@@ -362,8 +367,12 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
             let r = plan.repositories[i].clone()
             let name = sql"SELECT coalesce(substr(avatar,1,65),'') FROM repository WHERE id=${r.id}".scalar<str>() catch { _ => fail cannot_send() }
             if name != "" { r.picture = .Some(OldPicture { name, oid: "", size: 0 }) }
-            if plan.repositories[i].decision != "Copy" { continue }
+            if r.decision != "Copy" {
+                for note in r.options.notes { plan.losses.push("${r.name}: $note") }
+                continue
+            }
             let .Ok(settings) = try options_for(r, plan.source) else {
+                for note in r.options.notes { plan.losses.push("${r.name}: $note") }
                 plan.repositories[i].decision = "Cannot read settings, protections or integrations"
                 import_problem(mut plan, "${r.name}: cannot read settings, protections or integrations.")
                 continue
@@ -381,7 +390,6 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
             }
             total += discussion.losses.len() + discussion.notes.len() + discussion.uploads.len()
             if total > 50000 { fail import_error("Too many attachments or losses for one reviewed plan.") }
-            for change in discussion.changes { plan.changes.push("${r.name}: $change") }
             for note in discussion.notes { plan.losses.push("${r.name}: $note") }
             plan.repositories[i].discussion = discussion
         }

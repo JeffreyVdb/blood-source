@@ -280,7 +280,8 @@ class Installation:
 def check_work(s):
     # A fresh serve schedules its own housekeeping even without an import.
     for kind, tables in {
-        "work": ["runs", "jobs", "webhook_deliveries", "action_schedules", "auto_merges", "runners",
+        "work": ["notice_work", "watches", "subscriptions", "stars", "pushes", "repositories where import_hold=0",
+                 "runs", "jobs", "webhook_deliveries", "action_schedules", "auto_merges", "runners",
                  "webhooks where is_active", "workflows where is_on",
                  "tasks where subject!='' or kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')",
                  "schedules where is_on and kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')"],
@@ -334,12 +335,13 @@ def stored_forms(s):
         for key, value in section.items():
             if value and any(word in key for word in ("password", "passwd", "secret", "token", "private_key")):
                 yield value.strip('"`').encode()
-    for folder in ("jwt", "actions_id_token", "ssh"):
-        directory = s.path(folder)
-        if directory.is_dir():
-            for path in directory.iterdir():
-                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 65536:
-                    yield path.read_bytes()
+    for base in ("", "data", "gitea"):
+        for folder in ("jwt", "actions_id_token", "ssh"):
+            directory = s.path(base, folder)
+            if directory.is_dir():
+                for path in directory.iterdir():
+                    if not path.is_symlink() and path.is_file() and path.stat().st_size <= 65536:
+                        yield path.read_bytes()
 
 
 def walk(root):
