@@ -70,8 +70,8 @@ priv fn order(who: bs.access.Subject, f: Filter) -> sql.Query {
         .Created => "r.created_at",
         .Updated => "r.updated_at",
         // One without a push is as old as it gets.
-        .Pushed => "CASE WHEN r.has_code THEN COALESCE(r.pushed_at, 0) ELSE 0 END",
-        .Size => "CASE WHEN r.has_code THEN r.size ELSE 0 END",
+        .Pushed => "CASE WHEN r.has_code = 1 THEN COALESCE(r.pushed_at, 0) ELSE 0 END",
+        .Size => "CASE WHEN r.has_code = 1 THEN r.size ELSE 0 END",
         .Forks => "r.id",
     }
     sql"${sql.unsafe_raw("$column $way, r.id $way")}"
