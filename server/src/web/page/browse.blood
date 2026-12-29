@@ -141,7 +141,7 @@ priv struct ReadmeShape { name: str, link: str, html: Option<str>, images: Vec<b
 priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.browse.Base needs { bs.images.ImageProxy } {
     let home = "/${bs.web.ref_text(s.repo.owner)}/${bs.web.ref_text(s.repo.name)}"
     let at = "${point.kind}/${bs.web.ref_text(point.name)}/"
-    bs.browse.Base { links: "$home/src/$at", images: "$home/media/$at", proxy: bs.images.ImageProxy.markdown_proxy() }
+    bs.browse.Base { links: "$home/src/$at", images: "$home/media/$at", proxy: bs.images.ImageProxy.markdown_proxy(0) }
 }
 
 priv fn readme(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> (Option<ReadmeShape>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {

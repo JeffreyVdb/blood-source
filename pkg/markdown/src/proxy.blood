@@ -23,6 +23,8 @@ pub struct ImageProxy {
     pub prefix: str
     /// Key produced by [[derive_proxy_key]].
     pub key: Vec<u8>
+    /// Maximum external image URLs signed in one render; `0` means unlimited.
+    pub max_urls: u64 = 0
 }
 
 /// Computes HMAC-SHA256 (RFC 2104) over a 64-byte block size using `std.crypto.Sha256`.

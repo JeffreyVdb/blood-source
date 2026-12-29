@@ -71,13 +71,21 @@ describe('Markdown', () => {
     }
   });
 
-  it('falls back to /src/ when a local /media/ image fails', () => {
-    const view = mount('<p><img src="/ada/engine/media/branch/main/logo.png" alt="Logo"></p>');
+  it('falls back to /src/ when a local /media/ image fails and keeps /wiki/raw/ links', () => {
+    const view = mount(
+      '<p><img src="/ada/engine/media/branch/main/logo.png" alt="Logo"><img src="/ada/engine/wiki/raw/diagram.png" alt="Diagram"></p>',
+    );
     try {
-      view.place.querySelector('img')!.dispatchEvent(new Event('error'));
-      const link = view.place.querySelector('a.remote-image')!;
-      expect(link.getAttribute('href')).toBe('/ada/engine/src/branch/main/logo.png');
-      expect(link.textContent).toBe('Image: Logo (can’t be shown)');
+      const imgs = view.place.querySelectorAll('img');
+      imgs[0]!.dispatchEvent(new Event('error'));
+      imgs[1]!.dispatchEvent(new Event('error'));
+      const links = view.place.querySelectorAll('a.remote-image');
+      expect(links).toHaveLength(2);
+      expect(links[0]!.getAttribute('href')).toBe('/ada/engine/src/branch/main/logo.png');
+      expect(links[0]!.textContent).toBe('Image: Logo (can’t be shown)');
+      expect(links[1]!.getAttribute('href')).toBe('/ada/engine/wiki/raw/diagram.png');
+      expect(links[1]!.getAttribute('rel')).toBe('external');
+      expect(links[1]!.textContent).toBe('Image: Diagram (can’t be shown)');
     } finally {
       view.unmount();
     }

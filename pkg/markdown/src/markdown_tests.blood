@@ -221,6 +221,28 @@ test "picture elements choose the light source and drop unsafe markup" {
 test "table width and trimmed case-insensitive size attributes" {
     same(safe("<table width=\"100%\"><tr><td><img src=\"a.png\" width=\" 120PX \" height=\"\t50% \"></td></tr></table>"),
         "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table width=\"100%\"><tbody><tr><td><img src=\"/o/r/raw/branch/main/docs/a.png\" alt=\"\" width=\"120\" height=\"50%\" loading=\"lazy\"></td></tr></tbody></table></div>\n")
+    // Size bounds: percents capped at 1..100, pixels capped at 1..2000.
+    same(safe("<table width=\"9999%\"><tr><td><img src=\"a.png\" width=\"2000px\" height=\"9999\"><img src=\"b.png\" width=\"0\" height=\"101%\"></td></tr></table>"),
+        "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table><tbody><tr><td><img src=\"/o/r/raw/branch/main/docs/a.png\" alt=\"\" width=\"2000\" loading=\"lazy\"><img src=\"/o/r/raw/branch/main/docs/b.png\" alt=\"\" loading=\"lazy\"></td></tr></tbody></table></div>\n")
+}
+
+test "picture scoping rejects negated media and never leaks across unclosed picture or later imgs" {
+    // Negated light media must not be selected.
+    same(safe("<picture><source media=\"not (prefers-color-scheme: light)\" srcset=\"dark.png\"><img alt=\"A\" src=\"fallback.png\"></picture>"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/fallback.png\" alt=\"A\" loading=\"lazy\"></p>\n")
+    // Unclosed <picture> must not override a second <img> in the same paragraph or in the next block.
+    same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"light.png\"><img alt=\"1\" src=\"a.png\"><img alt=\"2\" src=\"b.png\">\n\n<img alt=\"3\" src=\"c.png\">"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/light.png\" alt=\"1\" loading=\"lazy\"><img src=\"/o/r/raw/branch/main/docs/b.png\" alt=\"2\" loading=\"lazy\"></p>\n<img src=\"/o/r/raw/branch/main/docs/c.png\" alt=\"3\" loading=\"lazy\">\n")
+}
+
+test "image proxy max_urls caps signed external images in one render" {
+    let key = derive_proxy_key(b"secret-key-for-proxy-cap")
+    let px = ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone(), max_urls: 2 }
+    let md = "![1](https://e.org/1.png) ![2](https://e.org/2.png) ![3](https://e.org/3.png)"
+    let got = render(md, Place { links: "/o/r/src/branch/main/", images: "/o/r/raw/branch/main/", folder: "", proxy: .Some(px) })
+    let p1 = proxy_url(ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone() }, b"https://e.org/1.png") ?? ""
+    let p2 = proxy_url(ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone() }, b"https://e.org/2.png") ?? ""
+    same(got, "<p><img src=\"$p1\" alt=\"1\" loading=\"lazy\"> <img src=\"$p2\" alt=\"2\" loading=\"lazy\"> <a class=\"remote-image\" href=\"https://e.org/3.png\" rel=\"nofollow noopener noreferrer\">Image: 3</a></p>\n")
 }
 
 test "epoch proxy key derivation isolates epochs and handles empty keys" {

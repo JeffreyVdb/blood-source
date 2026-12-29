@@ -284,7 +284,9 @@ priv fn put_image(mut p: Page, place: Place, dest: [u8], alt: [u8], title: Optio
             let hash = std.bytes.find_byte(s, 0, s.len, '#')
             // slice: find_byte returns an index <= s.len.
             let target = s[0..hash]
-            if place.proxy is .Some(proxy) && proxy_url(proxy, target) is .Some(signed) {
+            if place.proxy is .Some(proxy) && (proxy.max_urls == 0 || p.proxied_urls < proxy.max_urls)
+                && proxy_url(proxy, target) is .Some(signed) {
+                p.proxied_urls += 1
                 put_img_tag(mut p, signed, alt, title, sizes)
                 return
             }

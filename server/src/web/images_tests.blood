@@ -3,7 +3,7 @@ namespace bs.web
 priv const TEST_IMAGE_KEY: [u8] = b"test-image-proxy-key-0123456789ab"
 
 priv fn proxy_route_of(url: str) -> str needs { bs.images.ImageProxy } {
-    let proxy = bs.images.ImageProxy.markdown_proxy() ?? markdown.ImageProxy { prefix: bs.images.PREFIX.clone(), key: TEST_IMAGE_KEY.to_vec() }
+    let proxy = bs.images.ImageProxy.markdown_proxy(0) ?? markdown.ImageProxy { prefix: bs.images.PREFIX.clone(), key: TEST_IMAGE_KEY.to_vec() }
     markdown.proxy_url(proxy, std.bytes.of_str(url)) ?? ""
 }
 
@@ -37,6 +37,10 @@ priv layer MockImageWire: bs.hooks.Wire {
                 headers = [("content-type", "image/png")]
                 body.push_bytes(test_png_bytes())
             },
+            "/nostore.png" => {
+                headers = [("content-type", "image/png"), ("cache-control", "no-store")]
+                body.push_bytes(test_png_bytes())
+            },
             "/page.html" => {
                 headers = [("content-type", "text/html")]
                 body.push_str("<!DOCTYPE html><html><body>nope</body></html>")
@@ -50,11 +54,30 @@ priv layer MockImageWire: bs.hooks.Wire {
 }
 
 priv layer AlwaysBusyProxy: bs.images.ImageProxy {
-    fn markdown_proxy() -> Option<markdown.ImageProxy> { .None }
+    fn markdown_proxy(_max_urls: u64) -> Option<markdown.ImageProxy> { .None }
+    fn cache_mark() -> str { "p0" }
+    fn admit_preview(_person: i64) -> Option<i64> { .None }
+    fn lookup_cached(_sig: str, _enc: str) -> Option<bs.images.Fetched> fails { bs.images.Problem } { .None }
     fn fetch(_sig: str, _enc: str) -> bs.images.Fetched fails { bs.images.Problem } { fail .TooBusy }
 }
 
-test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
+priv layer EpochClock(now_ns: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
+    fn now() -> u64 { now_ns.with { a => a.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: (1_700_000_000_000_000_000u64 + now_ns.with { a => a.load(.Acquire) }).to_i64() }
+    }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+
+test "image proxy route redacts logs, serves zero-copy 304/HEAD/no-store, Retry-After 503, and uniform 404" {
+    // Access log redaction: neither signature nor encoded target URL is logged.
+    let sig = "a".repeat(64)
+    let raw = "/api/blood-source/v1/image/$sig/aHR0cHM6Ly9wcml2YXRlLmV4YW1wbGUvc2VjcmV0P3Rva2VuPVhZWg"
+    assert logged_path(raw, bs.web.images.ROUTE) == "/api/blood-source/v1/image/[redacted]"
+    assert logged_path("$raw/extra", "") == "/api/blood-source/v1/image/[redacted]"
+    assert logged_path("/ada/engine", "/{owner}/{repo}") == "/ada/engine"
+
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web-img")?
         defer { tmp.close()? }
@@ -69,7 +92,7 @@ test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
             bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
         } {
-            provide { bs.images.ImageProxy.Live(true, TEST_IMAGE_KEY.to_vec(), []) } {
+            provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: TEST_IMAGE_KEY.to_vec() }) } {
                 provide { Site(db, setup) } {
                     let png_path = proxy_route_of("https://cdn.example.org/pic.png")
                     let png = httpd.Request.get(png_path).send()?
@@ -84,7 +107,7 @@ test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
                     let etag = png.header("ETag") ?? ""
                     assert etag.len() == 34 && png.body.view_of() == test_png_bytes()
 
-                    // ETag 304 (exact, weak, wildcard) and HEAD empty body.
+                    // ETag 304 (exact, weak, wildcard) and HEAD empty body without copying payload.
                     assert httpd.Request.get(png_path).with_header("If-None-Match", etag).send()?.status == 304
                     assert httpd.Request.get(png_path).with_header("If-None-Match", "W/$etag").send()?.status == 304
                     assert httpd.Request.get(png_path).with_header("If-None-Match", "*").send()?.status == 304
@@ -99,12 +122,15 @@ test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
                     assert svg.header("Content-Security-Policy") == .Some(NOTHING_RUNS_IN_SVG)
                     assert svg.header("Cache-Control") == .Some("private, max-age=120")
 
-                    // Error status mappings (upstream failures map to 404, not 502; errors carry no-store + nosniff).
+                    let nostore = httpd.Request.get(proxy_route_of("https://cdn.example.org/nostore.png")).send()?
+                    assert nostore.status == 200 && nostore.header("Cache-Control") == .Some("private, no-store")
+
+                    // Error status mappings: Blocked and UpstreamFailed both answer 404 (no internal DNS oracle).
                     let bad_sig = "/api/blood-source/v1/image/${"0".repeat(64)}/aHR0cHM6Ly9jZG4uZXhhbXBsZS5vcmcvcGljLnBuZw"
                     let bad_reply = httpd.Request.get(bad_sig).send()?
                     assert bad_reply.status == 403 && bad_reply.header("Cache-Control") == .Some("no-store")
                     assert bad_reply.header("X-Content-Type-Options") == .Some("nosniff")
-                    assert httpd.Request.get(proxy_route_of("https://internal.example/a.png")).send()?.status == 403
+                    assert httpd.Request.get(proxy_route_of("https://internal.example/a.png")).send()?.status == 404
                     assert httpd.Request.get(proxy_route_of("https://cdn.example.org/too-large")).send()?.status == 413
                     assert httpd.Request.get(proxy_route_of("https://cdn.example.org/page.html")).send()?.status == 415
                     assert httpd.Request.get(proxy_route_of("https://cdn.example.org/down")).send()?.status == 404
@@ -118,14 +144,17 @@ test "image proxy route serves headers, ETag 304, HEAD, and status mapping" {
             }
             provide { AlwaysBusyProxy } {
                 provide { Site(db, setup) } {
-                    assert httpd.Request.get(proxy_route_of("https://cdn.example.org/pic.png")).send()?.status == 503
+                    let busy = httpd.Request.get(proxy_route_of("https://cdn.example.org/pic.png")).send()?
+                    assert busy.status == 503
+                    assert busy.header("Retry-After") == .Some("${bs.images.RETRY_AFTER_SECONDS}")
+                    assert busy.header("Cache-Control") == .Some("no-store")
                 }
             }
         }
     }
 }
 
-test "README page rewrites external badge URL to signed proxy route and serves SVG" {
+test "cached README page rotates signed image URLs across epochs and preview caps URLs and rate per user" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web-img-readme")?
         defer { tmp.close()? }
@@ -138,28 +167,59 @@ test "README page rewrites external badge URL to signed proxy route and serves S
         let encoded = std.enc.base64_str(std.bytes.of_str(md), .Standard)
         let _ = expect(v.town, v.town.bob, "POST", "/api/v1/repos/bob/square/contents/README.md", "{\"content\":\"$encoded\"}", 201)?
 
+        let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+        defer std.sync.Shared.release_atomic(move now_ns)
         let setup = Setup { data: data.clone(), prebake_assets: false }
-        provide {
-            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
-        } {
-            provide { bs.images.ImageProxy.Live(true, TEST_IMAGE_KEY.to_vec(), []) } {
-                provide { Site(db, setup) } {
-                    let page = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
-                    assert page.status == 200
-                    let html = std.json.Cursor.new(page.body).field("readme")?.field("html")?.as_str()?
-                    assert html.contains("<img src=\"/api/blood-source/v1/image/")
-                    assert !html.contains("<img src=\"https://img.shields.io/")
-                    let expected_src = proxy_route_of("https://img.shields.io/badge/build-passing-green.svg")
-                    assert html.contains("<img src=\"$expected_src\"")
+        provide { EpochClock(now_ns) } {
+            provide {
+                NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+                bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
+                bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
+                bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
+            } {
+                provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: TEST_IMAGE_KEY.to_vec() }) } {
+                    provide { Site(db, setup) } {
+                        // Epoch E: page cache stores epoch-E signed badge URL.
+                        let page0 = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
+                        assert page0.status == 200
+                        let html0 = std.json.Cursor.new(page0.body).field("readme")?.field("html")?.as_str()?
+                        let src0 = proxy_route_of("https://img.shields.io/badge/build-passing-green.svg")
+                        assert html0.contains("<img src=\"$src0\"")
+                        assert !html0.contains("<img src=\"https://img.shields.io/")
 
-                    let badge = httpd.Request.get(expected_src).send()?
-                    assert badge.status == 200
-                    assert badge.header("Content-Type") == .Some("image/svg+xml")
-                    assert badge.header("Content-Security-Policy") == .Some(NOTHING_RUNS_IN_SVG)
-                    assert badge.body.view_of() == test_badge_svg()
+                        let badge0 = httpd.Request.get(src0).send()?
+                        assert badge0.status == 200
+                        assert badge0.header("Content-Type") == .Some("image/svg+xml")
+                        assert badge0.header("Content-Security-Policy") == .Some(NOTHING_RUNS_IN_SVG)
+                        assert badge0.body.view_of() == test_badge_svg()
+
+                        // Advance 48h (2 epochs): cached page must rotate to a fresh signature, not serve expired src0.
+                        let _ = now_ns.with { a => a.fetch_add(2 * bs.images.EPOCH_SECONDS * 1_000_000_000, .Release) }
+                        assert httpd.Request.get(src0).send()?.status == 403
+                        let page2 = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
+                        assert page2.status == 200
+                        let html2 = std.json.Cursor.new(page2.body).field("readme")?.field("html")?.as_str()?
+                        let src2 = proxy_route_of("https://img.shields.io/badge/build-passing-green.svg")
+                        assert src2 != src0 && html2.contains("<img src=\"$src2\"") && !html2.contains(src0)
+                        assert httpd.Request.get(src2).send()?.status == 200
+
+                        // Preview signing caps external URLs per request and rate-limits previews per user.
+                        let many = ""
+                        for i in 0..25u64 { many.push("![$i](https://cdn.example.org/p$i.png) ") }
+                        let body = "{\"text\":\"$many\"}"
+                        let prev = site_send(v.town.carol, "POST", "/api/blood-source/v1/repos/bob/square/rendered", body)?
+                        assert prev.status == 200
+                        let prev_html = std.json.Cursor.new(prev.body).field("html")?.as_str()?
+                        assert prev_html.split("<img src=\"/api/blood-source/v1/image/").len() == bs.images.PREVIEW_MAX_URLS + 1
+                        assert prev_html.split("class=\"remote-image\"").len() == 6
+
+                        let tiny = "{\"text\":\"hi\"}"
+                        for _ in 1..bs.images.PREVIEW_PER_MINUTE {
+                            assert site_send(v.town.carol, "POST", "/api/blood-source/v1/repos/bob/square/rendered", tiny)?.status == 200
+                        }
+                        let limited = site_send(v.town.carol, "POST", "/api/blood-source/v1/repos/bob/square/rendered", tiny)?
+                        assert limited.status == 429 && limited.header("Retry-After") is .Some(_)
+                    }
                 }
             }
         }

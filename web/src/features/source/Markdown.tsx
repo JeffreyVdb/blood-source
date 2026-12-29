@@ -148,6 +148,10 @@ function putLink(img: HTMLImageElement, why: Why) {
     } else {
       const [, before, rest] = /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(src) ?? [];
       if (before && rest) words.href = `${before}src${rest}`;
+      else if (/^\/[^/]+\/[^/]+\/wiki\/raw\/.+$/.test(src)) {
+        words.href = src;
+        words.rel = 'external';
+      }
     }
   }
   img.replaceWith(words);

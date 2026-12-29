@@ -27,7 +27,7 @@ priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around
         bs.web.Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}),
         bs.web.NoVault, bs.web.NoWire, bs.web.NoPayloads,
     } {
-        provide { bs.images.ImageProxy.Live(true, b"test-image-proxy-key-0123456789ab".to_vec(), []) } {
+        provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
             provide { bs.web.Site(db, setup) } { r.send()? }
         }
     }

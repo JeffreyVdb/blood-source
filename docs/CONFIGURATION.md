@@ -101,8 +101,10 @@ allowed_hosts = "ci.example.com, 10.1.0.0/16"
 
 By default, external images and badges in Markdown are fetched through this server's HMAC-signed image proxy rather than directly by visitors' browsers. This keeps remote hosts from learning who reads a page and preserves the strict `img-src 'self' data:` content security policy.
 
-- The proxy refuses internal, private, and self-addressed hosts (SSRF protection), allows only default HTTP/HTTPS ports (80/443), rotates signing keys every 24 hours (with a 24–48 hour grace window), and stops downloads at 5 MiB.
-- Responses are sniffed for image bytes, cached privately (`Cache-Control: private`), and SVGs are sandboxed so no script can run inside them.
+- The proxy refuses internal, private, and self-addressed hosts (including this machine's own interface addresses, failing closed until configured self hostnames resolve), allows only default HTTP/HTTPS ports (80/443), rotates signing keys every 24 hours (with a 24–48 hour grace window), and stops downloads at 5 MiB.
+- Upstream fetches move off the short-request pool into the download lane after checking capacity (at most a quarter of `http.workers` and half of `http.downloads`, capped at 16, and at most 8 concurrent DNS lookups), answering `503` with `Retry-After` immediately when busy. Markdown previews are capped at 20 signed external URLs per request and 60 previews per person per minute.
+- Responses are sniffed for image bytes, kept in a dedicated bounded cache (at most a quarter of `cache.memory_mb`, capped at 16 MiB; responses over 1 MiB or marked `Cache-Control: no-store` are not cached; positive cache lifetimes are clamped to 60–3600 seconds), served with `Cache-Control: private`, and SVGs are sandboxed so no script can run inside them.
+- Blood Source redacts `/api/blood-source/v1/image/` paths in its own access logs. If you place a reverse proxy in front of Blood Source, configure it not to log `/api/blood-source/v1/image/` paths if private repositories contain sensitive image URLs.
 - On servers without internet access, set `markdown.image_proxy = false` (or `BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY=false`). External images then fall back to links and the proxy makes no outbound requests.
 
 ## Behind a proxy

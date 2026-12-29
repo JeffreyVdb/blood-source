@@ -30,8 +30,7 @@ priv fn put_html(mut p: Page, place: Place, s: [u8]) {
             // slice: `name_end` begins to look there.
             let name = lower_of(s[lt + 2..end])
             if name == "picture" {
-                if p.picture_depth > 0 { p.picture_depth -= 1 }
-                if p.picture_depth == 0 { p.picture_light = .None }
+                if !p.pictures.is_empty() { let _ = p.pictures.pop() ?? (0, .None) }
             } else if element_of(name) is .Some(el) { end_raw(mut p, el) }
             i = std.bytes.find_byte(s, end, s.len, '>') + 1
         } else {
@@ -118,14 +117,16 @@ priv fn start_tag(mut p: Page, place: Place, s: [u8], from: u64) -> u64 {
         return i
     }
     if name == "picture" {
-        p.picture_depth += 1
-        if p.picture_depth == 1 { p.picture_light = .None }
+        if p.pictures.len() < MOST_DEPTH { p.pictures.push((p.open.len(), .None)) }
         return i
     }
     if name == "source" {
-        if p.picture_depth > 0 && p.picture_light is .None && is_light_media(given_as(given, "media")) {
-            if first_srcset(given_as(given, "srcset")) is .Some(light_src) {
-                p.picture_light = .Some(light_src)
+        if !p.pictures.is_empty() {
+            let top = p.pictures.len() - 1
+            if p.pictures[top].0 == p.open.len() && p.pictures[top].1 is .None && is_light_media(given_as(given, "media")) {
+                if first_srcset(given_as(given, "srcset")) is .Some(light_src) {
+                    p.pictures[top].1 = .Some(light_src)
+                }
             }
         }
         return i
@@ -143,7 +144,10 @@ priv fn is_light_media(media: Option<[u8]>) -> bool {
         compact.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
     }
     let s = compact.view_of()
-    find(s, b"prefers-color-scheme:light") is .Some(_) && find(s, b"dark") is .None
+    find(s, b"prefers-color-scheme:light") is .Some(_)
+        && find(s, b"dark") is .None
+        && find(s, b"not") is .None
+        && std.bytes.find_byte(s, 0, s.len, ',') >= s.len
 }
 
 priv fn first_srcset(srcset: Option<[u8]>) -> Option<str> {
@@ -189,7 +193,15 @@ priv fn start_element(mut p: Page, place: Place, el: El, given: Given) {
         put_size(mut attrs, "height", given)
         put_word(mut attrs, "align", given, ["left", "right", "center", "middle", "top", "bottom"])
         let nothing: [u8] = b""
-        let light: Option<str> = if p.picture_depth > 0 { p.picture_light.clone() } else { .None }
+        let light: Option<str> = .None
+        if !p.pictures.is_empty() {
+            let top = p.pictures.len() - 1
+            if p.pictures[top].0 == p.open.len() {
+                light = p.pictures[top].1.clone()
+                // Consume the source so an unclosed <picture> cannot override later <img> tags.
+                p.pictures[top].1 = .None
+            }
+        }
         if light is .Some(light_src) {
             let light_bytes: [u8] = light_src
             put_image(mut p, place, light_bytes, given_as(given, "alt") ?? nothing, given_as(given, "title"), attrs.view_of())
@@ -245,7 +257,7 @@ priv fn put_number(mut attrs: std.bytes.Bytes, name: str, given: Given, most: u6
     if n > 0 && n <= most && n == v.len { put_attr(mut attrs, name, v) }
 }
 
-/// Pixels or percent: `120`, `120px`, `50%`.
+/// Pixels or percent: `120`, `120px`, `50%`. Pixels are capped at 2000, percents at 100.
 priv fn put_size(mut attrs: std.bytes.Bytes, name: str, given: Given) {
     let raw = given_as(given, name) ?? return
     let from: u64 = 0
@@ -256,10 +268,16 @@ priv fn put_size(mut attrs: std.bytes.Bytes, name: str, given: Given) {
     let v = raw[from..to]
     let n = digits_of(v)
     if n == 0 || n > 4 { return }
+    let val: u64 = 0
+    for k in 0..n { val = val * 10 + (v[k] - '0').to_u64() }
+    if val == 0 { return }
     // slice: digits_of returns n <= v.len.
     let unit = v[n..v.len]
-    if unit.len == 0 || std.bytes.eq(lower_of(unit), "px") { put_attr(mut attrs, name, v[0..n]) }
-    else if std.bytes.eq(unit, "%") { put_attr(mut attrs, name, v) }
+    if unit.len == 0 || std.bytes.eq(lower_of(unit), "px") {
+        if val <= 2000 { put_attr(mut attrs, name, v[0..n]) }
+    } else if std.bytes.eq(unit, "%") {
+        if val <= 100 { put_attr(mut attrs, name, v) }
+    }
 }
 
 priv fn digits_of(v: [u8]) -> u64 {

@@ -1,24 +1,26 @@
 /// Signed, SSRF-hardened proxy for external images and badges in Markdown.
 ///
-/// External image URLs are signed with HMAC-SHA256 using a key derived from `<data>/secret-key`.
-/// On every request and redirect hop, DNS is resolved once, every returned address is checked
-/// against [[bs.hooks.is_internal]] (never consulting `Wire.allowed()`), and the upstream
-/// connection is pinned to the validated IP address.
+/// External image URLs are signed with daily rotating HMAC-SHA256 keys derived from `<data>/secret-key`.
+/// On every request and redirect hop, DNS is resolved once, every returned address is checked against
+/// [[bs.hooks.is_internal]] and this server's own addresses (never consulting `Wire.allowed()`), and the
+/// upstream connection is pinned to the validated IP address.
 namespace bs.images
 
 /// Route prefix where the server serves signed external images.
 pub const PREFIX: str = markdown.IMAGE_PROXY_PREFIX
 /// Largest upstream response body accepted by the proxy (5 MiB).
 pub const MAX_BODY: u64 = 5 * 1024 * 1024
+/// Largest response body kept in the image proxy's dedicated cache (1 MiB).
+pub const MAX_CACHED_BODY: u64 = 1 * 1024 * 1024
+/// Upper bound on total memory held by the image proxy's dedicated cache (16 MiB).
+pub const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024
 /// Maximum number of HTTP redirects followed after the initial request.
 pub const MAX_REDIRECTS: u64 = 4
 /// Connection and DNS lookup timeout per hop, in milliseconds.
 pub const CONNECT_MS: u32 = 5_000
 /// Overall wall-clock deadline across all hops, in milliseconds.
 pub const TOTAL_MS: u32 = 10_000
-/// Nominal lower bound documented for cached images, in seconds.
-pub const MIN_CACHE_SECONDS: u64 = 300
-/// Floor when upstream explicitly sends a short `max-age`, `no-cache`, or `no-store`.
+/// Floor when upstream sends a short positive `max-age` or `no-cache`, in seconds.
 priv const SHORT_CACHE_SECONDS: u64 = 60
 /// Default cache lifetime when upstream sends no usable `Cache-Control` directive.
 pub const DEFAULT_CACHE_SECONDS: u64 = 600
@@ -28,26 +30,78 @@ pub const MAX_CACHE_SECONDS: u64 = 3600
 pub const NEGATIVE_CACHE_SECONDS: u64 = 30
 /// Signing key rotation window in seconds (24 hours; current and previous epoch accepted, 24-48h grace).
 pub const EPOCH_SECONDS: u64 = 86_400
+/// Upper bound on concurrent upstream image fetches across the server.
+pub const MAX_CONCURRENT_TOTAL: u64 = 16
+/// Maximum concurrent upstream fetches to one host.
+pub const MAX_CONCURRENT_PER_HOST: u64 = 6
+/// Maximum concurrent DNS lookups for external image hosts (leaves room for webhooks and sign-in).
+pub const MAX_CONCURRENT_DNS: u64 = 8
+/// Distinct negative owner buckets used in `copenssl.look_up` (2 * 4 = 8 max slots of 24).
+priv const DNS_OWNER_BUCKETS: u64 = 2
+/// Maximum external image URLs signed in a single Markdown preview request.
+pub const PREVIEW_MAX_URLS: u64 = 20
+/// Maximum Markdown preview requests per person (including agents) per minute.
+pub const PREVIEW_PER_MINUTE: u64 = 60
+/// Suggested wait in seconds when answering 503 TooBusy.
+pub const RETRY_AFTER_SECONDS: u64 = 2
 /// How long resolved IPs of the server's own public hostnames stay cached (5 minutes).
 priv const SELF_IP_TTL_NS: u64 = 300_000_000_000
-/// Retry interval when resolving a self-hostname fails transiently (15 seconds).
+/// Retry interval when refreshing a previously resolved self-hostname fails transiently (15 seconds).
 priv const SELF_IP_RETRY_NS: u64 = 15_000_000_000
-/// Maximum concurrent upstream fetches across the whole server.
-pub const MAX_CONCURRENT_TOTAL: u64 = 32
-/// Maximum concurrent upstream fetches to one host.
-pub const MAX_CONCURRENT_PER_HOST: u64 = 8
-/// Maximum requests waiting for an upstream slot or an in-flight duplicate fetch.
-priv const MAX_WAITERS: u64 = 64
-/// Cooperative yield interval while waiting for a slot or in-flight duplicate fetch.
-priv const WAIT_STEP_MS: i64 = 10
+/// Maximum number of per-user preview windows tracked before pruning stale entries.
+priv const MAX_PREVIEW_ENTRIES: u64 = 1024
 
-/// A validated image ready to be returned to the browser.
-pub struct Fetched {
+/// Maximum concurrent image fetches derived from `http.workers` and `http.downloads`:
+/// at most a quarter of `workers` and half of `downloads`, capped at 16.
+pub fn max_concurrent_for(workers: u64, downloads: u64) -> u64 {
+    std.num.clamp<u64>(std.num.min(workers / 4, downloads / 2), 1, MAX_CONCURRENT_TOTAL)
+}
+
+/// Dedicated image cache limit derived from `cache.memory_mb`: at most a quarter, capped at 16 MiB.
+pub fn cache_limit_for(browse_cache_bytes: u64) -> u64 {
+    std.num.min<u64>(MAX_CACHE_BYTES, browse_cache_bytes / 4)
+}
+
+/// Extracts non-internal interface IP literals from `(interface, address)` pairs (such as `own_addresses`).
+pub fn public_interface_ips(pairs: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (_, raw) in pairs {
+        let pct = raw.find("%") ?? raw.len()
+        // slice: pct is either the index of ASCII '%' or raw.len().
+        let clean = raw[0..pct].trim()
+        if (try std.sys.IpAddr.parse(clean)) is .Ok(ip) && !bs.hooks.is_internal(ip) {
+            let text = ip.text()
+            if !out.any({ h => h == text }) { out.push(text) }
+        }
+    }
+    out
+}
+
+/// Configuration for [[ImageProxy.Live]].
+pub struct Options {
+    pub enabled: bool = false,
+    pub key: Vec<u8> = [],
+    pub self_hosts: Vec<str> = [],
+    pub max_concurrent: u64 = MAX_CONCURRENT_TOTAL,
+    pub cache_bytes: u64 = MAX_CACHE_BYTES,
+}
+
+/// A validated image backed by a shared buffer slice so 304, HEAD, and cache hits never copy bytes.
+pub linear struct Fetched {
     pub content_type: str,
     pub is_svg: bool,
     pub etag: str,
+    /// `0` means `no-store` (do not cache in browser or proxy).
     pub max_age: u64,
-    pub body: Vec<u8>,
+    pub body: std.sync.Shared<Vec<u8>>,
+    pub body_from: u64,
+    pub body_len: u64,
+}
+
+/// Releases the shared backing buffer of `f`.
+pub fn Fetched.release(move f: Fetched) {
+    let Fetched { body, .. } = move f
+    std.sync.Shared.release(move body)
 }
 
 /// Why a proxied image request could not be served.
@@ -64,112 +118,113 @@ pub enum Problem {
 
 /// Fetches signed external images for Markdown pages.
 pub shareable service ImageProxy {
-    /// Signing settings for [[markdown.Place.proxy]], or `None` when the proxy is disabled.
-    fn markdown_proxy() -> Option<markdown.ImageProxy>;
-    /// Verifies `signature` over `encoded`, checks the cache, and fetches the image safely.
+    /// Signing settings for [[markdown.Place.proxy]], or `None` when disabled. `max_urls == 0` is unlimited.
+    fn markdown_proxy(max_urls: u64) -> Option<markdown.ImageProxy>;
+    /// Cache key discriminator encoding proxy state and current signing epoch (`"p0"` when disabled).
+    fn cache_mark() -> str;
+    /// Per-user rate limit for Markdown previews; `None` if admitted, `Some(seconds)` for `Retry-After`.
+    fn admit_preview(person: i64) -> Option<i64>;
+    /// Fast-path signature verification and cache lookup (zero network I/O). `None` means a cache miss.
+    fn lookup_cached(signature: str, encoded: str) -> Option<Fetched> fails { Problem };
+    /// Verifies `signature`, checks cache, and fetches the image safely without sleeping for slots.
     fn fetch(signature: str, encoded: str) -> Fetched fails { Problem };
 }
 
 /// Disables the external image proxy.
 pub layer ImageProxy.Off: ImageProxy {
-    fn markdown_proxy() -> Option<markdown.ImageProxy> { .None }
+    fn markdown_proxy(_max_urls: u64) -> Option<markdown.ImageProxy> { .None }
+    fn cache_mark() -> str { "p0" }
+    fn admit_preview(_person: i64) -> Option<i64> { .None }
+    fn lookup_cached(_signature: str, _encoded: str) -> Option<Fetched> fails { Problem } { fail .Disabled }
     fn fetch(_signature: str, _encoded: str) -> Fetched fails { Problem } { fail .Disabled }
 }
 
 priv struct Slots {
     total: u64,
-    waiters: u64,
+    dns_active: u64,
     hosts: Vec<(str, u64)>,
-    in_flight: Vec<str>,
     self_ips: Vec<std.sys.IpAddr>,
+    self_ips_ready: bool,
+    self_ips_refreshing: bool,
     self_ips_until_ns: u64,
+    previews: Vec<(i64, u64, u64)>,
 }
-
-@derive(Copy, Eq)
-priv enum SlotTurn { Go, Wait, Full }
 
 priv struct PreparedFetch {
     initial: bs.hooks.Place,
     cache_key: str,
 }
 
-priv enum AcquireStep {
-    Hit(Result<Fetched, Problem>),
-    Go,
-    Wait,
-    TooBusy,
-}
-
-/// Live external image proxy backed by [[bs.hooks.Wire]], [[bs.browse.Cache]], and [[std.sys.Clock]].
-pub layer ImageProxy.Live(
-    enabled: bool,
-    key: Vec<u8>,
-    self_hosts: Vec<str>,
-): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
+/// Live external image proxy backed by [[bs.hooks.Wire]], [[std.sys.Clock]], and a dedicated cache.
+pub layer ImageProxy.Live(opts: Options): ImageProxy needs { bs.hooks.Wire, std.sys.Clock } {
     let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
-    defer drop_slots(move slots)
+    let cache: std.sync.Shared<std.sync.Mutex<ImageShelf>> = new_image_cache_for(opts)
+    let max_total: u64 = clamped_total(opts)
+    let max_per_host: u64 = clamped_per_host(opts)
+    defer drop_state_pair(move slots, move cache)
 
-    fn markdown_proxy() -> Option<markdown.ImageProxy> {
-        current_markdown_proxy(enabled, key)
+    fn markdown_proxy(max_urls: u64) -> Option<markdown.ImageProxy> {
+        current_markdown_proxy(opts.enabled, opts.key, max_urls)
     }
 
-    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
-        fetch_live(slots, enabled, key, self_hosts, signature, encoded, CONNECT_MS)?
-    }
-}
-
-/// Same as [[ImageProxy.Live]], with a configurable slot wait timeout for tests.
-priv layer LiveWithWait(
-    enabled: bool,
-    key: Vec<u8>,
-    wait_ms: u32,
-): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
-    let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
-    defer drop_slots(move slots)
-
-    fn markdown_proxy() -> Option<markdown.ImageProxy> {
-        current_markdown_proxy(enabled, key)
+    fn cache_mark() -> str {
+        current_cache_mark(opts.enabled, opts.key)
     }
 
-    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
-        fetch_live(slots, enabled, key, [], signature, encoded, wait_ms)?
-    }
-}
-
-/// Same as [[LiveWithWait]], signaling `waited` when a caller first enters the wait loop.
-priv layer LiveSignaling(
-    enabled: bool,
-    key: Vec<u8>,
-    wait_ms: u32,
-    waited: std.sync.Channel<u8>,
-): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
-    let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
-    defer drop_slots(move slots)
-
-    fn markdown_proxy() -> Option<markdown.ImageProxy> {
-        current_markdown_proxy(enabled, key)
+    fn admit_preview(person: i64) -> Option<i64> {
+        check_preview_limit(slots, person, std.sys.Clock.now())
     }
 
-    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
-        let prep = prepare_fetch(enabled, key, signature, encoded)?
-        let wait_deadline = std.u64.saturating_add(std.perf.now_ns(), wait_ms.to_u64() * 1_000_000)
-        let is_waiting = false
-        loop {
-            match step_acquire(slots, prep.cache_key, prep.initial.host, wait_deadline, is_waiting) {
-                .Hit(hit) => return hit?,
-                .Go => break,
-                .TooBusy => fail .TooBusy,
-                .Wait => {
-                    if !is_waiting {
-                        let _ = waited.send(1u8)
-                        is_waiting = true
-                    }
-                    std.time.sleep(std.time.millis(WAIT_STEP_MS))
-                },
-            }
+    fn lookup_cached(signature: str, encoded: str) -> Option<Fetched> fails { Problem } {
+        let prep = prepare_fetch(opts.enabled, opts.key, signature, encoded)?
+        match get_cached(cache, prep.cache_key, std.sys.Clock.now()) {
+            .Some(.Ok(img)) => return .Some(move img),
+            .Some(.Err(p)) => fail p,
+            .None => (),
         }
-        finish_fetch(slots, [], prep)?
+        // Decline before moving into the Download lane so busy image traffic cannot queue and cut downloads.
+        if !has_slot(slots, prep.initial.host, max_total, max_per_host) {
+            fail .TooBusy
+        }
+        .None
     }
+
+    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
+        fetch_live(slots, cache, opts, max_total, max_per_host, signature, encoded)?
+    }
+}
+
+priv fn new_image_cache_for(opts: Options) -> std.sync.Shared<std.sync.Mutex<ImageShelf>> {
+    new_image_cache(std.num.min(opts.cache_bytes, MAX_CACHE_BYTES))
+}
+
+priv fn clamped_total(opts: Options) -> u64 {
+    std.num.clamp<u64>(opts.max_concurrent, 1, MAX_CONCURRENT_TOTAL)
+}
+
+priv fn clamped_per_host(opts: Options) -> u64 {
+    std.num.min<u64>(MAX_CONCURRENT_PER_HOST, clamped_total(opts))
+}
+
+priv fn new_slots() -> std.sync.Shared<std.sync.Mutex<Slots>> {
+    std.sync.Shared.new_mutex<Slots>(Slots {
+        total: 0,
+        dns_active: 0,
+        hosts: [],
+        self_ips: [],
+        self_ips_ready: false,
+        self_ips_refreshing: false,
+        self_ips_until_ns: 0,
+        previews: [],
+    })
+}
+
+priv fn drop_state_pair(
+    move slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    move cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>,
+) {
+    std.sync.Shared.release_mutex(move slots)
+    drop_image_cache(move cache)
 }
 
 priv fn epoch_of(wall: std.time.Timestamp) -> u64 {
@@ -177,10 +232,46 @@ priv fn epoch_of(wall: std.time.Timestamp) -> u64 {
     (wall.ns.to_u64() / 1_000_000_000) / EPOCH_SECONDS
 }
 
-priv fn current_markdown_proxy(enabled: bool, key: [u8]) -> Option<markdown.ImageProxy> needs { std.sys.Clock } {
+priv fn current_markdown_proxy(enabled: bool, key: [u8], max_urls: u64) -> Option<markdown.ImageProxy> needs { std.sys.Clock } {
     if !enabled || key.is_empty() { return .None }
     let epoch = epoch_of(std.sys.Clock.wall())
-    .Some(markdown.ImageProxy { prefix: PREFIX.clone(), key: markdown.derive_epoch_key(key, epoch) })
+    .Some(markdown.ImageProxy { prefix: PREFIX.clone(), key: markdown.derive_epoch_key(key, epoch), max_urls })
+}
+
+priv fn current_cache_mark(enabled: bool, key: [u8]) -> str needs { std.sys.Clock } {
+    if !enabled || key.is_empty() { return "p0" }
+    let epoch = epoch_of(std.sys.Clock.wall())
+    let ek = markdown.derive_epoch_key(key, epoch)
+    let tag = std.enc.hex_str(markdown.hmac_sha256(ek, std.bytes.of_str(PREFIX)))
+    // slice: 64-byte ASCII hex HMAC-SHA256 digest.
+    "p1:$epoch:${tag[0..16]}"
+}
+
+priv fn check_preview_limit(slots: std.sync.Shared<std.sync.Mutex<Slots>>, person: i64, now_ns: u64) -> Option<i64> {
+    let now_s = now_ns / 1_000_000_000
+    let minute = now_s / 60
+    let left = std.num.max<u64>(1, 60 - (now_s % 60)).to_i64()
+    slots.with_mutex({ mut st =>
+        for i in 0..st.previews.len() {
+            if st.previews[i].0 == person {
+                if st.previews[i].1 == minute {
+                    if st.previews[i].2 >= PREVIEW_PER_MINUTE { return Option<i64>.Some(left) }
+                    st.previews[i].2 += 1
+                    return Option<i64>.None
+                }
+                st.previews[i] = (person, minute, 1)
+                return Option<i64>.None
+            }
+        }
+        if st.previews.len() >= MAX_PREVIEW_ENTRIES {
+            st.previews.retain({ entry => entry.1 == minute })
+        }
+        if st.previews.len() >= MAX_PREVIEW_ENTRIES {
+            let _ = (try st.previews.remove(0)).is_ok()
+        }
+        st.previews.push((person, minute, 1))
+        Option<i64>.None
+    })
 }
 
 priv fn verify_for_now(key: [u8], signature: str, encoded: str, wall: std.time.Timestamp) -> Option<str> {
@@ -198,32 +289,6 @@ priv fn allowed_port(place: bs.hooks.Place) -> bool {
     if place.is_secure { place.port == 443 } else { place.port == 80 }
 }
 
-priv fn fetch_live(
-    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
-    enabled: bool,
-    key: Vec<u8>,
-    self_hosts: Vec<str>,
-    signature: str,
-    encoded: str,
-    wait_ms: u32,
-) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
-    let prep = prepare_fetch(enabled, key, signature, encoded)?
-    let wait_deadline = std.u64.saturating_add(std.perf.now_ns(), wait_ms.to_u64() * 1_000_000)
-    let is_waiting = false
-    loop {
-        match step_acquire(slots, prep.cache_key, prep.initial.host, wait_deadline, is_waiting) {
-            .Hit(hit) => return hit?,
-            .Go => break,
-            .TooBusy => fail .TooBusy,
-            .Wait => {
-                is_waiting = true
-                std.time.sleep(std.time.millis(WAIT_STEP_MS))
-            },
-        }
-    }
-    finish_fetch(slots, self_hosts, prep)?
-}
-
 priv fn prepare_fetch(
     enabled: bool,
     key: Vec<u8>,
@@ -238,104 +303,82 @@ priv fn prepare_fetch(
     PreparedFetch { initial, cache_key }
 }
 
-priv fn step_acquire(
+priv fn fetch_live(
     slots: std.sync.Shared<std.sync.Mutex<Slots>>,
-    cache_key: str,
-    host: str,
-    wait_deadline: u64,
-    is_waiting: bool,
-) -> AcquireStep needs { bs.browse.Cache, std.sys.Clock } {
-    if get_cached(cache_key, std.sys.Clock.now()) is .Some(hit) {
-        if is_waiting { stop_waiting(slots) }
-        return .Hit(hit)
+    cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>,
+    opts: Options,
+    max_total: u64,
+    max_per_host: u64,
+    signature: str,
+    encoded: str,
+) -> Fetched needs { bs.hooks.Wire, std.sys.Clock } fails { Problem } {
+    let prep = prepare_fetch(opts.enabled, opts.key, signature, encoded)?
+    if get_cached(cache, prep.cache_key, std.sys.Clock.now()) is .Some(hit) {
+        return move hit?
     }
-    match try_enter(slots, cache_key, host, is_waiting) {
-        .Go => .Go,
-        .Full => {
-            if is_waiting { stop_waiting(slots) }
-            .TooBusy
-        },
-        .Wait => {
-            if std.perf.now_ns() >= wait_deadline {
-                stop_waiting(slots)
-                return .TooBusy
-            }
-            .Wait
-        },
+    if !try_enter(slots, prep.initial.host, max_total, max_per_host) {
+        fail .TooBusy
     }
-}
-
-priv fn finish_fetch(
-    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
-    self_hosts: Vec<str>,
-    prep: PreparedFetch,
-) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
     let now = std.sys.Clock.now()
     let deadline_ns = std.u64.saturating_add(now, TOTAL_MS.to_u64() * 1_000_000)
     let active_host = prep.initial.host.clone()
-    let outcome = try do_hops(slots, self_hosts, prep.cache_key, prep.initial, deadline_ns, mut active_host)
-    leave_slot(slots, prep.cache_key, active_host)
-    outcome?
+    let outcome = try do_hops(slots, cache, opts.self_hosts, max_per_host, prep.cache_key, prep.initial, deadline_ns, mut active_host)
+    leave_slot(slots, active_host)
+    move outcome?
 }
 
-priv fn new_slots() -> std.sync.Shared<std.sync.Mutex<Slots>> {
-    std.sync.Shared.new_mutex<Slots>(Slots { total: 0, waiters: 0, hosts: [], in_flight: [], self_ips: [], self_ips_until_ns: 0 })
-}
-
-priv fn drop_slots(move slots: std.sync.Shared<std.sync.Mutex<Slots>>) {
-    std.sync.Shared.release_mutex(move slots)
-}
-
-priv fn try_enter(slots: std.sync.Shared<std.sync.Mutex<Slots>>, cache_key: str, host: str, is_waiting: bool) -> SlotTurn {
-    slots.with_mutex({ mut st =>
-        let duplicate = st.in_flight.any({ k => k == cache_key })
-        if duplicate {
-            if !is_waiting {
-                if st.waiters >= MAX_WAITERS { return .Full }
-                st.waiters += 1
-            }
-            return .Wait
+priv fn has_slot(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    host: str,
+    max_total: u64,
+    max_per_host: u64,
+) -> bool {
+    slots.with_mutex({ st =>
+        if st.total >= max_total { return false }
+        for entry in st.hosts {
+            if entry.0 == host && entry.1 >= max_per_host { return false }
         }
-        let host_full = false
+        true
+    })
+}
+
+priv fn try_enter(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    host: str,
+    max_total: u64,
+    max_per_host: u64,
+) -> bool {
+    slots.with_mutex({ mut st =>
+        if st.total >= max_total { return false }
         let host_idx: Option<u64> = .None
         for i in 0..st.hosts.len() {
             if st.hosts[i].0 == host {
+                if st.hosts[i].1 >= max_per_host { return false }
                 host_idx = .Some(i)
-                if st.hosts[i].1 >= MAX_CONCURRENT_PER_HOST { host_full = true }
                 break
             }
         }
-        if st.total >= MAX_CONCURRENT_TOTAL || host_full {
-            if !is_waiting {
-                if st.waiters >= MAX_WAITERS { return .Full }
-                st.waiters += 1
-            }
-            return .Wait
-        }
-        if is_waiting && st.waiters > 0 { st.waiters -= 1 }
         match host_idx {
             .Some(idx) => st.hosts[idx].1 += 1,
             .None => st.hosts.push((host.clone(), 1)),
         }
         st.total += 1
-        st.in_flight.push(cache_key.clone())
-        .Go
+        true
     })
 }
 
-priv fn stop_waiting(slots: std.sync.Shared<std.sync.Mutex<Slots>>) {
-    slots.with_mutex({ mut st =>
-        if st.waiters > 0 { st.waiters -= 1 }
-    })
-}
-
-priv fn switch_host(slots: std.sync.Shared<std.sync.Mutex<Slots>>, old_host: str, new_host: str) -> bool {
+priv fn switch_host(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    old_host: str,
+    new_host: str,
+    max_per_host: u64,
+) -> bool {
     if old_host == new_host { return true }
     slots.with_mutex({ mut st =>
         let new_idx: Option<u64> = .None
         for i in 0..st.hosts.len() {
             if st.hosts[i].0 == new_host {
-                if st.hosts[i].1 >= MAX_CONCURRENT_PER_HOST { return false }
+                if st.hosts[i].1 >= max_per_host { return false }
                 new_idx = .Some(i)
             }
         }
@@ -356,16 +399,10 @@ priv fn switch_host(slots: std.sync.Shared<std.sync.Mutex<Slots>>, old_host: str
     })
 }
 
-priv fn leave_slot(slots: std.sync.Shared<std.sync.Mutex<Slots>>, cache_key: str, host: str) {
+priv fn leave_slot(slots: std.sync.Shared<std.sync.Mutex<Slots>>, host: str) {
     slots.with_mutex({ mut st =>
         if st.total > 0 { st.total -= 1 }
         decrement_host(mut st, host)
-        for i in 0..st.in_flight.len() {
-            if st.in_flight[i] == cache_key {
-                let _ = (try st.in_flight.remove(i)).is_ok()
-                break
-            }
-        }
     })
 }
 
@@ -379,17 +416,26 @@ priv fn decrement_host(mut st: Slots, host: str) {
     st.hosts.retain({ entry => entry.1 > 0 })
 }
 
-priv fn fail_cached(cache_key: str, p: Problem) -> Problem needs { bs.browse.Cache, std.sys.Clock } {
-    put_negative(cache_key, p, std.sys.Clock.now())
-    p
+priv fn try_enter_dns(slots: std.sync.Shared<std.sync.Mutex<Slots>>) -> bool {
+    slots.with_mutex({ mut st =>
+        if st.dns_active >= MAX_CONCURRENT_DNS { return false }
+        st.dns_active += 1
+        true
+    })
 }
 
-/// Negative per-host owner ID for untrusted DNS lookups (keeps OIDC's owner-0 pool isolated
-/// and never collides with positive repository/user IDs used by webhooks).
+priv fn leave_dns(slots: std.sync.Shared<std.sync.Mutex<Slots>>) {
+    slots.with_mutex({ mut st =>
+        if st.dns_active > 0 { st.dns_active -= 1 }
+    })
+}
+
+/// Negative owner ID in `{-2, -1}` so external image DNS lookups can occupy at most
+/// `DNS_OWNER_BUCKETS * 4 = 8` of `copenssl`'s 24 owner slots, keeping webhooks and OIDC isolated.
 priv fn lookup_owner(host: str) -> i64 {
     let hash: [u8; 32] = [0; 32]
     std.crypto.sha256_into(std.bytes.of_str(host), mut hash)
-    let bucket = (std.bytes.load_u64_be(hash, 0) % 1_000_000).to_i64()
+    let bucket = (std.bytes.load_u64_be(hash, 0) % DNS_OWNER_BUCKETS).to_i64()
     0 - (bucket + 1)
 }
 
@@ -435,20 +481,37 @@ priv fn matches_self_ip(self_ips: Vec<std.sys.IpAddr>, ip: std.sys.IpAddr) -> bo
     false
 }
 
+priv enum SelfIpTurn {
+    Ready(Vec<std.sys.IpAddr>),
+    Refresh,
+    Busy,
+}
+
+/// Resolves and caches the server's own IP addresses with singleflight refresh and fail-closed
+/// behavior when a configured self-hostname has never been resolved successfully.
 priv fn current_self_ips(
     slots: std.sync.Shared<std.sync.Mutex<Slots>>,
     self_hosts: Vec<str>,
     now_ns: u64,
     connect_ms: u32,
-) -> Vec<std.sys.IpAddr> needs { bs.hooks.Wire } {
+) -> Vec<std.sys.IpAddr> needs { bs.hooks.Wire } fails { Problem } {
     if self_hosts.is_empty() { return [] }
-    let cached: Option<Vec<std.sys.IpAddr>> = slots.with_mutex({ st =>
-        if st.self_ips_until_ns > 0 && now_ns < st.self_ips_until_ns {
-            return Option<Vec<std.sys.IpAddr>>.Some(st.self_ips.clone())
+    let turn = slots.with_mutex({ mut st =>
+        if st.self_ips_ready && now_ns < st.self_ips_until_ns {
+            return SelfIpTurn.Ready(st.self_ips.clone())
         }
-        Option<Vec<std.sys.IpAddr>>.None
+        if st.self_ips_refreshing {
+            if st.self_ips_ready { return SelfIpTurn.Ready(st.self_ips.clone()) }
+            return SelfIpTurn.Busy
+        }
+        st.self_ips_refreshing = true
+        SelfIpTurn.Refresh
     })
-    if cached is .Some(ips) { return ips }
+    match turn {
+        .Ready(ips) => return ips,
+        .Busy => fail .TooBusy,
+        .Refresh => (),
+    }
     let resolved: Vec<std.sys.IpAddr> = []
     let all_ok = true
     let limit = std.num.min(connect_ms, 2_000)
@@ -456,100 +519,129 @@ priv fn current_self_ips(
         let host = normalize_host(raw)
         if host == "" { continue }
         if (try std.sys.IpAddr.parse(host)) is .Ok(ip) {
-            resolved.push(ip)
+            if !matches_self_ip(resolved, ip) { resolved.push(ip) }
             continue
         }
         match try bs.hooks.Wire.look_up(host, limit, 0) {
-            .Ok(ips) => for ip in ips { resolved.push(ip) },
+            .Ok(ips) => for ip in ips { if !matches_self_ip(resolved, ip) { resolved.push(ip) } },
             .Err(_) => all_ok = false,
         }
     }
-    slots.with_mutex({ mut st =>
+    let final_ips: Option<Vec<std.sys.IpAddr>> = slots.with_mutex({ mut st =>
+        st.self_ips_refreshing = false
         if all_ok {
             st.self_ips = resolved.clone()
+            st.self_ips_ready = true
             st.self_ips_until_ns = std.u64.saturating_add(now_ns, SELF_IP_TTL_NS)
-        } else {
-            if !resolved.is_empty() {
-                for ip in resolved {
-                    if !matches_self_ip(st.self_ips, ip) { st.self_ips.push(ip) }
-                }
+            return Option<Vec<std.sys.IpAddr>>.Some(st.self_ips.clone())
+        }
+        if st.self_ips_ready {
+            for ip in resolved {
+                if !matches_self_ip(st.self_ips, ip) { st.self_ips.push(ip) }
             }
             st.self_ips_until_ns = std.u64.saturating_add(now_ns, SELF_IP_RETRY_NS)
+            return Option<Vec<std.sys.IpAddr>>.Some(st.self_ips.clone())
         }
-        st.self_ips.clone()
+        // Fail closed: never proceed while configured self hostnames have never resolved.
+        Option<Vec<std.sys.IpAddr>>.None
     })
+    final_ips ?? fail .Blocked
 }
 
-priv fn is_identity_encoding(header: Option<str>) -> bool {
-    let raw = header ?? return true
-    let trimmed = std.text.ascii_lower_str(raw.trim())
-    trimmed == "" || trimmed == "identity"
+priv fn is_identity_encoding(headers: Vec<(str, str)>) -> bool {
+    for h in headers {
+        if h.0 != "content-encoding" { continue }
+        for part in h.1.split(",") {
+            let trimmed = std.text.ascii_lower_str(part.trim())
+            if trimmed != "" && trimmed != "identity" { return false }
+        }
+    }
+    true
+}
+
+priv fn fail_cached(
+    cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>,
+    cache_key: str,
+    p: Problem,
+) -> Problem needs { std.sys.Clock } {
+    put_negative(cache, cache_key, p, std.sys.Clock.now())
+    p
 }
 
 priv fn do_hops(
     slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>,
     self_hosts: Vec<str>,
+    max_per_host: u64,
     cache_key: str,
     initial: bs.hooks.Place,
     deadline_ns: u64,
     mut active_host: str,
-) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
+) -> Fetched needs { bs.hooks.Wire, std.sys.Clock } fails { Problem } {
     let place = initial.clone()
     for hop in 0..(MAX_REDIRECTS + 1) {
         let now = std.sys.Clock.now()
-        if now >= deadline_ns { fail fail_cached(cache_key, .UpstreamFailed) }
+        if now >= deadline_ns { fail fail_cached(cache, cache_key, .UpstreamFailed) }
         let left_ms = (deadline_ns - now) / 1_000_000
-        if left_ms == 0 { fail fail_cached(cache_key, .UpstreamFailed) }
+        if left_ms == 0 { fail fail_cached(cache, cache_key, .UpstreamFailed) }
         let remaining_ms = std.num.min(left_ms, TOTAL_MS.to_u64()).to_u32()
         let connect_ms = std.num.min(CONNECT_MS, remaining_ms)
         if !allowed_port(place) || is_self_host(self_hosts, place.host) {
-            fail fail_cached(cache_key, .Blocked)
+            fail fail_cached(cache, cache_key, .Blocked)
         }
         if (try std.sys.IpAddr.parse(place.host)) is .Ok(ip) && bs.hooks.is_internal(ip) {
-            fail fail_cached(cache_key, .Blocked)
+            fail fail_cached(cache, cache_key, .Blocked)
         }
-        let self_ips = current_self_ips(slots, self_hosts, now, connect_ms)
-        let found = bs.hooks.Wire.look_up(place.host, connect_ms, lookup_owner(place.host)) catch {
-            copenssl.Failure { kind: .Busy, .. } => fail .TooBusy,
-            _ => fail fail_cached(cache_key, .UpstreamFailed),
+        let self_ips = current_self_ips(slots, self_hosts, now, connect_ms)?
+        if !try_enter_dns(slots) { fail .TooBusy }
+        let dns_result = try bs.hooks.Wire.look_up(place.host, connect_ms, lookup_owner(place.host))
+        leave_dns(slots)
+        let found = match dns_result {
+            .Ok(v) => v,
+            .Err(copenssl.Failure { kind: .Busy, .. }) => fail .TooBusy,
+            .Err(_) => fail fail_cached(cache, cache_key, .UpstreamFailed),
         }
-        if found.is_empty() { fail fail_cached(cache_key, .UpstreamFailed) }
+        if found.is_empty() { fail fail_cached(cache, cache_key, .UpstreamFailed) }
         if found.any({ ip => bs.hooks.is_internal(ip) || matches_self_ip(self_ips, ip) }) {
-            fail fail_cached(cache_key, .Blocked)
+            fail fail_cached(cache, cache_key, .Blocked)
         }
         let reply = send_any(place, found, deadline_ns) catch {
-            copenssl.Failure { kind: .TooLarge, .. } => fail fail_cached(cache_key, .TooLarge),
-            _ => fail fail_cached(cache_key, .UpstreamFailed),
+            copenssl.Failure { kind: .TooLarge, .. } => fail fail_cached(cache, cache_key, .TooLarge),
+            _ => fail fail_cached(cache, cache_key, .UpstreamFailed),
         }
-        if reply.body.len() > MAX_BODY { fail fail_cached(cache_key, .TooLarge) }
+        if reply.body.len() > MAX_BODY { fail fail_cached(cache, cache_key, .TooLarge) }
         if is_redirect(reply.status) {
-            if hop == MAX_REDIRECTS { fail fail_cached(cache_key, .UpstreamFailed) }
+            if hop == MAX_REDIRECTS { fail fail_cached(cache, cache_key, .UpstreamFailed) }
             let location = reply.header("location") ?? ""
-            let resolved = resolve_location(place, location) ?? fail fail_cached(cache_key, .UpstreamFailed)
-            let next = bs.hooks.read_url(resolved) ?? fail fail_cached(cache_key, .Blocked)
+            let resolved = resolve_location(place, location) ?? fail fail_cached(cache, cache_key, .UpstreamFailed)
+            let next = bs.hooks.read_url(resolved) ?? fail fail_cached(cache, cache_key, .Blocked)
             if !allowed_port(next) || is_self_host(self_hosts, next.host) {
-                fail fail_cached(cache_key, .Blocked)
+                fail fail_cached(cache, cache_key, .Blocked)
             }
-            if !switch_host(slots, active_host, next.host) { fail .TooBusy }
+            if !switch_host(slots, active_host, next.host, max_per_host) { fail .TooBusy }
             active_host = next.host.clone()
             place = next
             continue
         }
-        if reply.status != 200 { fail fail_cached(cache_key, .UpstreamFailed) }
-        if !is_identity_encoding(reply.header("content-encoding")) {
-            fail fail_cached(cache_key, .UnsupportedType)
+        if reply.status != 200 { fail fail_cached(cache, cache_key, .UpstreamFailed) }
+        if !is_identity_encoding(reply.headers) {
+            fail fail_cached(cache, cache_key, .UnsupportedType)
         }
-        let body = reply.body.view_of()
-        let (content_type, is_svg) = sniff_image(body, reply.header("content-type")) ?? fail fail_cached(cache_key, .UnsupportedType)
-        let full = sha256_hex(body)
+        let copenssl.Reply { headers, body: raw_body, .. } = move reply
+        let (content_type, is_svg) = sniff_image(raw_body.view_of(), header_first(headers, "content-type"))
+            ?? fail fail_cached(cache, cache_key, .UnsupportedType)
+        let full = sha256_hex(raw_body.view_of())
         // slice: 64-byte ASCII hex SHA-256 digest.
         let etag = full[0..32].clone()
-        let max_age = parse_cache_max_age(reply.header("cache-control"))
-        let fetched = Fetched { content_type, is_svg, etag, max_age, body: body.to_vec() }
-        put_positive(cache_key, fetched, std.sys.Clock.now())
-        return fetched
+        let policy = parse_cache_policy(headers)
+        return store_positive(cache, cache_key, content_type, is_svg, etag, policy.max_age, policy.may_cache, move raw_body, std.sys.Clock.now())
     }
-    fail fail_cached(cache_key, .UpstreamFailed)
+    fail fail_cached(cache, cache_key, .UpstreamFailed)
+}
+
+priv fn header_first(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers { if h.0 == name { return .Some(h.1.clone()) } }
+    .None
 }
 
 /// Tries each validated IP address on connect failures (for example IPv6 on an IPv4-only host),
@@ -579,7 +671,13 @@ priv fn send_any(
                 ("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"),
             ],
         }
-        let limits = copenssl.Limits { time_ms: remaining_ms, connect_ms, max_body: MAX_BODY, any_body: false }
+        let limits = copenssl.Limits {
+            time_ms: remaining_ms,
+            connect_ms,
+            max_body: MAX_BODY,
+            any_body: false,
+            skip_redirect_body: true,
+        }
         match try bs.hooks.Wire.send(req, limits) {
             .Ok(reply) => return reply,
             .Err(f) => {
@@ -760,23 +858,45 @@ priv fn looks_like_svg(body: [u8]) -> bool {
     next < low.len() && (is_xml_space(low[next]) || low[next] == '>' || low[next] == '/')
 }
 
-priv fn parse_cache_max_age(header: Option<str>) -> u64 {
-    let raw = header ?? return DEFAULT_CACHE_SECONDS
+@derive(Copy, Eq)
+priv struct CachePolicy {
+    max_age: u64,
+    may_cache: bool,
+}
+
+/// Inspects every `Cache-Control` header. Any `no-store` disables caching; otherwise the lowest
+/// `max-age` across headers is clamped to `[60, 3600]` (with `no-cache` flooring at 60s).
+priv fn parse_cache_policy(headers: Vec<(str, str)>) -> CachePolicy {
     let saw_no_cache = false
-    for part in raw.split(",") {
-        let low = std.text.ascii_lower_str(part.trim())
-        if low.starts_with("max-age=") {
-            // slice: low starts with 8-byte ASCII "max-age=".
-            let val = low[8..low.len()].trim()
-            let parsed: Option<u64> = try std.num.parse_u64(val)
-            if parsed is .Some(secs) {
-                return std.num.clamp<u64>(secs, SHORT_CACHE_SECONDS, MAX_CACHE_SECONDS)
+    let lowest: Option<u64> = .None
+    for h in headers {
+        if h.0 != "cache-control" { continue }
+        for part in h.1.split(",") {
+            let low = std.text.ascii_lower_str(part.trim())
+            if low == "no-store" {
+                return CachePolicy { max_age: 0, may_cache: false }
             }
-        } else if low == "no-store" || low == "no-cache" {
-            saw_no_cache = true
+            if low == "no-cache" {
+                saw_no_cache = true
+            } else if low.starts_with("max-age=") {
+                // slice: low starts with 8-byte ASCII "max-age=".
+                let val = low[8..low.len()].trim()
+                let parsed: Option<u64> = try std.num.parse_u64(val)
+                if parsed is .Some(secs) {
+                    let clamped = std.num.clamp<u64>(secs, SHORT_CACHE_SECONDS, MAX_CACHE_SECONDS)
+                    lowest = match lowest {
+                        .Some(prev) => .Some(std.num.min(prev, clamped)),
+                        .None => .Some(clamped),
+                    }
+                }
+            }
         }
     }
-    if saw_no_cache { SHORT_CACHE_SECONDS } else { DEFAULT_CACHE_SECONDS }
+    if saw_no_cache {
+        let age = match lowest { .Some(v) => std.num.min(v, SHORT_CACHE_SECONDS), .None => SHORT_CACHE_SECONDS }
+        return CachePolicy { max_age: age, may_cache: true }
+    }
+    CachePolicy { max_age: lowest ?? DEFAULT_CACHE_SECONDS, may_cache: true }
 }
 
 priv fn sha256_hex(bytes: [u8]) -> str {
@@ -788,114 +908,4 @@ priv fn sha256_hex(bytes: [u8]) -> str {
     out.push_hex(std.bytes.load_u64_be(hash, 16), 16, .Lower)
     out.push_hex(std.bytes.load_u64_be(hash, 24), 16, .Lower)
     std.bytes.Bytes.into_str(move out) ?? ""
-}
-
-// Compact binary cache entry format:
-//   [version: u8 = 1][expires_at_ns: u64 BE][kind: u8]
-// Negative entries stop here (kind: 1 = Blocked, 2 = TooLarge, 3 = UnsupportedType, 4 = UpstreamFailed).
-// Positive entries (kind = 0) continue with:
-//   [is_svg: u8][max_age: u64 BE][ct_len: u16 BE][content_type][etag: 32 bytes][body]
-priv const CACHE_VERSION: u8 = 1
-priv const CACHE_HEAD: u64 = 10
-priv const CACHE_OK_HEAD: u64 = 21
-priv const CACHE_OK: u8 = 0
-priv const CACHE_BLOCKED: u8 = 1
-priv const CACHE_TOO_LARGE: u8 = 2
-priv const CACHE_UNSUPPORTED: u8 = 3
-priv const CACHE_UPSTREAM: u8 = 4
-
-priv fn push_u64_be(mut buf: std.bytes.Bytes, v: u64) {
-    buf.push_byte(((v >> 56) & 0xff).to_u8())
-    buf.push_byte(((v >> 48) & 0xff).to_u8())
-    buf.push_byte(((v >> 40) & 0xff).to_u8())
-    buf.push_byte(((v >> 32) & 0xff).to_u8())
-    buf.push_byte(((v >> 24) & 0xff).to_u8())
-    buf.push_byte(((v >> 16) & 0xff).to_u8())
-    buf.push_byte(((v >> 8) & 0xff).to_u8())
-    buf.push_byte((v & 0xff).to_u8())
-}
-
-priv fn push_u16_be(mut buf: std.bytes.Bytes, v: u64) {
-    buf.push_byte(((v >> 8) & 0xff).to_u8())
-    buf.push_byte((v & 0xff).to_u8())
-}
-
-priv fn read_u64_be(b: [u8], at: u64) -> u64 {
-    (b[at].to_u64() << 56) | (b[at + 1].to_u64() << 48) | (b[at + 2].to_u64() << 40) | (b[at + 3].to_u64() << 32)
-        | (b[at + 4].to_u64() << 24) | (b[at + 5].to_u64() << 16) | (b[at + 6].to_u64() << 8) | b[at + 7].to_u64()
-}
-
-priv fn read_u16_be(b: [u8], at: u64) -> u64 {
-    (b[at].to_u64() << 8) | b[at + 1].to_u64()
-}
-
-priv fn put_negative(key: str, p: Problem, now: u64) needs { bs.browse.Cache } {
-    let kind: u8 = match p {
-        .Blocked => CACHE_BLOCKED,
-        .TooLarge => CACHE_TOO_LARGE,
-        .UnsupportedType => CACHE_UNSUPPORTED,
-        .UpstreamFailed => CACHE_UPSTREAM,
-        .Disabled | .InvalidSignature | .TooBusy => return,
-    }
-    let expires = std.u64.saturating_add(now, NEGATIVE_CACHE_SECONDS * 1_000_000_000)
-    let buf = std.bytes.Bytes.with_capacity(CACHE_HEAD)
-    buf.push_byte(CACHE_VERSION)
-    push_u64_be(mut buf, expires)
-    buf.push_byte(kind)
-    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
-    bs.browse.Cache.put_shared(key, move shared)
-}
-
-priv fn put_positive(key: str, img: Fetched, now: u64) needs { bs.browse.Cache } {
-    if img.content_type.len() > 65_535 || img.etag.len() != 32 { return }
-    let expires = std.u64.saturating_add(now, img.max_age * 1_000_000_000)
-    let buf = std.bytes.Bytes.with_capacity(CACHE_OK_HEAD + img.content_type.len() + 32 + img.body.len())
-    buf.push_byte(CACHE_VERSION)
-    push_u64_be(mut buf, expires)
-    buf.push_byte(CACHE_OK)
-    buf.push_byte(if img.is_svg { 1u8 } else { 0u8 })
-    push_u64_be(mut buf, img.max_age)
-    push_u16_be(mut buf, img.content_type.len())
-    buf.push_str(img.content_type)
-    buf.push_str(img.etag)
-    buf.push_bytes(img.body)
-    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
-    bs.browse.Cache.put_shared(key, move shared)
-}
-
-priv fn get_cached(key: str, now: u64) -> Option<Result<Fetched, Problem>> needs { bs.browse.Cache } {
-    let .Some(shared) = bs.browse.Cache.get_shared(key) else { return .None }
-    let decoded = shared.with { bytes => decode_cached(bytes, now) }
-    std.sync.Shared.release(move shared)
-    decoded
-}
-
-priv fn decode_cached(b: [u8], now: u64) -> Option<Result<Fetched, Problem>> {
-    if b.len < CACHE_HEAD || b[0] != CACHE_VERSION { return .None }
-    let expires = read_u64_be(b, 1)
-    if now >= expires { return .None }
-    match b[9] {
-        CACHE_OK => {
-            if b.len < CACHE_OK_HEAD { return .None }
-            let is_svg = b[10] != 0
-            let stored_max_age = read_u64_be(b, 11)
-            let ct_len = read_u16_be(b, 19)
-            if CACHE_OK_HEAD + ct_len + 32 > b.len { return .None }
-            let ct_end = CACHE_OK_HEAD + ct_len
-            let etag_end = ct_end + 32
-            // slice: bounded by CACHE_OK_HEAD <= ct_end <= etag_end <= b.len.
-            let content_type = (try std.text.from_utf8_slice(b[CACHE_OK_HEAD..ct_end])).ok() ?? return .None
-            // slice: bounded by ct_end <= etag_end <= b.len.
-            let etag = (try std.text.from_utf8_slice(b[ct_end..etag_end])).ok() ?? return .None
-            // slice: bounded by etag_end <= b.len.
-            let body = b[etag_end..b.len].to_vec()
-            let max_age = if stored_max_age == 0 { DEFAULT_CACHE_SECONDS } else { stored_max_age }
-            .Some(.Ok(Fetched { content_type, is_svg, etag, max_age, body }))
-        },
-        CACHE_BLOCKED => .Some(.Err(.Blocked)),
-        CACHE_TOO_LARGE => .Some(.Err(.TooLarge)),
-        CACHE_UNSUPPORTED => .Some(.Err(.UnsupportedType)),
-        CACHE_UPSTREAM => .Some(.Err(.UpstreamFailed)),
-        _ => .None,
-    }
 }

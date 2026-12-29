@@ -40,9 +40,10 @@ priv struct Page {
     priv full: bool = false
     /// Links to references, for texts of people.
     priv linking: Linking = Linking {}
-    /// Nesting depth inside `<picture>` elements and the first matching light-mode `<source>` URL.
-    priv picture_depth: u64 = 0
-    priv picture_light: Option<str> = .None
+    /// Active `<picture>` elements as `(open_depth, light_src)` pairs.
+    priv pictures: Vec<(u64, Option<str>)> = []
+    /// Number of external image URLs signed in this render.
+    priv proxied_urls: u64 = 0
 }
 
 priv fn page_new(room: u64, most: u64) -> Page {
@@ -191,6 +192,9 @@ priv fn find_raw(p: Page, wanted: El -> bool) -> Option<u64> {
 /// Closes until only `keep` elements are open.
 priv fn cut(mut p: Page, keep: u64) {
     while p.open.len() > keep { pop_open(mut p) }
+    while p.pictures.len() > 0 && p.pictures[p.pictures.len() - 1].0 > keep {
+        let _ = p.pictures.pop() ?? (0, .None)
+    }
 }
 
 priv fn pop_open(mut p: Page) {
