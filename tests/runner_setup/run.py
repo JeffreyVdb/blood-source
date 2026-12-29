@@ -1029,7 +1029,10 @@ class DataDirectory(Machine):
         # thaw it before systemd starts a new holder there.
         sudo("systemctl", "start", NAME, check=True)
         sudo("systemctl", "stop", NAME, f"{NAME}-jobs", f"{NAME}-fence", check=True)
-        sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch", check=True)
+        # No job may survive the stop. systemd can prune the empty delegated
+        # cgroup after it reports the stop complete.
+        self.assertIn("populated 0", sudo("cat", f"{GROUP}/cgroup.events", check=True).stdout.splitlines())
+        self.until(lambda: sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch").returncode == 0)
         self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "1")
         sudo("systemctl", "start", NAME, check=True)
         self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "0")
