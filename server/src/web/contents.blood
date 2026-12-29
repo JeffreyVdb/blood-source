@@ -502,6 +502,7 @@ pub fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
             .Changed { .. } => bs.web.refuse(409, .Outdated { what: .File }),
             .NotAFile { .. } => bs.web.refuse(422, .NotAFile),
             .BadPath { .. } => bad_path(),
+            .TooManyDirectories { most } => bs.web.refuse(422, .TooManyDirectories { most }),
             .NothingChanged => bs.web.refuse(422, .NothingChanged),
         },
     }

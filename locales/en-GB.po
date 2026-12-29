@@ -3117,6 +3117,11 @@ msgid_plural "You have changed much text within an hour. Try again in {count} se
 msgstr[0] ""
 msgstr[1] ""
 
+#. {most} is a number.
+msgctxt "errors.too-many-directories"
+msgid "One edit can change at most {most} directories, including the root."
+msgstr ""
+
 msgctxt "errors.too-many-files"
 msgid "At most 50 files can be asked for at once."
 msgstr ""
@@ -17546,7 +17551,7 @@ msgstr ""
 
 #. Downloading the installer needs a secure connection.
 msgctxt "runners.needHttps"
-msgid "Set up HTTPS before downloading a program that runs as root. Over HTTP anyone on the way can replace it."
+msgid "Set public_url to the HTTPS address of this server before downloading a program that runs as root."
 msgstr ""
 
 #. In place of a button.
