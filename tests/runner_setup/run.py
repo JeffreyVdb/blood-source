@@ -948,6 +948,8 @@ class DataDirectory(Machine):
         # A block copy retains the runner's files even when the device and UUID change.
         copy = self.directory / "copy.ext4"
         command(["cp", "--sparse=always", disk, copy], check=True)
+        # Without a check since the last mount, tune2fs refuses to change the UUID.
+        command(["e2fsck", "-f", "-p", copy], check=True, stdout=subprocess.DEVNULL)
         command(["tune2fs", "-U", "random", copy], check=True, stdout=subprocess.DEVNULL)
         sudo("mount", "-o", "loop", copy, drive, check=True)
         sign = data / "made-by-blood-source-runner-setup"
