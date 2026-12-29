@@ -16,7 +16,7 @@ export function setDocumentLanguage(root: HTMLElement = document.documentElement
 export const isRightToLeft = () => document.documentElement.dir === 'rtl';
 
 /** Makes something when it is first needed: a format costs time, and few pages need them all. */
-function later<T>(make: () => T): () => T {
+export function later<T>(make: () => T): () => T {
   let made: T | undefined;
   return () => (made ??= make());
 }

@@ -2,8 +2,7 @@
 namespace bs.board
 
 priv fn show_board(who: bs.access.Subject, repository: i64, most: u64) -> Shown needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let has = parts_of(repository)?
+    let has = parts_for(who, repository, .ReadProjects)?
     let columns: Vec<(Column, Cards)> = []
     for c in columns_of(repository, has)? {
         let some = if c.cards == 0 { Cards { items: [], more: false } } else { cards_behind(c.id, 0, has, most)? }
@@ -13,8 +12,7 @@ priv fn show_board(who: bs.access.Subject, repository: i64, most: u64) -> Shown 
 }
 
 priv fn more_cards(who: bs.access.Subject, repository: i64, column: i64, after: Option<i64>, most: u64) -> Cards needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let has = parts_of(repository)?
+    let has = parts_for(who, repository, .ReadProjects)?
     let .Some(found) = found_column(repository, column)? else {
         // One of the usual columns of a board that nobody has changed.
         if !columns_of(repository, has)?.any({ c => c.id == column }) { fail bs.work.Failure.NotFound }
@@ -30,8 +28,8 @@ priv fn more_cards(who: bs.access.Subject, repository: i64, column: i64, after: 
 }
 
 priv fn list_columns(who: bs.access.Subject, repository: i64) -> Vec<Column> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    columns_of(repository, parts_of(repository)?)?
+    let has = parts_for(who, repository, .ReadProjects)?
+    columns_of(repository, has)?
 }
 
 priv fn find_column(who: bs.access.Subject, repository: i64, column: i64) -> Column needs { sql.Db } fails { bs.work.Failure } {
@@ -41,8 +39,7 @@ priv fn find_column(who: bs.access.Subject, repository: i64, column: i64) -> Col
 }
 
 priv fn page_of_cards(who: bs.access.Subject, repository: i64, column: i64, page: bs.db.Page) -> bs.db.Listed<Card> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let has = parts_of(repository)?
+    let has = parts_for(who, repository, .ReadProjects)?
     let .Some(found) = found_column(repository, column)? else {
         if columns_of(repository, has)?.any({ c => c.id == column }) { return bs.db.Listed { items: [], total: 0 } }
         fail bs.work.Failure.NotFound
@@ -54,14 +51,14 @@ priv fn page_of_cards(who: bs.access.Subject, repository: i64, column: i64, page
 }
 
 priv fn count_cards(who: bs.access.Subject, repository: i64) -> Totals needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let has = parts_for(who, repository, .ReadProjects)?
     bs.work.first<Totals>(sql"SELECT COUNT(*) - COUNT(i.closed_at) AS open, COUNT(i.closed_at) AS closed FROM board_columns b
         JOIN board_cards c ON c.column_id = b.id JOIN issues i ON i.id = c.issue_id
-        WHERE b.repository_id = $repository AND ${is_shown(parts_of(repository)?)}")? ?? Totals { open: 0, closed: 0 }
+        WHERE b.repository_id = $repository AND ${is_shown(has)}")? ?? Totals { open: 0, closed: 0 }
 }
 
 priv fn list_with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let _ = parts_for(who, repository, .ReadProjects) catch { bs.work.Failure.NotFound => return [], e => fail e }
     let ids = std.json.encode(issues)
     bs.work.ids(sql"SELECT c.issue_id AS id FROM board_cards c JOIN board_columns b ON b.id = c.column_id
         WHERE b.repository_id = $repository AND c.issue_id IN (SELECT value FROM json_each($ids))
@@ -97,8 +94,8 @@ priv fn without_card(repository: i64, has: Has, kind: Unplaced) -> sql.Query {
 }
 
 priv fn list_unplaced(who: bs.access.Subject, repository: i64, kind: Unplaced, text: str, page: bs.db.Page) -> bs.db.Listed<Card> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let where = without_card(repository, parts_of(repository)?, kind)
+    let has = parts_for(who, repository, .ReadProjects)?
+    let where = without_card(repository, has, kind)
     let wanted = text.trim()
     if wanted != "" {
         let part = bs.db.containing(wanted)
@@ -129,8 +126,8 @@ priv fn dressed(rows: Vec<CardRow>) -> Vec<Card> needs { sql.Db } fails { bs.wor
         labels.insert(l.issue_id, some)
     }
     let people: std.Map<i64, Vec<str>> = std.Map.new()
-    for p in bs.work.all<NameRow>(sql"SELECT t.issue_id, a.name FROM issue_assignees t JOIN accounts a ON a.id = t.account_id
-            WHERE a.deleted_at IS NULL AND t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY t.assigned_at, a.id")? {
+    for p in bs.work.all<NameRow>(sql"SELECT t.issue_id, coalesce(nullif(a.name,''),a.full_name) AS name FROM issue_assignees t
+            JOIN ${bs.accounts.authors()} a ON a.id=t.account_id WHERE t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY t.assigned_at, a.id")? {
         let some = people.lookup(p.issue_id) ?? []
         some.push(p.name.clone())
         people.insert(p.issue_id, some)

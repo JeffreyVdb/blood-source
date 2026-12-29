@@ -307,14 +307,17 @@ priv fn write(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Servi
         steps.push(read_step(operation, bs.web.path_at(call)?, o.content, o.sha, o.from_path)?)
     }
     let site = bs.web.site_url(call)
-    let (author, committer) = people(o, bs.web.signature_of(me, site)?)?
+    let own = bs.web.signature_of(me, site)?
+    let (author, committer) = people(o, own)?
+    // The server vouches for the committer, so not for whatever name and address a client sends.
+    let signs = committer.name == own.name && committer.email == own.email
     let branch = or_usual(o.branch, at.it.default_branch)
     let message = or_usual(o.message, usual_message(steps))
     if message.contains("\0") { fail bs.web.refuse(422, .NulInMessage) }
     if o.signoff == .Some(true) { message = "${message.trim()}\n\nSigned-off-by: ${committer.name.lossy()} <${committer.email.lossy()}>" }
     let wanted = bs.edits.Wanted {
         branch, new_branch: if or_usual(o.new_branch, "") == "" { .None } else { o.new_branch.clone() },
-        overwrite: o.force_overwrite_new_branch ?? false, edits: [s.edit.clone() for s in steps], author, committer, message,
+        overwrite: o.force_overwrite_new_branch ?? false, edits: [s.edit.clone() for s in steps], author, committer, message, signs,
     }
     match try bs.edits.make(at.who, at.it.id, at.git, wanted) {
         .Ok(done) => reply_done(mut call, id, at, done, steps, site)?,
@@ -448,7 +451,9 @@ priv fn reply_done(mut call: httpd.Call, id: u32, at: bs.web.At, done: bs.edits.
         }
     }
     let commit = made(at, c, site)
-    let verification = bs.web.verification_of(.None)
+    let authors = bs.web.Authors.new(site)
+    bs.web.from_work(try authors.check(at.git, [c.clone()]))?
+    let verification = authors.verification(c)
     let status: u16 = if id == CREATE || id == CHANGE { 201 } else { 200 }
     if id == CHANGE { bs.web.reply_json(mut call, status, ManyDone { files, commit, verification })? } else {
         bs.web.reply_json(mut call, status, OneDone { content: files[0].clone(), commit, verification })?
@@ -497,6 +502,7 @@ pub fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
             .Changed { .. } => bs.web.refuse(409, .Outdated { what: .File }),
             .NotAFile { .. } => bs.web.refuse(422, .NotAFile),
             .BadPath { .. } => bad_path(),
+            .TooManyDirectories { most } => bs.web.refuse(422, .TooManyDirectories { most }),
             .NothingChanged => bs.web.refuse(422, .NothingChanged),
         },
     }

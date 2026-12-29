@@ -112,7 +112,7 @@ priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, 
 
 /// Notes which attachments a review, or its comment `line`, uses.
 priv fn keep_files(who: bs.access.Subject, m: Merge, review: i64, line: Option<i64>, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.attachments.note(who, bs.attachments.Text { repository: m.repository_id, issue: m.id, review: .Some(review), line }, text)?
+    bs.attachments.note(who, bs.attachments.Text { repository: m.repository_id, issue: .Some(m.id), review: .Some(review), line }, text)?
 }
 
 /// The first comment of a conversation. Its place in the present diff is for [[follow_head]], unless it was written there.
@@ -285,7 +285,7 @@ priv fn dismiss_in(who: bs.access.Subject, of: Of, id: i64, reason: str, priors:
     check_text(reason, .Review)?
     let all: Vec<i64> = [id]
     if priors {
-        for other in bs.work.ids(sql"SELECT id FROM reviews WHERE issue_id = ${m.id} AND author_id = ${r.author_id} AND id <> $id
+        for other in bs.work.ids(sql"SELECT id FROM reviews WHERE historical=0 AND issue_id = ${m.id} AND author_id = ${r.author_id} AND id <> $id
             AND state IN ('approve', 'changes') AND (submitted_at < ${r.submitted_at} OR (submitted_at = ${r.submitted_at} AND id < $id)) ORDER BY id")? { all.push(other) }
     }
     let now = bs.db.now()

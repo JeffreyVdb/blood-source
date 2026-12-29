@@ -296,15 +296,16 @@ test "a pack that lost its index gets it back, and what is left of a deleted pac
                     if e.name.ends_with(".idx") || e.name.starts_with("multi-pack-index") { std.sys.Fs.remove("$dir/${e.name}")? }
                     if e.name.ends_with(".pack") { pack = e.name.clone() }
                 }
-                for name in ["pack-gone.rev", "pack-gone.mtimes", "pack-new.rev"] { std.sys.Fs.write("$dir/$name", [])? }
+                for name in ["pack-gone.idx", "pack-gone.rev", "pack-gone.mtimes", "pack-new.rev"] { std.sys.Fs.write("$dir/$name", [])? }
                 assert !VersionControl.fsck(repo, .Connectivity)?.is_empty()
 
                 // It could be one that a push is just bringing.
                 assert VersionControl.remove_stale(repo, 172_800)?.is_empty()
                 assert !VersionControl.fsck(repo, .Connectivity)?.is_empty()
 
-                for name in [pack.clone(), "pack-gone.rev", "pack-gone.mtimes"] { std.sys.Fs.set_times("$dir/$name", old, old)? }
-                assert VersionControl.remove_stale(repo, 172_800)?.len() == 2
+                for name in [pack.clone(), "pack-gone.idx", "pack-gone.rev", "pack-gone.mtimes"] { std.sys.Fs.set_times("$dir/$name", old, old)? }
+                assert VersionControl.remove_stale(repo, 172_800)?.len() == 3
+                assert !std.sys.Fs.exists("$dir/pack-gone.idx")?
                 assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
                 assert !std.sys.Fs.exists("$dir/pack-gone.rev")? && std.sys.Fs.exists("$dir/pack-new.rev")? && std.sys.Fs.exists("$dir/$pack")?
             }

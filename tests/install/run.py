@@ -38,13 +38,37 @@ def make_releases(top, new, old):
         (top / name).mkdir()
         script("pack-release", binary, TARGET, top / name)
         sign(top / name, top / "key")
+    # --check needs only signed metadata for a newer version.
+    fixed = top / "fixed"
+    fixed.mkdir()
+    (fixed / f"blood-source-9.9.9-{TARGET}.tar.gz").touch()
+    sign(fixed, top / "key")
     previous_units(top)
     shutil.copy(ROOT / "build/helpers/test_programs", top / "worker_trial")
-    shutil.copytree(top / "new", top / "wrong-signer")
-    sign(top / "wrong-signer", top / "wrong")
-    shutil.copytree(top / "new", top / "damaged")
-    with next((top / "damaged").glob("*.tar.gz")).open("ab") as archive:
-        archive.write(b"changed")
+    # Even running "version" before the checks would leave a mark in the guest.
+    probe = top / "probe"
+    subprocess.run(["cc", "-x", "c", "-", "-o", probe], check=True, text=True, input="""
+        #include <fcntl.h>
+        int main(void) { return creat("/run/bs-unverified-program-ran", 0600) < 0; }
+    """)
+    wrong = top / "wrong-signer"
+    wrong.mkdir()
+    script("pack-release", probe, TARGET, wrong)
+    sign(wrong, top / "wrong")
+    # Keep the machine bytes in place, but remove the ELF magic.
+    repacked(top, "wrong-signer", "bad-elf", lambda files: (files / "blood-source").write_bytes(b"bad!" + probe.read_bytes()[4:]))
+    for name in ("unsigned", "changed-sums", "damaged", "no-hash"):
+        shutil.copytree(wrong, top / name)
+    (top / "unsigned/SHA256SUMS.sig").unlink()
+    # The right key signed a different file.
+    shutil.copy(top / "new/SHA256SUMS.sig", top / "changed-sums/SHA256SUMS.sig")
+    for name in ("SHA256SUMS", "SHA256SUMS.sig"):
+        shutil.copy(top / "new" / name, top / "damaged" / name)
+    empty = top / "no-hash"
+    archive = next(empty.glob("*.tar.gz"))
+    archive.rename(empty / "other")
+    sign(empty, top / "key")
+    (empty / "other").rename(archive)
 
 
 def repacked(top, source, name, change):

@@ -20,8 +20,8 @@ This makes a new directory, named after the time in UTC:
   manifest.json              what is in the backup, with the size and hash of every file
   manifest.sha256            the hash of manifest.json
   database/blood-source.db   the database
-  secrets/secret-key         the key for secrets of webhooks and Actions in the database
-  repositories/ab/ab….git/   every repository, also deleted ones that can still be brought back
+  secrets/secret-key         the key for what is encrypted in the database: secrets of webhooks and Actions, and the key that signs commits
+  repositories/ab/ab….git/   every repository and wiki, also deleted ones that can still be brought back
   logs/0/12.log              what job 12 printed
   artifacts/0/34             artifact 34 of a job
 ```
@@ -53,7 +53,7 @@ Logs and artifacts do not change either once they are complete. They are linked 
 
 One damaged repository does not stop the backup of all others. The backup is made with what can still be read. The command names the repository and what is wrong, and the exit code is 3. As long as that is so, `--keep` deletes nothing: an older backup may have the repository whole. Such a backup does not count for `--keep` later either.
 
-The same goes for a log or an artifact that is damaged or missing, and for the file `secret-key`, if it is missing or damaged and something in the database needs it. A backup without that key can be restored: all is there except the secrets of webhooks and Actions.
+The same goes for a log or an artifact that is damaged or missing, and for the file `secret-key`, if it is missing or damaged and something in the database needs it. A backup without that key can be restored: all is there except the secrets of webhooks and Actions. As long as they are in the database without their key, the server signs no commits. What it signed before still counts.
 
 **A backup holds all of the server's data**, and the key for the secrets in it. Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
@@ -238,3 +238,13 @@ blood-source maintenance run ann/site --full
 - While a backup runs, it waits and tries again later. The exit code is then 3.
 
 The server also counts the commits that profiles show. If those numbers are wrong, for example after somebody changed a repository by hand, `blood-source activity rebuild [OWNER/NAME]` counts again.
+
+## During an import
+
+The database snapshot defines the published set. Git staging keys in
+`import_staging` are invisible to readers and recognised by doctor. A
+snapshot can include temporary large-file holds in `import_files`. Restored
+servers release these and queue unpublished keys for normal removal during
+startup. Pull and review refs in `import_refs` are checked along with the
+push record. After a restore, review the source identity and plan again.
+See [import](IMPORT.md) for the limits of resuming a copy.

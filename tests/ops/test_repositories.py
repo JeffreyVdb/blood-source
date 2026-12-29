@@ -37,9 +37,13 @@ def what_is_in_it():
         repos.git("-C", one.path, "repack", "-adb", "--write-midx")
         repos.git("-C", one.path, "commit-graph", "write", "--reachable")
         loose = repos.git("-C", one.path, "hash-object", "-w", "--stdin", stdin="loose")
+        orphan = "objects/pack/pack-" + "0" * len(loose) + ".idx"
+        open(f"{one.path}/{orphan}", "xb").close()
         made = backup(top, data)
+        assert not made["damaged"], made
         path = f"{made['path']}/{one.below}"
         names = {os.path.relpath(f"{w}/{n}", path) for w, _, files in os.walk(path) for n in files}
+        assert orphan not in names, names
         kinds = {n.rsplit(".", 1)[-1] for n in names if n.startswith("objects/pack/")}
         assert kinds == {"pack", "idx", "rev"} and f"objects/{loose[:2]}/{loose[2:]}" in names, names
         assert not any("commit-graph" in n or "midx" in n or n.startswith("logs") for n in names), names

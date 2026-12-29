@@ -138,6 +138,8 @@ pub service Runners {
     fn leave(r: Runner) fails { bs.work.Failure };
     /// A code with which one machine joins `home` without waiting.
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure };
+    /// Whose code it is, if valid and its creator can still manage its home. Does not consume it.
+    fn check_code(code: str) -> Option<CodeOwner> fails { bs.work.Failure };
     /// A runner that is approved before its machine called for the first time.
     fn make(who: bs.access.Subject, home: Home, name: str, description: str) -> Made fails { bs.work.Failure };
 }
@@ -197,6 +199,9 @@ pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secret
     }
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { make_code_in(who, home)? } })?
+    }
+    fn check_code(code: str) -> Option<CodeOwner> fails { bs.work.Failure } {
+        check_code_in(code, bs.db.now())?
     }
     fn make(who: bs.access.Subject, home: Home, name: str, description: str) -> Made fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { make_in(who, home, name, description)? } })?

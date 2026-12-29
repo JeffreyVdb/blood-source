@@ -67,6 +67,7 @@ priv struct Origin {
 /// with the schema, so a new column or a new reference to accounts cannot be forgotten here.
 priv fn origins() -> Vec<Origin> {
     let member: Vec<str> = ["organisation_id", "account_id", "role", "is_public", "created_at"]
+    let in_team: Vec<str> = ["organisation_id", "account_id", "team_id", "created_at"]
     [
         Origin { table: "emails", account: "account_id", columns: ["id", "account_id", "address", "address_key", "is_primary", "verified_at", "created_at"] },
         Origin { table: "passwords", account: "account_id", columns: ["account_id", "hash", "changed_at"] },
@@ -83,6 +84,8 @@ priv fn origins() -> Vec<Origin> {
         Origin { table: "organisation_members", account: "account_id", columns: member.clone() },
         // Those of an organisation that is deleted.
         Origin { table: "organisation_members", account: "organisation_id", columns: member },
+        Origin { table: "team_members", account: "account_id", columns: in_team.clone() },
+        Origin { table: "team_members", account: "organisation_id", columns: in_team },
         Origin { table: "collaborators", account: "account_id", columns: ["repository_id", "account_id", "permission", "created_at"] },
         Origin { table: "account_redirects", account: "account_id", columns: ["name_key", "account_id", "created_at"] },
         Origin { table: "issue_assignees", account: "account_id", columns: ["issue_id", "account_id", "assigned_at"] },
@@ -107,23 +110,29 @@ priv fn staying() -> Vec<str> {
         // The agents, who are deleted themselves.
         "accounts.owner_id",
         // These end with the account and do not come back.
-        "sessions.account_id", "sign_ins.account_id",
+        "sessions.account_id", "sign_ins.account_id", "transfers.receiver_id", "transfers.sender_id",
+        // Nobody sees it while the account is gone, and [[purge_deleted]] deletes it.
+        "avatars.account_id",
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
+        // Source mappings are historical. Reuse checks that the actual owner is still active.
+        "import_accounts.history_id", "import_accounts.account_id", "import_accounts.owner_id", "import_accounts.approved_owner", "import_references.actor",
         // History, for which the row of the account stays.
         "invitations.created_by", "invitations.accepted_by", "repositories.created_by", "repositories.deleted_by",
         "repository_redirects.owner_id", "pushes.account_id",
         "issues.author_id", "issues.closed_by", "issues.deleted_by", "timeline.actor_id", "timeline.deleted_by", "revisions.edited_by",
-        "issue_references.actor_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
+        "issue_references.actor_id", "issue_dependencies.created_by", "spent_times.account_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
         "commit_statuses.creator_id", "webhooks.created_by", "deploy_keys.created_by", "lfs_files.added_by",
-        "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
+        "releases.author_id", "releases.deleted_by", "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
+        // Nobody sees it while the account is gone.
+        "stopwatches.account_id",
         // Whoever administers the repository can take a lock away.
         "lfs_locks.owner_id",
         // Nobody merges in the name of an account that is gone: bs.merges asks for its rights first.
         "auto_merges.account_id",
         // They belong to an organisation and come back with it. Without it they do nothing.
-        "labels.account_id", "webhooks.account_id",
+        "labels.account_id", "webhooks.account_id", "teams.organisation_id",
         // What was done with workflows stays, and so do the numbers of jobs. Whoever owned a repository owns none any more.
         "runs.actor_id", "runs.approved_by", "runs.rerun_by", "jobs.owner_id", "action_turns.owner_id", "action_trust.trusted_by", "action_values.created_by", "runners.approved_by", "runner_codes.created_by",
         // They get no jobs while the account is gone or disabled: bs.actions asks. Codes are deleted with it.
@@ -161,7 +170,12 @@ priv fn aged() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } { bs.db.
 
 /// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
-    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${aged()?}")?
+    // Until then nobody sees it, because nobody sees the account.
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let over = aged()?
+        let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
+        bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= $over")?
+    } })?
 }
 
 priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {
@@ -248,6 +262,7 @@ priv struct Named { id: i64, name: str }
 /// is free to take.
 priv fn revive(id: i64, name: str) needs { sql.Db, std.sys.Clock } fails { Problem } {
     let key = bs.names.key(name)
+    check_reservation(key)?
     let _ = bs.db.run_unique(sql"UPDATE accounts SET name = $name, name_key = $key, deleted_at = NULL, updated_at = ${bs.db.now()} WHERE id = $id", .NameTaken)?
     let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
 }
@@ -261,7 +276,8 @@ priv fn lead_from(name: str, id: i64) needs { sql.Db, std.sys.Clock } fails { Pr
 
 /// Whether an account has or had the name.
 priv fn is_led(key: str) -> bool needs { sql.Db } fails { Problem } {
-    bs.db.number(sql"SELECT (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
+    bs.db.number(sql"SELECT (SELECT count(*) FROM import_names WHERE owner_id=0 AND name_key=$key)
+        + (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
         + (SELECT count(*) FROM account_redirects WHERE name_key = $key)")? > 0
 }
 
@@ -280,15 +296,20 @@ priv struct Aside {
 priv fn bring_rows(id: i64, mut missing: Vec<Missing>) needs { sql.Db, std.sys.Clock } fails { Problem } {
     let all = origins()
     // In the order of `origins`, a token before its repositories. Only of the members of an
-    // organisation, people come before agents, for the same reason as above.
+    // organisation, people come before agents, for the same reason as above. Their teams come last, because
+    // only members are in teams.
     let rows = bs.db.all<Aside>(sql"SELECT r.id, r.origin,
             COALESCE(r.content ->> 'address', r.content ->> 'issuer', r.content ->> 'title', r.content ->> 'name_key') AS label,
             r.content ->> 'organisation_id' AS organisation_id, r.content ->> 'account_id' AS member_id
         FROM deleted_rows r LEFT JOIN accounts m ON m.id = r.content ->> 'account_id'
-        WHERE r.account_id = $id ORDER BY r.origin = 'organisation_members' AND m.kind = 'agent', r.id")?
+        WHERE r.account_id = $id ORDER BY r.origin = 'team_members', r.origin = 'organisation_members' AND m.kind = 'agent', r.id")?
     for r in rows {
         if r.origin == "organisation_members" {
             bring_member(id, r, all, mut missing)?
+            continue
+        }
+        if r.origin == "team_members" {
+            bring_team(id, r, all)?
             continue
         }
         let label = r.label.clone() ?? ""
@@ -361,6 +382,18 @@ priv fn must_put_back(r: Aside, all: Vec<Origin>) needs { sql.Db } fails { Probl
         .Taken => fail Problem.Database(.UniqueViolation),
         .Gone => fail Problem.Database(.ForeignKeyViolation),
     }
+}
+
+/// Being in a team needs the membership, and says nothing if that did not come back: the list has it already.
+/// If the other side can still come back, it brings this along too. The team may be deleted by now.
+priv fn bring_team(id: i64, r: Aside, all: Vec<Origin>) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let (.Some(organisation), .Some(member)) = (r.organisation_id, r.member_id) else { fail Problem.Database(.Decode) }
+    let other = whoever(if organisation == id { member } else { organisation })?
+    if other.is_deleted {
+        if other.can_return { let _ = bs.db.run(sql"UPDATE deleted_rows SET account_id = ${other.id} WHERE id = ${r.id}")? }
+        return
+    }
+    if put_back(r, all)? is .Taken { fail Problem.Database(.UniqueViolation) }
 }
 
 /// A membership needs both sides. If the other one is deleted too, but can come back, it brings the

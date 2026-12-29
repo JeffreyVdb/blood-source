@@ -12,6 +12,8 @@ Everything lands in that one directory. Stop the server and delete the directory
 
 Without `--data`, everything goes to `/var/lib/blood-source`, for everybody and always. The default does not depend on who runs the command or on which directories exist. Otherwise `backup` and `doctor`, run by you, could look at another directory than the server does. An ordinary user cannot write there, so name a directory of your own when you try it out.
 
+For [`import plan`](IMPORT.md), `--config` names the old app.ini. This command reads no Blood Source configuration file. Give it the destination with `--data` or `BLOOD_SOURCE_DATA` if it differs from the default. Use `--work DIR` to put private temporary files on a filesystem with enough space.
+
 ## Where settings come from
 
 Blood Source takes each setting from the first place that has it:
@@ -52,11 +54,14 @@ Blood Source takes each setting from the first place that has it:
 | `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the available memory, raised to 4096 or lowered to 16384, then capped at half the available memory. This includes the limit of the control group. [The worker](INSTALL.md#the-worker) reads the same setting, and works out `0` from its own limit. An explicit value is kept, with a warning if it exceeds the available memory. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
 | `git.push_cpu_seconds` | `BLOOD_SOURCE_GIT_PUSH_CPU_SECONDS` | none | `10800` | How many seconds of processor time one push may take, up to 604800. `0` sets no limit. The whole history of the Linux kernel, 12 million objects, took 580 on a fast machine. Whoever pushes is told when it was not enough |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing in memory, and each page asks Git again. Up to 64 MiB in `cache/` of the data directory hold what takes Git long, whatever this says |
+| `markdown.image_proxy` | `BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY` | none | `true` | Whether external images and badges in Markdown are fetched through this server's signed image proxy (`true` or `false`). Set to `false` on servers without internet access. See [Image proxy](#image-proxy) |
 | `large_files.keep_free_mb` | `BLOOD_SOURCE_LARGE_FILES_KEEP_FREE_MB` | none | `1000` | Minimum free disk space in MB. An upload of a [large file](LARGE-FILES.md) that would leave less is refused |
 | `large_files.uploads` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS` | none | `24` | How many large files arrive at the same time, 1 to 1024. Others wait, as for `http.exchanges`. Each needs a thread |
 | `large_files.uploads_per_person` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS_PER_PERSON` | none | `8` | How many of those one person may send, with all their agents, 1 to 1024. git-lfs sends 8 at once and gives up when it is refused too often, so fewer can make pushes fail |
 | `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
 | `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
+| `releases.file_mb` | `BLOOD_SOURCE_RELEASES_FILE_MB` | none | `2000` | How many MB one file of a [release](RELEASES-AND-TOPICS.md#files) may have, from 1 to 1000000 |
+| `releases.owner_mb` | `BLOOD_SOURCE_RELEASES_OWNER_MB` | none | `50000` | How many MB the releases in the repositories of one owner may have together, including deleted files for 30 days. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
@@ -93,6 +98,16 @@ allowed_hosts = "ci.example.com, 10.1.0.0/16"
 - A name allows whatever address it leads to at that moment. Name only hosts whose DNS you trust.
 - An address or a prefix allows every name that leads there.
 - `*.example.com` stands for every name below `example.com`, not for `example.com` itself.
+
+## Image proxy
+
+By default, external images and badges in Markdown are fetched through this server's HMAC-signed image proxy rather than directly by visitors' browsers. This keeps remote hosts from learning who reads a page and preserves the strict `img-src 'self' data:` content security policy.
+
+- The proxy refuses internal, private, and self-addressed hosts (including this machine's own interface addresses, failing closed until configured self hostnames resolve), allows only default HTTP/HTTPS ports (80/443), rotates signing keys every 24 hours (with a 24–48 hour grace window), and stops downloads at 5 MiB.
+- Upstream fetches run in a dedicated image lane (`Lane.Image`, up to a quarter of `http.workers`, capped at 8, with balanced DNS buckets so webhooks and sign-in always keep room). Excess concurrent images park without holding worker threads so pages with many badges load cleanly, answering `503` with `Retry-After` only on real overload or queue timeout. Markdown previews are capped at 20 signed external URLs per request and 60 previews per person per minute.
+- Responses are sniffed for image bytes, kept in a dedicated bounded cache (at most a quarter of `cache.memory_mb`, capped at 16 MiB; responses over 1 MiB or marked `Cache-Control: no-store` are not cached; positive cache lifetimes are clamped to 60–3600 seconds), served with `Cache-Control: private`, and SVGs are sandboxed so no script can run inside them.
+- Blood Source redacts `/api/blood-source/v1/image/` paths in its own access logs. If you place a reverse proxy in front of Blood Source, configure it not to log `/api/blood-source/v1/image/` paths if private repositories contain sensitive image URLs.
+- On servers without internet access, set `markdown.image_proxy = false` (or `BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY=false`). External images then fall back to links and the proxy makes no outbound requests.
 
 ## Behind a proxy
 
@@ -185,7 +200,7 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
+| 3 | `import plan`, `import apply`, `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
 | 4 | The server does not have it, or your token may not see it |
 | 5 | The server wants a token, or one with more rights |
 | 6 | Not possible at the moment, such as merging something that lacks an approval |
@@ -194,4 +209,4 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 
 Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `import plan`, `import apply`, `import resolve`, `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

@@ -234,18 +234,21 @@ priv struct Summary { content: str }
 priv struct Switched { changed: Vec<str>, has_actions: bool }
 
 priv fn switch(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
-        let _ = bs.work.allowed(who, repository, .AdminRepository)?
-        if is_switched_on(repository)? == on { return }
-        let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
-        let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
-        if !on {
-            stop_all(repository, "switched-off")?
-            let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?
-        }
-        // The follower reads the workflows of the default branch when it hears of this.
-        bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed: ["has_actions"], has_actions: on }))?
-    } })?
+    bs.work.write({ tx => provide { sql.InTx(tx) } { switch_in(who, repository, on)? } })?
+}
+
+/// The same in the transaction of a change to the repository.
+pub fn switch_in(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    if is_switched_on(repository)? == on { return }
+    let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
+    let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, import_hold = 0, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
+    if !on {
+        stop_all(repository, "switched-off")?
+        let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?
+    }
+    // The follower reads the workflows of the default branch when it hears of this.
+    bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed: ["has_actions"], has_actions: on }))?
 }
 
 priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {

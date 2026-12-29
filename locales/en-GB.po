@@ -354,6 +354,10 @@ msgctxt "fields.typeToConfirm"
 msgid "Type {name} to confirm"
 msgstr ""
 
+msgctxt "fields.changePending"
+msgid "Another change is in progress. Try again when it finishes."
+msgstr ""
+
 #. An error at that field. There is no full stop, because it could seem to be a part of the name.
 msgctxt "fields.notTheName"
 msgid "This does not match. Type {name}"
@@ -479,6 +483,11 @@ msgstr ""
 #. A role in an organisation: may only read.
 msgctxt "list.reader"
 msgid "Reader"
+msgstr ""
+
+#. A role in an organisation that gives no rights by itself.
+msgctxt "list.member"
+msgid "Member"
 msgstr ""
 
 #. Above a menu with ways to sort, and in front of the chosen one. A verb.
@@ -1112,6 +1121,11 @@ msgctxt "explore.archived"
 msgid "Archived"
 msgstr ""
 
+#. In the menu explore.show: repositories from which others can be made.
+msgctxt "explore.templates"
+msgid "Templates"
+msgstr ""
+
 #. In the menu explore.show: only people, no agents.
 msgctxt "explore.onlyPeople"
 msgid "People"
@@ -1270,6 +1284,11 @@ msgstr ""
 #. What a reader may do in an organisation.
 msgctxt "members.readerHint"
 msgid "Sees and clones all repositories of the organisation, private ones too."
+msgstr ""
+
+#. What somebody without another role may do in an organisation.
+msgctxt "members.memberHint"
+msgid "Only gets what the teams give that they are in."
 msgstr ""
 
 #. What a writer may do. It stands below members.readerHint, and “them” are the repositories there.
@@ -1536,6 +1555,59 @@ msgctxt "new-repository.create"
 msgid "Create repository"
 msgstr ""
 
+#. Above the form. <template/> is a link to it.
+msgctxt "from-template.about"
+msgid "It begins with what is in the template <template/>, and is on its own after that."
+msgstr ""
+
+#. When nothing is ticked in from-template.whatToCopy.
+msgctxt "from-template.chooseSomething"
+msgid "Choose at least one thing to copy."
+msgstr ""
+
+#. Instead of the choice who can see it.
+msgctxt "from-template.onlyPrivate"
+msgid "It will be private, and stay so. The template is private, and you can’t write to it."
+msgstr ""
+
+#. Above the ticks for the parts of a template.
+msgctxt "from-template.whatToCopy"
+msgid "What to copy"
+msgstr ""
+
+msgctxt "from-template.files"
+msgid "Files"
+msgstr ""
+
+msgctxt "from-template.filesHint"
+msgid "Those of the default branch, as one new commit of yours. The history stays behind."
+msgstr ""
+
+msgctxt "from-template.labels"
+msgid "Labels"
+msgstr ""
+
+msgctxt "from-template.rules"
+msgid "Rules for branches and tags"
+msgstr ""
+
+msgctxt "from-template.rulesHint"
+msgid "With another owner, nobody is listed in them, so those who may do more have to be added again."
+msgstr ""
+
+msgctxt "from-template.webhooks"
+msgid "Webhooks"
+msgstr ""
+
+msgctxt "from-template.webhooksHint"
+msgid "Without their secrets. Those that had one are switched off until you enter a new one."
+msgstr ""
+
+#. Below the ticks.
+msgctxt "from-template.never"
+msgid "Issues, merge requests, collaborators, teams, deploy keys, runners, secrets, variables and other settings are never copied."
+msgstr ""
+
 msgctxt "new-organisation.lead"
 msgid "An organisation owns repositories together with others. You will be its owner, and can add people and agents afterwards."
 msgstr ""
@@ -1588,6 +1660,10 @@ msgstr ""
 #. Title of the page. {name} is an organisation.
 msgctxt "organisation-settings.title"
 msgid "Settings of {name}"
+msgstr ""
+
+msgctxt "organisation-settings.pictureAbout"
+msgid "It is beside the name of the organisation. Whoever may see the organisation sees it."
 msgstr ""
 
 #. Name of a part of the page: what the organisation says about itself.
@@ -1666,6 +1742,10 @@ msgstr ""
 
 msgctxt "organisation-settings.isReader"
 msgid "{name} is a reader now."
+msgstr ""
+
+msgctxt "organisation-settings.isMember"
+msgid "{name} is a member now and only has what teams give."
 msgstr ""
 
 #. Heading above the form for a new member. A verb.
@@ -1796,6 +1876,254 @@ msgstr ""
 #. Said for a moment afterwards.
 msgctxt "organisation-settings.wasDeleted"
 msgid "{name} was deleted."
+msgstr ""
+
+#. Heading and tab in the settings of an organisation.
+msgctxt "teams.teams"
+msgid "Teams"
+msgstr ""
+
+msgctxt "teams.about"
+msgid "Roles count for all repositories and everything in them. A team gives its members rights to some parts of some repositories, such as the issues without the code."
+msgstr ""
+
+#. Button, and the title of the page behind it.
+msgctxt "teams.newTeam"
+msgid "New team"
+msgstr ""
+
+msgctxt "teams.most"
+msgid "An organisation has at most {count} teams. Delete one to make another."
+msgid_plural "An organisation has at most {count} teams. Delete one to make another."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.none"
+msgid "No teams yet. Everybody in the organisation has the rights of their role."
+msgstr ""
+
+#. About a team that has no right to anything.
+msgctxt "teams.givesNothing"
+msgid "Gives no rights yet"
+msgstr ""
+
+#. {parts} is a list such as “code, issues”.
+msgctxt "teams.writes"
+msgid "Writes: {parts}"
+msgstr ""
+
+#. {parts} is a list such as “code, issues”.
+msgctxt "teams.reads"
+msgid "Reads: {parts}"
+msgstr ""
+
+msgctxt "teams.members"
+msgid "{count} member"
+msgid_plural "{count} members"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.repositories"
+msgid "{count} repository"
+msgid_plural "{count} repositories"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.all"
+msgid "All repositories"
+msgstr ""
+
+msgctxt "teams.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "teams.enterName"
+msgid "Enter a name."
+msgstr ""
+
+msgctxt "teams.whichRepositories"
+msgid "Which repositories"
+msgstr ""
+
+msgctxt "teams.allHint"
+msgid "Those of the organisation, also new ones."
+msgstr ""
+
+msgctxt "teams.some"
+msgid "Chosen repositories"
+msgstr ""
+
+msgctxt "teams.someHint"
+msgid "You choose them on the page of the team."
+msgstr ""
+
+msgctxt "teams.rights"
+msgid "Rights for each part"
+msgstr ""
+
+#. Head of the column with the names of the parts.
+msgctxt "teams.part"
+msgid "Part"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.noRight"
+msgid "None"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.reading"
+msgid "Read"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.writing"
+msgid "Write"
+msgstr ""
+
+#. For screen readers. {part} is such as “Issues”, {level} such as “Read”.
+msgctxt "teams.chooseFor"
+msgid "{part}: {level}"
+msgstr ""
+
+msgctxt "teams.code"
+msgid "Code"
+msgstr ""
+
+msgctxt "teams.issues"
+msgid "Issues"
+msgstr ""
+
+msgctxt "teams.mergeRequests"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "teams.projects"
+msgid "Board"
+msgstr ""
+
+msgctxt "teams.actions"
+msgid "Actions"
+msgstr ""
+
+msgctxt "teams.releases"
+msgid "Releases"
+msgstr ""
+
+msgctxt "teams.wiki"
+msgid "Wiki"
+msgstr ""
+
+msgctxt "teams.packages"
+msgid "Packages"
+msgstr ""
+
+msgctxt "teams.mergesNeedCode"
+msgid "Merge requests show code, so they also need the right to read it."
+msgstr ""
+
+msgctxt "teams.notThereYet"
+msgid "Releases, wiki and packages do not exist yet. What you choose for them counts once they do."
+msgstr ""
+
+msgctxt "teams.whatReadingIs"
+msgid "Whoever reads issues or merge requests can also open them and take part. Everybody reads public repositories anyway."
+msgstr ""
+
+#. Button.
+msgctxt "teams.create"
+msgid "Create team"
+msgstr ""
+
+msgctxt "teams.saved"
+msgid "The team is saved."
+msgstr ""
+
+#. Heading.
+msgctxt "teams.settings"
+msgid "Name and rights"
+msgstr ""
+
+#. Heading.
+msgctxt "teams.membersOf"
+msgid "Members"
+msgstr ""
+
+msgctxt "teams.membersAbout"
+msgid "Somebody who is not in the organisation yet becomes a member of it."
+msgstr ""
+
+msgctxt "teams.noMembers"
+msgid "Nobody is in this team."
+msgstr ""
+
+msgctxt "teams.memberAdded"
+msgid "The account is in the team."
+msgstr ""
+
+msgctxt "teams.memberRemoved"
+msgid "{name} is not in the team any more."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.leavesTeam"
+msgid "Remove {name} from the team"
+msgstr ""
+
+#. Heading.
+msgctxt "teams.repositoriesOf"
+msgid "Repositories"
+msgstr ""
+
+msgctxt "teams.allOfThem"
+msgid "The team is for all repositories of the organisation."
+msgstr ""
+
+msgctxt "teams.noRepositories"
+msgid "The team has no repository, so it gives no rights yet."
+msgstr ""
+
+msgctxt "teams.repositoryName"
+msgid "Name of the repository"
+msgstr ""
+
+msgctxt "teams.enterRepository"
+msgid "Enter the name of a repository."
+msgstr ""
+
+msgctxt "teams.noRepository"
+msgid "The organisation has no repository with this name."
+msgstr ""
+
+msgctxt "teams.repositoryAdded"
+msgid "The team has the repository."
+msgstr ""
+
+msgctxt "teams.repositoryRemoved"
+msgid "The team does not have {name} any more."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.takeRepository"
+msgid "Remove {name} from the repositories of the team"
+msgstr ""
+
+#. Heading and button.
+msgctxt "teams.deleteThis"
+msgid "Delete this team"
+msgstr ""
+
+msgctxt "teams.deleteAbout"
+msgid "Its members stay in the organisation and lose what only this team gave them."
+msgstr ""
+
+msgctxt "teams.wasDeleted"
+msgid "The team {name} is deleted."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.pagesOfRepositories"
+msgid "Pages of repositories"
 msgstr ""
 
 #. A noun. Heading of the page while it is loading, name of a list of commits for screen readers, and
@@ -2017,8 +2345,12 @@ msgctxt "errors.bad-pattern"
 msgid "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
 msgstr ""
 
-msgctxt "errors.bad-receiver"
-msgid "A repository can be transferred to yourself or to an organisation."
+msgctxt "errors.offer-over"
+msgid "This offer is no longer available. Reload the page to see current offers."
+msgstr ""
+
+msgctxt "errors.offered-already"
+msgid "The repository is offered to somebody already. Take that back first."
 msgstr ""
 
 msgctxt "errors.bad-ref-name"
@@ -2089,6 +2421,10 @@ msgctxt "errors.bad-text.token-name"
 msgid "The name of a token has more than {most} characters, or characters that cannot be shown."
 msgstr ""
 
+msgctxt "errors.bad-text.team-name"
+msgid "The name of the team is longer than {most} characters or has characters that cannot be shown."
+msgstr ""
+
 msgctxt "errors.bad-visibility"
 msgid "The visibility can be public or private."
 msgstr ""
@@ -2122,6 +2458,10 @@ msgctxt "errors.branch-protected.create"
 msgid "A rule protects branches of this name, and you may not create one. Choose another name."
 msgstr ""
 
+msgctxt "errors.branch-protected.commits"
+msgid "This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts."
+msgstr ""
+
 msgctxt "errors.branch-protected.delete"
 msgid "This branch is protected, and you may not delete it."
 msgstr ""
@@ -2138,6 +2478,10 @@ msgctxt "errors.branch-protected.push"
 msgid "This branch is protected, and you may not change it directly. Use another branch and open a merge request."
 msgstr ""
 
+msgctxt "errors.branch-protected.unsigned"
+msgid "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."
+msgstr ""
+
 msgctxt "errors.busy.anything"
 msgid "The server is busy. Try again in a moment."
 msgstr ""
@@ -2148,6 +2492,10 @@ msgstr ""
 
 msgctxt "errors.busy.requests"
 msgid "The server is busy with other requests. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.cannot-sign"
+msgid "The base branch only takes signed commits, and the server has no key to sign the new commit. Fast-forward if you can, or ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.comment-empty"
@@ -2195,7 +2543,7 @@ msgid "This branch has commits that the original does not have, so it cannot be 
 msgstr ""
 
 msgctxt "errors.fork-stays-private"
-msgid "This repository has commits of a private one, so it can never be public."
+msgid "This repository has content of a private one, so it can never be public."
 msgstr ""
 
 msgctxt "errors.higher-role"
@@ -2264,6 +2612,117 @@ msgstr ""
 
 msgctxt "errors.merged-stays"
 msgid "This merge request was merged. It cannot be closed, opened again or deleted."
+msgstr ""
+
+#. An issue or merge request cannot be closed or merged yet. {count} is how many others it waits for.
+msgctxt "errors.dependencies-open"
+msgid "This waits for {count} open issue or merge request. Close that first."
+msgid_plural "This waits for {count} open issues or merge requests. Close those first."
+msgstr[0] ""
+msgstr[1] ""
+
+#. One of two issues or merge requests was to wait for the other.
+msgctxt "errors.dependency-there"
+msgid "One of these waits for the other already."
+msgstr ""
+
+#. One of two issues or merge requests was to wait for the other.
+msgctxt "errors.dependency-circle"
+msgid "These would wait for each other, and nobody could close any of them."
+msgstr ""
+
+#. {most} is a number of seconds, 366 days.
+msgctxt "errors.bad-time"
+msgid "This has to be between 1 second and {most} seconds (366 days)."
+msgstr ""
+
+msgctxt "errors.bad-tracker-url"
+msgid "The address of an external tracker has to begin with https:// or http:// and a host, without blanks or quotes."
+msgstr ""
+
+#. The words in brackets stay as they are.
+msgctxt "errors.bad-tracker-format"
+msgid "The address of an issue has to begin with https:// or http:// and a host, and have {{index}} behind that."
+msgstr ""
+
+#. numeric, alphanumeric and regexp are words of the API.
+msgctxt "errors.bad-tracker-style"
+msgid "The style of an external tracker can be numeric, alphanumeric or regexp."
+msgstr ""
+
+#. {most} is a number of bytes.
+msgctxt "errors.bad-tracker-pattern"
+msgid "The pattern has to be a valid regular expression of 1 to {most} bytes, without lookaround or backreferences."
+msgstr ""
+
+msgctxt "errors.stopwatch-runs"
+msgid "Your stopwatch runs here already."
+msgstr ""
+
+#. A program asked, with a token that is not good for the other repository.
+msgctxt "errors.stopwatch-elsewhere"
+msgid "Your stopwatch runs in a repository that this token cannot change. Stop it there first."
+msgstr ""
+
+msgctxt "errors.no-stopwatch"
+msgid "You have no stopwatch running here."
+msgstr ""
+
+msgctxt "errors.outdated.stopwatch"
+msgid "This stopwatch was stopped, and another one is running now. Look at it again and retry."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.dependencies"
+msgid "One can wait for at most {most} others, and at most {most} can wait for one."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.times"
+msgid "One account can have at most {most} entries of time on an issue."
+msgstr ""
+
+msgctxt "errors.too-many.template-files"
+msgid "There can be at most {most} files in the template that have to be read or filled in."
+msgstr ""
+
+msgctxt "errors.too-many.template-patterns"
+msgid "The file of the template with the patterns can have at most {most} of them."
+msgstr ""
+
+msgctxt "errors.too-many.template-pointers"
+msgid "There can be at most {most} distinct Git LFS pointers in a template."
+msgstr ""
+
+msgctxt "errors.too-many.template-steps"
+msgid "Comparing the files of the template with its patterns can take at most {most} steps. Use fewer patterns, or fewer stars in them."
+msgstr ""
+
+msgctxt "errors.not-a-template"
+msgid "This repository is not a template. Somebody who administers it can make it one in its settings."
+msgstr ""
+
+msgctxt "errors.nothing-to-copy"
+msgid "Choose at least one thing to copy."
+msgstr ""
+
+msgctxt "errors.template-file-long"
+msgid "{path} in the template has more than {most} bytes, and that is too long to fill in names."
+msgstr ""
+
+#. {line} is a number.
+msgctxt "errors.template-line"
+msgid "Line {line} of .forgejo/template or .gitea/template is not a valid pattern for files."
+msgstr ""
+
+#. {path} is a file.
+msgctxt "errors.template-path"
+msgid "With the names filled in, {path} is not a valid path, or there is a file already."
+msgstr ""
+
+#. {seconds} is a number.
+msgctxt "errors.template-too-slow"
+msgid "Making a repository from this template took longer than {seconds} seconds, so nothing was made. Try again later, or make the template smaller."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -2603,9 +3062,28 @@ msgctxt "errors.token-name-taken"
 msgid "There is a token with this name already."
 msgstr ""
 
+msgctxt "errors.team-name-taken"
+msgid "The organisation already has a team with this name, or the name belongs to a role."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-team-name"
+msgid "The name of a team has 1 to {most} characters that can be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.teams"
+msgid "An organisation can have at most {most} teams."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.too-many-runs"
 msgid "This repository already has {most} unfinished runs. Cancel one, or wait for one to finish."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many-to-check"
+msgid "The base branch only takes signed commits. Checking this merge exceeds the limit of {most} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
 msgstr ""
 
 #. {most} is a number.
@@ -2638,6 +3116,11 @@ msgid "You have changed much text within an hour. Try again in {count} second."
 msgid_plural "You have changed much text within an hour. Try again in {count} seconds."
 msgstr[0] ""
 msgstr[1] ""
+
+#. {most} is a number.
+msgctxt "errors.too-many-directories"
+msgid "One edit can change at most {most} directories, including the root."
+msgstr ""
 
 msgctxt "errors.too-many-files"
 msgid "At most 50 files can be asked for at once."
@@ -2775,6 +3258,11 @@ msgstr ""
 #. A small label beside the name of a repository. Nobody can change it any more.
 msgctxt "repository.archived"
 msgid "Archived: read only"
+msgstr ""
+
+#. A small label beside the name of a repository. Others can be made from it.
+msgctxt "repository.template"
+msgid "Template"
 msgstr ""
 
 #. On a button, in the list of commands, and the title of the search that it opens. “Go” is a verb: do it.
@@ -3027,6 +3515,11 @@ msgctxt "source.clone"
 msgid "Clone"
 msgstr ""
 
+#. A button that leads to a form. A verb.
+msgctxt "source.useTemplate"
+msgid "Use this template"
+msgstr ""
+
 #. The name of a link for screen readers. {names} is the identifier of a licence, such as MIT.
 msgctxt "source.licence"
 msgid "Licence: {names}"
@@ -3050,6 +3543,18 @@ msgstr ""
 #. Where the licence would stand.
 msgctxt "source.noLicence"
 msgid "No licence"
+msgstr ""
+
+msgctxt "source.withoutCode"
+msgid "You can see parts of this repository, but not its code."
+msgstr ""
+
+msgctxt "source.withoutCodeAsk"
+msgid "Ask an owner of {organisation} if you need more."
+msgstr ""
+
+msgctxt "source.nothingToShow"
+msgid "There is nothing to show here yet for what you may see."
 msgstr ""
 
 #. After source.noLicence. “This” is that sentence. “Push” is what one does with Git.
@@ -3147,6 +3652,11 @@ msgstr ""
 #. In place of a README that is too large, or not text.
 msgctxt "source.readmeNotShown"
 msgid "It can’t be shown here. <link>Open the file</link>"
+msgstr ""
+
+#. On a button over a code block in rendered Markdown.
+msgctxt "source.copyCode"
+msgid "Copy code"
 msgstr ""
 
 #. Below the pictures of a directory. {count} is how many there are, and {shown} how many of them the page has.
@@ -3993,10 +4503,19 @@ msgctxt "commits.browseAt"
 msgid "Browse the files at {id}"
 msgstr ""
 
-#. Said of the signature of a commit or tag. Stands behind the kind of signature, and is shown when
-#. the pointer rests on tags.signed.
+#. Said of the signature of a tag, when the pointer rests on tags.signed.
 msgctxt "commits.notChecked"
 msgid "Blood Source has not checked it."
+msgstr ""
+
+#. Beside a commit in a list. {name} is the name of an account, which can be another one than the author.
+msgctxt "commits.signedBy"
+msgid "Signed by {name}"
+msgstr ""
+
+#. Beside a commit in a list. The server made it, for a merge or a change in the browser.
+msgctxt "commits.signedByServer"
+msgid "Signed by this server"
 msgstr ""
 
 #. A noun. Heading of the page of one commit while it is loading.
@@ -4123,6 +4642,32 @@ msgstr ""
 #. Behind commit.signature, in the place of a kind such as SSH.
 msgctxt "commit.unknownSignature"
 msgid "Of an unknown kind"
+msgstr ""
+
+#. <name/> is a link to an account. {kind} is SSH.
+msgctxt "commit.signedBy"
+msgid "{kind}, by a key of <name/>"
+msgstr ""
+
+msgctxt "commit.signedByServer"
+msgid "By this server, which made the commit"
+msgstr ""
+
+#. {kind} is SSH, OpenPGP or X.509, or commit.unknownSignature. The same goes for the next ones.
+msgctxt "commit.signedWrong"
+msgid "{kind}. It does not fit the commit"
+msgstr ""
+
+msgctxt "commit.signedUnknownKey"
+msgid "{kind}. No account here has the key"
+msgstr ""
+
+msgctxt "commit.signedOtherAddress"
+msgid "{kind}. Whoever has the key does not have the address of the committer"
+msgstr ""
+
+msgctxt "commit.signedUnchecked"
+msgid "{kind}. Blood Source cannot check it"
 msgstr ""
 
 #. Above the changes of a merge. <parent/> is the short id of a commit, as a link.
@@ -5365,6 +5910,37 @@ msgctxt "settings.disabled"
 msgid "Disabled"
 msgstr ""
 
+#. Heading.
+msgctxt "settings.picture"
+msgid "Picture"
+msgstr ""
+
+#. Button: opens the window of the system to choose a file.
+msgctxt "settings.choosePicture"
+msgid "Upload a picture"
+msgstr ""
+
+#. Button.
+msgctxt "settings.removePicture"
+msgid "Remove the picture"
+msgstr ""
+
+msgctxt "settings.pictureHint"
+msgid "PNG, JPEG, GIF or WebP, up to 10 MB. It is saved at once and cropped to a square from the centre."
+msgstr ""
+
+msgctxt "settings.pictureTooLarge"
+msgid "This file is larger than 10 MB. Choose a smaller one."
+msgstr ""
+
+msgctxt "settings.pictureSaved"
+msgid "The picture was saved."
+msgstr ""
+
+msgctxt "settings.pictureRemoved"
+msgid "The picture was removed."
+msgstr ""
+
 #. Name of the list of sections, and of the group of commands.
 msgctxt "account-settings.label"
 msgid "Your settings"
@@ -5407,6 +5983,10 @@ msgstr ""
 
 msgctxt "account-settings.aboutAbout"
 msgid "Everybody who can reach this server can see these details."
+msgstr ""
+
+msgctxt "account-settings.pictureAbout"
+msgid "It is beside your name wherever you do something. Without one there are your initials."
 msgstr ""
 
 #. Label of a field: where somebody lives or works.
@@ -6320,6 +6900,10 @@ msgctxt "repository-settings.label"
 msgid "Settings of the repository"
 msgstr ""
 
+msgctxt "repository-settings.pictureAbout"
+msgid "It is at the top of each page of the repository, for everybody who may read it."
+msgstr ""
+
 #. In the list of sections.
 msgctxt "repository-settings.general"
 msgid "General"
@@ -6377,6 +6961,30 @@ msgstr ""
 #. Below a list of branches.
 msgctxt "repository-settings.defaultBranchHint"
 msgid "What people see first, and what a clone checks out."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.template"
+msgid "Template"
+msgstr ""
+
+msgctxt "repository-settings.templateAbout"
+msgid "People who can read a template can make new repositories with what is in it."
+msgstr ""
+
+#. Instead of repository-settings.templateAbout when it is one. <link> goes to the form.
+msgctxt "repository-settings.templateIs"
+msgid "People who can read this template can make new repositories with what is in it. <link>Make one now</link>"
+msgstr ""
+
+#. Beside a tick.
+msgctxt "repository-settings.isTemplate"
+msgid "This repository is a template"
+msgstr ""
+
+#. <file/> and <other/> are names of files.
+msgctxt "repository-settings.isTemplateHint"
+msgid "<file/> or <other/> says where names such as $REPO_NAME are filled in, and which files are left out."
 msgstr ""
 
 #. Heading above a field with the name of the repository.
@@ -6699,35 +7307,30 @@ msgid "Transfer"
 msgstr ""
 
 msgctxt "repository-settings.transferAbout"
-msgid "Gives the repository to an organisation where you can create repositories, or takes it to yourself. The old address goes on working."
+msgid "Gives the repository to somebody else. You and organisations where you can create repositories get it at once. Everybody else has to accept it. The old address goes on working."
 msgstr ""
 
 #. Error at a list of accounts.
-msgctxt "repository-settings.chooseReceiver"
-msgid "Choose who gets the repository."
+msgctxt "repository-settings.enterReceiver"
+msgid "Enter who gets the repository."
 msgstr ""
 
 msgctxt "repository-settings.onlyOwnerTransfers"
 msgid "Only an owner of the repository can transfer it."
 msgstr ""
 
-msgctxt "repository-settings.nobodyToTransfer"
-msgid "There is nobody it could go to: you can’t create repositories in another organisation. Giving it to another person is not possible yet, because they would have to accept it."
+msgctxt "repository-settings.receiverAccepts"
+msgid "The name of a person or an organisation."
+msgstr ""
+
+#. Below the field for the new owner. {names} is a list such as “acme and club”.
+msgctxt "repository-settings.receiversAtOnce"
+msgid "It goes to {names} at once."
 msgstr ""
 
 #. Label of a list of accounts.
 msgctxt "repository-settings.newOwner"
 msgid "New owner"
-msgstr ""
-
-#. First in a list of accounts, when none is chosen.
-msgctxt "repository-settings.chooseOne"
-msgid "Choose one"
-msgstr ""
-
-#. In a list of accounts: {name} is the account of whoever looks.
-msgctxt "repository-settings.nameOfYou"
-msgid "{name} (you)"
 msgstr ""
 
 #. On a button.
@@ -6740,6 +7343,45 @@ msgctxt "repository-settings.transferTitle"
 msgid "Transfer this repository to {name}?"
 msgstr ""
 
+#. Title of a question. {name} is an account.
+msgctxt "repository-settings.offerTitle"
+msgid "Offer this repository to {name}?"
+msgstr ""
+
+#. A button.
+msgctxt "repository-settings.offerIt"
+msgid "Offer it"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "repository-settings.offerQuestionAbout"
+msgid "Nothing changes until {name} accepts it. Until then they see its name, whether it is private, and who offers it. They cannot read a private repository before that. The offer ends after 14 days, and you can take it back."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "repository-settings.isOffered"
+msgid "The repository is offered to {name}. It stays where it is until they accept it."
+msgstr ""
+
+#. {name} is the account that gets the repository, {person} the one who offers it.
+msgctxt "repository-settings.offeredTo"
+msgid "{person} offers this repository to {name}. Nothing changes until it is accepted."
+msgstr ""
+
+#. {day} is such as “11 January 2027”.
+msgctxt "repository-settings.offerUntil"
+msgid "The offer ends on {day}."
+msgstr ""
+
+#. A button.
+msgctxt "repository-settings.takeOfferBack"
+msgid "Take the offer back"
+msgstr ""
+
+msgctxt "repository-settings.offerTakenBack"
+msgid "The offer is taken back."
+msgstr ""
+
 #. In the dialog. {name} is an account.
 msgctxt "repository-settings.transferQuestionAbout"
 msgid "From then on, {name} decides about it. Collaborators keep their roles, and the old address leads to the new one."
@@ -6747,12 +7389,12 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.transferWhatStays"
-msgid "Its webhooks stay, and go on telling the same addresses what happens here. One whose maker may not administer the repository any more is switched off until somebody switches it on again."
+msgid "Its webhooks stay, and go on telling the same addresses what happens here."
 msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.transferWhatEnds"
-msgid "Merge requests that wait to merge by themselves have to be told again. Rules for branches forget the roles of the old organisation. A list that is empty then lets nobody through until you change it."
+msgid "The repository leaves its teams. Workflows that are running stop, and merge requests no longer merge by themselves. Maintainers can no longer push to the branches of merge requests from forks. Rules for branches and tags forget the roles of the old organisation, and a list that is empty then lets nobody through. Webhooks and deploy keys are switched off if whoever answers for them may not administer the repository there."
 msgstr ""
 
 #. In the dialog.
@@ -8295,6 +8937,56 @@ msgctxt "events.mentionedInIssue"
 msgid "<person/> mentioned this in <issue/> <time/>"
 msgstr ""
 
+#. In a timeline. <person/> did it, <time/> is how long ago. <issue/> is a link to an issue or merge request that has to be closed first.
+msgctxt "events.waitsFor"
+msgid "<person/> made this wait for <issue/> <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor.
+msgctxt "events.waitsNoMore"
+msgid "<person/> stopped this from waiting for <issue/> <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor. <issue/> cannot be closed before this one.
+msgctxt "events.blocks"
+msgid "<person/> made <issue/> wait for this <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor.
+msgctxt "events.blocksNoMore"
+msgid "<person/> stopped <issue/> from waiting for this <time/>"
+msgstr ""
+
+#. In a timeline. {length} is such as “1 hr 5 mins”.
+msgctxt "events.timeAdded"
+msgid "<person/> spent {length} on this <time/>"
+msgstr ""
+
+#. In a timeline. <person/> wrote it down, <other/> did it.
+msgctxt "events.timeAddedFor"
+msgid "<person/> added {length} that <other/> spent on this <time/>"
+msgstr ""
+
+#. In a timeline. It was their own.
+msgctxt "events.timeRemoved"
+msgid "<person/> removed {length} of their time <time/>"
+msgstr ""
+
+#. In a timeline. <other/> had spent it.
+msgctxt "events.timeRemovedOf"
+msgid "<person/> removed {length} that <other/> spent on this <time/>"
+msgstr ""
+
+#. In a timeline.
+msgctxt "events.estimated"
+msgid "<person/> estimated {length} for this <time/>"
+msgstr ""
+
+#. In a timeline.
+msgctxt "events.estimateRemoved"
+msgid "<person/> removed the estimate <time/>"
+msgstr ""
+
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
 msgctxt "events.mentionedInCommit"
 msgid "<person/> mentioned this in the commit <commit/> <time/>"
@@ -8522,6 +9214,150 @@ msgstr ""
 #. In an empty list.
 msgctxt "facts.nobodyToAssign"
 msgid "Nobody can be assigned here."
+msgstr ""
+
+#. Heading above the issues and merge requests that have to be closed before this one.
+msgctxt "facts.waitsFor"
+msgid "Waits for"
+msgstr ""
+
+#. Heading above the issues and merge requests that cannot be closed before this one.
+msgctxt "facts.blocks"
+msgid "Blocks"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "facts.addWaitsFor"
+msgid "Add what this waits for"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "facts.addBlocks"
+msgid "Add what waits for this"
+msgstr ""
+
+#. Name of a field for an issue or merge request.
+msgctxt "facts.whichOne"
+msgid "Number, title or address"
+msgstr ""
+
+#. About facts.whichOne. The code is how people write the number of an issue in another repository.
+msgctxt "facts.whichOneHint"
+msgid "One in another repository is <code>owner/name#12</code>."
+msgstr ""
+
+#. Something in facts.whichOne that means no issue.
+msgctxt "facts.noNumber"
+msgid "This is no number of an issue or merge request, and no address of one."
+msgstr ""
+
+#. On a button.
+msgctxt "facts.add"
+msgid "Add"
+msgstr ""
+
+#. On a button with an icon beside an issue. {title} is its title.
+msgctxt "facts.removeLink"
+msgid "Remove “{title}”"
+msgstr ""
+
+#. Heading above how long people worked on an issue or merge request.
+msgctxt "time-spent.spent"
+msgid "Time spent"
+msgstr ""
+
+#. Heading above how long it should take.
+msgctxt "time-spent.estimate"
+msgid "Estimate"
+msgstr ""
+
+#. Nobody spent time on it, or nobody estimated how long it will take.
+msgctxt "time-spent.none"
+msgid "None"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "time-spent.addTime"
+msgid "Add time"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "time-spent.changeEstimate"
+msgid "Change the estimate"
+msgstr ""
+
+#. On a button that shows {time}, the sum. It opens a list of who spent how much time, and when.
+msgctxt "time-spent.showEntries"
+msgid "{time}, show each entry"
+msgstr ""
+
+#. Below a list.
+msgctxt "time-spent.onlyLast"
+msgid "Only the last 50 entries are here."
+msgstr ""
+
+#. Name of a field.
+msgctxt "time-spent.howLong"
+msgid "Time spent"
+msgstr ""
+
+#. Name of a field.
+msgctxt "time-spent.howLongWill"
+msgid "How long it will take"
+msgstr ""
+
+#. About time-spent.howLong and howLongWill. The letters are for hours and minutes, and are the same in every language.
+msgctxt "time-spent.howLongHint"
+msgid "Such as <code>1h 30m</code>, <code>45m</code> or <code>1:30</code>."
+msgstr ""
+
+msgctxt "time-spent.notATime"
+msgid "Write a time from 1 second to 366 days, such as 1h 30m, 45m or 30s."
+msgstr ""
+
+#. Name of a field for a date.
+msgctxt "time-spent.day"
+msgid "Day"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.add"
+msgid "Add"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.noEstimate"
+msgid "No estimate"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.start"
+msgid "Start stopwatch"
+msgstr ""
+
+#. On a button. The time that the stopwatch shows is written down.
+msgctxt "time-spent.stop"
+msgid "Stop and add"
+msgstr ""
+
+#. On a button. The time that the stopwatch shows is forgotten.
+msgctxt "time-spent.discard"
+msgid "Discard"
+msgstr ""
+
+#. <time/> is such as “3 minutes ago”.
+msgctxt "time-spent.runs"
+msgid "Your stopwatch started <time/>."
+msgstr ""
+
+#. <issue/> is a link to another issue or merge request.
+msgctxt "time-spent.runsElsewhere"
+msgid "Your stopwatch runs on <issue/>. Starting it here stops it there and adds its time."
+msgstr ""
+
+#. On a button with an icon. {time} is such as “1 hr 5 mins”, {name} a person.
+msgctxt "time-spent.remove"
+msgid "Remove {time} that {name} spent"
 msgstr ""
 
 #. Title of the page while it loads.
@@ -9517,13 +10353,13 @@ msgctxt "organisation-settings.labels"
 msgid "Labels"
 msgstr ""
 
-#. A section of the settings, and a box to tick there.
+#. A section of the settings, and what one chooses there: where the issues are.
 msgctxt "repository-settings.issues"
 msgid "Issues"
 msgstr ""
 
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues, merge requests and the board"
+msgid "Issues, merge requests, board and releases"
 msgstr ""
 
 #. Heading.
@@ -9539,6 +10375,76 @@ msgctxt "repository-settings.issuesHint"
 msgid "To collect what is broken, missing or to be decided, with labels and milestones."
 msgstr ""
 
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesHere"
+msgid "On this server"
+msgstr ""
+
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesElsewhere"
+msgid "In another tracker"
+msgstr ""
+
+#. About repository-settings.issuesElsewhere.
+msgctxt "repository-settings.issuesElsewhereHint"
+msgid "“Issues” leads there, and so do the numbers of issues in texts, titles and commits. The issues on this server are hidden, not deleted."
+msgstr ""
+
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesNone"
+msgid "No issues"
+msgstr ""
+
+#. A field: the address of another issue tracker.
+msgctxt "repository-settings.trackerUrl"
+msgid "Address of the tracker"
+msgstr ""
+
+#. A field: how the address of one issue there is made.
+msgctxt "repository-settings.trackerFormat"
+msgid "Address of an issue"
+msgstr ""
+
+#. About repository-settings.trackerFormat. The words in brackets stay as they are.
+msgctxt "repository-settings.trackerFormatHint"
+msgid "With {{index}} where its number goes. {{user}} and {{repo}} become the owner and the name of this repository. Without an address, texts get no links."
+msgstr ""
+
+#. How the issues of the other tracker are written in texts.
+msgctxt "repository-settings.trackerStyle"
+msgid "How an issue is written"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerNumeric"
+msgid "A number"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerAlphanumeric"
+msgid "Letters and a number"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerRegexp"
+msgid "Another way"
+msgstr ""
+
+#. About repository-settings.trackerRegexp.
+msgctxt "repository-settings.trackerRegexpHint"
+msgid "A regular expression finds it."
+msgstr ""
+
+#. A field.
+msgctxt "repository-settings.trackerPattern"
+msgid "Regular expression"
+msgstr ""
+
+#. About repository-settings.trackerPattern.
+msgctxt "repository-settings.trackerPatternHint"
+msgid "What it finds is the link. Its first group is the number, or all of it if it has no group."
+msgstr ""
+
 #. A box to tick: the board shows issues and merge requests in columns.
 msgctxt "repository-settings.board"
 msgid "Board"
@@ -9546,6 +10452,36 @@ msgstr ""
 
 msgctxt "repository-settings.boardHint"
 msgid "Shows issues and merge requests in columns, by how far they are."
+msgstr ""
+
+#. A switch.
+msgctxt "repository-settings.dependencies"
+msgid "Dependencies"
+msgstr ""
+
+#. About repository-settings.dependencies.
+msgctxt "repository-settings.dependenciesHint"
+msgid "An issue or merge request can wait for others. It cannot be closed as done or merged before they are closed."
+msgstr ""
+
+#. A switch.
+msgctxt "repository-settings.time"
+msgid "Time tracking"
+msgstr ""
+
+#. About repository-settings.time.
+msgctxt "repository-settings.timeHint"
+msgid "People can write down how long they worked on an issue or merge request. What is written down stays when this is turned off."
+msgstr ""
+
+#. A switch, below repository-settings.time.
+msgctxt "repository-settings.timeByWriters"
+msgid "Only writers add time"
+msgstr ""
+
+#. About repository-settings.timeByWriters.
+msgctxt "repository-settings.timeByWritersHint"
+msgid "Otherwise everybody can who may comment."
 msgstr ""
 
 msgctxt "repository-settings.savedParts"
@@ -10170,6 +11106,12 @@ msgstr ""
 msgctxt "errors.commit-too-old"
 msgid "This commit was there before the merge request. Give the one with which it was merged."
 msgstr ""
+
+msgctxt "errors.commits-unsigned"
+msgid "The base branch only takes signed commits, and {count} commit has no valid signature. Sign it with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgid_plural "The base branch only takes signed commits, and {count} commits have no valid signature. Sign them with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgstr[0] ""
+msgstr[1] ""
 
 msgctxt "errors.nothing-to-merge"
 msgid "The base branch has all of these changes already."
@@ -11145,6 +12087,27 @@ msgid_plural "It changes {count} files that nobody may change:"
 msgstr[0] ""
 msgstr[1] ""
 
+#. {count} is how many issues or merge requests have to be closed first.
+msgctxt "merging.waitsForOthers"
+msgid "It waits for {count} open issue or merge request."
+msgid_plural "It waits for {count} open issues or merge requests."
+msgstr[0] ""
+msgstr[1] ""
+
+#. <base/> is the name of a branch. <commit/> is the short id of a commit, as a link.
+msgctxt "merging.unsigned"
+msgid "<base/> only takes signed commits. This commit has no valid signature: <commit/>. Sign it with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgid_plural "<base/> only takes signed commits. {count} commits have no valid signature, among them <commit/>. Sign them with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgstr[0] ""
+msgstr[1] ""
+
+#. <base/> is the name of a branch.
+msgctxt "merging.tooManyToCheck"
+msgid "<base/> only takes signed commits. Checking this merge exceeds the limit of {count} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
+msgid_plural "<base/> only takes signed commits. Checking this merge exceeds the limit of {count} commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts."
+msgstr[0] ""
+msgstr[1] ""
+
 msgctxt "merging.notAllowed"
 msgid "The rules of <base/> do not let you merge into it."
 msgstr ""
@@ -11789,6 +12752,10 @@ msgctxt "large-files.removalNothing"
 msgid "The search ended <time/>, and no file was removed: something in Git still needs them."
 msgstr ""
 
+msgctxt "large-files.removalClockAhead"
+msgid "The server clock was ahead when you asked. The removal did not run. Ask again to remove unused files."
+msgstr ""
+
 msgctxt "large-files.removalFailed"
 msgid "The search did not work, so nothing was removed. Try again later, or look into the log of the server."
 msgstr ""
@@ -12128,6 +13095,19 @@ msgctxt "branch-rules.ignorePusherHint"
 msgid "Somebody else has to have looked at the newest commits. An agent counts as the person it belongs to."
 msgstr ""
 
+msgctxt "branch-rules.requireSigned"
+msgid "Take signed commits only"
+msgstr ""
+
+msgctxt "branch-rules.requireSignedHint"
+msgid "Every new commit needs a signature by an SSH key of the account that has the committer’s confirmed or noreply address. The server signs the commits that it makes, such as merges. This counts for pushes too, and for administrators."
+msgstr ""
+
+#. Heading of a group of settings.
+msgctxt "branch-rules.commits"
+msgid "Commits"
+msgstr ""
+
 msgctxt "branch-rules.checks"
 msgid "Checks"
 msgstr ""
@@ -12384,6 +13364,11 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.waiting-runners"
 msgid "{most} machines are waiting to become runners already. Approve or refuse some first, or use a code."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.offers"
+msgid "There can be at most {most} offers of repositories that wait for an answer. Take one back, or wait until somebody answers."
 msgstr ""
 
 msgctxt "errors.name-taken.variable"
@@ -12872,6 +13857,55 @@ msgctxt "waiting.title"
 msgid "Waiting for you"
 msgstr ""
 
+#. Title of a list.
+msgctxt "waiting.offers"
+msgid "Repositories offered to you"
+msgstr ""
+
+msgctxt "waiting.offersAbout"
+msgid "A repository that you accept moves to its new owner with everything in it. From then on, the new owner decides about it."
+msgstr ""
+
+#. {person} and {name} are accounts.
+msgctxt "waiting.offeredBy"
+msgid "{person} offers it to {name}."
+msgstr ""
+
+#. {day} is such as “11 January 2027”.
+msgctxt "waiting.offerEnds"
+msgid "The offer ends on {day}."
+msgstr ""
+
+#. A button.
+msgctxt "waiting.accept"
+msgid "Accept"
+msgstr ""
+
+#. For screen readers. {repository} is such as “ada/engine”.
+msgctxt "waiting.acceptOne"
+msgid "Accept {repository}"
+msgstr ""
+
+#. A button.
+msgctxt "waiting.refuse"
+msgid "Refuse"
+msgstr ""
+
+#. For screen readers. {repository} is such as “ada/engine”.
+msgctxt "waiting.refuseOne"
+msgid "Refuse {repository}"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "waiting.offerAccepted"
+msgid "The repository belongs to {name} now."
+msgstr ""
+
+#. {repository} is such as “ada/engine”.
+msgctxt "waiting.offerRefused"
+msgid "You refused {repository}. It stays with its owner."
+msgstr ""
+
 msgctxt "waiting.reviews"
 msgid "Give a review"
 msgstr ""
@@ -12914,7 +13948,7 @@ msgid "Nothing waits for you"
 msgstr ""
 
 msgctxt "waiting.nothingAbout"
-msgid "Reviews to give, work assigned to you and trouble with your own merge requests show up here."
+msgid "Repositories offered to you, reviews to give, work assigned to you and trouble with your own merge requests show up here."
 msgstr ""
 
 msgctxt "errors.webhook-nothing-to-test"
@@ -13739,6 +14773,871 @@ msgid_plural "There can be {count} webhooks here at most. Delete one to add anot
 msgstr[0] ""
 msgstr[1] ""
 
+#. Tab of a repository: pages that people write together.
+msgctxt "repository.wiki"
+msgid "Wiki"
+msgstr ""
+
+#. Title of the wiki of a repository.
+msgctxt "wiki.title"
+msgid "Wiki"
+msgstr ""
+
+#. Button above a page of a wiki. A verb.
+msgctxt "wiki.edit"
+msgid "Edit"
+msgstr ""
+
+#. Button above a page of a wiki: who changed it and when.
+msgctxt "wiki.history"
+msgid "History"
+msgstr ""
+
+#. Button, and title of the page behind it: writes a new page of a wiki.
+msgctxt "wiki.newPage"
+msgid "New page"
+msgstr ""
+
+#. Name of a menu that shows only three dots.
+msgctxt "wiki.more"
+msgid "More about this page"
+msgstr ""
+
+#. In the menu of a page, above the address of the wiki for Git. A verb.
+msgctxt "wiki.clone"
+msgid "Clone the wiki"
+msgstr ""
+
+#. Button, and title of the question that follows.
+msgctxt "wiki.deletePage"
+msgid "Delete this page"
+msgstr ""
+
+#. {title} is the title of a page.
+msgctxt "wiki.deleteAbout"
+msgid "“{title}” will be removed from the wiki. Its text stays in the wiki’s Git history."
+msgstr ""
+
+msgctxt "wiki.deleted"
+msgid "The page is deleted."
+msgstr ""
+
+#. <id/> is the short id of a commit.
+msgctxt "wiki.earlier"
+msgid "This is an earlier version, <id/>. <link>Read the current one</link>."
+msgstr ""
+
+#. {size} is a size such as 3 MB.
+msgctxt "wiki.notShown"
+msgid "This page is too large to show here, or it is not text ({size}). Clone the wiki to read it."
+msgstr ""
+
+msgctxt "wiki.noText"
+msgid "This page has no text yet."
+msgstr ""
+
+#. Below a page. <time/> is a time such as “3 days ago”.
+msgctxt "wiki.lastChanged"
+msgid "Last changed by <person/> <time/>"
+msgstr ""
+
+#. Name of the part beside every page of a wiki, which people write themselves.
+msgctxt "wiki.sidebar"
+msgid "Sidebar"
+msgstr ""
+
+msgctxt "wiki.editSidebar"
+msgid "Edit the sidebar"
+msgstr ""
+
+#. The part below every page of a wiki, which people write themselves.
+msgctxt "wiki.editFooter"
+msgid "Edit the footer"
+msgstr ""
+
+#. Heading above the list of all pages of a wiki.
+msgctxt "wiki.pages"
+msgid "Pages"
+msgstr ""
+
+#. In the list of commands: leads to the list of all pages of a wiki.
+msgctxt "wiki.allPages"
+msgid "All pages"
+msgstr ""
+
+#. Link below the list of pages. It leads to the list of all, which says who changed each last.
+msgctxt "wiki.allOf"
+msgid "All pages ({count})"
+msgid_plural "All pages ({count})"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Headline of a wiki in which nobody has written yet.
+msgctxt "wiki.emptyTitle"
+msgid "A wiki without pages"
+msgstr ""
+
+#. Home is the name of the page and stays as it is.
+msgctxt "wiki.emptyAbout"
+msgid "A place for what does not belong in the code: how things are done here, notes and guides. The first page is called Home."
+msgstr ""
+
+msgctxt "wiki.emptyForReaders"
+msgid "Nobody has written a page yet."
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.writeFirst"
+msgid "Write the first page"
+msgstr ""
+
+#. Above an address for Git.
+msgctxt "wiki.orPush"
+msgid "Or push pages with Git:"
+msgstr ""
+
+msgctxt "wiki.missing"
+msgid "There is no page with this title."
+msgstr ""
+
+msgctxt "wiki.notThen"
+msgid "This page was not there yet in this version of the wiki."
+msgstr ""
+
+#. A verb, on a button: the page is not there yet.
+msgctxt "wiki.writeIt"
+msgid "Write this page"
+msgstr ""
+
+#. A link after wiki.missing. It leads to the history of a page that may have been deleted.
+msgctxt "wiki.wasThere"
+msgid "See its history"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.openFile"
+msgid "Open the file"
+msgstr ""
+
+#. {title} is the title of a page.
+msgctxt "wiki.historyOf"
+msgid "History of “{title}”"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.toPage"
+msgid "Read the page"
+msgstr ""
+
+msgctxt "wiki.gone"
+msgid "The page is not there any more. Each version can still be read."
+msgstr ""
+
+#. In place of the message of a change that has none.
+msgctxt "wiki.noMessage"
+msgid "No summary"
+msgstr ""
+
+msgctxt "wiki.notAll"
+msgid "There was not enough time to find all changes. Clone the wiki to see its whole history."
+msgstr ""
+
+#. Name of the links to older changes.
+msgctxt "wiki.pagesOfHistory"
+msgid "Pages of the history"
+msgstr ""
+
+#. Leads to the newest changes.
+msgctxt "wiki.newest"
+msgid "Newest"
+msgstr ""
+
+#. Leads to older changes.
+msgctxt "wiki.older"
+msgid "Older"
+msgstr ""
+
+#. Title of the page that changes a page of a wiki. A verb.
+msgctxt "wiki.editTitle"
+msgid "Edit “{title}”"
+msgstr ""
+
+msgctxt "wiki.notHere"
+msgid "This page is too large to be changed here, or it is not text. Clone the wiki and change it with Git."
+msgstr ""
+
+msgctxt "wiki.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. Label of the field for the title of a page.
+msgctxt "wiki.pageTitle"
+msgid "Title"
+msgstr ""
+
+#. Label of the field for the text of a page.
+msgctxt "wiki.text"
+msgid "Text"
+msgstr ""
+
+#. Keep the two pairs of square brackets around the example title.
+msgctxt "wiki.textHint"
+msgid "Markdown. Use <example>[[Title]]</example> to link to another page."
+msgstr ""
+
+#. Label of the field for a message that is shown in the history.
+msgctxt "wiki.message"
+msgid "Summary of the change"
+msgstr ""
+
+msgctxt "wiki.messageHint"
+msgid "Can stay empty. It is shown in the history."
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.save"
+msgid "Save the page"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.saveAsNew"
+msgid "Save as a new page"
+msgstr ""
+
+msgctxt "wiki.goneMeanwhile"
+msgid "Somebody deleted this page or changed its title while you were writing. Nothing of yours is lost: you can save it as a new page."
+msgstr ""
+
+#. In the list of settings of a repository.
+msgctxt "repository-settings.wiki"
+msgid "Wiki"
+msgstr ""
+
+#. Heading above the settings of a wiki.
+msgctxt "wiki-settings.rules"
+msgid "Wiki"
+msgstr ""
+
+#. Something that is on or off.
+msgctxt "wiki-settings.on"
+msgid "Use the wiki"
+msgstr ""
+
+msgctxt "wiki-settings.onHint"
+msgid "When it is off, nobody can read or change it, with Git either. Its pages stay and are there again when you switch it on."
+msgstr ""
+
+#. Something that is on or off.
+msgctxt "wiki-settings.open"
+msgid "Everybody who is signed in and can read it may edit"
+msgstr ""
+
+msgctxt "wiki-settings.openHint"
+msgid "When this is off, only those who can write to the repository may edit."
+msgstr ""
+
+#. Label of a field for a web address.
+msgctxt "wiki-settings.address"
+msgid "Address of a wiki elsewhere"
+msgstr ""
+
+msgctxt "wiki-settings.addressHint"
+msgid "The Wiki tab leads there, and the wiki here is hidden. Leave it empty to use the wiki here."
+msgstr ""
+
+#. Label of a field: the branch in Git that has the pages of the wiki.
+msgctxt "wiki-settings.branch"
+msgid "Branch"
+msgstr ""
+
+msgctxt "wiki-settings.branchHint"
+msgid "The pages are on this branch of the wiki’s Git repository. To choose another one, push it first."
+msgstr ""
+
+msgctxt "wiki-settings.saved"
+msgid "The settings of the wiki are saved."
+msgstr ""
+
+msgctxt "wiki-settings.archived"
+msgid "This repository is archived, so its wiki cannot be changed. Unarchive it first."
+msgstr ""
+
+#. Heading and button. A verb.
+msgctxt "wiki-settings.remove"
+msgid "Delete the wiki"
+msgstr ""
+
+msgctxt "wiki-settings.removeAbout"
+msgid "All pages and their history are deleted. The repository stays as it is."
+msgstr ""
+
+msgctxt "wiki-settings.removeConfirm"
+msgid "Nobody can read the pages any more. You can restore the wiki here for 30 days."
+msgstr ""
+
+msgctxt "wiki-settings.removed"
+msgid "The wiki is deleted."
+msgstr ""
+
+#. Heading above a list.
+msgctxt "wiki-settings.deletedOnes"
+msgid "Deleted wikis"
+msgstr ""
+
+msgctxt "wiki-settings.deletedAbout"
+msgid "If you restore one, the wiki that is here now takes its place in this list."
+msgstr ""
+
+msgctxt "wiki-settings.restored"
+msgid "The wiki is restored."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventWiki"
+msgid "Wiki pages"
+msgstr ""
+
+#. Below hooks.eventWiki.
+msgctxt "hooks.eventWikiHint"
+msgid "When a page is created, edited, renamed or deleted on the site or through the API. Not for pushes with Git."
+msgstr ""
+
+msgctxt "errors.no-such-page"
+msgid "This wiki has no such page."
+msgstr ""
+
+msgctxt "errors.page-exists"
+msgid "A page with this title already exists. Choose another title or edit that page."
+msgstr ""
+
+msgctxt "errors.bad-page-title"
+msgid "Use a title on one line with letters, digits or punctuation, without invisible characters."
+msgstr ""
+
+msgctxt "errors.long-page-title"
+msgid "This title is too long for a file name. Shorten it. Punctuation and letters outside a to z take more room."
+msgstr ""
+
+msgctxt "errors.reserved-page-title"
+msgid "The wiki uses the names _pages, _new and raw itself. Choose another title."
+msgstr ""
+
+#. {size} is a size such as 1 MB.
+msgctxt "errors.page-too-large"
+msgid "A page can have at most {size} here. Larger ones can be pushed with Git."
+msgstr ""
+
+msgctxt "errors.not-a-picture"
+msgid "No picture could be read from this file. Use a PNG, GIF or WebP of up to 40 million pixels, or a JPEG of up to 200 million. SVG is not supported."
+msgstr ""
+
+msgctxt "errors.wiki-branch-off"
+msgid "To choose a wiki branch, turn on the wiki and leave its external address empty."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-wiki-address"
+msgid "The address must begin with https:// or http://, have at most {most} bytes, no spaces and no @ in the host."
+msgstr ""
+
+msgctxt "errors.outdated.page"
+msgid "Somebody else has changed this page. Look at it again and retry."
+#. Title of the page.
+msgctxt "releases.title"
+msgid "Releases"
+msgstr ""
+
+#. On a button, in the list of commands, and title of the page that they lead to.
+msgctxt "releases.create"
+msgid "New release"
+msgstr ""
+
+#. A link from one release back to the list.
+msgctxt "releases.all"
+msgid "All releases"
+msgstr ""
+
+#. A verb. On a button beside a release.
+msgctxt "releases.edit"
+msgid "Edit"
+msgstr ""
+
+#. The same button for screen readers. A verb.
+msgctxt "releases.editThis"
+msgid "Edit {name}"
+msgstr ""
+
+#. Title of the page with the form.
+msgctxt "releases.editTitle"
+msgid "Edit the release {tag}"
+msgstr ""
+
+#. The state of a release that is not published yet. A noun.
+msgctxt "releases.draft"
+msgid "Draft"
+msgstr ""
+
+#. A release for trying out, before the real one. Also a box to tick.
+msgctxt "releases.prerelease"
+msgid "Pre-release"
+msgstr ""
+
+#. The state of the newest release that is no draft and no pre-release.
+msgctxt "releases.latest"
+msgid "Latest"
+msgstr ""
+
+#. <time/> is a time such as “3 days ago”.
+msgctxt "releases.publishedAt"
+msgid "Published <time/>"
+msgstr ""
+
+#. For a draft. <time/> is a time such as “3 days ago”.
+msgctxt "releases.savedAt"
+msgid "Saved <time/>"
+msgstr ""
+
+#. Below the name of a release.
+msgctxt "releases.tagMoved"
+msgid "Somebody moved the tag after the release was published. The uploaded files are still those of the original release, but the source archives come from where the tag is now."
+msgstr ""
+
+#. Below the name of a release.
+msgctxt "releases.tagGone"
+msgid "Somebody deleted the tag after the release was published. The files below are still those of the release."
+msgstr ""
+
+#. Below the name of a release, for those who can edit it. The notes show files that were deleted for good while the tag was being created.
+msgctxt "releases.lostFiles"
+msgid "The notes use {count} file that no longer exists. Edit the notes, and upload it again if it is still needed."
+msgid_plural "The notes use {count} files that no longer exist. Edit the notes, and upload them again if they are still needed."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the name of a draft.
+msgctxt "releases.tagToMake"
+msgid "The tag is created when the release is published."
+msgstr ""
+
+#. Name of a list, for screen readers. {name} is a release.
+msgctxt "releases.filesOf"
+msgid "Files of {name}"
+msgstr ""
+
+#. Behind a file: how often it was downloaded.
+msgctxt "releases.downloads"
+msgid "{count} download"
+msgid_plural "{count} downloads"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the list of files: all files of the repository at this release. Links to .zip and .tar.gz follow.
+msgctxt "releases.source"
+msgid "Source code"
+msgstr ""
+
+#. For screen readers.
+msgctxt "releases.sourceZip"
+msgid "Source code as .zip"
+msgstr ""
+
+#. For screen readers.
+msgctxt "releases.sourceTarGz"
+msgid "Source code as .tar.gz"
+msgstr ""
+
+#. Name of the links to the next and previous page of the list, for screen readers.
+msgctxt "releases.pages"
+msgid "Pages of releases"
+msgstr ""
+
+#. Heading, in a repository without any.
+msgctxt "releases.none"
+msgid "No releases yet"
+msgstr ""
+
+msgctxt "releases.noneAbout"
+msgid "A release is a version for others: a tag with notes and files to download."
+msgstr ""
+
+#. In a repository to which nothing was pushed.
+msgctxt "releases.pushFirst"
+msgid "Push something first. The <link>front page of the repository</link> says how."
+msgstr ""
+
+#. A link to the page releases.deletedTitle.
+msgctxt "releases.toDeleted"
+msgid "Deleted releases"
+msgstr ""
+
+msgctxt "releases.archived"
+msgid "The repository is archived. Its releases cannot be changed."
+msgstr ""
+
+#. Label of a field: the name for a version in Git.
+msgctxt "releases.tag"
+msgid "Tag"
+msgstr ""
+
+#. Below the field releases.tag.
+msgctxt "releases.tagHint"
+msgid "Choose one that is there, or write a new name."
+msgstr ""
+
+#. Below the field releases.tag, for what was typed into it.
+msgctxt "releases.tagIsThere"
+msgid "This tag is there."
+msgstr ""
+
+#. Below the field releases.tag, for what was typed into it.
+msgctxt "releases.tagIsNew"
+msgid "This tag is not there yet. It is created when you publish the release."
+msgstr ""
+
+#. At an empty field.
+msgctxt "releases.enterTag"
+msgid "Enter a tag."
+msgstr ""
+
+#. Label of a field: the branch or commit that a new tag names.
+msgctxt "releases.target"
+msgid "Created at"
+msgstr ""
+
+#. Below the field releases.target.
+msgctxt "releases.targetHint"
+msgid "A branch, or the id of a commit."
+msgstr ""
+
+#. At the field releases.target.
+msgctxt "releases.noSuchTarget"
+msgid "There is no such branch or commit."
+msgstr ""
+
+#. Label of a field.
+msgctxt "releases.tagMessage"
+msgid "Message of the tag"
+msgstr ""
+
+#. Below the field releases.tagMessage.
+msgctxt "releases.tagMessageHint"
+msgid "Not needed. With one, Git also keeps who created the tag and when."
+msgstr ""
+
+#. Label of a field: what the release is called.
+msgctxt "releases.name"
+msgid "Name"
+msgstr ""
+
+#. Below the field releases.name.
+msgctxt "releases.nameHint"
+msgid "Without one, the release is called like its tag."
+msgstr ""
+
+#. Label of a field: what is new in a release.
+msgctxt "releases.notes"
+msgid "Notes"
+msgstr ""
+
+#. In the empty field releases.notes.
+msgctxt "releases.notesPlaceholder"
+msgid "What is new?"
+msgstr ""
+
+#. Below the box releases.prerelease.
+msgctxt "releases.prereleaseHint"
+msgid "For trying out. It is never called the latest."
+msgstr ""
+
+#. A box to tick.
+msgctxt "releases.archives"
+msgid "Offer the source code"
+msgstr ""
+
+#. Below the box releases.archives.
+msgctxt "releases.archivesHint"
+msgid "As .zip and .tar.gz, beside your files."
+msgstr ""
+
+#. A verb. On the button that shows the release to everybody.
+msgctxt "releases.publish"
+msgid "Publish"
+msgstr ""
+
+#. A verb. On a button.
+msgctxt "releases.saveDraft"
+msgid "Save as draft"
+msgstr ""
+
+#. Said after releases.saveDraft.
+msgctxt "releases.draftSaved"
+msgid "Saved the draft"
+msgstr ""
+
+#. On a button at a published release: hides it from those who only read.
+msgctxt "releases.withdraw"
+msgid "Back to draft"
+msgstr ""
+
+#. Said after releases.withdraw.
+msgctxt "releases.withdrawn"
+msgid "The release is a draft again"
+msgstr ""
+
+#. A verb. On a button. It opens releases.askDelete.
+msgctxt "releases.remove"
+msgid "Delete"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "releases.askDelete"
+msgid "Delete the release {name}?"
+msgstr ""
+
+#. Below releases.askDelete.
+msgctxt "releases.deleteAbout"
+msgid "Its notes and files will be hidden. You can bring it back for 30 days; after that it is permanently deleted."
+msgstr ""
+
+#. Below releases.deleteAbout. <tag/> is its name.
+msgctxt "releases.tagStays"
+msgid "The tag <tag/> stays. You can delete it among the tags afterwards."
+msgstr ""
+
+#. A verb. On the button below releases.askDelete.
+msgctxt "releases.deleteIt"
+msgid "Delete release"
+msgstr ""
+
+#. Said after releases.deleteIt.
+msgctxt "releases.deleted"
+msgid "Deleted the release {name}"
+msgstr ""
+
+#. Heading above the files of a release, in its form.
+msgctxt "releases.files"
+msgid "Files"
+msgstr ""
+
+#. Below the heading releases.files, for a new release.
+msgctxt "releases.filesLater"
+msgid "Save the release as a draft first. Then you can add files, and publish it when it is complete."
+msgstr ""
+
+#. Below the heading releases.files. {size} is a size such as “2 GB”.
+msgctxt "releases.filesAbout"
+msgid "Each file can be at most {size}. Changes here are saved immediately, without using the form above. Deleted files can be brought back for 30 days."
+msgstr ""
+
+#. A verb. On a button.
+msgctxt "releases.addFiles"
+msgid "Add files"
+msgstr ""
+
+#. Beside the button releases.addFiles.
+msgctxt "releases.orDrop"
+msgid "or drop them here"
+msgstr ""
+
+#. A verb. On a button at a file.
+msgctxt "releases.rename"
+msgid "Rename"
+msgstr ""
+
+#. For screen readers, and title of a dialog. A verb.
+msgctxt "releases.renameThis"
+msgid "Rename {file}"
+msgstr ""
+
+#. A verb. On a button without words.
+msgctxt "releases.deleteFile"
+msgid "Delete {file}"
+msgstr ""
+
+#. Behind the name of a file. Beside it is releases.bringBack.
+msgctxt "releases.fileDeleted"
+msgid "Deleted"
+msgstr ""
+
+#. A button below the list of files, for deleted ones that are not in it yet.
+msgctxt "releases.moreDeleted"
+msgid "Show more deleted files"
+msgstr ""
+
+#. Below discussion.changedMeanwhile, before the two versions of the notes. {fields} are names of fields such as releases.tag, with commas between them.
+msgctxt "releases.alsoChanged"
+msgid "They changed: {fields}. If you save yours, the release gets what stands in this form."
+msgstr ""
+
+#. One of the {fields} in releases.alsoChanged: whether the release is public.
+msgctxt "releases.isPublic"
+msgid "Published or draft"
+msgstr ""
+
+#. Title of the page.
+msgctxt "releases.deletedTitle"
+msgid "Deleted releases"
+msgstr ""
+
+#. Below the title of the page.
+msgctxt "releases.deletedAbout"
+msgid "A deleted release and its files stay here for 30 days. After that they are gone."
+msgstr ""
+
+#. In place of the list.
+msgctxt "releases.noneDeleted"
+msgid "There are no deleted releases."
+msgstr ""
+
+#. <time/> is a time such as “3 days ago”. {day} is a date.
+msgctxt "releases.deletedAt"
+msgid "Deleted <time/>, gone after {day}"
+msgstr ""
+
+#. A verb. On a button at something deleted.
+msgctxt "releases.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. The same button for screen readers. {name} is a release or a file.
+msgctxt "releases.bringBackThis"
+msgid "Bring back {name}"
+msgstr ""
+
+#. Said after releases.bringBack.
+msgctxt "releases.isBack"
+msgid "The release {name} is back"
+msgstr ""
+
+#. A tab of a repository: versions with notes and files.
+msgctxt "repository.releases"
+msgid "Releases"
+msgstr ""
+
+#. On the front page of a repository. <name/> is the name of the latest release, <time/> a time such as “3 days ago”.
+msgctxt "source.latestRelease"
+msgid "<name/>, <time/>"
+msgstr ""
+
+#. Name of a list for screen readers: words that say what the repository is about.
+msgctxt "source.topics"
+msgid "Topics"
+msgstr ""
+
+#. Behind a tag. <name/> is what its release is called. “Release” is a noun.
+msgctxt "tags.releaseOf"
+msgid "Release <name/>"
+msgstr ""
+
+#. Behind a tag with a release that is not published. “Draft” is a noun.
+msgctxt "tags.draftOf"
+msgid "Draft of the release <name/>"
+msgstr ""
+
+#. A verb. On a button behind a tag without a release.
+msgctxt "tags.makeRelease"
+msgid "Release"
+msgstr ""
+
+#. The same button for screen readers.
+msgctxt "tags.makeReleaseOf"
+msgid "Make a release of {tag}"
+msgstr ""
+
+#. Above the list. A link with explore.everywhere follows.
+msgctxt "explore.withTopic"
+msgid "Only repositories with the topic <topic/>."
+msgstr ""
+
+#. A link that takes explore.withTopic away.
+msgctxt "explore.everywhere"
+msgid "Search in names and descriptions too"
+msgstr ""
+
+#. A box to tick: versions with notes and files.
+msgctxt "repository-settings.releases"
+msgid "Releases"
+msgstr ""
+
+msgctxt "repository-settings.releasesHint"
+msgid "Shows versions with their notes and files. Switching this off hides existing releases without deleting them; tags stay."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.topics"
+msgid "Topics"
+msgstr ""
+
+#. Below repository-settings.topics.
+msgctxt "repository-settings.topicsAbout"
+msgid "Words that say what the repository is about. People find it by them, if they may see it."
+msgstr ""
+
+#. Label of a field.
+msgctxt "repository-settings.topicsLabel"
+msgid "Topics, separated by spaces or commas"
+msgstr ""
+
+#. Below the field.
+msgctxt "repository-settings.topicsHint"
+msgid "At most 25, each up to 35 characters: a–z, 0–9, dots and hyphens, starting with a letter or digit."
+msgstr ""
+
+msgctxt "repository-settings.savedTopics"
+msgid "The topics are saved."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventRelease"
+msgid "Releases"
+msgstr ""
+
+#. Below hooks.eventRelease.
+msgctxt "hooks.eventReleaseHint"
+msgid "When one is published, changed or deleted. Drafts are never sent."
+msgstr ""
+
+#. Button.
+msgctxt "repository-settings.saveTopics"
+msgid "Save topics"
+msgstr ""
+
+msgctxt "errors.asset-exists"
+msgid "The release has a file of this name already."
+msgstr ""
+
+#. {size} is a size, such as 50 GB.
+msgctxt "errors.assets-full"
+msgid "All releases in this owner’s repositories can hold at most {size} of files together, and there is no room left. Deleted files still count for 30 days, so ask an administrator to raise the limit."
+msgstr ""
+
+#. {names} are words that somebody typed, with commas between them.
+msgctxt "errors.bad-topics"
+msgid "Cannot be used as topics: {names}. A topic has at most 35 characters (a–z, 0–9, dots and hyphens) and begins with a letter or digit."
+msgstr ""
+
+msgctxt "errors.outdated.release"
+msgid "The release has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.release-exists"
+msgid "There is a release or a draft for this tag already."
+msgstr ""
+
+msgctxt "errors.tag-has-release"
+msgid "A release or draft uses this tag. Delete it first."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.assets"
+msgid "There can be at most {most} files in one release."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.topics"
+msgid "There can be at most {most} topics in one repository."
+msgstr ""
+
 #. The name of a part of the settings. What it is for is in tag-rules.
 msgctxt "repository-settings.tags"
 msgid "Protected tags"
@@ -13785,6 +15684,11 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.tag-rules"
 msgid "There can be at most {most} rules for tags in one repository."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.names"
+msgid "One request can have at most {most} names."
 msgstr ""
 
 #. Below a list of people in a rule for branches. Deploy keys are SSH keys that belong to a repository and not to a person.
@@ -15497,7 +17401,7 @@ msgstr ""
 
 #. At a machine whose program has another version.
 msgctxt "runners.otherVersion"
-msgid "This server has version {version}. Set the runner up again to update it."
+msgid "This server has version {version}. Update it with sudo /var/lib/blood-source-runner/program/blood-source update."
 msgstr ""
 
 #. Whose jobs a machine takes: <name/> is an account or a repository.
@@ -15572,7 +17476,7 @@ msgstr ""
 
 #. Before a machine is removed. <command/> is a command.
 msgctxt "runners.removeAbout"
-msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away."
+msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away (or use /var/lib/blood-source-runner/program/blood-source, or your custom data directory’s program/blood-source, if blood-source is not on PATH)."
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -15615,9 +17519,9 @@ msgctxt "runners.add"
 msgid "Add a runner"
 msgstr ""
 
-#. Below “Add a runner”. blood-source is the name of a program, and Podman of another.
+#. Below “Add a runner”. blood-source and Podman are names of programs.
 msgctxt "runners.addAbout"
-msgid "This needs a Linux machine with Podman. Put the program blood-source of version {version} into a directory there, and run one command in that directory. It says what it is going to do, and asks first."
+msgid "This needs a Linux machine with Podman. The command downloads the installer from this server, gets blood-source {version} from a signed release or from this server, and sets up the runner with the options you choose. By default it says what it is going to do, and asks first."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
@@ -15632,17 +17536,282 @@ msgstr ""
 
 #. The first words above a command.
 msgctxt "runners.pasteThis"
-msgid "Paste this on the machine, in the directory of the program."
+msgid "Paste this on the machine."
 msgstr ""
 
-#. After “Paste this on the machine, in the directory of the program.”
+#. After “Paste this on the machine.” install.sh is the name of the installer script.
 msgctxt "runners.pasteAbout"
-msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself."
+msgid "Run the command, then paste the code when asked. Keep it private. It works once and expires in an hour. Only run install.sh if you trust this server with root access."
 msgstr ""
 
 #. On a button.
 msgctxt "runners.copyCommand"
 msgid "Copy the command"
+msgstr ""
+
+#. The heading of the radio group that picks how much memory and how many processors a runner may use.
+msgctxt "runners.resources"
+msgid "Resources"
+msgstr ""
+
+#. A radio choice when adding a runner: use the default half of the machine.
+msgctxt "runners.resourcesDefault"
+msgid "Half of the machine"
+msgstr ""
+
+#. Below “Half of the machine”.
+msgctxt "runners.resourcesDefaultHint"
+msgid "Leaves half of memory and processors for everything else. Good for a shared computer."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: use all memory and processors.
+msgctxt "runners.resourcesAll"
+msgid "The whole machine"
+msgstr ""
+
+#. Below “The whole machine”.
+msgctxt "runners.resourcesAllHint"
+msgid "Jobs can use all processors. The system keeps 10% of memory or 512 MiB, whichever is more. This can slow the machine down."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: specify memory and processors manually.
+msgctxt "runners.resourcesCustom"
+msgid "Custom limits"
+msgstr ""
+
+#. Below “Custom limits”.
+msgctxt "runners.resourcesCustomHint"
+msgid "Choose exact memory and processor ceilings for all jobs together."
+msgstr ""
+
+#. A radio choice when updating an existing runner: leave memory and processors unchanged.
+msgctxt "runners.resourcesKeep"
+msgid "Keep current"
+msgstr ""
+
+#. Below “Keep current”.
+msgctxt "runners.resourcesKeepHint"
+msgid "Leaves memory and processors as they are on the machine."
+msgstr ""
+
+#. The label of a field for the memory ceiling of a runner.
+msgctxt "runners.memory"
+msgid "Memory"
+msgstr ""
+
+#. Below “Memory”. 8g, 512m and all are values typed on the command line and stay as they are.
+msgctxt "runners.memoryHint"
+msgid "Such as 8g or 512m. With all, the system keeps 10% or 512 MiB, whichever is more. The machine may slow down."
+msgstr ""
+
+#. Example value inside the empty “Memory” field.
+msgctxt "runners.memoryPlaceholder"
+msgid "16g"
+msgstr ""
+
+#. Error below the “Memory” field.
+msgctxt "runners.memoryBad"
+msgid "Enter a size such as 8g or 512m, or all."
+msgstr ""
+
+#. The label of a field for the processor ceiling of a runner.
+msgctxt "runners.cpus"
+msgid "Processors"
+msgstr ""
+
+#. Below “Processors”. 4, 1.5 and all are values typed on the command line and stay as they are.
+msgctxt "runners.cpusHint"
+msgid "Such as 4 or 1.5. With all, jobs can use every processor and slow the machine down."
+msgstr ""
+
+#. Example value inside the empty “Processors” field.
+msgctxt "runners.cpusPlaceholder"
+msgid "8"
+msgstr ""
+
+#. Error below the “Processors” field.
+msgctxt "runners.cpusBad"
+msgid "Enter a number such as 4 or 1.5, or all."
+msgstr ""
+
+#. The label of a field for how many jobs may run in parallel on a runner.
+msgctxt "runners.jobs"
+msgid "Jobs at once"
+msgstr ""
+
+#. Below “Jobs at once”.
+msgctxt "runners.jobsHint"
+msgid "Leave empty to choose from memory and processors, or enter 1 to 64."
+msgstr ""
+
+#. Below “Jobs at once” when updating an existing runner.
+msgctxt "runners.jobsHintEdit"
+msgid "Leave empty to keep the current count (or recalculate if you change memory or processors), or enter 1 to 64."
+msgstr ""
+
+#. Example value inside the empty “Jobs at once” field.
+msgctxt "runners.jobsPlaceholder"
+msgid "3"
+msgstr ""
+
+#. Error below the “Jobs at once” field.
+msgctxt "runners.jobsBad"
+msgid "Enter a whole number from 1 to 64."
+msgstr ""
+
+#. Toggle that reveals less commonly changed runner setup options.
+msgctxt "runners.advanced"
+msgid "Advanced options"
+msgstr ""
+
+#. The label of a field for where runner files and disks are stored on the machine.
+msgctxt "runners.dataDir"
+msgid "Data directory"
+msgstr ""
+
+#. Below “Data directory”. The paths stay as they are.
+msgctxt "runners.dataDirHint"
+msgid "Defaults to /var/lib/blood-source-runner. Choose a new or empty directory on a local disk, such as /mnt/ci/runner. Only root may own or write to the directory and its parents. Changing it later requires removing the runner."
+msgstr ""
+
+#. Example path inside the empty “Data directory” field.
+msgctxt "runners.dataDirPlaceholder"
+msgid "/var/lib/blood-source-runner"
+msgstr ""
+
+#. Error below the “Data directory” field. The paths stay as they are.
+msgctxt "runners.dataDirBad"
+msgid "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /usr."
+msgstr ""
+
+#. The label of a field for the runner disk image size.
+msgctxt "runners.disk"
+msgid "Disk size for jobs"
+msgstr ""
+
+#. Below “Disk size for jobs”. 100g and 60 GiB are sizes and stay as they are.
+msgctxt "runners.diskHint"
+msgid "Maximum size for workspaces, images and caches, such as 100g. Leave empty for a quarter of free space up to 60 GiB. Can’t be changed later."
+msgstr ""
+
+#. Example size inside the empty “Disk size for jobs” field.
+msgctxt "runners.diskPlaceholder"
+msgid "60g"
+msgstr ""
+
+#. Error below the “Disk size for jobs” field.
+msgctxt "runners.diskBad"
+msgid "Enter a size such as 60g or 100g, at least 3g."
+msgstr ""
+
+#. The label of a field for the name passed to --name when setting up a runner.
+msgctxt "runners.setupName"
+msgid "Runner name"
+msgstr ""
+
+#. Below “Runner name”.
+msgctxt "runners.setupNameHint"
+msgid "Shown on every run, including in public repositories. Leave empty to use the host name."
+msgstr ""
+
+#. Error below the “Runner name” field.
+msgctxt "runners.setupNameBad"
+msgid "Use at most 100 bytes of plain text and avoid a leading dash."
+msgstr ""
+
+#. The label of a field for extra IP addresses or CIDR ranges blocked from jobs.
+msgctxt "runners.refuseNetworks"
+msgid "Extra blocked networks"
+msgstr ""
+
+#. Below “Extra blocked networks”. 203.0.113.0/24 is an example CIDR range and stays as it is.
+msgctxt "runners.refuseNetworksHint"
+msgid "Extra addresses or CIDR ranges jobs must not reach, such as 203.0.113.0/24. Put commas or new lines between them."
+msgstr ""
+
+#. Below “Extra blocked networks” when updating an existing runner.
+msgctxt "runners.refuseNetworksHintEdit"
+msgid "Replaces any blocked networks set earlier. Leave empty to keep what is there now. Put commas or new lines between them."
+msgstr ""
+
+#. Example CIDR range inside the empty “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksPlaceholder"
+msgid "203.0.113.0/24"
+msgstr ""
+
+#. Error below the “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksBad"
+msgid "Enter addresses or CIDR ranges without spaces, such as 203.0.113.0/24."
+msgstr ""
+
+#. The label of a field for a custom CA certificate path on the runner machine.
+msgctxt "runners.caFile"
+msgid "CA certificate file"
+msgstr ""
+
+#. Below “CA certificate file”.
+msgctxt "runners.caFileHint"
+msgid "Path on the machine to trust for HTTPS instead of the system store."
+msgstr ""
+
+#. Example path inside the empty “CA certificate file” field.
+msgctxt "runners.caFilePlaceholder"
+msgid "/etc/ssl/certs/local-ca.pem"
+msgstr ""
+
+#. Error below the “CA certificate file” field.
+msgctxt "runners.caFileBad"
+msgid "Enter a file path without a leading dash, line breaks or control characters."
+msgstr ""
+
+#. Label of a checkbox that adds --yes to the generated command.
+msgctxt "runners.yes"
+msgid "Do not ask before making changes"
+msgstr ""
+
+#. Below “Do not ask before making changes”. --yes is a command-line flag and stays as it is.
+msgctxt "runners.yesHint"
+msgid "Passes --yes so setup runs without prompting."
+msgstr ""
+
+#. Toggle in the edit runner dialog for generating a reconfiguration command.
+msgctxt "runners.machineSettings"
+msgid "Resources on the machine"
+msgstr ""
+
+#. Introduction inside “Resources on the machine”.
+msgctxt "runners.machineSettingsAbout"
+msgid "Memory, processors and concurrency live on the runner itself. Choose what to change and run this command on the machine — jobs that are running go on. If blood-source is not on PATH, use /var/lib/blood-source-runner/program/blood-source (or program/blood-source inside your custom data directory)."
+msgstr ""
+
+#. Label above the generated update command inside the edit runner dialog.
+msgctxt "runners.machineCommandLabel"
+msgid "Command to update this runner"
+msgstr ""
+
+#. Accessible label and tooltip on the copy button for the update command.
+msgctxt "runners.copyUpdateCommand"
+msgid "Copy the update command"
+msgstr ""
+
+#. Note shown inside advanced options when updating an existing runner.
+msgctxt "runners.diskCannotChange"
+msgid "Disk size and data directory can’t be changed in place. Remove the runner first to move or resize them."
+msgstr ""
+
+#. Form-level error shown when one or more setup options are invalid.
+msgctxt "runners.fixOptions"
+msgid "Fix the highlighted options before copying the command."
+msgstr ""
+
+#. On the button beside a runner code.
+msgctxt "runners.copyCode"
+msgid "Copy the code"
+msgstr ""
+
+#. Downloading the installer needs a secure connection.
+msgctxt "runners.needHttps"
+msgid "Set public_url to the HTTPS address of this server before downloading a program that runs as root."
 msgstr ""
 
 #. In place of a button.

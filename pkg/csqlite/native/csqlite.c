@@ -1531,5 +1531,13 @@ int csq_check(const uint8_t *path, size_t path_len, uint32_t busy_ms, uint64_t *
     return SQLITE_OK;
 }
 
+/* Only for a standalone command, before any connection. The default build
+ * skips memory accounting, which would otherwise disable the hard limit. */
+int csq_bound_heap(int64_t bytes) {
+    if (bytes <= 0 || sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1) != SQLITE_OK) return 0;
+    sqlite3_hard_heap_limit64(bytes);
+    return sqlite3_hard_heap_limit64(-1) == bytes;
+}
+
 /* SQLite's version, such as 3055000. */
 int csq_version(void) { return sqlite3_libversion_number(); }

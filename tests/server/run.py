@@ -7,9 +7,13 @@ Every test has a directory and a port of its own, and they run side by side. Pyt
 library only.
 """
 
+import base64
 import concurrent.futures
 import gzip
+import hashlib
+import hmac
 import http.client
+import http.server
 import json
 import os
 import re
@@ -349,7 +353,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "tasks") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "signing", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -447,6 +451,65 @@ class Trouble(Case):
             if entry["target"] != "store":
                 self.assertNotIn("stopped accepting writes", entry["msg"])
                 self.assertIn("database", entry["fields"]["reason"].lower(), entry)
+
+    def test_image_proxy_blocks_local_redacts_logs_and_honors_off(self):
+        hits = []
+
+        class Trap(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        trap = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trap)
+        trap_port = trap.server_address[1]
+        thread = threading.Thread(target=trap.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (trap.shutdown(), trap.server_close(), thread.join(5)))
+
+        def sign(secret, url):
+            base = hmac.new(secret, b"blood-source/image-proxy-key/v1", hashlib.sha256).digest()
+            epoch = int(time.time()) // 86400
+            ek = hmac.new(base, f"blood-source-image-proxy-epoch-v1:{epoch}".encode(), hashlib.sha256).digest()
+            sig = hmac.new(ek, b"blood-source-image-proxy-v1\x00" + url.encode(), hashlib.sha256).hexdigest()
+            enc = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+            return f"/api/blood-source/v1/image/{sig}/{enc}", sig, enc
+
+        cfg = self.dir / "config.toml"
+        cfg.write_text('[webhooks]\nallowed_hosts = "127.0.0.1, localhost"\n', encoding="utf-8")
+        server = self.serve("--config", cfg)
+        secret = (self.data / "secret-key").read_bytes()
+        secret_url = f"http://127.0.0.1:{trap_port}/hit.png?tok=TOP_SECRET_QUERY_TOKEN"
+        targets = [secret_url, "http://127.0.0.1/hit.png", "http://127.0.0.1../hit.png", "http://localhost/hit.png"]
+        signed = [sign(secret, url) for url in targets]
+        for path, _, _ in signed:
+            reply = server.ask(path)
+            self.assertEqual(reply.status, 404, path)
+            self.assertEqual(reply["Cache-Control"], "no-store")
+            self.assertEqual(reply["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(hits, [])
+        self.stop(server)
+
+        raw_log = server.text()
+        for _, sig, enc in signed:
+            self.assertNotIn(sig, raw_log)
+            self.assertNotIn(enc, raw_log)
+        self.assertNotIn("TOP_SECRET_QUERY_TOKEN", raw_log)
+        img_reqs = [r for r in server.requests() if r["route"] == "/api/blood-source/v1/image/{signature}/{target}"]
+        self.assertEqual(len(img_reqs), len(signed))
+        for req in img_reqs:
+            self.assertEqual(req["path"], "/api/blood-source/v1/image/[redacted]")
+
+        # Disabling markdown.image_proxy refuses even validly signed requests without hitting the network.
+        cfg.write_text("[markdown]\nimage_proxy = false\n", encoding="utf-8")
+        off_server = self.serve("--config", cfg)
+        off_path, _, _ = sign(secret, "https://example.invalid/pic.png")
+        self.assertEqual(off_server.ask(off_path).status, 404)
+        self.assertEqual(hits, [])
+        self.stop(off_server)
 
 
 def main():

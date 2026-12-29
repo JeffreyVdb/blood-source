@@ -22,6 +22,8 @@ export const EVENTS: { words: string; events: EventKind[] }[] = [
       { name: 'delete', words: t.eventDelete },
       { name: 'status', words: t.eventStatus, hint: t.eventStatusHint },
       { name: 'fork', words: t.eventFork },
+      { name: 'wiki', words: t.eventWiki, hint: t.eventWikiHint },
+      { name: 'release', words: t.eventRelease, hint: t.eventReleaseHint },
       { name: 'repository', words: t.eventRepository, hint: t.eventRepositoryHint },
     ],
   },

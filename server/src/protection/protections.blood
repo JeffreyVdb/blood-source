@@ -33,6 +33,7 @@ pub struct Wish {
     pub block_on_changes: Option<bool> = .None,
     pub block_on_requests: Option<bool> = .None,
     pub block_on_outdated: Option<bool> = .None,
+    pub require_signed: Option<bool> = .None,
     pub needs_checks: Option<bool> = .None,
     pub checks: Option<Vec<str>> = .None,
     pub protected_files: Option<str> = .None,
@@ -125,7 +126,7 @@ priv fn rule_named(repository: i64, pattern: str) -> Rule needs { sql.Db } fails
 
 priv fn standings_of(who: bs.access.Subject, repository: i64, branches: [str]) -> Vec<Standing> needs { sql.Db } fails { bs.work.Failure } {
     let r = bs.work.allowed(who, repository, .ReadRepository)?
-    let writes = (try bs.work.allowed(who, repository, .WriteRepository)).is_ok()
+    let writes = bs.work.may(who, repository, .WriteRepository)?
     let rules = rules_of(r.id)?
     // Most branches have the same rule.
     let known: Map<i64, Standing> = Map.new()
@@ -151,7 +152,8 @@ priv fn new_rule(repository: i64, pattern: str, at: i64) -> Rule {
     Rule {
         id: 0, repository, pattern: pattern.clone(), priority: 0, push: .Nobody, force_push: .Nobody, deletion: .Nobody, merge: .Writers, approve: .Writers,
         bypass: .Nobody, approvals: 0, dismiss_stale: false, ignore_stale: false, ignore_pusher: false, block_on_changes: false, block_on_requests: false,
-        block_on_outdated: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false, push_keys: false, force_push_keys: false,
+        block_on_outdated: false, require_signed: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false,
+        push_keys: false, force_push_keys: false,
         created_at: at, updated_at: at, lists: [Listing { right, people: [], roles: [] } for right in RIGHTS],
     }
 }
@@ -189,6 +191,7 @@ priv fn wished(before: Rule, wish: Wish) -> Rule needs { sql.Db } fails { bs.wor
     rule.block_on_changes = wish.block_on_changes ?? rule.block_on_changes
     rule.block_on_requests = wish.block_on_requests ?? rule.block_on_requests
     rule.block_on_outdated = wish.block_on_outdated ?? rule.block_on_outdated
+    rule.require_signed = wish.require_signed ?? rule.require_signed
     rule.needs_checks = wish.needs_checks ?? rule.needs_checks
     if wish.checks is .Some(names) { rule.checks = checks_from(names)? }
     if wish.protected_files is .Some(files) { rule.protected_files = files.clone() }
@@ -259,7 +262,7 @@ priv fn roles_named(repository: i64, names: [str]) -> Vec<bs.access.Role> needs 
 }
 
 /// The name of a role as a team, which the API shows.
-pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writer => "Writers", .Reader => "Readers" } }
+pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writer => "Writers", .Reader => "Readers", .Member => "Members" } }
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
@@ -290,13 +293,40 @@ priv fn change_rule(who: bs.access.Subject, repository: i64, pattern: str, wish:
     } }))?
 }
 
+/// Gives the repository `to` the rules of `from`, in the transaction that makes it. Those who are listed in them come along
+/// only if both have the same owner: elsewhere they mean other people, or nobody. A right for which nobody is left is for nobody.
+pub fn copy_rules(who: bs.access.Subject, from: i64, to: i64, same_owner: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    require_seeing(who, from)?
+    let at = now_ms()
+    for old in rules_of(from)? {
+        let rule = Rule { repository: to, created_at: at, updated_at: at, ..old.clone() }
+        if !same_owner {
+            rule.lists = [Listing { right, people: [], roles: [] } for right in RIGHTS]
+            // All deploy keys are an entry of a list too.
+            rule.push_keys = false
+            rule.force_push_keys = false
+        }
+        rule.id = bs.work.insert(sql"INSERT INTO protected_branches (repository_id, pattern, priority, created_at, updated_at)
+            VALUES ($to, ${rule.pattern}, ${rule.priority}, $at, $at) RETURNING id")?
+        store_rule(rule)?
+    }
+    let _ = bs.work.run(sql"INSERT INTO protected_tags (repository_id, pattern, created_at, updated_at)
+        SELECT $to, pattern, $at, $at FROM protected_tags WHERE repository_id = $from ORDER BY id")?
+    if same_owner {
+        let _ = bs.work.run(sql"INSERT INTO protected_tag_lists (protection_id, account_id, role)
+            SELECT new.id, l.account_id, l.role FROM protected_tag_lists l JOIN protected_tags old ON old.id = l.protection_id
+            JOIN protected_tags new ON new.repository_id = $to AND new.pattern = old.pattern WHERE old.repository_id = $from")?
+    }
+}
+
 /// Writes everything of a rule that has a row.
 priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
     let checks = std.json.encode(r.checks)
     let _ = bs.work.run(sql"UPDATE protected_branches SET priority = ${r.priority}, push = ${r.push.word()}, force_push = ${r.force_push.word()},
             deletion = ${r.deletion.word()}, merge = ${r.merge.word()}, approve = ${r.approve.word()}, bypass = ${r.bypass.word()},
             approvals = ${r.approvals}, dismiss_stale = ${r.dismiss_stale}, ignore_stale = ${r.ignore_stale}, ignore_pusher = ${r.ignore_pusher},
-            block_on_changes = ${r.block_on_changes}, block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated}, needs_checks = ${r.needs_checks}, checks = $checks,
+            block_on_changes = ${r.block_on_changes}, block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated},
+            require_signed = ${r.require_signed}, needs_checks = ${r.needs_checks}, checks = $checks,
             protected_files = ${r.protected_files}, unprotected_files = ${r.unprotected_files}, applies_to_admins = ${r.applies_to_admins},
             push_deploy_keys = ${r.push_keys}, force_push_deploy_keys = ${r.force_push_keys},
             updated_at = ${r.updated_at}

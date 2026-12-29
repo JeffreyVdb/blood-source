@@ -36,6 +36,7 @@ impl sql.FromVal for State {
 /// A review. Times are in milliseconds since 1970.
 @derive(sql.Row, Eq, Show)
 pub struct Review {
+    pub historical: bool = false,
     pub id: i64,
     pub author_id: i64,
     pub state: State,

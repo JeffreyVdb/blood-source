@@ -31,7 +31,7 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
             bs.web.page.reply(mut call, Secrets { page: PAGE, section: "secrets", shelf })?
         },
         "runners" => {
-            let machines = bs.web.page.shelves.machines(call, me.subject, .Account(me.account))?
+            let machines = bs.web.page.shelves.machines(me.subject, .Account(me.account))?
             bs.web.page.reply(mut call, Runners { page: PAGE, section: "runners", machines })?
         },
         "deleted" => deleted(mut call, me)?,
@@ -145,7 +145,7 @@ priv fn tokens_of(me: bs.identify.Caller, account: i64) -> Vec<TokenShape> needs
 priv fn names_of(me: bs.identify.Caller, ids: Vec<i64>) -> Vec<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
     let out: Vec<str> = []
     for id in ids {
-        match try bs.repositories.Repositories.get(me.subject, id, .ReadRepository) {
+        match try bs.repositories.Repositories.get(me.subject, id, .SeeRepository) {
             .Ok(r) => out.push("${r.owner}/${r.name}"),
             .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
             .Err(_) => (),

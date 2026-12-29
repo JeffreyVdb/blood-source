@@ -4,9 +4,9 @@ namespace bs.runner
 /// What one job may use.
 @derive(Copy, Eq, Show)
 pub struct Bounds {
-    /// Bytes.
+    /// Bytes. 0 means unbounded ("all").
     pub memory: u64 = 4_294_967_296,
-    /// Thousandths of a processor.
+    /// Thousandths of a processor. 0 means unbounded ("all").
     pub processors: u64 = 2000,
     pub processes: u64 = 2048,
     pub minutes: u64 = 360,
@@ -87,11 +87,15 @@ pub fn read_config(text: str) -> Config fails { Mistakes } {
             "limits" => for l in members(e.key, e.value, mut wrong) {
                 let key = "limits.${l.key}"
                 match l.key {
-                    "memory" => take_size(key, l.value, mut b.memory, mut wrong),
+                    "memory" => if l.value is .Str(s) && std.text.ascii_lower_str(s.trim()) == "all" { b.memory = 0 } else { take_size(key, l.value, mut b.memory, mut wrong) },
                     "log" => take_size(key, l.value, mut b.log, mut wrong),
                     "processors" => {
-                        let n = match l.value { .Int(n) => "$n", .Float(f) => "$f", _ => "" }
-                        if read_thousandths(n) is .Some(t) { b.processors = t } else { wrong.push("$key has to be a number, such as 2 or 1.5.") }
+                        if l.value is .Str(s) && std.text.ascii_lower_str(s.trim()) == "all" {
+                            b.processors = 0
+                        } else {
+                            let n = match l.value { .Int(n) => "$n", .Float(f) => "$f", _ => "" }
+                            if read_thousandths(n) is .Some(t) { b.processors = t } else { wrong.push("$key has to be a number, such as 2 or 1.5, or \"all\".") }
+                        }
                     },
                     "processes" => take_number(key, l.value, 16, 4_194_304, mut b.processes, mut wrong),
                     "minutes" => take_number(key, l.value, 1, 43_200, mut b.minutes, mut wrong),

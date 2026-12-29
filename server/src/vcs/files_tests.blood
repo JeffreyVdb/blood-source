@@ -196,3 +196,26 @@ test "ignoring blanks applies the file limit to the files with a patch" {
         }
     }
 }
+
+test "a directory is dated by a Git that takes no paths for that" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let real = test_git()?
+        // What Git 2.52.1 of Enterprise Linux 9 does.
+        let fake = tmp.join("git")?
+        let script = r#"
+if [ "$1" = version ]; then echo git version 2.52.1; exit 0; fi
+case " $* " in *" last-modified "*" -- "*) echo "fatal: ambiguous argument 'dir/': unknown revision or path not in the working tree." >&2; exit 128 ;; esac
+exec REAL "$@"
+"#
+        fake_program(fake, script.replace("REAL", real.program))?
+        provide { Engine.Of(find_git(EngineOptions { program: fake })?), Git } {
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let at = odd_commit(repo)?
+            let found = VersionControl.last_commits(repo, at, path("dir"), Effort.awaited(10_000))?
+            assert !found.is_cut && found.found.len() == 2 && found.found.all({ f => f.commit == at })
+            assert (try VersionControl.last_commits(repo, at, path("nope"), Effort.awaited(10_000))) is .Err(.NotFound)
+        }
+    }
+}

@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from ports import reserve  # noqa: E402
 from programs import write_program  # noqa: E402
@@ -207,8 +208,20 @@ class World:
 
     def git(self, who, *words, cwd=None, ok=True, stdin=None, timeout=120, **more):
         """Runs git as somebody. `ok=None` takes any exit code. Answers the whole result."""
-        r = subprocess.run(["git", *map(str, words)], cwd=cwd or self.work, env=self.env(who, **more), input=stdin, capture_output=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        command = ["git", *map(str, words)]
+        with subprocess.Popen(command, cwd=cwd or self.work, env=self.env(who, **more), stdin=subprocess.PIPE if stdin is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace") as job:
+            try:
+                out, err = job.communicate(stdin, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Take the snapshot while Git, its filters and the server are still alive.
+                try:
+                    client = waiting.state(None, job)
+                    server = self.server.state() if self.server else ""
+                    raise waiting.Expired(f"git timed out after {timeout} s\n{client}\n{server}") from None
+                finally:
+                    job.kill()
+            r = subprocess.CompletedProcess(command, job.returncode, out, err)
         assert ok is None or (r.returncode == 0) == ok, f"git {words} ended with {r.returncode}: {r.stdout[-1500:]}{r.stderr[-3000:]}"
         return r
 
@@ -284,9 +297,26 @@ class World:
         if where.is_relative_to("/proc"):
             copy = self.top / "copy.git"
             shutil.rmtree(copy, ignore_errors=True)
-            shutil.copytree(where, copy)
+            # What a worker brought lies in from-work until it is checked. That needs no lock, and Git never looks there.
+            with self.unmaintained():
+                shutil.copytree(where, copy, ignore=shutil.ignore_patterns("from-work"))
             return copy
         return where
+
+    @contextlib.contextmanager
+    def unmaintained(self):
+        """Take the same shared lock as a backup. No pack that another one replaces can disappear meanwhile."""
+        path = self.data / "repositories/maintenance.lock"
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            end = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
+                    time.sleep(0.02)
+            yield
 
     def format(self, repository):
         """The object format of a repository, in which the table, the disk and all ids agree."""
@@ -331,17 +361,7 @@ class World:
             assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
             now[name] = new
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
-        # Take the same shared lock as a backup. A replacement pack cannot disappear under fsck.
-        path = self.data / "repositories/maintenance.lock"
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
-            end = time.monotonic() + 60
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
-                    time.sleep(0.02)
+        with self.unmaintained():
             where = self.readable(repository)
             self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
         # The server maintains repositories meanwhile, which takes locks too. Those go again.

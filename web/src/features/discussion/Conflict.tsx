@@ -1,4 +1,6 @@
 import * as t from '#texts/discussion';
+import type { JSX } from '@solidjs/web';
+import { Show } from 'solid-js';
 import { Icon } from '../../design/Icon';
 import { Differences } from './Differences';
 
@@ -14,6 +16,8 @@ export function Conflict(props: {
   onTake: () => void;
   /** What happened, if it was not somebody else. */
   title?: string;
+  /** What else changed, beside the text. */
+  children?: JSX.Element;
 }) {
   return (
     <section class="conflict" aria-label={props.title ?? t.changedMeanwhile} role="alert">
@@ -24,10 +28,13 @@ export function Conflict(props: {
             <strong>{props.title ?? t.changedMeanwhile}</strong>
           </p>
           <p>{t.nothingSaved}</p>
+          {props.children}
         </div>
       </div>
-      <p>{t.whatYoursChanges}</p>
-      <Differences before={props.saved} after={props.mine} label={t.whatYoursChanges} />
+      <Show when={props.saved !== props.mine}>
+        <p>{t.whatYoursChanges}</p>
+        <Differences before={props.saved} after={props.mine} label={t.whatYoursChanges} />
+      </Show>
       <p>
         <button class="button quiet" type="button" onClick={() => props.onTake()}>
           {t.takeSaved}

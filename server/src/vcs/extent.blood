@@ -158,9 +158,14 @@ priv fn order_of(old: [u8], a: Option<Place>, new: [u8], b: Option<Place>) -> i3
     let .Some(y) = b else { return -1 }
     let (p, q) = (old[x.blank + 1..x.end], new[y.blank + 1..y.end])
     if p == q { return 0 }
+    match tree_order(p, x.is_directory, q, y.is_directory) { .Less => -1, .Equal => 0, .Greater => 1 }
+}
+
+/// Git sorts the raw bytes of each name, including a final slash for a directory.
+priv fn tree_order(p: [u8], p_dir: bool, q: [u8], q_dir: bool) -> Ordering {
     let i: u64 = 0
     while i < p.len() && i < q.len() && p[i] == q[i] { i += 1 }
-    let left: u8 = if i < p.len() { p[i] } else if x.is_directory { '/' } else { 0 }
-    let right: u8 = if i < q.len() { q[i] } else if y.is_directory { '/' } else { 0 }
-    if left < right { -1 } else { 1 }
+    let left: u8 = if i < p.len() { p[i] } else if p_dir { '/' } else { 0 }
+    let right: u8 = if i < q.len() { q[i] } else if q_dir { '/' } else { 0 }
+    left.cmp(right)
 }

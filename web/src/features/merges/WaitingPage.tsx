@@ -10,6 +10,7 @@ import { Empty } from '../../design/Empty';
 import { RowsShape } from '../../design/Shape';
 import { IssueRows } from '../issues/IssueRows';
 import { AboutMerge } from './AllMergesPage';
+import { Offers } from './Offers';
 
 /** `/user/waiting`: what somebody has to do, first what others wait for. */
 export default function WaitingPage() {
@@ -20,6 +21,9 @@ export default function WaitingPage() {
         <Page title={t.title}>
           <Show when={hasAny(data())} fallback={<Nothing />}>
             <div class="waiting">
+              <Show when={data().offers.length > 0}>
+                <Offers offers={data().offers} />
+              </Show>
               <Group
                 title={t.reviews}
                 about={t.reviewsAbout}
@@ -56,8 +60,8 @@ export default function WaitingPage() {
   );
 }
 
-const hasAny = ({ reviews, changes, checks, merges, issues }: WaitingData) =>
-  [reviews, changes, checks, merges, issues].some(({ total }) => total > 0);
+const hasAny = ({ offers, reviews, changes, checks, merges, issues }: WaitingData) =>
+  offers.length > 0 || [reviews, changes, checks, merges, issues].some(({ total }) => total > 0);
 const aboutMerge = (merge: MergeLine) => <AboutMerge of={merge} />;
 
 /** One thing to do, with those that it is to be done for. Without any it is not there. */

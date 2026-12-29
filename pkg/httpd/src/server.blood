@@ -89,6 +89,7 @@ priv enum WorkerKind {
     Upload,
     Costly,
     Waiting,
+    Image,
 }
 
 priv fn worker_lane(kind: WorkerKind) -> Lane {
@@ -99,6 +100,7 @@ priv fn worker_lane(kind: WorkerKind) -> Lane {
         .Upload => .Upload,
         .Costly => .Costly,
         .Waiting => .Waiting,
+        .Image => .Image,
     }
 }
 
@@ -112,6 +114,7 @@ priv struct Hub {
     priv uploads: std.sync.Channel<Call>,
     priv costly: std.sync.Channel<Call>,
     priv waiting: std.sync.Channel<Call>,
+    priv images: std.sync.Channel<Call>,
     priv returned: std.sync.Channel<Parked>,
     priv spawn_req: std.sync.Channel<WorkerKind>,
 }
@@ -125,11 +128,12 @@ priv fn worker_channel(hub: Hub, kind: WorkerKind) -> view std.sync.Channel<Call
         .Upload => hub.uploads,
         .Costly => hub.costly,
         .Waiting => hub.waiting,
+        .Image => hub.images,
     }
 }
 
 priv fn lane_channel(hub: Hub, lane: Lane) -> view std.sync.Channel<Call> from { hub } {
-    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Upload => hub.uploads, .Costly => hub.costly, .Waiting => hub.waiting }
+    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Upload => hub.uploads, .Costly => hub.costly, .Waiting => hub.waiting, .Image => hub.images }
 }
 
 /// Tells a server to stop, from any thread, as the first SIGTERM does.
@@ -212,6 +216,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         uploads: std.sync.Channel.new<Call>(ring_cap(config.uploads, 1024)),
         costly: std.sync.Channel.new<Call>(ring_cap(config.costly, 1024)),
         waiting: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(config.waiting, 1), 1024)),
+        images: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(config.images, 1), 1024)),
         // At most `count` workers can return a connection before the poller drains again.
         returned: std.sync.Channel.new<Parked>(ring_cap(std.num.max<u64>(count, 128), 4096)),
         spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
@@ -234,11 +239,12 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         hub.uploads.close()
         hub.costly.close()
         hub.waiting.close()
+        hub.images.close()
         hub.spawn_req.close()
         for t in move workers { std.tasks.Task.join_ok(move t) }
         std.tasks.Task.join_ok(move spawner)
     }
-    let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
+    let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, images, returned, spawn_req } = move hub
     std.sync.Channel.close_drain(move short) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move short_overflow) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move exchanges) { move c => close_call(move c) }
@@ -246,6 +252,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
     std.sync.Channel.close_drain(move uploads) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move costly) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move waiting) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move images) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move returned) { move p =>
         let Parked { call, .. } = move p
         close_call(move call)
@@ -399,6 +406,7 @@ priv fn kind_code(kind: WorkerKind) -> u64 {
         .Upload => 4,
         .Costly => 5,
         .Waiting => 6,
+        .Image => 7,
     }
 }
 
@@ -410,6 +418,7 @@ priv fn kind_from_code(code: u64) -> WorkerKind {
         4 => .Upload,
         5 => .Costly,
         6 => .Waiting,
+        7 => .Image,
         _ => .ShortPrimary,
     }
 }
@@ -521,7 +530,7 @@ priv fn parked(move c: Call, next: Next, now: u64, config: Config) -> Parked {
     let (since_ns, until_ns): (u64, u64) = match next {
         .Idle => (now, after(now, config.idle_ms)),
         .Head => (c.head_ns ?? now, after(c.head_ns ?? now, config.head_ms)),
-        .Body | .Weigh | .Drain => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.reading))),
+        .Body | .Weigh | .Drain => (c.began_ns, std.num.min(c.link.reading.until_ns, std.u64.saturating_add(now, left_of(c.link.reading)))),
         .Reply => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.writing))),
         .Enter => (now, after(now, config.place_ms)),
         .Linger | .Close => (now, after(now, LINGER_MS)),

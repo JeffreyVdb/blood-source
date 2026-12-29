@@ -47,6 +47,8 @@ pub struct Problem {
     /// What to do now.
     pub next: str,
     pub exit: Exit = .Failed,
+    /// The code of the server's answer, if it refused something.
+    pub code: str = "",
 }
 
 /// Writes `p` to standard error.

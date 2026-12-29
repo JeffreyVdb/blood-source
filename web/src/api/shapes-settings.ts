@@ -1,4 +1,4 @@
-import type { OfRepo } from './shapes';
+import type { Offer, OfRepo } from './shapes';
 
 /** What the server says about the pages of settings and administration. docs/WEB.md has them. */
 
@@ -40,8 +40,10 @@ export interface CollaboratorsData extends OfSettings {
 
 export interface DangerData extends OfSettings {
   section: 'danger';
-  /** Who the repository can go to. Empty for those who may not give it away. */
+  /** Who gets the repository at once. Everybody else has to accept it. Empty for those who may not give it away. */
   receivers: { name: string; organisation: boolean }[];
+  /** It waits until somebody accepts it. */
+  offer: Offer | null;
 }
 
 export type RepositorySettings = GeneralData | CollaboratorsData | DangerData;
@@ -350,6 +352,22 @@ export interface ServerData extends OfSite {
 export type Administration =
   PeopleData | PersonData | InvitationsData | RepositoriesData | TasksData | ServerData;
 
+/** `/{owner}/{repo}/settings/issues`. Which parts are turned on is in `repo`. */
+export interface PartsData extends OfRepo {
+  section: 'issues';
+  dependencies: boolean;
+  /** Whether time is written down, and whether only by writers. */
+  time: boolean;
+  time_by_writers: boolean;
+  /** The other tracker that has the issues, with the words of the API for its style. */
+  tracker: {
+    url: string;
+    format: string;
+    style: 'numeric' | 'alphanumeric' | 'regexp';
+    pattern: string;
+  } | null;
+}
+
 export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
 
 /** `/{owner}/{repo}/settings/merging`, with the names under which the API changes them. */
@@ -424,6 +442,8 @@ export interface LargeFilesData extends OfRepo {
     unused_bytes: number;
     /** The last time that somebody asked for the unused ones to go. */
     removal: {
+      clock_ahead: boolean;
+      message: string | null;
       looking: boolean;
       failed: boolean;
       ended_at: string | null;
@@ -481,6 +501,7 @@ export interface BranchRule {
   dismiss_stale_approvals: boolean;
   ignore_stale_approvals: boolean;
   ignore_pusher_approvals: boolean;
+  require_signed_commits: boolean;
   protected_file_patterns: string;
   unprotected_file_patterns: string;
   apply_to_admins: boolean;

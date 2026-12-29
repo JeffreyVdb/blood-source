@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Installs Blood Source on a Linux machine with systemd, upgrades it, or removes it.
+# Installs Blood Source on a Linux machine with systemd, upgrades it, installs only the CLI binary,
+# sets up an Actions runner, or removes them.
 #
-#   sudo bash install.sh                    install, or upgrade what is there
-#   sudo bash install.sh --uninstall        remove the program, keep all data
+#   sudo bash install.sh                    install or upgrade the server
+#   bash install.sh --binary                install only the blood-source binary
+#   sudo bash install.sh --runner           set up this machine as an Actions runner
+#   sudo bash install.sh --uninstall        remove the server, keep all data
 #   bash install.sh --help                  all options
 #
 # What it does, in this order:
@@ -69,13 +72,22 @@ have() { command -v "$1" > /dev/null 2>&1; }
 
 usage() {
     cat << 'END'
-Installs Blood Source, or upgrades it if it is there already.
+Installs Blood Source, upgrades it, installs only the command-line program, or sets up a runner.
 
-  sudo bash install.sh [OPTIONS]
+  sudo bash install.sh [OPTIONS]            install or upgrade the server
+  bash install.sh --binary [OPTIONS]        install only the blood-source binary
+  sudo bash install.sh --runner [OPTIONS]   set up this machine as an Actions runner
+  sudo bash install.sh --uninstall          remove the server; data, backups and settings stay
+  bash install.sh --binary --uninstall      remove the blood-source binary
+  sudo bash install.sh --runner --uninstall remove the runner
 
+Common options:
   --version VERSION     this release instead of the newest one
   --from DIR            use the files of a release in DIR and download nothing. Their signature
                         and checksums are checked all the same
+  -h, --help            show this
+
+Server options:
   --public-url URL      the address people will type, such as https://git.example.com. Written to
                         /etc/blood-source/config.toml if that file does not exist yet
   --ssh                 also set up Git over SSH, with the sshd of this machine
@@ -83,7 +95,33 @@ Installs Blood Source, or upgrades it if it is there already.
                         This script never deletes one
   --wait SECONDS        how long to wait until the server is ready [default: 120]
   --uninstall           remove the program and its service. Data, backups and settings stay
-  -h, --help            show this
+
+Binary options (with --binary):
+  --dir DIR             where to put blood-source [default: /usr/local/bin for root, otherwise
+                        $HOME/.local/bin]
+  --server URL          the Blood Source server (used with --from-server, or to match its version)
+  --from-server         download the binary directly from --server instead of GitHub Releases
+  --code CODE           visible in the process list. Prefer --code-file -
+  --code-file FILE      read the runner code from FILE, or from standard input with -
+  --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
+  --allow-http          allow plain http:// for --from-server on non-loopback hosts
+
+Runner options (with --runner):
+  --server URL          the address of the Blood Source server
+  --from-server         download the binary directly from --server instead of GitHub Releases
+  --code CODE           visible in the process list. Prefer --code-file -
+  --code-file FILE      read the code from FILE, or from standard input with -
+  --name NAME           what this machine is called on the server [default: its host name]
+  --data-dir DIR        directory for the runner program and disks
+  --disk SIZE           the disk for jobs, such as 60g
+  --memory SIZE         memory for all jobs together, such as 8g, or all except the system reserve
+  --cpus N              processors for all jobs together, such as 2 or 1.5, or all
+  --jobs N              how many jobs at once
+  --refuse NETWORK      keep jobs away from this network too. May be repeated
+  --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
+  --allow-http          allow plain http:// for --from-server on non-loopback hosts
+  --yes                 do not ask
+  --no-wait             do not wait until an administrator approves this machine
 
 Only for the tests of this script:
   --test-key FILE       trust the public key in FILE instead of the key of the releases
@@ -176,45 +214,50 @@ distribution() { # Prints debian, rpm or other.
     esac
 }
 
-check_machine() {
-    local problems=() debian=() rpm=() found kind
-    need() { # program, package of Debian, package of Enterprise Linux
-        have "$1" && return
-        problems+=("$1 is missing")
-        debian+=("$2")
-        rpm+=("$3")
-    }
-
+check_platform() {
+    local found
     case $(uname -sm) in
-        'Linux x86_64') TARGET=linux-x64 MACHINE=62 ;;
-        'Linux aarch64') TARGET=linux-arm64 MACHINE=183 ;;
+        'Linux x86_64') TARGET=linux-x64 MACHINE=3e ;;
+        'Linux aarch64') TARGET=linux-arm64 MACHINE=b7 ;;
         *) die "Blood Source runs on Linux on x86-64 or arm64. This is $(uname -sm)." ;;
     esac
-    if [ ! -d /run/systemd/system ] || ! have systemctl; then
-        die "This machine does not run systemd, which this script needs." \
-            "docs/INSTALL.md shows how to run Blood Source in a container instead."
-    fi
     found=$(getconf GNU_LIBC_VERSION 2> /dev/null | cut -d ' ' -f 2) || found=
     [ -n "$found" ] || die "Blood Source needs glibc $MIN_GLIBC or later. This system has another C library." \
         "docs/INSTALL.md shows how to run it in a container instead."
     at_least "$found" "$MIN_GLIBC" || die "Blood Source needs glibc $MIN_GLIBC or later. This system has $found, which only an upgrade of the system changes." \
         "docs/INSTALL.md shows how to run it in a container instead."
+}
 
-    need git git git-core
-    need curl curl curl
-    need tar tar tar
-    need gzip gzip gzip
-    need ssh-keygen openssh-client openssh
-    need runuser util-linux util-linux
-    need flock util-linux util-linux-core
-    need useradd passwd shadow-utils
-    need sha256sum coreutils coreutils
-    if ! ldconfig -p | grep -E 'libssl\.so\.[34] ' > /dev/null; then
-        problems+=("OpenSSL 3 is missing")
-        debian+=(openssl)
-        rpm+=(openssl-libs)
-    fi
-    if [ "$WITH_SSH" = yes ]; then need sshd openssh-server openssh-server; fi
+check_tools() { # tool names...
+    local problems=() debian=() rpm=() tool kind found
+    add() { # program, package of Debian, package of Enterprise Linux
+        have "$1" && return
+        problems+=("$1 is missing")
+        [[ " ${debian[*]} " == *" $2 "* ]] || debian+=("$2")
+        [[ " ${rpm[*]} " == *" $3 "* ]] || rpm+=("$3")
+    }
+    for tool in "$@"; do
+        case $tool in
+            git) add git git git-core ;;
+            curl) add curl curl curl ;;
+            tar) add tar tar tar ;;
+            gzip) add gzip gzip gzip ;;
+            ssh-keygen) add ssh-keygen openssh-client openssh ;;
+            runuser) add runuser util-linux util-linux ;;
+            flock) add flock util-linux util-linux-core ;;
+            useradd) add useradd passwd shadow-utils ;;
+            sha256sum) add sha256sum coreutils coreutils ;;
+            od) add od coreutils coreutils ;;
+            sshd) add sshd openssh-server openssh-server ;;
+            openssl)
+                if ! ldconfig -p | grep -E 'libssl\.so\.[34] ' > /dev/null; then
+                    problems+=("OpenSSL 3 is missing")
+                    debian+=(openssl)
+                    rpm+=(openssl-libs)
+                fi
+                ;;
+        esac
+    done
     if [ "${#problems[@]}" -gt 0 ]; then
         kind=$(distribution)
         case $kind in
@@ -224,6 +267,17 @@ check_machine() {
         esac
         die "$(printf '%s. ' "${problems[@]}")Nothing was changed." "$found"
     fi
+}
+
+check_machine() {
+    local found tools=(git curl tar gzip ssh-keygen runuser flock useradd sha256sum od openssl)
+    check_platform
+    if [ ! -d /run/systemd/system ] || ! have systemctl; then
+        die "This machine does not run systemd, which this script needs." \
+            "docs/INSTALL.md shows how to run Blood Source in a container instead."
+    fi
+    if [ "$WITH_SSH" = yes ]; then tools+=(sshd); fi
+    check_tools "${tools[@]}"
 
     found=$(git --version | sed -nE 's/^git version ([0-9]+(\.[0-9]+)+).*/\1/p')
     if [ -z "$found" ] || ! at_least "$found" "$MIN_GIT"; then
@@ -232,15 +286,39 @@ check_machine() {
     fi
 }
 
+check_binary_machine() {
+    local tools=(sha256sum od flock)
+    check_platform
+    case $FETCH_MODE in
+        from) tools+=(tar gzip ssh-keygen) ;;
+        release) tools+=(curl tar gzip ssh-keygen) ;;
+        server) tools+=(curl) ;;
+        none) no_release_binary ;;
+    esac
+    tools+=(openssl)
+    check_tools "${tools[@]}"
+}
+
 # --- The release ---
 
 # Copies or downloads one file of the release into the private directory.
 get() { # name
+    local limit=536870912
+    case $1 in
+        SHA256SUMS.sig) limit=16384 ;;
+        SHA256SUMS) limit=1048576 ;;
+    esac
     if [ -n "$FROM" ]; then
-        [ -f "$FROM/$1" ] || die "$FROM has no file $1. Nothing was changed."
-        cp -- "$FROM/$1" "$WORK/release/$1"
+        local source=$FROM/$1 dest=$WORK/release/$1
+        [ ! -L "$source" ] && [ -f "$source" ] || die "$source is not a regular file. Nothing was changed."
+        [ "$(stat -c %s -- "$source")" -le "$limit" ] || die "$1 is larger than allowed. Nothing was changed."
+        # Bound the read as well, even if the source grows or is replaced.
+        dd if="$source" of="$dest" iflag=nofollow,nonblock,count_bytes bs=1M count=$((limit + 1)) status=none ||
+            die "Could not read $source. Nothing was changed."
+        [ "$(stat -c %s -- "$dest")" -le "$limit" ] || die "$1 is larger than allowed. Nothing was changed."
     else
-        curl --fail --silent --show-error --location --proto "$PROTOCOLS" --retry 3 --connect-timeout 20 \
+        curl -q --globoff --fail --silent --show-error --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
+            --max-filesize "$limit" --retry 3 --connect-timeout 20 \
             --output "$WORK/release/$1" -- "$SOURCE/releases/download/v$VERSION/$1" ||
             die "Could not download $1 of version $VERSION. Nothing was changed."
     fi
@@ -249,18 +327,320 @@ get() { # name
 no_release() { die "There is no release of Blood Source yet, so there is nothing to install. Nothing was changed." \
     "docs/INSTALL.md shows how to run it from source."; }
 
+no_release_binary() {
+    die "This installer has no release key to verify a signed release. Nothing was changed." \
+        "To trust a Blood Source server for both the program and its checksum, pass --from-server --server URL."
+}
+
+is_loopback_http() { # url
+    local rest port
+    [[ $1 == http://* ]] || return 1
+    rest=${1#http://}
+    rest=${rest%%/*}
+    case $rest in
+        localhost | 127.0.0.1 | '[::1]') return 0 ;;
+        localhost:*) port=${rest#localhost:} ;;
+        127.0.0.1:*) port=${rest#127.0.0.1:} ;;
+        '[::1]:'*) port=${rest#'[::1]:'} ;;
+        *) return 1 ;;
+    esac
+    [[ $port =~ ^[0-9]+$ ]]
+}
+
+curl_escape() { # text
+    local s=$1
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    printf '%s' "$s"
+}
+
+read_token_file() { # file
+    local raw ws=$' \t\r\n'
+    raw=$(head -c 4097 < "$1" 2> /dev/null) || return 1
+    raw=${raw#"${raw%%[!"$ws"]*}"}
+    raw=${raw%"${raw##*[!"$ws"]}"}
+    [ -n "$raw" ] || return 1
+    case $raw in *[[:cntrl:]]*) return 1 ;; esac
+    printf '%s' "$raw"
+}
+
+save_code() {
+    local size
+    if [ "$CODE_FILE" = /dev/tty ] || { [ "$CODE_FILE" = - ] && [ -t 0 ]; }; then
+        IFS= read -rs -p "Runner code: " CODE < /dev/tty || die "Could not read the runner code."
+        printf '\n' >&2
+        [ -n "$CODE" ] || die "The code is empty. Nothing was changed."
+    fi
+    if [ -n "$CODE" ]; then
+        (
+            umask 077
+            printf '%s\n' "$CODE" > "$WORK/code"
+        )
+        CODE_WORK_FILE=$WORK/code
+    elif [ "$CODE_FILE" = - ]; then
+        (
+            umask 077
+            head -c 257 > "$WORK/code"
+        )
+        size=$(wc -c < "$WORK/code")
+        [ "$size" -le 256 ] || die "The code on standard input is too long. Nothing was changed."
+        CODE_WORK_FILE=$WORK/code
+    elif [ -n "$CODE_FILE" ]; then
+        [ -r "$CODE_FILE" ] || die "Could not read $CODE_FILE. Nothing was changed."
+        (
+            umask 077
+            head -c 4097 < "$CODE_FILE" > "$WORK/code"
+        ) || die "Could not read $CODE_FILE. Nothing was changed."
+        size=$(wc -c < "$WORK/code")
+        [ "$size" -le 4096 ] || die "$CODE_FILE is too large to be a runner code. Nothing was changed."
+        CODE_WORK_FILE=$WORK/code
+    fi
+}
+
+resolve_fetch_mode() {
+    if [ -n "$FROM" ]; then
+        FETCH_MODE=from
+    elif [ "$FROM_SERVER" = yes ]; then
+        [ -n "$SERVER_URL" ] || die "--from-server needs --server URL. Nothing was changed."
+        FETCH_MODE=server
+    elif [ -n "$RELEASE_KEY" ] || [ -n "$TEST_KEY" ]; then
+        FETCH_MODE=release
+    else
+        FETCH_MODE=none
+    fi
+}
+
+# Normalizes scheme/host case, default port, and trailing slashes for server URL comparison.
+normalize_server_url() { # url
+    local raw=$1 scheme rest authority path host port=""
+    scheme=$(tr '[:upper:]' '[:lower:]' <<< "${raw%%://*}")
+    rest=${raw#*://}
+    authority=${rest%%/*}
+    if [[ $rest == */* ]]; then
+        path=/${rest#*/}
+        while [[ $path == */ ]]; do path=${path%/}; done
+    else
+        path=""
+    fi
+    authority=$(tr '[:upper:]' '[:lower:]' <<< "$authority")
+    if [[ $authority == \[*\]* ]]; then
+        host=${authority%%]*}]
+        if [[ $authority == *]:* ]]; then port=${authority##*]:}; fi
+    elif [[ $authority == *:* ]]; then
+        host=${authority%%:*}
+        port=${authority##*:}
+    else
+        host=$authority
+    fi
+    if { [ "$scheme" = https ] && [ "$port" = 443 ]; } || { [ "$scheme" = http ] && [ "$port" = 80 ]; }; then
+        port=""
+    fi
+    printf '%s://%s%s%s' "$scheme" "$host" "${port:+:$port}" "$path"
+}
+
+# The server URL recorded in /etc/<name>/setup.json, or empty if absent.
+runner_setup_server() { # as_name
+    local mark=/etc/$1/setup.json compact
+    [ -r "$mark" ] || return 1
+    compact=$(head -c 65536 < "$mark" 2> /dev/null | tr -d '\r\n\t ') || return 1
+    json_text server "$compact"
+}
+
+valid_version() { [[ $1 =~ ^[0-9][0-9A-Za-z.+-]{0,127}$ && $1 != *..* ]]; }
+
+# ELF64, little endian, current version, System V or Linux ABI, executable or PIE, this processor.
+check_elf() {
+    local header
+    [ ! -L "$1" ] && [ -f "$1" ] || die "$1 is not a regular file. Nothing was changed."
+    header=$(od -An -v -tx1 -N24 -- "$1" | tr -d ' \n')
+    [[ $header =~ ^7f454c46020101(00|03)0000000000000000(02|03)00${MACHINE}0001000000$ ]] ||
+        die "The program is not an ELF executable for $TARGET. Nothing was changed."
+}
+
+detect_server_version() {
+    local proto cfg=() answered found
+    if [[ $SERVER_URL == https://* ]]; then
+        proto="=https"
+    elif is_loopback_http "$SERVER_URL" || [ "$ALLOW_HTTP" = yes ]; then
+        proto="=http,https"
+        cfg+=(--noproxy '*')
+    else
+        return 0
+    fi
+    if [ -n "$CA_FILE" ]; then
+        (
+            umask 077
+            printf 'cacert = "%s"\n' "$(curl_escape "$CA_FILE")" > "$WORK/status.cfg"
+        )
+        cfg+=(--config "$WORK/status.cfg")
+    fi
+    answered=$(curl -q --globoff --fail --silent --proto "$proto" --max-filesize 1048576 \
+        --max-time 15 "${cfg[@]}" -- "$SERVER_URL/api/blood-source/v1/status" < /dev/null 2> /dev/null) || {
+        warn "Could not read the version from $SERVER_URL. Fetching the newest release instead."
+        return 0
+    }
+    found=$(json_text version "$(tr -d '\r\n\t ' <<< "$answered")") || found=
+    if valid_version "$found"; then
+        VERSION=$found
+        say "    server reports version $VERSION"
+    else
+        warn "Could not read the version from $SERVER_URL. Fetching the newest release instead."
+    fi
+}
+
+fetch_from_server() { # allow_runner_secret: yes|no
+    local allow_secret=$1 installed=$2 proto direct=() token="" as_name secret_file saved_server http_code compact server_version
+    local targets_json entry t_name t_sha offered=() offered_list expected_sha="" actual_sha
+    if [[ $SERVER_URL == https://* ]]; then
+        proto="=https"
+    elif is_loopback_http "$SERVER_URL"; then
+        proto="=http,https"
+        direct=(--noproxy '*')
+    elif [ "$ALLOW_HTTP" = yes ]; then
+        proto="=http,https"
+    else
+        die "Refusing to download a binary over plain HTTP from $SERVER_URL. Nothing was changed." \
+            "Use https://, or pass --allow-http only if you trust the network between this machine and the server."
+    fi
+
+    if [ -n "$CODE_WORK_FILE" ]; then
+        token=$(read_token_file "$CODE_WORK_FILE") ||
+            die "The code is empty or contains invalid characters. Nothing was changed."
+    elif [ "$allow_secret" = yes ]; then
+        as_name=${RUNNER_AS_NAME:-blood-source-runner}
+        secret_file=/etc/$as_name/secret
+        # Only send the runner's saved secret to the server it was configured for.
+        check_path "/etc/$as_name"
+        if [ -r "$secret_file" ] && saved_server=$(runner_setup_server "$as_name") &&
+            [ "$(normalize_server_url "$SERVER_URL")" = "$(normalize_server_url "$saved_server")" ]; then
+            token=$(read_token_file "$secret_file") ||
+                die "Could not read a valid runner secret from $secret_file. Nothing was changed."
+        fi
+    fi
+    if [ -z "$token" ]; then
+        if [ "$allow_secret" = yes ]; then
+            die "Downloading the binary from $SERVER_URL needs --code or --code-file (or an existing runner secret for this server). Nothing was changed."
+        else
+            die "Downloading the binary from $SERVER_URL needs --code or --code-file. Nothing was changed."
+        fi
+    fi
+
+    (
+        umask 077
+        {
+            printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$token")"
+            if [ -n "$CA_FILE" ]; then
+                printf 'cacert = "%s"\n' "$(curl_escape "$CA_FILE")"
+            fi
+        } > "$WORK/curl.cfg"
+    )
+
+    # Blood Source binary endpoints never redirect; refusing redirects prevents scheme downgrades
+    # and keeps Authorization from being forwarded across origins on older curl versions.
+    http_code=$(curl -q --globoff "${direct[@]}" --silent --show-error --proto "$proto" --max-filesize 1048576 \
+        --retry 3 --connect-timeout 20 --max-time 30 --config "$WORK/curl.cfg" \
+        --output "$WORK/binary.json" --write-out '%{http_code}' \
+        -- "$SERVER_URL/api/blood-source/v1/runner/binary" < /dev/null) ||
+        die "Could not reach $SERVER_URL to ask for the runner binary. Nothing was changed."
+    case $http_code in
+        200) ;;
+        401 | 403) die "$SERVER_URL refused the code or runner secret (HTTP $http_code). Nothing was changed." ;;
+        404) die "$SERVER_URL does not offer runner binaries (HTTP 404). Nothing was changed." \
+            "Upgrade the server, or pass --from DIR with a release." ;;
+        *) die "$SERVER_URL answered with HTTP $http_code when asked for the runner binary. Nothing was changed." ;;
+    esac
+
+    compact=$(tr -d '\r\n\t ' < "$WORK/binary.json")
+    [[ $compact == *'"targets":['* ]] ||
+        die "$SERVER_URL sent an unexpected answer for the runner binary. Nothing was changed."
+    server_version=$(json_text version "$compact") ||
+        die "$SERVER_URL did not report a version for the runner binary. Nothing was changed."
+    valid_version "$server_version" ||
+        die "$SERVER_URL reported an invalid version ($server_version). Nothing was changed."
+    if [ -n "$VERSION" ] && [ "$server_version" != "$VERSION" ]; then
+        die "$SERVER_URL offers version $server_version, not version $VERSION. Nothing was changed."
+    fi
+
+    VERSION=$server_version
+    check_installed_version "$installed"
+    targets_json=$(sed -nE 's/.*"targets":\[([^]]*)\].*/\1/p' <<< "$compact" | head -n 1)
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        t_name=$(sed -nE 's/.*"target":"([^"\\]*)".*/\1/p' <<< "$entry" | head -n 1)
+        t_sha=$(sed -nE 's/.*"sha256":"([0-9a-f]{64})".*/\1/p' <<< "$entry" | head -n 1)
+        [ -n "$t_name" ] || continue
+        offered+=("$t_name")
+        if [ "$t_name" = "$TARGET" ]; then
+            [ -z "$expected_sha" ] || die "$SERVER_URL listed $TARGET more than once. Nothing was changed."
+            [ -n "$t_sha" ] || die "$SERVER_URL did not give a valid SHA-256 for $TARGET. Nothing was changed."
+            expected_sha=$t_sha
+        fi
+    done < <(printf '%s' "$targets_json" | tr '}' '\n')
+
+    if [ -z "$expected_sha" ]; then
+        if [ "${#offered[@]}" -eq 0 ]; then
+            die "$SERVER_URL has no runner binaries available (this machine is $TARGET). Nothing was changed." \
+                "You need a matching release (--from DIR) or binary for $TARGET."
+        fi
+        offered_list=$(printf '%s, ' "${offered[@]}")
+        offered_list=${offered_list%, }
+        die "$SERVER_URL only offers runner binaries for $offered_list, not $TARGET. Nothing was changed." \
+            "You need a matching release (--from DIR) or binary for $TARGET."
+    fi
+
+    http_code=$(curl -q --globoff "${direct[@]}" --silent --show-error --proto "$proto" --max-filesize 536870912 \
+        --retry 3 --connect-timeout 20 --max-time 600 --config "$WORK/curl.cfg" \
+        --output "$WORK/blood-source" --write-out '%{http_code}' \
+        -- "$SERVER_URL/api/blood-source/v1/runner/binary/$TARGET" < /dev/null) ||
+        die "Could not download the $TARGET binary from $SERVER_URL. Nothing was changed."
+    case $http_code in
+        200) ;;
+        401 | 403) die "$SERVER_URL refused the download (HTTP $http_code). Nothing was changed." ;;
+        404) die "$SERVER_URL does not have a binary for $TARGET (HTTP 404). Nothing was changed." ;;
+        *) die "$SERVER_URL answered with HTTP $http_code when downloading the $TARGET binary. Nothing was changed." ;;
+    esac
+
+    actual_sha=$(sha_of "$WORK/blood-source")
+    [ "$actual_sha" = "$expected_sha" ] ||
+        die "The binary from $SERVER_URL is damaged: its SHA-256 does not match what the server announced. Nothing was changed."
+    check_elf "$WORK/blood-source"
+    NEW_SHA=$actual_sha
+    BIN=$WORK/blood-source
+    say "    version $VERSION for $TARGET from $SERVER_URL, checksum is right"
+}
+
+acquire_binary() { # allow_runner_secret: yes|no, installed program
+    local allow_secret=$1 installed=$2 actual
+    case $FETCH_MODE in
+        from) fetch_release "$installed" ;;
+        release)
+            if [ -z "$VERSION" ] && [ -n "$SERVER_URL" ]; then detect_server_version; fi
+            fetch_release "$installed"
+            ;;
+        server) fetch_from_server "$allow_secret" "$installed" ;;
+        none) no_release_binary ;;
+    esac
+    chmod 0755 -- "$BIN" || die "Could not make the downloaded program executable. Nothing was changed."
+    actual=$(version_of "$BIN") || die "The program of this release does not run on this machine. Nothing was changed."
+    [ "$actual" = "$VERSION" ] || die "The program of this release reports version $actual, not $VERSION. Nothing was changed."
+}
+
 find_version() {
     local place status
     [ -z "$VERSION" ] || return 0
     # The address without a version leads to the newest one. From here on only that one counts, so
     # that a release that appears meanwhile cannot mix its files with these.
-    place=$(curl --silent --show-error --head --location --proto "$PROTOCOLS" --retry 3 --connect-timeout 20 \
+    place=$(curl -q --globoff --silent --show-error --head --location --max-redirs 5 --proto "$PROTOCOLS" --proto-redir "$PROTOCOLS" \
+        --retry 3 --connect-timeout 20 \
         --output /dev/null --write-out '%{http_code} %{url_effective}' -- "$SOURCE/releases/latest") ||
         die "Could not ask $SOURCE for the newest release. Nothing was changed."
     status=${place%% *} place=${place#* }
     if [ "$status" = 404 ]; then no_release; fi
     case $status:$place in
-        200:*/releases/tag/v[0-9]*) VERSION=${place##*/v} ;;
+        200:*/releases/tag/v[0-9]*)
+            VERSION=${place##*/v}
+            VERSION=${VERSION%%[?#/]*}
+            ;;
         200:*) no_release ;;
         *) die "$SOURCE answered with $status when asked for the newest release. Nothing was changed." ;;
     esac
@@ -277,7 +657,10 @@ fetch_release() {
         key=$RELEASE_KEY
         [ -n "$key" ] || no_release
     fi
-    if [ -z "$FROM" ]; then find_version; fi
+    if [ -z "$FROM" ]; then
+        find_version
+        valid_version "$VERSION" || die "$VERSION is not a version. Nothing was changed."
+    fi
     get SHA256SUMS
     get SHA256SUMS.sig
     printf '%s namespaces="%s" %s\n' "$SIGNED_AS" "$SIGNED_FOR" "$key" > "$WORK/signers"
@@ -285,15 +668,17 @@ fetch_release() {
         < "$WORK/release/SHA256SUMS" > "$WORK/said" 2>&1 ||
         die "The signature of this release is wrong. Do not use these files. Nothing was changed." "$(cat "$WORK/said")"
 
-    names=$(sed -nE "s/^[0-9a-f]{64}  (blood-source-[0-9][0-9A-Za-z.+-]*-$TARGET\.tar\.gz)\$/\1/p" "$WORK/release/SHA256SUMS")
-    if [ -n "$VERSION" ]; then names=$(grep -xF "blood-source-$VERSION-$TARGET.tar.gz" <<< "$names") || names=; fi
+    names=$(sed -nE "/^[0-9a-f]{64}  blood-source-[0-9][0-9A-Za-z.+-]*-$TARGET\.tar\.gz\$/p" "$WORK/release/SHA256SUMS")
+    if [ -n "$VERSION" ]; then names=$(awk -v file="blood-source-$VERSION-$TARGET.tar.gz" 'substr($0,67) == file' <<< "$names"); fi
     [ -n "$names" ] || die "This release has nothing for $TARGET${VERSION:+ in version $VERSION}. Nothing was changed."
     [ "$(wc -l <<< "$names")" -eq 1 ] || die "This release has more than one version for $TARGET: choose one with --version. Nothing was changed."
-    ARCHIVE=$names
+    ARCHIVE=${names:66}
     VERSION=${ARCHIVE#blood-source-}
     VERSION=${VERSION%"-$TARGET.tar.gz"}
+    valid_version "$VERSION" || die "$VERSION is not a version. Nothing was changed."
+    if [ -n "${1:-}" ]; then check_installed_version "$1"; fi
     get "$ARCHIVE"
-    grep -F "  $ARCHIVE" "$WORK/release/SHA256SUMS" > "$WORK/sum"
+    printf '%s\n' "$names" > "$WORK/sum"
     (cd "$WORK/release" && sha256sum --check --strict --status -- "$WORK/sum") ||
         die "$ARCHIVE is damaged: its SHA-256 is not the one that was signed. Nothing was changed."
     tar --extract --gzip --no-same-owner --no-same-permissions --file "$WORK/release/$ARCHIVE" --directory "$WORK/unpacked"
@@ -301,10 +686,9 @@ fetch_release() {
     for name in blood-source config.toml "${UNITS[@]}"; do
         [ -f "$FILES/$name" ] || die "$ARCHIVE is not complete: it has no $name. Nothing was changed."
     done
-    # Bytes 18 and 19 of a program say for which processor it is.
-    [ "$(od -An -tu2 -j18 -N2 -- "$FILES/blood-source" | tr -d ' ')" = "$MACHINE" ] ||
-        die "The program in $ARCHIVE is for another processor. Nothing was changed."
+    check_elf "$FILES/blood-source"
     NEW_SHA=$(sha_of "$FILES/blood-source")
+    BIN=$FILES/blood-source
     say "    version $VERSION for $TARGET, signature and checksum are right"
 }
 
@@ -445,8 +829,7 @@ stage() {
     install -m 0755 -o root -g root -- "$FILES/blood-source" "$STAGED" || die "Could not write to /usr/bin. Nothing was changed."
     sync -- "$STAGED"
     [ "$(version_of "$STAGED")" = "$VERSION" ] ||
-        die "The program of this release does not run on this machine, or is not version $VERSION. Nothing was changed." \
-            "$(cd / && env -i "$STAGED" version 2>&1 < /dev/null | head -n 5)"
+        die "The program of this release does not run on this machine, or is not version $VERSION. Nothing was changed."
     SETTINGS=$(cd / && env -i "$STAGED" serve --check --json < /dev/null 2> "$WORK/said") ||
         die "Version $VERSION does not accept the settings in $CONFIG. Nothing was changed." "$(cat "$WORK/said")"
     DATA=$(setting data) || die "Could not find out where the data is. Nothing was changed."
@@ -742,7 +1125,7 @@ address() {
 is_ready() {
     local where
     is_running && where=$(address) &&
-        curl --fail --silent --noproxy '*' --max-time 5 --output /dev/null -- "http://$where/readyz"
+        curl -q --globoff --fail --silent --noproxy '*' --max-time 5 --output /dev/null -- "http://$where/readyz"
 }
 
 wait_until_ready() {
@@ -971,7 +1354,7 @@ with_socket() { # file
 is_offered() { # socket
     local code=0
     [ -S "$1" ] || return 1
-    curl --silent --max-time 5 --output /dev/null --unix-socket "$1" http://localhost/ 2> /dev/null || code=$?
+    curl -q --globoff --silent --max-time 5 --output /dev/null --unix-socket "$1" http://localhost/ 2> /dev/null || code=$?
     [ "$code" -ne 7 ]
 }
 
@@ -1151,10 +1534,279 @@ uninstall() {
     say "needs it any more, look at each of these places, then delete them and the users yourself with rm and userdel."
 }
 
+# --- Binary only ---
+
+has_server_unit() {
+    local u
+    for u in /usr/lib/systemd/system/blood-source.service /lib/systemd/system/blood-source.service \
+        /etc/systemd/system/blood-source.service /run/systemd/system/blood-source.service; do
+        if [ -e "$u" ] || [ -L "$u" ]; then return 0; fi
+    done
+    return 1
+}
+
+# Refuses overwriting or removing /usr/bin/blood-source on a systemd-managed server without backups.
+refuse_managed_server_target() { # target_path
+    local target=$1 real_target real_program id_target id_program
+    real_target=$(realpath -m -- "$target") || die "Cannot resolve $target."
+    if [[ $real_target == */program/blood-source ]] && [ -f "${real_target%/program/blood-source}/made-by-blood-source-runner-setup" ]; then
+        die "$target belongs to a runner. Use --runner instead of --binary. Nothing was changed."
+    fi
+    if [[ $real_target =~ ^/var/lib/([a-z][a-z0-9-]{0,30})/program/blood-source$ ]]; then
+        local name=${BASH_REMATCH[1]}
+        if [ "$name" = blood-source-runner ] || [ -e "/etc/$name/setup.json" ] || [ -L "/etc/$name/setup.json" ]; then
+            die "$target belongs to a runner. Use --runner instead of --binary. Nothing was changed."
+        fi
+    fi
+    has_server_unit || return 0
+    real_program=$(realpath -m -- "$PROGRAM" 2> /dev/null) || real_program=$PROGRAM
+    if [ "$real_target" = "$real_program" ]; then
+        die "$target is the systemd-managed Blood Source server ($PROGRAM). Nothing was changed." \
+            "Upgrade or remove the server without --binary so backups are taken: sudo bash install.sh"
+    fi
+    if [ -e "$target" ] && [ -e "$PROGRAM" ]; then
+        id_target=$(stat -L -c %d:%i -- "$target" 2> /dev/null) || id_target=""
+        id_program=$(stat -L -c %d:%i -- "$PROGRAM" 2> /dev/null) || id_program=""
+        if [ -n "$id_target" ] && [ "$id_target" = "$id_program" ]; then
+            die "$target is the same file as the systemd-managed server ($PROGRAM). Nothing was changed." \
+                "Upgrade or remove the server without --binary so backups are taken: sudo bash install.sh"
+        fi
+    fi
+}
+
+# Only trust a program or a staging directory whose name and contents other users cannot change.
+# A sticky directory such as /tmp is suitable above a private directory, not for staging itself.
+check_path() {
+    local path=$1 owner mode
+    while [ "$path" != / ]; do
+        [ ! -L "$path" ] || die "$path is a symbolic link. Nothing was changed."
+        if [ -e "$path" ]; then
+            read -r owner mode < <(stat -c '%u %a' -- "$path")
+            if (( (owner != 0 && owner != EUID) || ((8#$mode & 022) && !(8#$mode & 01000)) )) ||
+                { [ "$path" = "$1" ] && (( 8#$mode & 022 )); }; then
+                die "Another user can change $path. Nothing was changed."
+            fi
+        fi
+        path=$(dirname -- "$path")
+    done
+}
+
+check_installed_version() {
+    local installed=$1 previous
+    [ -e "$installed" ] || return 0
+    check_path "$installed"
+    [ -f "$installed" ] || die "$installed is not a regular file. Nothing was changed."
+    previous=$(version_of "$installed") || die "Cannot read the installed version at $installed. Nothing was changed."
+    if ! at_least "$VERSION" "$previous"; then
+        [ "$requested_version" = "$VERSION" ] ||
+            die "Version $previous is installed, and $VERSION is older. Nothing was changed." "To install it explicitly, pass --version $VERSION."
+        warn "Installing the older version $VERSION over $previous."
+    fi
+}
+
+check_bin_dir() {
+    local probe=$BIN_DIR target=${BIN_DIR%/}/blood-source
+    if [ -e "$BIN_DIR" ] && [ ! -d "$BIN_DIR" ]; then
+        die "$BIN_DIR exists and is not a directory. Nothing was changed."
+    fi
+    if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+        die "$target exists and is not a regular file. Nothing was changed."
+    fi
+    refuse_managed_server_target "$target"
+    check_path "$BIN_DIR"
+    while [ ! -e "$probe" ] && [ "$probe" != / ]; do
+        probe=$(dirname -- "$probe")
+    done
+    if [ ! -d "$probe" ] || [ ! -w "$probe" ]; then
+        die "You cannot write to $BIN_DIR. Nothing was changed." \
+            "Choose another directory with --dir DIR, or run this with sudo."
+    fi
+}
+
+# The directory is private to the installer or root. Create exclusively, and open an existing
+# regular file without writing to it. Never remove the lock while another process could use it.
+open_lock() {
+    local lock=$1
+    check_path "$(dirname -- "$lock")"
+    if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+        (umask 077; set -C; : > "$lock") 2>/dev/null || [ -f "$lock" ] || die "Cannot create $lock."
+    fi
+    check_path "$lock"
+    [ -f "$lock" ] && [ "$(stat -c '%u:%h' -- "$lock")" = "$EUID:1" ] || die "Cannot lock $lock. Nothing was changed."
+    exec 8< "$lock"
+    [ ! -L "$lock" ] && [ "$lock" -ef /proc/self/fd/8 ] || die "Cannot lock $lock. Nothing was changed."
+}
+
+lock_installation() {
+    open_lock "$1"
+    flock -n 0 <&8 8<&- || die "Another installation or update is busy ($1). Wait for it to finish."
+}
+
+install_binary() {
+    local target=${BIN_DIR%/}/blood-source
+    resolve_fetch_mode
+    step "Checking this machine"
+    check_binary_machine
+    check_bin_dir
+    mkdir -p -- "$BIN_DIR" || die "Could not create $BIN_DIR. Nothing was changed."
+    check_path "$BIN_DIR"
+    lock_installation "$target.update.lock"
+    put_binary "$target" 8<&-
+}
+
+put_binary() {
+    local target=$1
+    step "Getting Blood Source"
+    acquire_binary no "$target"
+    step "Installing $target"
+    BIN_STAGED=$(mktemp -- "${BIN_DIR%/}/.blood-source.new.XXXXXXXXXX") ||
+        die "Could not create a temporary file in $BIN_DIR. Nothing was changed."
+    if ! { install -m 0755 -- "$BIN" "$BIN_STAGED" &&
+        sync -- "$BIN_STAGED" &&
+        mv -fT -- "$BIN_STAGED" "$target" &&
+        sync -- "$BIN_DIR"; }; then
+        rm -f -- "$BIN_STAGED"
+        BIN_STAGED=""
+        die "Could not install $target. Nothing was changed."
+    fi
+    BIN_STAGED=""
+    if [ "$(id -u)" -eq 0 ] && have restorecon; then
+        restorecon -- "$target" || warn "SELinux: restorecon failed for $target"
+    fi
+    say ""
+    say "Installed Blood Source $VERSION at $target"
+    case :$ORIG_PATH: in
+        *:"$BIN_DIR":*) ;;
+        *)
+            say ""
+            say "$BIN_DIR is not in your PATH. Add it to your shell profile:"
+            say ""
+            say "  export PATH=\"$BIN_DIR:\$PATH\""
+            ;;
+    esac
+}
+
+uninstall_binary() {
+    local target=${BIN_DIR%/}/blood-source
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+        say "Blood Source is not installed at $target."
+        return 0
+    fi
+    if [ -L "$target" ] || [ ! -f "$target" ]; then
+        die "$target is not a regular file. Nothing was changed."
+    fi
+    refuse_managed_server_target "$target"
+    check_path "$BIN_DIR"
+    lock_installation "$target.update.lock"
+    rm -f -- "$target" 8<&- || die "Could not remove $target."
+    sync -- "$BIN_DIR" 8<&- || true
+    say "Removed $target."
+}
+
+# --- Runner ---
+
+run_interactive() {
+    local status=0
+    if [ "$CODE_FILE" != - ] && [ "$STDIN_WAS_TTY" = yes ]; then
+        "$@" || status=$?
+    elif [ "$RUNNER_YES" = no ] && ( : < /dev/tty ) 2> /dev/null; then
+        "$@" < /dev/tty || status=$?
+    else
+        "$@" < /dev/null || status=$?
+    fi
+    return "$status"
+}
+
+# Only the record in /etc can tell us to run an installed copy elsewhere.
+# In particular, never execute a file found under a proposed --data-dir.
+runner_program() {
+    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here='' storage_id='' pending='' record='' sign disk
+    local -a parts
+    mark=/etc/$name/setup.json
+    check_path "/etc/$name"
+    check_path "$mark"
+    data=
+    if [ -f "$mark" ]; then
+        record=$(head -c 65536 < "$mark")
+        data=$(json_text data_dir "$record") || data=
+        storage_id=$(json_text storage_id "$record") || storage_id=
+        pending=$(json_text pending_id "$record") || pending=
+    fi
+    data=${data:-/var/lib/$name}
+    [[ $data =~ ^(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+$ ]] || die "Invalid data directory in $mark."
+    IFS=/ read -ra parts <<< "${data#/}/program/blood-source"
+    for part in "${parts[@]}"; do
+        here=$here/$part
+        check_path "$here"
+        if [ "$here" = "$data" ] && [ -n "$record" ]; then
+            sign=$data/made-by-blood-source-runner-setup
+            if [[ -n $storage_id || ( -n $pending && ( -e $sign || -L $sign || $record == *'"is_done":true'* ) ) ]]; then
+                local id=${storage_id:-$pending} missing="The recorded storage at $data is missing. Mount it before continuing."
+                [[ $id =~ ^[0-9a-f]{32}$ && ! -L $sign && -f $sign ]] || die "$missing"
+                check_path "$sign"
+                local marker
+                marker=$(< "$sign")
+                if [ "$marker" != "Made by blood-source runner setup $id" ]; then
+                    [ -z "$storage_id" ] && [ "$marker" = "Made by blood-source runner setup" ] || die "$missing"
+                fi
+            fi
+            if [[ $record == *'"is_done":true'* ]]; then
+                for disk in "$data/home.disk" "$data/state.disk"; do
+                    [ ! -L "$disk" ] && [ -f "$disk" ] || die "The recorded disk at $disk is missing. Mount it before continuing."
+                done
+            fi
+        fi
+    done
+    printf '%s\n' "$here"
+}
+
+install_runner() {
+    local args=(runner setup) net status=0
+    resolve_fetch_mode
+    step "Checking this machine"
+    check_binary_machine
+    local name=${RUNNER_AS_NAME:-blood-source-runner}
+    lock_installation "/run/blood-source-update-$name.lock"
+    step "Getting Blood Source"
+    local installed
+    installed=$(runner_program 8<&-)
+    acquire_binary yes "$installed" 8<&-
+    [ -z "$SERVER_URL" ] || args+=(--server "$SERVER_URL")
+    [ -z "$CODE_WORK_FILE" ] || args+=(--code-file "$CODE_WORK_FILE")
+    [ -z "$RUNNER_NAME" ] || args+=(--name "$RUNNER_NAME")
+    [ -z "$RUNNER_DATA_DIR" ] || args+=(--data-dir "$RUNNER_DATA_DIR")
+    [ -z "$RUNNER_DISK" ] || args+=(--disk "$RUNNER_DISK")
+    [ -z "$RUNNER_MEMORY" ] || args+=(--memory "$RUNNER_MEMORY")
+    [ -z "$RUNNER_CPUS" ] || args+=(--cpus "$RUNNER_CPUS")
+    [ -z "$RUNNER_JOBS" ] || args+=(--jobs "$RUNNER_JOBS")
+    for net in "${RUNNER_REFUSE[@]}"; do args+=(--refuse "$net"); done
+    [ -z "$CA_FILE" ] || args+=(--ca-file "$CA_FILE")
+    [ "$RUNNER_YES" = no ] || args+=(--yes)
+    [ "$RUNNER_NO_WAIT" = no ] || args+=(--no-wait)
+    [ -z "$RUNNER_AS_NAME" ] || args+=(--as-name "$RUNNER_AS_NAME")
+    step "Setting up the runner"
+    run_interactive "$BIN" "${args[@]}" || status=$?
+    exit "$status"
+}
+
+uninstall_runner() {
+    local as_name=${RUNNER_AS_NAME:-blood-source-runner}
+    local bin args=(runner remove) status=0
+    lock_installation "/run/blood-source-update-$as_name.lock"
+    bin=$(runner_program 8<&-)
+    [ ! -L "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || die "No runner program was found at $bin. Nothing was changed."
+    [ "$RUNNER_YES" = no ] || args+=(--yes)
+    [ -z "$RUNNER_AS_NAME" ] || args+=(--as-name "$RUNNER_AS_NAME")
+    # No work directory to clean. Replace the shell, keeping the lock through removal.
+    run_interactive exec "$bin" "${args[@]}" || status=$?
+    exit "$status"
+}
+
 # --- Beginning and end ---
 
 take_lock() {
-    exec 9> "$LOCK"
+    open_lock "$LOCK"
+    exec 9<&8 8<&-
     # What an earlier run started, such as a backup, also holds it, and may still be finishing.
     flock -w 15 9 || die "Another install.sh is running, or a backup that one started. Wait until it is done. Nothing was changed."
     LOCKED=yes
@@ -1163,6 +1815,7 @@ take_lock() {
 # shellcheck disable=SC2329 # called by a trap
 finish() {
     local status=$?
+    exec 8<&-
     trap - EXIT ERR
     set +e
     if [ "$LOCKED" = yes ]; then recover_ssh "Taking back what was changed for Git over SSH"; fi
@@ -1176,6 +1829,7 @@ finish() {
         fi
     fi
     if [ "$LOCKED" = yes ]; then rm -f -- "$STAGED"; fi
+    if [ -n "$BIN_STAGED" ]; then rm -f -- "$BIN_STAGED"; fi
     if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi
     if [ "$status" -ne 0 ] && [ -f "$JOURNAL" ] && ! is_running; then
         warn "Blood Source is stopped, and an upgrade is not finished. Run this script again."
@@ -1184,27 +1838,59 @@ finish() {
 }
 
 main() {
-    local mode=install
+    local mode_kind=server want_uninstall=no mode=install
+    local ORIG_PATH=${PATH:-} STDIN_WAS_TTY=no
+    local orig_home=${HOME:-}
+    [ -t 0 ] && STDIN_WAS_TTY=yes
     PATH=/usr/sbin:/usr/bin:/sbin:/bin
     export PATH LC_ALL=C.UTF-8
-    unset CDPATH GREP_OPTIONS TMPDIR
+    unset CDPATH GREP_OPTIONS TMPDIR TAR_OPTIONS GZIP CODE
     umask 022
-    # Nothing that runs here may read what is left of this script when it comes through a pipe.
-    exec < /dev/null
 
     FROM="" VERSION="" PUBLIC_URL="" WITH_SSH=no WAIT=120 BACKUPS=/var/backups/blood-source
     TEST_KEY="" PAUSE_AT="" PROTOCOLS="=https" WORK="" BRING_BACK=no LOCKED=no SETTINGS="" EARLIER=""
     BACKUP="" PREVIOUS="" REASON="" ADVICE="" OPEN="" OPEN_FILE=""
+    BIN="" BIN_STAGED="" BIN_DIR="" FETCH_MODE=""
+    SERVER_URL="" FROM_SERVER=no ALLOW_HTTP=no CA_FILE=""
+    CODE="" CODE_FILE="" CODE_WORK_FILE=""
+    RUNNER_NAME="" RUNNER_DATA_DIR="" RUNNER_DISK="" RUNNER_MEMORY="" RUNNER_CPUS="" RUNNER_JOBS="" RUNNER_REFUSE=()
+    RUNNER_YES=no RUNNER_NO_WAIT=no RUNNER_AS_NAME=""
+    SET_PUBLIC_URL=no SET_BACKUP_DIR=no SET_WAIT=no
     value_of() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value. See --help."; }
     while [ "$#" -gt 0 ]; do
         case $1 in
+            --binary)
+                [ "$mode_kind" != runner ] || die "--binary and --runner cannot go together. Choose one of them."
+                mode_kind=binary
+                ;;
+            --runner)
+                [ "$mode_kind" != binary ] || die "--binary and --runner cannot go together. Choose one of them."
+                mode_kind=runner
+                ;;
+            --dir) value_of "$@"; BIN_DIR=$2; shift ;;
+            --server) value_of "$@"; SERVER_URL=$2; while [[ $SERVER_URL == */ ]]; do SERVER_URL=${SERVER_URL%/}; done; shift ;;
+            --from-server) FROM_SERVER=yes ;;
+            --code) value_of "$@"; CODE=$2; shift ;;
+            --code-file) value_of "$@"; CODE_FILE=$2; shift ;;
+            --ca-file) value_of "$@"; CA_FILE=$2; shift ;;
+            --allow-http) ALLOW_HTTP=yes ;;
+            --name) value_of "$@"; RUNNER_NAME=$2; shift ;;
+            --data-dir) value_of "$@"; RUNNER_DATA_DIR=$2; shift ;;
+            --disk) value_of "$@"; RUNNER_DISK=$2; shift ;;
+            --memory) value_of "$@"; RUNNER_MEMORY=$2; shift ;;
+            --cpus) value_of "$@"; RUNNER_CPUS=$2; shift ;;
+            --jobs) value_of "$@"; RUNNER_JOBS=$2; shift ;;
+            --refuse) value_of "$@"; RUNNER_REFUSE+=("$2"); shift ;;
+            --yes) RUNNER_YES=yes ;;
+            --no-wait) RUNNER_NO_WAIT=yes ;;
+            --as-name) value_of "$@"; RUNNER_AS_NAME=$2; shift ;;
             --from) value_of "$@"; FROM=$2; shift ;;
             --version) value_of "$@"; VERSION=${2#v}; shift ;;
-            --public-url) value_of "$@"; PUBLIC_URL=${2%/}; shift ;;
-            --backup-dir) value_of "$@"; BACKUPS=${2%/}; shift ;;
-            --wait) value_of "$@"; WAIT=$2; shift ;;
+            --public-url) value_of "$@"; PUBLIC_URL=${2%/}; SET_PUBLIC_URL=yes; shift ;;
+            --backup-dir) value_of "$@"; BACKUPS=${2%/}; SET_BACKUP_DIR=yes; shift ;;
+            --wait) value_of "$@"; WAIT=$2; SET_WAIT=yes; shift ;;
             --ssh) WITH_SSH=yes ;;
-            --uninstall) mode=uninstall ;;
+            --uninstall) want_uninstall=yes ;;
             --test-key) value_of "$@"; TEST_KEY=$2; shift ;;
             --test-source) value_of "$@"; SOURCE=$2 PROTOCOLS="=http,https"; shift ;;
             --test-pause-at) value_of "$@"; PAUSE_AT=$2; shift ;;
@@ -1213,18 +1899,128 @@ main() {
         esac
         shift
     done
+
+    local requested_version=$VERSION
+    case $mode_kind:$want_uninstall in
+        server:no) mode=install ;;
+        server:yes) mode=uninstall ;;
+        binary:no) mode=binary ;;
+        binary:yes) mode=binary-uninstall ;;
+        runner:no) mode=runner ;;
+        runner:yes) mode=runner-uninstall ;;
+    esac
+
+    if [ "$mode_kind" != binary ] && [ -n "$BIN_DIR" ]; then
+        die "--dir is only for --binary. See --help."
+    fi
+    if [ "$mode_kind" = server ]; then
+        if [ -n "$SERVER_URL" ]; then die "--server is only for --binary or --runner. See --help."; fi
+        if [ "$FROM_SERVER" = yes ]; then die "--from-server is only for --binary or --runner. See --help."; fi
+        if [ -n "$CODE" ]; then die "--code is only for --binary or --runner. See --help."; fi
+        if [ -n "$CODE_FILE" ]; then die "--code-file is only for --binary or --runner. See --help."; fi
+        if [ -n "$CA_FILE" ]; then die "--ca-file is only for --binary or --runner. See --help."; fi
+        if [ "$ALLOW_HTTP" = yes ]; then die "--allow-http is only for --binary or --runner. See --help."; fi
+    fi
+    if [ "$mode_kind" != runner ]; then
+        if [ -n "$RUNNER_NAME" ]; then die "--name is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_DATA_DIR" ]; then die "--data-dir is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_DISK" ]; then die "--disk is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_MEMORY" ]; then die "--memory is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_CPUS" ]; then die "--cpus is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_JOBS" ]; then die "--jobs is only for --runner. See --help."; fi
+        if [ "${#RUNNER_REFUSE[@]}" -gt 0 ]; then die "--refuse is only for --runner. See --help."; fi
+        if [ "$RUNNER_YES" = yes ]; then die "--yes is only for --runner. See --help."; fi
+        if [ "$RUNNER_NO_WAIT" = yes ]; then die "--no-wait is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_AS_NAME" ]; then die "--as-name is only for --runner. See --help."; fi
+    fi
+    if [ "$mode_kind" != server ]; then
+        if [ "$SET_PUBLIC_URL" = yes ]; then die "--public-url is not used with --$mode_kind. See --help."; fi
+        if [ "$WITH_SSH" = yes ]; then die "--ssh is not used with --$mode_kind. See --help."; fi
+        if [ "$SET_BACKUP_DIR" = yes ]; then die "--backup-dir is not used with --$mode_kind. See --help."; fi
+        if [ "$SET_WAIT" = yes ]; then die "--wait is not used with --$mode_kind. See --help."; fi
+    fi
+
+    if [ -n "$FROM" ] && [ "$FROM_SERVER" = yes ]; then
+        die "--from and --from-server cannot go together. Choose one of them."
+    fi
+    if [ -n "$CODE" ] && [ -n "$CODE_FILE" ]; then
+        die "--code and --code-file cannot go together. Choose one of them."
+    fi
     [[ $WAIT =~ ^[1-9][0-9]{0,5}$ ]] || die "--wait needs a number of seconds."
-    [[ $VERSION =~ ^([0-9][0-9A-Za-z.+-]*)?$ ]] || die "$VERSION is not a version."
+    [ -z "$VERSION" ] || valid_version "$VERSION" || die "$VERSION is not a version."
+    if [ -n "$FROM" ]; then
+        [ -d "$FROM" ] && [ "$(realpath -ms -- "$FROM")" = "$(realpath -e -- "$FROM")" ] ||
+            die "--from needs a directory without symbolic links. Nothing was changed."
+    fi
     [[ $BACKUPS =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--backup-dir needs an absolute path of letters, digits, dots, dashes and underscores."
     [[ $PUBLIC_URL =~ ^(https?://[][A-Za-z0-9.:-]+)?$ ]] || die "--public-url needs an address without a path, such as https://git.example.com."
-    [ "$(id -u)" -eq 0 ] || die "This needs the rights of root. Run it as: sudo bash install.sh"
+    if [ -n "$SERVER_URL" ]; then
+        [[ $SERVER_URL =~ ^https?://[][A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]] ||
+            die "--server needs an address such as https://git.example.com."
+    fi
+    if [[ $SERVER_URL == http://* ]] && ! is_loopback_http "$SERVER_URL"; then
+        [ "$ALLOW_HTTP" = yes ] || die "Use HTTPS for the server. Plain HTTP needs --allow-http."
+        warn "With plain HTTP, others on the network can read the code and replace the program and its checksum."
+    fi
+    if [ -n "$CA_FILE" ]; then
+        [ -f "$CA_FILE" ] && [ -r "$CA_FILE" ] || die "Could not read --ca-file $CA_FILE."
+        case $CA_FILE in *[[:cntrl:]]*) die "--ca-file has invalid characters." ;; esac
+    fi
+    if [ -n "$RUNNER_AS_NAME" ]; then
+        [[ $RUNNER_AS_NAME =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--as-name needs 1 to 31 small letters, digits and -, starting with a letter."
+    fi
+
+    if [ "$mode_kind" = binary ]; then
+        if [ -z "$BIN_DIR" ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+                BIN_DIR=/usr/local/bin
+            elif [ -n "$orig_home" ]; then
+                BIN_DIR=$orig_home/.local/bin
+            else
+                die "HOME is not set, so choose where to put blood-source with --dir DIR."
+            fi
+        fi
+        if [ "$BIN_DIR" != / ]; then BIN_DIR=${BIN_DIR%/}; fi
+        [[ $BIN_DIR == /* ]] || die "--dir needs an absolute path."
+        case $BIN_DIR in *[[:cntrl:]]*) die "--dir has invalid characters." ;; esac
+    else
+        [ "$(id -u)" -eq 0 ] || die "This needs the rights of root. Run it as: sudo bash install.sh"
+    fi
 
     trap finish EXIT
     trap 'warn "install.sh ended early, at line $LINENO"' ERR
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
-    WORK=$(mktemp -d /tmp/blood-source-install.XXXXXXXXXX)
-    if [ "$mode" = uninstall ]; then uninstall; else install_or_upgrade; fi
+    local base=/tmp
+    if [ "$EUID" -eq 0 ]; then base=/var/lib; fi
+    if [ "$mode" != runner-uninstall ]; then WORK=$(mktemp -d "$base/blood-source-install.XXXXXXXXXX"); fi
+
+    case $mode in
+        install)
+            exec < /dev/null
+            install_or_upgrade
+            ;;
+        uninstall)
+            exec < /dev/null
+            uninstall
+            ;;
+        binary)
+            save_code
+            exec < /dev/null
+            install_binary
+            ;;
+        binary-uninstall)
+            exec < /dev/null
+            uninstall_binary
+            ;;
+        runner)
+            save_code
+            install_runner
+            ;;
+        runner-uninstall)
+            uninstall_runner
+            ;;
+    esac
 }
 
 # On one line, so that a download that was cut short runs nothing at all.

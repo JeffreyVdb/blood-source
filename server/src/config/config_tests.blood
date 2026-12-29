@@ -31,6 +31,7 @@ test "the defaults are valid" {
         assert loaded.config.http.workers == 64 && loaded.config.http.drain_seconds == 30
         assert loaded.config.http.exchanges == 0 && loaded.config.http.downloads == 16 && loaded.config.git.archive_mb == 8192 && loaded.config.git.archive_seconds == 300
         assert loaded.config.actions.artifact_days == 90 && loaded.config.actions.log_days == 365 && loaded.config.actions.artifacts_mb == 10_240
+        assert loaded.config.markdown.image_proxy
         assert loaded.config.log.level == .Info && loaded.config.log.format == .Text
         assert loaded.file is .None && loaded.warnings.is_empty()
         assert loaded.shown.len() == settings().len()
@@ -163,7 +164,7 @@ test "the public address is scheme and host" {
     assert read_public_url("https://Git.Example.com/") == Result<Option<str>, str>.Ok(.Some("https://git.example.com"))
     assert read_public_url("http://localhost:3000") == Result<Option<str>, str>.Ok(.Some("http://localhost:3000"))
     assert read_public_url("") == Result<Option<str>, str>.Ok(.None)
-    for bad in ["git.example.com", "ftp://a", "https://", "https://a/b", "https://a?b", "https://a#b", "https://u:p@a", "javascript:alert(1)", "https://a b"] {
+    for bad in ["git.example.com", "ftp://a", "https://", "https://a/b", "https://a?b", "https://a#b", "https://u:p@a", "javascript:alert(1)", "https://a b", "https://a'b", "https://a$$b"] {
         assert read_public_url(bad).is_err()
     }
 }
@@ -315,5 +316,29 @@ test "machines only find this server where nobody else can ask" {
         for good in ["'off'", "'tailscale'", "'100.64.1.2:3417'", "'[fd7a:115c:a1e0::1]:3417'", "'127.0.0.1:0'"] { assert mistakes_in_file("$base$good")? == "" }
         for bad in ["'0.0.0.0:3417'", "'192.168.1.1:3417'", "'[::]:3417'", "'100.64.1.2'", "'on'", "''"] { assert mistakes_in_file("$base$bad")?.contains("runners.discovery") }
         assert mistakes_in_file("[runners]\ndiscovery = 'tailscale'")?.contains("public_url must be set too")
+    }
+}
+
+test "markdown.image_proxy accepts true and false as TOML booleans, strings, or environment variables" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        assert load(Input {})?.config.markdown.image_proxy
+        for text in ["[markdown]\nimage_proxy = false", "markdown.image_proxy = false", "[markdown]\nimage_proxy = 'false'"] {
+            assert mistakes_in_file(text)? == ""
+            assert !load(Input {})?.config.markdown.image_proxy
+        }
+        for text in ["[markdown]\nimage_proxy = true", "[markdown]\nimage_proxy = 'true'"] {
+            assert mistakes_in_file(text)? == ""
+            assert load(Input {})?.config.markdown.image_proxy
+        }
+        for bad in ["'no'", "'off'", "'TRUE'", "0", "1", "{}"] {
+            assert mistakes_in_file("[markdown]\nimage_proxy = $bad")?.contains("markdown.image_proxy")
+        }
+        assert mistakes_in_file("")? == ""
+        std.sys.Env.Test.set("BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY", "false")
+        assert !load(Input {})?.config.markdown.image_proxy
+        std.sys.Env.Test.set("BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY", "true")
+        assert load(Input {})?.config.markdown.image_proxy
+        std.sys.Env.Test.set("BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY", "yes")
+        assert mistakes(Input {}).contains("markdown.image_proxy (from BLOOD_SOURCE_MARKDOWN_IMAGE_PROXY)")
     }
 }

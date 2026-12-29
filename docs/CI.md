@@ -12,7 +12,7 @@ For a single step use `scripts/check --list`, then for example `scripts/check te
 
 ## What earns a test
 
-Identify what a user would lose. Keep one direct check for acknowledged data, access boundaries, a repair that protects either, or a primary Git, installation or runner workflow. Put a rule at the lowest level that can observe the failure. Use a real server when the promise crosses processes. A single browser journey covers sign-in, code, issue, merge and settings. Skip cosmetic states, permutations and duplicate assertions.
+Identify what a user would lose. Keep one direct check for acknowledged data, access boundaries, a repair that protects either, or a primary Git, installation or runner workflow. Put a rule at the lowest level that can observe the failure. Use a real server when the promise crosses processes. A single browser journey covers sign-in, code, issue, merge, settings, release and wiki. Skip cosmetic states, permutations and duplicate assertions.
 
 - Own every directory, port, account and container. A listener takes port zero or keeps a reservation until handover.
 - Wait for a response, log record, transaction or filesystem event. A deadline ends a hang. Kill after a named event. Report the last state on failure. Never retry a failed test.
@@ -31,11 +31,13 @@ Identify what a user would lose. Keep one direct check for acknowledged data, ac
 | Blood tests (arm64) | Units |
 | Build and test (arm64) | Native release, binary checks, smoke including EL9, Git and repositories API |
 | Installed runner and workflow | Runner enrollment, job isolation, end-to-end Actions and EL9 |
-| Git, crashes and recovery | Git, crash, merges, logs, ops, link, OIDC, store and repository storage |
-| Files, worker and hooks | LFS, attachments, packing, worker, hooks, setup and sshd |
+| Git, crashes and recovery | Git, crash, merges, logs, ops, import, link, OIDC, store and repository storage |
+| Files, worker and hooks | LFS, attachments, releases, wiki, avatars, packing, worker, hooks, setup and sshd |
 | Browser and access | Daily browser journey, private routes, permissions, accounts, API, scripts, Actions and clients |
 
 [install.yml](../.github/workflows/install.yml) adds two native jobs for installation changes. Each tests signed installation, an upgrade from an older database, failed backup, interrupted upgrade, recovery and uninstall. [release.yml](../.github/workflows/release.yml) starts the built container. The cap is eight jobs in CI and ten across a pull request. Build and test on ubuntu-24.04 and ubuntu-24.04-arm, each on its native architecture.
+
+The `import` suite uses a few records from [made-up servers](OLD-LAYOUT.md). Starting CI by hand also runs the four full servers, one after another in the existing x64 build job. Pushes and pull requests skip that step.
 
 ## Main
 

@@ -54,7 +54,9 @@ pub fn read_url(url: str) -> Option<Place> {
     }
     let number: u64 = if is_secure { 443 } else { 80 }
     if port.len() > 1 {
-        number = (try std.num.parse_u64(port[1..port.len()].clone())).ok()?
+        let digits = port[1..port.len()].clone()
+        if !is_digits(digits) { return .None }
+        number = (try std.num.parse_u64(digits)).ok()?
         if number == 0 || number > 65_535 { return .None }
     }
     let rest = url[end..url.len()].clone()
@@ -64,7 +66,7 @@ pub fn read_url(url: str) -> Option<Place> {
 /// Names, and the unusual ways to write an address of IPv4 too: the lookup turns those into the address
 /// that they stand for.
 priv fn is_host_name(host: str) -> bool {
-    if host == "" || host.len() > 253 || host.starts_with(".") || host.contains("..") { return false }
+    if host == "" || host.len() > 253 || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return false }
     for i in 0..host.len() {
         let c = host.byte(i)
         if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }

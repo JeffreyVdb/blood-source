@@ -1,6 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import * as t from '#texts/source';
-import { createEffect, Show } from 'solid-js';
+import { createEffect, getOwner, runWithOwner, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
 import type { Image, Readme as ReadmeData } from '../../api/shapes-source';
 import { encodePath, repoAddress } from '../../app/addresses';
@@ -8,7 +8,9 @@ import { Icon } from '../../design/Icon';
 import { Rendered } from '../../design/Rendered';
 
 /** Files as they are come from the server, not from a page of the interface. */
-const FILES = /^\/([^/]+\/[^/]+\/(raw|media|archive)|attachments)\//;
+const FILES = /^\/([^/]+\/[^/]+\/(raw|media|archive|wiki\/raw)|attachments)\//;
+/** Signed same-origin proxy path for external images in rendered Markdown. */
+const PROXIED_IMAGE = /^\/api\/blood-source\/v1\/image\/[0-9a-f]{64}\/([A-Za-z0-9_-]+)$/;
 /** The server puts this before the name of every heading, so that none is taken for one of ours. */
 const PREFIX = 'user-content-';
 
@@ -18,12 +20,25 @@ const PREFIX = 'user-content-';
  */
 export function Markdown(props: { html: string; images?: Image[] }) {
   const location = useLocation();
+  const owner = getOwner();
   let box: HTMLElement | undefined;
   createEffect(
     () => props.html,
     () => {
-      for (const link of box?.querySelectorAll('a') ?? [])
+      if (!box) return;
+      for (const link of box.querySelectorAll('a'))
         if (FILES.test(link.getAttribute('href') ?? '')) link.rel = 'external';
+      if (!box.querySelector('pre.code')) return;
+      const target = box;
+      let cancelled = false;
+      let stop: (() => void) | undefined;
+      void import('./codeCopy').then(({ addCopyButtons }) => {
+        if (!cancelled) stop = runWithOwner(owner, () => addCopyButtons(target));
+      });
+      return () => {
+        cancelled = true;
+        stop?.();
+      };
     },
   );
   // Before the page is drawn, so nothing moves.
@@ -103,15 +118,42 @@ interface Why {
 const BROKEN: Why = { about: t.imageBroken, withoutWords: t.imageBrokenWithoutWords };
 const IN_LFS: Why = { about: t.imageInLfs, withoutWords: t.imageInLfsWithoutWords };
 
+function decodeProxiedImage(src: string): string | undefined {
+  const encoded = PROXIED_IMAGE.exec(src)?.[1];
+  if (!encoded) return undefined;
+  try {
+    const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const url = new TextDecoder().decode(bytes);
+    return /^https?:\/\//i.test(url) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** In place of an image that there is none of: what it was, and the way to its file. */
 function putLink(img: HTMLImageElement, why: Why) {
+  const src = img.getAttribute('src') ?? '';
   const inLink = img.closest('a') !== null;
   const words = document.createElement(inLink ? 'span' : 'a');
   words.className = 'remote-image';
   words.textContent = img.alt ? why.about({ alt: img.alt }) : why.withoutWords;
-  const [, before, rest] =
-    /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(img.getAttribute('src') ?? '') ?? [];
-  if (words instanceof HTMLAnchorElement && before && rest) words.href = `${before}src${rest}`;
+  if (words instanceof HTMLAnchorElement) {
+    const external = decodeProxiedImage(src);
+    if (external) {
+      words.href = external;
+      words.rel = 'nofollow noopener noreferrer';
+    } else {
+      const [, before, rest] = /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(src) ?? [];
+      if (before && rest) words.href = `${before}src${rest}`;
+      else if (/^\/[^/]+\/[^/]+\/wiki\/raw\/.+$/.test(src)) {
+        words.href = src;
+        words.rel = 'external';
+      }
+    }
+  }
   img.replaceWith(words);
 }
 

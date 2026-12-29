@@ -3,7 +3,7 @@ namespace bs.vcs
 
 /// Makes an empty repository without a working copy. `dir` is made if it is missing, and has to be
 /// empty if it is there. Everything is on disk when this returns.
-priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind) -> Repository needs { Machine } fails { Error } {
+priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind, until: Option<u64>) -> Repository needs { Machine } fails { Error } {
     if !dir.starts_with("/") { fail invalid("The directory of a repository has to be absolute.") }
     if !(default_branch.kind() is .Branch) { fail invalid("The default branch has to be a branch.") }
     let there = std.sys.Fs.list(dir) catch {
@@ -14,7 +14,7 @@ priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind) -> Re
         "init", "--quiet", "--bare", "--template=", "--object-format=${hash.name()}", "--initial-branch=${default_branch.short()}",
         "--end-of-options", dir.clone(),
     ]
-    let done = run_git(Command { args })?
+    let done = run_git(Command { args, until })?
     if done.code != 0 { fail git_failure("init", done.code, done.errors, dir) }
     std.sys.Fs.write("$dir/config", std.bytes.of_str(config_text(hash))) catch { e => fail system("write the settings of a new repository", e) }
     sync_all(dir) catch { e => fail system("sync a new repository", e) }

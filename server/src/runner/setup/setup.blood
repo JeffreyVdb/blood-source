@@ -1,8 +1,9 @@
 /// `blood-source runner setup`, `check` and `remove`: making a machine a runner so that its jobs reach nothing else on it.
 /// docs/RUNNERS.md says what that means and what it does not. Knows nothing of jobs.
 ///
-/// Files: `names` and `wanted` say what there will be, `ids`, `rules` and `texts` compute it, `machine` looks at this one,
-/// `steps` changes it, `fence` loads the rules, `checks` and `probe` try to break out.
+/// Files: `setup` and `sizes` say what there will be, `ids`, `rules` and `texts` compute it, `machine` looks at this one,
+/// `record` knows what of it setup made, `steps` changes it, `fence` loads the rules and watches them, `checks` and `probe`
+/// try to break out.
 namespace bs.runner.setup
 
 /// Something did not work. For a person to read.
@@ -13,7 +14,7 @@ pub struct Trouble { pub what: str, pub details: Vec<str> = [], pub next: str = 
 pub shareable extern service Sys {
     priv fn send(@ptr address: [u8], port: u32, text: [u8]) -> i32 = "bs_setup_send"
     priv fn connect(@ptr address: [u8], port: u32, limit_ms: u32) -> i32 = "bs_setup_connect"
-    priv fn answers(places: [u8], limit_ms: u32, mut out: [u8]) -> i32 = "bs_setup_answers"
+    priv fn answers(places: [u8], limit_ms: u32, observe_ms: u32, mut out: [u8]) -> i32 = "bs_setup_answers"
     priv fn hear(mut port: [u32]) -> i32 = "bs_setup_hear"
     priv fn heard(fd: i32, mut into: [u8]) -> i64 = "bs_setup_heard"
     priv fn close(fd: i32) -> i32 = "bs_setup_close"
@@ -23,6 +24,14 @@ pub shareable extern service Sys {
     priv fn allow(@ptr path: [u8], capability: u32) -> i32 = "bs_setup_allow"
     priv fn eat(bytes: u64) -> i32 = "bs_setup_eat"
     priv fn breed(most: u32) -> u32 = "bs_setup_breed"
+    priv fn publish(@ptr from: [u8], @ptr to: [u8], replace: i32) -> i32 = "bs_setup_publish"
+    priv fn lock_accounts() -> i32 = "bs_setup_lock_accounts"
+    priv fn unlock_accounts() = "bs_setup_unlock_accounts"
+    priv fn replace_lock(fd: i32, @ptr path: [u8], @ptr ours: [u8]) -> i32 = "bs_setup_replace_lock"
+    priv fn alone(@ptr directory: [u8]) -> i32 = "bs_setup_alone"
+    priv fn no_cores() -> i32 = "bs_setup_no_cores"
+    priv fn notify(what: i32) -> i32 = "bs_setup_notify"
+    priv fn generation() -> i64 = "bs_setup_generation"
 }
 
 /// A text for C. One with a NUL in it ends there.
@@ -38,8 +47,14 @@ pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.
 /// The name of the real installation, and of its account, unit and directories.
 pub const USUAL_NAME: str = "blood-source-runner"
 
-/// Everything that belongs to one installation has its name, so that removing it needs to know nothing else.
-pub struct Names { pub name: str }
+/// Everything that belongs to one installation has its name. What of it setup made is in the record: [[Names.mark]].
+pub struct Names { pub name: str, pub dir: str = "", pub forget_data: bool = false }
+
+/// Reserved or conflicting system directories that `--data-dir` may never be or live inside.
+priv const RESERVED_DATA_DIRS: [str; 20] = [
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root",
+    "/run", "/sbin", "/sys", "/tmp", "/usr", "/var/tmp", "/var/run", "/var/lib", "/var/log", "/var/cache", "/var/spool",
+]
 
 /// Names go into units, rules and file names as they are.
 pub fn Names.new(name: str) -> Option<Names> {
@@ -51,35 +66,92 @@ pub fn Names.new(name: str) -> Option<Names> {
     .Some(Names { name: name.clone() })
 }
 
+pub fn Names.with_dir(n: Names, dir: str) -> Names { Names { name: n.name.clone(), dir: dir.clone() } }
+
+/// Validates and normalizes `--data-dir`, rejecting relative paths, special characters, traversal,
+/// overly long systemd mount unit names, and reserved system directories.
+pub fn clean_data_dir(text: str, usual: str = "") -> Result<str, str> {
+    if text == "" { return .Err("The path is empty.") }
+    if !text.starts_with("/") { return .Err("The path has to start with /.") }
+    let clean = if text.len() > 1 && text.ends_with("/") {
+        // slice: drops one trailing slash checked above.
+        text[0..text.len() - 1].clone()
+    } else {
+        text.clone()
+    }
+    if clean == usual { return .Ok(clean) }
+    let shared: Vec<str> = ["/", "/home", "/var", "/mnt", "/opt", "/srv", "/media"]
+    if shared.contains(clean) {
+        return .Err("Choose a directory of its own below $clean.")
+    }
+    if clean.len() > 180 { return .Err("The path is longer than 180 characters.") }
+    // slice: behind the leading slash checked above.
+    for part in clean[1..clean.len()].clone().split("/") {
+        if part == "" { return .Err("The path cannot contain empty segments (//).") }
+        if part == "." || part == ".." { return .Err("The path cannot contain . or .. segments.") }
+        if part.starts_with(".") || part.starts_with("-") { return .Err("No directory name in the path may start with . or -.") }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+            if !ok { return .Err("Use only ASCII letters, digits, ., _, - and / (no spaces or control characters).") }
+        }
+    }
+    // systemd unit file names (including `.mount`) and our atomic staging suffix (`.blood-source-new`)
+    // must fit within the 255-byte filename limit.
+    if escape_mount_path("$clean/state").len() + 23 > 255 {
+        return .Err("The escaped systemd mount unit name for this path is too long.")
+    }
+    for dir in RESERVED_DATA_DIRS {
+        if clean == dir || clean.starts_with("$dir/") {
+            return .Err("The path cannot be or lie inside $dir.")
+        }
+    }
+    .Ok(clean)
+}
+
+/// Escapes an absolute normalized path the same way as `systemd-escape --path` for paths accepted by [[clean_data_dir]].
+pub fn escape_mount_path(path: str) -> str {
+    // slice: only drop a leading slash.
+    let rest = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    rest.replace("-", "\\x2d").replace("/", "-")
+}
+
+/// The parent directory of an absolute normalized path (`/data/runner` -> `/data`, `/runner` -> `/`).
+pub fn parent_dir(path: str) -> str {
+    let at = path.rfind("/") ?? 0
+    // slice: at a slash that was found.
+    if at == 0 { "/" } else { path[0..at].clone() }
+}
+
 /// Configuration: belongs to root.
 pub fn Names.etc(n: Names) -> str { "/etc/${n.name}" }
-/// Says that all of this is ours, and what was chosen. The first file that is made and the last one that goes.
+/// The record: what was chosen, and which things setup makes or made. The first file that is made and the last one that goes.
 pub fn Names.mark(n: Names) -> str { "/etc/${n.name}/setup.json" }
 pub fn Names.config(n: Names) -> str { "/etc/${n.name}/runner.toml" }
 pub fn Names.secret(n: Names) -> str { "/etc/${n.name}/secret" }
 pub fn Names.ca(n: Names) -> str { "/etc/${n.name}/ca.pem" }
 pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
-/// What setup writes there besides the mark. Anything else belongs to somebody else.
-pub fn Names.own_files(n: Names) -> [str; 4] { [n.config(), n.secret(), n.ca(), n.containers()] }
 /// Belongs to root, with the program, and the disk in a file.
-pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
-pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }
+pub fn Names.base(n: Names) -> str { if n.dir == "" { "/var/lib/${n.name}" } else { n.dir.clone() } }
+pub fn Names.program(n: Names) -> str { "${n.base()}/program/blood-source" }
 /// What jobs can fill: images, workspaces and caches.
-pub fn Names.home(n: Names) -> str { "/var/lib/${n.name}/home" }
+pub fn Names.home(n: Names) -> str { "${n.base()}/home" }
 /// What they cannot: which jobs there are, lines that the server does not have yet, and what Podman needs to clean up.
-pub fn Names.state(n: Names) -> str { "/var/lib/${n.name}/state" }
+pub fn Names.state(n: Names) -> str { "${n.base()}/state" }
 /// Each of the two is a disk in a file, mounted there.
 pub fn Names.disk(n: Names) -> str { "${n.home()}.disk" }
 pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 /// What the account sees as `/`: empty directories, into which the service puts what is needed.
-pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
+pub fn Names.root(n: Names) -> str { "${n.base()}/root" }
 /// What the last self-test found. The account writes it.
-pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/check.json" }
+pub fn Names.found(n: Names) -> str { "${n.base()}/state/runner/check.json" }
+pub fn Names.storage(n: Names) -> str { "${n.name}-storage.service" }
+pub fn Names.storage_file(n: Names) -> str { "/etc/systemd/system/${n.storage()}" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
 pub fn Names.mounts(n: Names) -> [Mount; 2] {
-    let begin = "var-lib-${n.name.replace("-", "\\x2d")}"
+    let begin = escape_mount_path(n.base())
     [
         Mount { directory: n.home(), disk: n.disk(), unit: "$begin-home.mount", file: "/etc/systemd/system/$begin-home.mount" },
         Mount { directory: n.state(), disk: n.state_disk(), unit: "$begin-state.mount", file: "/etc/systemd/system/$begin-state.mount" },
@@ -93,7 +165,13 @@ pub fn Names.jobs(n: Names) -> str { "${n.name}-jobs.service" }
 pub fn Names.jobs_file(n: Names) -> str { "/etc/systemd/system/${n.jobs()}" }
 /// Has the limits of both together. In the name of a slice, `-` would mean one slice inside of another.
 pub fn Names.slice(n: Names) -> str { "${n.table()}.slice" }
+/// Belongs to root: loads the rules, watches them, and stops the jobs when one is missing. It is outside of the slice.
+pub fn Names.fence(n: Names) -> str { "${n.name}-fence.service" }
+pub fn Names.fence_file(n: Names) -> str { "/etc/systemd/system/${n.fence()}" }
 pub fn Names.slice_file(n: Names) -> str { "/etc/systemd/system/${n.slice()}" }
 pub fn Names.group(n: Names) -> str { "/sys/fs/cgroup/${n.slice()}" }
 /// A job first goes here by writing `0` to `cgroup.procs`. Podman then puts its containers beside it, each with limits.
 pub fn Names.launch(n: Names) -> str { "${n.group()}/${n.jobs()}/launch" }
+
+/// From now on, a crash of this process or of what it starts leaves no file with its memory.
+pub fn leave_no_cores() needs { Sys } { let _ = Sys.no_cores() }

@@ -28,6 +28,8 @@ pub service Git {
     /// Whether there is any ref at all, also one of the server itself.
     fn has_refs(path: str) -> bool fails { GitFailed };
     // For protected branches.
+    /// What `new` has and none of `without`, with the signatures. `None` if there are too many to check.
+    fn signed_in(mut allowance: bs.signing.Allowance, path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { GitFailed };
     /// The files that `new` has differently from `old`. Without `old`, all of its files.
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed };
     /// The last commit that both have in their history.
@@ -147,6 +149,8 @@ pub enum Failure {
     MergeChanged,
     /// The rules of the base branch do not allow the merge. [[bs.protection.check_merge]] says why.
     MergeBlocked,
+    /// The release that the tag was for cannot be published.
+    Release(bs.work.Failure),
     /// Git or the disk refused. The reason is for the log.
     Git { reason: str },
     Database(sql.Error),
@@ -162,6 +166,10 @@ pub enum Guard {
     Delete,
     /// Changing these files.
     Files { paths: Vec<str> },
+    /// A commit whose signature does not say who made it.
+    Unsigned { commit: str, why: bs.signing.Verdict },
+    /// More new commits than the server checks at once.
+    Commits,
 }
 
 /// What a protected tag does not allow. The last one: asking all rules about all tags would take too long.
@@ -184,7 +192,7 @@ priv fn TagGuard.message(g: TagGuard, tag: str) -> str {
 
 /// The word for programs.
 pub fn Guard.word(g: Guard) -> bs.errors.Guarded {
-    match g { .Push => .Push, .Create => .Create, .Force => .Force, .Delete => .Delete, .Files { .. } => .Files }
+    match g { .Push => .Push, .Create => .Create, .Force => .Force, .Delete => .Delete, .Files { .. } => .Files, .Unsigned { .. } => .Unsigned, .Commits => .Commits }
 }
 
 /// How many files a sentence names.
@@ -203,6 +211,18 @@ priv fn Guard.message(g: Guard, branch: str) -> str {
             let more = if paths.len() > FILES_NAMED { " and ${paths.len() - FILES_NAMED} more" } else { "" }
             "The branch $name is protected, and these files cannot be changed in it: $named$more."
         },
+        .Unsigned { commit, why } => {
+            let short = bs.system.beginning(commit, 10)
+            let what = match why {
+                .Unsigned => "is not signed",
+                .Wrong => "has a signature that does not fit it",
+                .UnknownKey => "is signed with a key that no account here has",
+                .OtherAddress => "is signed with a key of an account that does not have the address of its committer",
+                _ => "has a signature that this server cannot check",
+            }
+            "The branch $name only takes signed commits, and $short $what. Sign your commits with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."
+        },
+        .Commits => "The branch $name only takes signed commits, and checking this push would exceed the limit of ${bs.signing.MOST_CHECKED} commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts.",
     }
 }
 
@@ -226,6 +246,7 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .TooMany => .Busy { with: .Pushes },
         .MergeChanged => .Outdated { what: .MergeRequest },
         .MergeBlocked => .MergeBlocked,
+        .Release(why) => why.code(),
         .Database(e) => bs.accounts.Problem.Database(e).code(),
     }
 }
@@ -245,7 +266,7 @@ pub fn Failure.message(f: Failure) -> str {
         .Protected { branch, why } => why.message(branch),
         .TagProtected { tag, why } => why.message(tag),
         .FileTooLarge { most, files, has_lfs } => too_large_message(most, files, has_lfs),
-        .OtherFormat { .. } | .Undecided | .TooMany | .MergeChanged | .MergeBlocked => f.code().message(),
+        .OtherFormat { .. } | .Undecided | .TooMany | .MergeChanged | .MergeBlocked | .Release(_) => f.code().message(),
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
     }
@@ -288,9 +309,15 @@ pub service Pushes {
     /// [[bs.merges.may_push_to_head]] does not help.
     fn merge(who: bs.access.Subject, repository: i64, change: Change, merge: Merge) -> Outcome fails { Failure };
 
+    /// Makes the tag of a release, in the same way as `change_refs` and by the same rules. [[bs.releases.announce]] writes down what it
+    /// is for with what is announced, and [[bs.releases.settle]] publishes the release with what is recorded. For [[bs.releases.make_tag]].
+    fn publish(who: bs.access.Subject, repository: i64, change: Change, release: bs.releases.Publish) -> Outcome fails { Failure };
+
     /// Brings the record of one repository up to date with Git, and answers how many changes were
     /// missing.
     fn reconcile(repository: i64) -> u64 fails { Failure };
+    /// Compares with Git only if this repository has an open push.
+    fn reconcile_open(repository: i64) fails { Failure };
     /// Does that for every repository in which a crash cut a push short. Before anything is served.
     fn repair_open() -> Repaired fails { Failure };
     /// Does that for the first repository after the number `after`, deleted ones too, and answers

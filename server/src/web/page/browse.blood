@@ -16,7 +16,9 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let s = bs.web.page.show(call, .ReadRepository)?
+    let s = bs.web.page.show(call, if id == HOME { .SeeRepository } else { .ReadRepository })?
+    // Whoever may read other parts of it, but not the code, gets the ways there.
+    if !s.repo.has.code { return bs.web.page.reply(mut call, bs.web.page.Bare { page: "without-code", repo: s.repo })? }
     match id {
         HOME => home(mut call, move s)?,
         SOURCE => source(mut call, move s)?,
@@ -136,35 +138,35 @@ priv fn content_of(s: bs.web.page.Shown, here: bs.web.page.Here, e: bs.browse.En
 priv struct ReadmeShape { name: str, link: str, html: Option<str>, images: Vec<bs.browse.Image> }
 
 /// What the addresses in Markdown begin with, at the same branch, tag or commit as the page.
-priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.browse.Base {
+priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.browse.Base needs { bs.images.ImageProxy } {
     let home = "/${bs.web.ref_text(s.repo.owner)}/${bs.web.ref_text(s.repo.name)}"
     let at = "${point.kind}/${bs.web.ref_text(point.name)}/"
-    bs.browse.Base { links: "$home/src/$at", images: "$home/media/$at" }
+    bs.browse.Base { links: "$home/src/$at", images: "$home/media/$at", proxy: bs.images.ImageProxy.markdown_proxy(0) }
 }
 
 priv fn readme(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> (Option<ReadmeShape>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     let found = bs.web.from_git(try bs.browse.readme(s.place, base_of(s, here.point), here.commit, here.path, dir))?
     let .Some(r) = found else { return (.None, true) }
-    let (imgs, complete) = images_checked(call, s, here, r.html ?? "")?
+    let (imgs, complete) = images_checked(call, s.at, here.commit, base_of(s, here.point), r.html ?? "")?
     (.Some(ReadmeShape { name: r.name.clone(), link: r.link.clone(), html: r.html.clone(), images: imgs }), complete)
 }
 
 /// The images in Markdown, as many as can be looked at while a page waits, and whether the page may be kept: the scan
 /// finished before the deadline, and none is in Git LFS.
-priv fn images_checked(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> (Vec<bs.browse.Image>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
+pub fn images_checked(call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, base: bs.browse.Base, html: str) -> (Vec<bs.browse.Image>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     if html == "" { return ([], true) }
     let until = std.sys.Clock.now() + bs.web.page.time_for(call) * 1_000_000
-    let all = bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
+    let all = bs.web.from_git(try bs.browse.images_in(at.place(), commit, base, html, { => std.sys.Clock.now() < until }))?
     // Those in Git LFS get the size of the picture, and stay pointers only if the server does not have it.
     let has_large = false
     for i in 0..all.len() {
         let .Some(p) = all[i].pointer.clone() else { continue }
         has_large = true
-        let found = bs.lfs.Lfs.find(s.at.who, s.at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
+        let found = bs.lfs.Lfs.find(at.who, at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
         let .Some(file) = found else { continue }
         if file.size != p.size || !bs.large.Store.is_there(file) { continue }
         if std.sys.Clock.now() < until {
-            let picture = bs.browse.large_image(s.place, file) catch { e => fail bs.web.broken("$e") }
+            let picture = bs.browse.large_image(at.place(), file) catch { e => fail bs.web.broken("$e") }
             let .Some(one) = picture else { continue }
             all[i].width = one.width
             all[i].height = one.height
@@ -210,6 +212,17 @@ priv struct Home {
     commits: Option<u64>,
     readme: Option<ReadmeShape>,
     licences: LicenceNames,
+    release: Option<LatestRelease>,
+}
+
+/// The release that the start of a repository names.
+@derive(std.Json)
+priv struct LatestRelease { tag: str, name: str, at: str }
+
+priv fn latest_release(s: bs.web.page.Shown) -> Option<LatestRelease> needs { bs.releases.Releases } fails { bs.web.Refusal } {
+    if s.repo.releases == 0 { return .None }
+    let found = bs.web.from_work(try bs.releases.Releases.latest(s.at.who, s.at.it.id))?
+    if found is .Some(r) { .Some(LatestRelease { tag: r.tag.clone(), name: r.name(), at: bs.web.time_text(r.published_at ?? r.created_at) }) } else { .None }
 }
 
 priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -220,8 +233,11 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "home", here.point, here.path)
     let pkey = point_key(s, here.point)
+    // It changes without a commit, so it is part of the key.
+    let release = latest_release(s)?
+    let release_key = std.json.encode(release)
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
-        let key = bs.web.page.page_cache_key(call, s.place, "home", s.repo, pkey, "", emails)?
+        let key = bs.web.page.page_cache_key(call, s.place, "home", s.repo, pkey, release_key, emails)?
         if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
     }
     let dir = bs.web.from_git(try bs.browse.directory(s.place, here.commit, here.path))?
@@ -237,9 +253,9 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
         let seen = faces.snapshot()
         let emails = [item.email.clone() for item in seen]
         bs.web.page.store_page_emails(mkey, emails)
-        .Some(bs.web.page.page_cache_key_from(s.place, "home", s.repo, pkey, "", seen))
+        .Some(bs.web.page.page_cache_key_from(s.place, "home", s.repo, pkey, release_key, seen))
     } else { .None }
-    let body = std.bytes.of_str(std.json.encode(Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits, readme, licences }))
+    let body = std.bytes.of_str(std.json.encode(Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits, readme, licences, release }))
     bs.web.page.reply_encoded_cached(mut call, cache_key, packs, move body)?
 }
 
@@ -326,7 +342,7 @@ priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.
     }
     let faces = bs.web.page.Faces.new(call)
     let last = last_of(call, s, here, mut faces)?
-    let (images, imgs_ok) = images_checked(call, s, here, html ?? "")?
+    let (images, imgs_ok) = images_checked(call, s.at, here.commit, base_of(s, here.point), html ?? "")?
     let complete = last is .Some(_) && imgs_ok && !is_large
     let cache_key: Option<str> = if complete {
         let seen = faces.snapshot()

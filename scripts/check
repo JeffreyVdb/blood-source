@@ -65,6 +65,7 @@ need_blood() {
     use_blood
     write_build_info
     scripts/pack-helper
+    scripts/pack-installer
 }
 
 # The files with Blood tests below a directory.
@@ -114,7 +115,7 @@ step_shell() {
         line=
         IFS= read -r line < "$file" || true
         if [[ $line =~ ^#!.*[/\ ](ba)?sh$ || $line == "# shellcheck shell="* ]]; then files+=("$file"); fi
-    done < <(git ls-files --cached --others --exclude-standard scripts tests design)
+    done < <(git ls-files --cached --others --exclude-standard scripts tests design contrib install.sh)
     [ "${#files[@]}" -gt 0 ] || die "no shell scripts found"
     "$shellcheck" --external-sources --source-path=SCRIPTDIR "${files[@]}"
     say "${#files[@]} scripts"

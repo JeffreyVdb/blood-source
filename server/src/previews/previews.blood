@@ -38,6 +38,8 @@ pub shareable service Previews {
     /// Makes the preview, keeps it, and gives the place back. `None` if there can be none, or if the machine was too busy to make it in
     /// time. Only the first is remembered. Fails with what Git says if it cannot read the picture.
     fn make(key: str, name: str, edge: u32, from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error };
+    /// Takes a place without waiting, makes a square picture of an upload, and gives the place back.
+    fn square(edge: u32, move bytes: Vec<u8>) -> Made fails { Broken, bs.vcs.Error };
     /// Removes those of repositories that are gone.
     fn tidy();
 }
@@ -70,6 +72,10 @@ pub layer Previews.On(l: bs.store.Layout, most: u64): Previews needs { bs.vcs.Ma
         writing.with_mutex({ mut total => if (try keep(l, most, key, name, bytes, mut total)) is .Err(_) { total.bytes = .None } })
         if made is .Small(b) { .Some(b.clone()) } else { .None }
     }
+    fn square(edge: u32, move bytes: Vec<u8>) -> Made fails { Broken, bs.vcs.Error } {
+        if !bs.vcs.Engine.try_square() { return .NotNow }
+        square_apart(edge, move bytes)?
+    }
     fn tidy() { writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_kept(l)).is_ok() }) }
 }
 
@@ -79,6 +85,7 @@ pub layer Previews.Nowhere: Previews {
     fn enter() -> bool { true }
     fn leave() {}
     fn make(_key: str, _name: str, _edge: u32, _from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error } { .None }
+    fn square(_edge: u32, move _bytes: Vec<u8>) -> Made fails { Broken, bs.vcs.Error } { .Never }
     fn tidy() {}
 }
 
@@ -89,7 +96,7 @@ priv const LIMIT_CPU_S: u64 = 10
 /// More than any preview has.
 priv const MOST_MADE: u64 = 16_777_216
 
-priv enum Made {
+pub enum Made {
     Small(Vec<u8>),
     /// The picture is to blame.
     Never,
@@ -97,9 +104,20 @@ priv enum Made {
     NotNow,
 }
 
+priv fn usual_limits() -> bs.vcs.OwnLimits { bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE } }
+
+/// The same for a square of what this process has already, because it came within JSON.
+priv fn square_apart(edge: u32, move bytes: Vec<u8>) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
+    match try bs.vcs.run_own(["preview", "--edge", "$edge", "--square"], .Bytes(move bytes), usual_limits()) {
+        .Ok(d) => judge(d)?,
+        .Err(.TooSlow) => .NotNow,
+        .Err(e) => fail e,
+    }
+}
+
 /// Runs `blood-source preview` for one picture. The place for it is given back.
 priv fn shrink_apart(l: bs.store.Layout, edge: u32, from: PictureIn) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
-    let limits = bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }
+    let limits = usual_limits()
     let args: Vec<str> = ["preview", "--edge", "$edge"]
     let done = match from {
         .Large(file) => {

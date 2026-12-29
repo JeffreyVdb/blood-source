@@ -1,0 +1,66 @@
+/// The teams of an organisation in its settings. What changes them is at the addresses of `bs.web.teams`.
+namespace bs.web.page.people
+
+/// `none`, `read` or `write` for each part.
+@derive(std.Json)
+priv struct RightsShape { code: str, issues: str, merge_requests: str, releases: str, wiki: str, projects: str, packages: str, actions: str }
+
+/// `id` is the number that the API has for it.
+@derive(std.Json)
+priv struct TeamLine { id: i64, name: str, description: str, all_repositories: bool, rights: RightsShape, members: i64, repositories: i64 }
+
+@derive(std.Json)
+priv struct TeamRepository { owner: str, name: str, private: bool }
+
+@derive(std.Json)
+priv struct TeamRepositories { items: Vec<TeamRepository>, total: i64, page: u64, more: bool }
+
+/// `list` for the section `teams`, `one` with what belongs to it for `team`.
+@derive(std.Json)
+priv struct TeamsView {
+    most: u64,
+    list: Option<Vec<TeamLine>>,
+    one: Option<TeamLine>,
+    members: Option<MemberList>,
+    /// `None` if it has all of them.
+    repositories: Option<TeamRepositories>,
+}
+
+priv fn team_line(t: bs.organisations.Team) -> TeamLine {
+    let word: fn(bs.access.Level) -> str = bs.web.teams.level_word
+    let r = t.rights
+    TeamLine {
+        id: bs.web.teams.team_number(t.id), name: t.name.clone(), description: t.description.clone(), all_repositories: t.all_repositories,
+        rights: RightsShape {
+            code: word(r.code), issues: word(r.issues), merge_requests: word(r.merges), releases: word(r.releases), wiki: word(r.wiki), projects: word(r.projects),
+            packages: word(r.packages), actions: word(r.actions),
+        },
+        members: t.members, repositories: t.repositories,
+    }
+}
+
+/// The section that the address asks for, and what it shows: `teams`, or below it `team-new` and `team`.
+priv fn look_at_teams(call: httpd.Call, who: bs.access.Subject, o: i64) -> (str, TeamsView) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let out = TeamsView { most: bs.organisations.MOST_TEAMS, list: .None, one: .None, members: .None, repositories: .None }
+    let id = call.param_named("id") ?? ""
+    if id == "" {
+        out.list = .Some([team_line(t) for t in bs.web.teams.teams_in(who, .Of(o), "")?])
+        return ("teams", out)
+    }
+    if id == "new" { return ("team-new", out) }
+    let number = bs.web.teams.team_numbered(std.num.parse_i64(id) ?? 0) ?? fail bs.web.missing()
+    let team = bs.organisations.Teams.get(who, number)?
+    if team.organisation_id != o { fail bs.web.missing() }
+    let page = page_number(call)
+    let found = bs.organisations.Teams.members(who, number, bs.db.Page { page, limit: ON_PAGE })?
+    out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page, more: more_after(page, found.total) })
+    if !team.all_repositories {
+        let at = std.num.clamp<u64>(std.num.parse_u64(call.query("repositories") ?? "") ?? 1, 1, 1_000_000)
+        let there = bs.web.from_repositories(try bs.repositories.Repositories.list(who, bs.repositories.Filter { owner_id: .Some(o), team: .Some(number), page: at, limit: ON_PAGE }))?
+        out.repositories = .Some(TeamRepositories {
+            items: [TeamRepository { owner: r.owner.clone(), name: r.name.clone(), private: r.is_private } for r in there.items], total: there.total, page: at, more: more_after(at, there.total),
+        })
+    }
+    out.one = .Some(team_line(team))
+    ("team", out)
+}

@@ -1,0 +1,188 @@
+/// Issues that are kept in a tracker somewhere else, and what in a text is one of them.
+///
+/// The address and the pattern come from whoever administers a repository, and work on texts of others. So the
+/// address can only be one of the web, and the pattern runs on an engine that goes through a text once, whatever
+/// the pattern is. It has no more than [[MOST_NS]] of time for a page, and what is left then stays text.
+namespace bs.settings
+
+/// How the tracker counts.
+@derive(Copy, Eq, Show)
+pub enum Style {
+    /// `#12`
+    Numeric
+    /// `ABC-12`
+    Alphanumeric
+    /// What the pattern finds. Its first group is the index, or all of it if it has no group.
+    Regexp
+}
+
+pub fn Style.word(s: Style) -> str { match s { .Numeric => "numeric", .Alphanumeric => "alphanumeric", .Regexp => "regexp" } }
+pub fn style_named(word: str) -> Option<Style> { match word { "numeric" => .Some(.Numeric), "alphanumeric" => .Some(.Alphanumeric), "regexp" => .Some(.Regexp), _ => .None } }
+
+@derive(Eq, Show)
+pub struct Tracker {
+    /// Where its issues are.
+    pub url: str,
+    /// The address of one, with `{user}`, `{repo}` and `{index}`. Empty if texts get no links.
+    pub format: str,
+    pub style: Style,
+    pub pattern: str,
+}
+
+/// A place in a text that means an issue there.
+@derive(Eq, Show)
+pub struct Outside { pub from: u64, pub to: u64, pub href: str }
+
+pub const MOST_IN_ADDRESS: u64 = 1024
+pub const MOST_IN_PATTERN: u64 = 255
+/// A longer line is not looked at with a pattern.
+priv const MOST_IN_LINE: u64 = 2_000
+/// The time that patterns have for one page, in nanoseconds.
+priv const MOST_NS: u64 = 100_000_000
+/// Links in one text.
+priv const MOST_OUTSIDE: u64 = 500
+
+/// Whether it is `https://host...` or `http://host...` with nothing that could end an attribute or mean another host.
+priv fn is_address(text: str) -> bool {
+    if text.len() > MOST_IN_ADDRESS { return false }
+    for b in std.bytes.of_str(text) { if b <= ' ' || b >= 127 || b == '"' || b == '\'' || b == '<' || b == '>' || b == '`' || b == '\\' { return false } }
+    // Fragments are useful for a tracker, but never sent to a webhook. Check the rest by the same rules.
+    let end = std.bytes.find_byte(text, 0, text.len(), '#')
+    // slice: the whole address is ASCII.
+    let .Some(place) = bs.hooks.read_url(text[0..end].clone()) else { return false }
+    std.text.is_ascii_alnum(place.host.byte(0)) || place.host.contains(":")
+}
+
+priv fn check_tracker(t: Tracker) fails { bs.work.Failure } {
+    if !is_address(t.url) { fail bs.work.Failure.Bad(.BadTrackerUrl) }
+    if t.format != "" && !(is_address(t.format) && t.format.contains("{index}")) { fail bs.work.Failure.Bad(.BadTrackerFormat) }
+    if t.pattern.len() > MOST_IN_PATTERN || t.pattern.contains("\0") || (t.style == .Regexp && (t.pattern == "" || (try regex.pike_unicode(t.pattern)).is_err())) {
+        fail bs.work.Failure.Bad(.BadTrackerPattern { most: MOST_IN_PATTERN })
+    }
+}
+
+@derive(sql.Row)
+priv struct TrackerRow { url: str, format: str, style: str, pattern: str }
+
+/// Asks for no rights.
+pub fn tracker_of(repository: i64) -> Option<Tracker> needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(r) = bs.work.first<TrackerRow>(sql"SELECT url, format, style, pattern FROM trackers WHERE repository_id = $repository")? else { return .None }
+    .Some(Tracker { url: r.url, format: r.format, style: style_named(r.style) ?? .Numeric, pattern: r.pattern })
+}
+
+priv fn keep_tracker(repository: i64, t: Tracker) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"INSERT INTO trackers (repository_id, url, format, style, pattern) VALUES ($repository, ${t.url}, ${t.format}, ${t.style.word()}, ${t.pattern})
+        ON CONFLICT (repository_id) DO UPDATE SET url = excluded.url, format = excluded.format, style = excluded.style, pattern = excluded.pattern")?
+}
+
+/// Finds the issues of one tracker in the texts of one page.
+pub struct Finder {
+    priv format: str,
+    priv style: Style,
+    priv pattern: Option<regex.Pike>,
+    priv until: u64,
+}
+
+/// Shared by the renderings of one request. Start the clock only when there is a tracker to look for.
+pub struct TrackerPage { priv until: std.sync.Atomic<u64> }
+
+pub fn tracker_page() -> TrackerPage { TrackerPage { until: std.sync.Atomic.new(0u64) } }
+
+/// `owner` and `name` are those of the repository of the texts.
+pub fn finder(t: Tracker, owner: str, name: str, page: TrackerPage) -> Finder needs { std.sys.Clock } {
+    let until = page.until.load(.Relaxed)
+    if until == 0 {
+        until = std.u64.saturating_add(std.sys.Clock.now(), MOST_NS)
+        page.until.store(until, .Relaxed)
+    }
+    let format = t.format.replace("{user}", encoded(owner)).replace("{repo}", encoded(name))
+    Finder {
+        format, style: t.style, pattern: if t.style == .Regexp && std.sys.Clock.now() < until { (try regex.pike_unicode(t.pattern)).ok() } else { .None },
+        until,
+    }
+}
+
+priv fn encoded(text: str) -> str {
+    let out = ""
+    std.url.encode_component_bytes(mut out, std.bytes.of_str(text))
+    out
+}
+
+/// One count for all stretches of a text, including those separated by Markdown.
+pub struct Links { priv left: u64 = MOST_OUTSIDE }
+pub fn Links.new() -> Links { Links {} }
+
+pub fn Finder.find(f: Finder, text: str, mut links: Links) -> Vec<Outside> needs { std.sys.Clock } {
+    let found = find_in(f, text, links.left)
+    links.left -= found.len()
+    found
+}
+
+priv fn find_in(f: Finder, text: str, most: u64) -> Vec<Outside> needs { std.sys.Clock } {
+    let out: Vec<Outside> = []
+    if most == 0 || f.format == "" || std.sys.Clock.now() >= f.until { return out }
+    let s = std.bytes.of_str(text)
+    if f.style != .Regexp {
+        let i: u64 = 0
+        while i < s.len() && out.len() < most {
+            if i % 256 == 0 && std.sys.Clock.now() >= f.until { break }
+            let to = if i > 0 && !is_free(s[i - 1]) { Option<u64>.None } else if f.style == .Numeric { numeric_end(s, i) } else { alphanumeric_end(s, i) }
+            if to is .Some(end) {
+                if std.sys.Clock.now() >= f.until { break }
+                // slice: both begin and end at letters of ASCII.
+                let index = if f.style == .Numeric { text[i + 1..end].clone() } else { text[i..end].clone() }
+                out.push(Outside { from: i, to: end, href: f.format.replace("{index}", index) })
+                i = end
+            } else { i += 1 }
+        }
+        return out
+    }
+    let .Some(p) = f.pattern else { return out }
+    let work = p.work()
+    let start: u64 = 0
+    while start < s.len() && out.len() < most && std.sys.Clock.now() < f.until {
+        let end = start
+        while end < s.len() && s[end] != '\n' { end += 1 }
+        if end - start <= MOST_IN_LINE { find_in_line(p, mut work, s[start..end], start, f, most, mut out) }
+        start = end + 1
+    }
+    out
+}
+
+priv fn find_in_line(p: regex.Pike, mut work: regex.PikeWork, line: [u8], start: u64, f: Finder, most: u64, mut out: Vec<Outside>) needs { std.sys.Clock } {
+    let at: u64 = 0
+    while at < line.len() && out.len() < most && std.sys.Clock.now() < f.until {
+        let .Some(c) = regex.captures_bytes(p, mut work, line, at) else { return }
+        let .Some((from, to)) = c.group(0) else { return }
+        // A match of nothing is no link.
+        if to <= from { at = std.num.max(from, at) + 1; continue }
+        let (low, high) = if c.len() > 1 { c.group(1) ?? (from, from) } else { (from, to) }
+        if high > low {
+            let index = ""
+            std.url.encode_component_bytes(mut index, line[low..high])
+            out.push(Outside { from: start + from, to: start + to, href: f.format.replace("{index}", index) })
+        }
+        at = to
+    }
+}
+
+priv fn is_name(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' }
+/// Whether something can begin behind this.
+priv fn is_free(b: u8) -> bool { !is_name(b) && b != '#' && b != '/' && b != '&' && b != '@' && b != '!' && b < 128 }
+
+/// The end of `#12` at `i`.
+priv fn numeric_end(s: [u8], i: u64) -> Option<u64> { if s[i] == '#' { digits_end(s, i + 1) } else { .None } }
+
+/// The end of `ABC-12` at `i`: at most ten letters, and a number that does not begin with 0.
+priv fn alphanumeric_end(s: [u8], i: u64) -> Option<u64> {
+    let to = i
+    while to < s.len() && s[to] >= 'A' && s[to] <= 'Z' { to += 1 }
+    if to == i || to - i > 10 || to + 1 >= s.len() || s[to] != '-' || s[to + 1] == '0' { return .None }
+    digits_end(s, to + 1)
+}
+
+priv fn digits_end(s: [u8], from: u64) -> Option<u64> {
+    let to = from
+    while to < s.len() && s[to] >= '0' && s[to] <= '9' { to += 1 }
+    if to == from || to - from > 18 || (to < s.len() && (std.text.is_ascii_alnum(s[to]) || s[to] == '_' || s[to] >= 128)) { .None } else { .Some(to) }
+}

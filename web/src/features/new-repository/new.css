@@ -19,3 +19,15 @@
 .new .more > .form {
   margin-top: var(--s3);
 }
+.new-parts {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.new-parts legend {
+  padding: 0;
+  margin-bottom: var(--s2);
+  font-weight: 600;
+}

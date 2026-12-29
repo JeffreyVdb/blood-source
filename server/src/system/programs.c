@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,7 +22,23 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static int start(char **list, const int out[2], const int err[2], pid_t *pid) {
+/* install.sh and update give runner setup or removal the lock on descriptor 8. Keep the same open
+ * description even if the caller exits, but do not pass it on to services or other children. */
+enum { INSTALL_LOCK = 8 };
+
+int32_t bs_system_install_lock(int32_t fd, int32_t inherit) {
+    struct stat ours, parent;
+    if (fstat(fd, &ours) || !S_ISREG(ours.st_mode) || ours.st_nlink != 1 || ours.st_uid != geteuid() || (ours.st_mode & 0022)) return -EINVAL;
+    if (inherit && fd != INSTALL_LOCK && fstat(INSTALL_LOCK, &parent) == 0 &&
+            parent.st_dev == ours.st_dev && parent.st_ino == ours.st_ino) {
+        if (dup3(INSTALL_LOCK, fd, O_CLOEXEC) < 0) return -errno;
+        close(INSTALL_LOCK);
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 1;
+    return errno == EWOULDBLOCK ? 0 : -errno;
+}
+
+static int start(char **list, const int out[2], const int err[2], int lock, pid_t *pid) {
     /* Nothing of whoever called us goes to a program that may run as root. */
     static char *const env[] = {"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8", NULL};
     posix_spawn_file_actions_t actions;
@@ -41,6 +59,7 @@ static int start(char **list, const int out[2], const int err[2], pid_t *pid) {
     if (!failed) failed = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, out[1], 1);
     if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, err[1], 2);
+    if (!failed && lock >= 0) failed = posix_spawn_file_actions_adddup2(&actions, lock, INSTALL_LOCK);
     if (!failed) failed = posix_spawn_file_actions_addchdir_np(&actions, "/");
     if (!failed) failed = posix_spawnattr_setsigmask(&how, &none);
     if (!failed) failed = posix_spawnattr_setsigdefault(&how, &usual);
@@ -57,7 +76,7 @@ static int start(char **list, const int out[2], const int err[2], pid_t *pid) {
  * Fills `out` and `errors`, and `lens` with how much there is. More errors than fit are dropped; more output ends
  * the program. Answers its code, 256 and the signal, 512 if it took too long, 513 if it printed too much, or an
  * errno below zero if it could not be started. */
-int32_t bs_system_run(const uint8_t *words, size_t len, uint64_t args, uint32_t limit_ms, uint8_t *out, size_t out_room, uint8_t *errors, size_t errors_room, uint64_t *lens, size_t count) {
+int32_t bs_system_run(const uint8_t *words, size_t len, uint64_t args, uint32_t limit_ms, int32_t lock, uint8_t *out, size_t out_room, uint8_t *errors, size_t errors_room, uint64_t *lens, size_t count) {
     int pipes[2][2] = {{-1, -1}, {-1, -1}};
     if (count != 2 || !len || words[len - 1] || !args || args > len) return -EINVAL;
     lens[0] = lens[1] = 0;
@@ -73,7 +92,7 @@ int32_t bs_system_run(const uint8_t *words, size_t len, uint64_t args, uint32_t 
         at += strlen(list[i]) + 1;
     }
     pid_t pid = -1;
-    int failed = pipe2(pipes[0], O_CLOEXEC) || pipe2(pipes[1], O_CLOEXEC) ? errno : start(list, pipes[0], pipes[1], &pid);
+    int failed = pipe2(pipes[0], O_CLOEXEC) || pipe2(pipes[1], O_CLOEXEC) ? errno : start(list, pipes[0], pipes[1], lock, &pid);
     free(list);
     for (int i = 0; i < 2; i++) {
         if (pipes[i][1] >= 0) close(pipes[i][1]);
@@ -115,4 +134,36 @@ int32_t bs_system_run(const uint8_t *words, size_t len, uint64_t args, uint32_t 
     for (int i = 0; i < 2; i++)
         if (pipes[i][0] >= 0) close(pipes[i][0]);
     return failed ? -failed : verdict;
+}
+
+/* Copies this binary's build target name ("linux-x64" or "linux-arm64") into `out`, returning how many bytes fit. */
+uint64_t bs_system_target(uint8_t *out, size_t room) {
+#if defined(__x86_64__)
+    static const char name[] = "linux-x64";
+#elif defined(__aarch64__)
+    static const char name[] = "linux-arm64";
+#else
+#error "an architecture that we do not build for"
+#endif
+    size_t len = sizeof name - 1;
+    size_t take = len < room ? len : room;
+    if (take > 0) memcpy(out, name, take);
+    return take;
+}
+
+/* Stats a regular file at `path` (length in 1..4095, no embedded NUL). Writes [dev, ino, size] into `out[0..3]`.
+ * Returns 0 on success, or a negative errno (-EINVAL if the path is invalid or not a regular file). */
+int32_t bs_system_file_identity(const uint8_t *path, size_t len, uint64_t *out, size_t count) {
+    if (count != 3 || !len || len >= 4096) return -EINVAL;
+    if (memchr(path, 0, len) != NULL) return -EINVAL;
+    char buf[4096];
+    memcpy(buf, path, len);
+    buf[len] = '\0';
+    struct stat st;
+    if (stat(buf, &st) != 0) return -errno;
+    if (!S_ISREG(st.st_mode)) return -EINVAL;
+    out[0] = (uint64_t)st.st_dev;
+    out[1] = (uint64_t)st.st_ino;
+    out[2] = (uint64_t)st.st_size;
+    return 0;
 }

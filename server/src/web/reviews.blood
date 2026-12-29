@@ -100,7 +100,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         REVIEWERS => {
             let _ = at.signed_in()?
             let out: Vec<bs.web.UserShape> = []
-            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))? {
+            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id, .Merges))? {
                 out.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, one)?, "", bs.web.site_url(call)))
             }
             bs.web.reply_json(mut call, 200, out)?
@@ -258,7 +258,7 @@ pub fn review_shape(r: bs.reviews.Review, user: Option<bs.web.UserShape>, is_wri
     let is_verdict = r.state == .Approve || r.state == .Changes
     ReviewShape {
         id: r.id, user: user.clone(), team: .None, state, body: r.body.clone(), commit_id: r.commit_id.clone(), stale: r.is_stale,
-        official: is_verdict && r.dismissed_at is .None && is_writer, dismissed: r.dismissed_at is .Some(_), comments_count: r.comments,
+        official: !r.historical && is_verdict && r.dismissed_at is .None && is_writer, dismissed: r.dismissed_at is .Some(_), comments_count: r.comments,
         submitted_at: bs.web.time_text(r.submitted_at ?? r.created_at), updated_at: bs.web.time_text(r.updated_at),
         html_url: if r.timeline_id is .Some(entry) { "$url#issuecomment-$entry" } else { url.clone() }, pull_request_url: url.clone(),
     }

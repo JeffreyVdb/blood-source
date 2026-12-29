@@ -152,6 +152,8 @@ test "what happened to issues, merge requests and checks" {
         == "[bob/tool] The check ci/build failed on aaaaaaaaaa\n2 of 9"
     assert sentence("delete", "{\"ref\":\"refs/heads/old\",\"ref_type\":\"branch\",${at_repository()}}") == "[bob/tool] ada deleted the branch old"
     assert sentence("repository", "{\"action\":\"renamed\",${at_repository()}}") == "[bob/tool] ada renamed the repository"
+    assert sentence("wiki", "{\"action\":\"created\",\"page\":\"Bleed-a-valve%3F\",\"comment\":\"First\\nmore\",${at_repository()}}") == "[bob/tool] ada wrote the wiki page Bleed a valve?\nFirst"
+    assert sentence("wiki", "{\"action\":\"deleted\",\"page\":\"Old\",\"comment\":\"\",${at_repository()}}") == "[bob/tool] ada deleted the wiki page Old"
     assert sentence("fork", "{\"forkee\":{\"full_name\":\"old/tool\",\"html_url\":\"https://g/old/tool\"},${at_repository()}}") == "[old/tool] ada forked it to bob/tool"
 }
 

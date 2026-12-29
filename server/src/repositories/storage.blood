@@ -11,7 +11,7 @@ pub struct StorageFailed {
 pub service Git {
     /// Makes a bare repository in the empty directory `path`, with `HEAD` at `refs/heads/<branch>`,
     /// objects in this format, and no hooks in it. Does not have to be durable: [[Storage]] syncs it.
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed };
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { StorageFailed };
     /// Points `HEAD` to `refs/heads/<branch>`, whether that exists or not. Durable when it returns.
     fn set_head(path: str, branch: str) fails { StorageFailed };
 }
@@ -45,7 +45,7 @@ pub layer Storage.On(layout: bs.store.Layout): Storage needs { std.sys.Fs, Git }
     fn create(key: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
         let to = place(layout, key)?
         let fresh = std.path.join(layout.tmp, "$key.git")
-        make_fresh(fresh, branch, format)?
+        make_fresh(fresh, branch, format, .None)?
         // From here on it is ours, and nobody else knows of it.
         errdefer discard(fresh)
         put_in_place(layout, fresh, to) catch { e => fail refused("create $to", e) }
@@ -65,11 +65,11 @@ priv fn place(l: bs.store.Layout, key: str) -> str fails { StorageFailed } {
     l.repository(key)
 }
 
-priv fn make_fresh(path: str, branch: str, format: bs.vcs.HashKind) needs { std.sys.Fs, Git } fails { StorageFailed } {
+priv fn make_fresh(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) needs { std.sys.Fs, Git } fails { StorageFailed } {
     // Fails if there is one already, which then is not ours to touch.
     std.sys.Fs.create_dir_mode(path, PRIVATE) catch { e => fail refused("create $path", e) }
     errdefer discard(path)
-    Git.init(path, branch, format)?
+    Git.init(path, branch, format, effort)?
     sync_tree(path) catch { e => fail refused("write $path", e) }
 }
 
@@ -157,4 +157,14 @@ pub fn borrower(l: bs.store.Layout, except: str) -> Option<str> needs { std.sys.
         }
     }
     .None
+}
+
+/// Only after the server has checked every object and ref. The staging
+/// row owns the key until the transaction that publishes the repository.
+pub fn install_import(l: bs.store.Layout, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !bs.store.is_storage_key(key) { fail std.sys.io(.Invalid, l.tmp) }
+    let from = std.path.join(l.tmp, "$key.git")
+    sync_tree(from)?
+    put_in_place(l, from, l.repository(key))?
+    sync_dir(l.tmp)?
 }

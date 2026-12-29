@@ -43,6 +43,29 @@
   max-width: 760px;
   padding-block: var(--s2) var(--s4);
 }
+.picture-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s4);
+}
+
+.picture-form .form {
+  flex: 1 1 18rem;
+}
+
+.picture-form .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.repo-picture.large {
+  width: 72px;
+  height: 72px;
+  border-radius: 12px;
+}
+
 .setting ~ .setting {
   padding-top: var(--s5);
   border-top: 1px solid var(--line);

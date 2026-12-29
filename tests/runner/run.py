@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -172,7 +173,7 @@ node = "localhost/test-node"
 memory = "1g"
 enforce = {"false" if WORLD.missing else "true"}
 [podman]
-program = "{PODMAN}"
+program = "{settings.get("program", PODMAN)}"
 root = "{WORLD.store / 'images'}"
 runroot = "{WORLD.runroot}"
 {manager}[actions]
@@ -254,11 +255,14 @@ class Case(unittest.TestCase):
     slots, extra, tables = 2, "", ""
     WAIT = "while [ ! -f /workspace/go ]; do sleep 0.1; done"
 
+    def podman_program(self):
+        return PODMAN
+
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(dir=WORLD.temporary))
         self.server = FakeServer(self.directory / "git")
         self.addCleanup(self.server.close)
-        self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables)
+        self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables, program=self.podman_program())
         self.addCleanup(self.runner.end)
 
     def running(self, steps, **more):
@@ -389,7 +393,72 @@ class Crashes(Case):
         self.assert_clean()
 
 
+class CleaningUp(Case):
+    slots = 1
+
+    def podman_program(self):
+        # Only this runner loses Podman, while the step is already running.
+        self.stuck = self.directory / "stuck"
+        program = self.directory / "podman"
+        program.write_text(f"""#!/bin/sh
+if [ -e '{self.stuck}' ]; then echo 'Podman unavailable' >&2; exit 1; fi
+exec '{PODMAN}' "$@"
+""")
+        program.chmod(0o755)
+        return program
+
+    def test_failed_cleanup_keeps_the_only_slot(self):
+        job = self.running([step(f"echo now; {self.WAIT}")])
+        self.stuck.touch()
+        later = self.server.add(given([step("echo later")]))
+        self.let_go(job)
+        self.assertEqual(self.done(job).end["result"], "success", job.text())
+        why = f"Job {job.id} is over and keeps its place"
+        self.assertTrue(self.server.wait(lambda: why in self.runner.said(), 60), self.runner.said())
+        self.assertIn("Podman unavailable", self.runner.said())
+        self.assertTrue((self.runner.data / "jobs" / str(job.id) / "job.json").exists())
+        self.assertTrue(self.runner.left())
+        self.assertIsNone(later.claim)
+        self.stuck.unlink()
+        self.assertEqual(self.done(later).end["result"], "success", later.text())
+        self.assert_clean()
+
+
 class Hostile(Case):
+    def test_jobs_and_their_name_servers_are_private(self):
+        # Both networks have the same local name. Keep both services alive until each job has checked the other.
+        service = {"image": "localhost/test-alpine", "entrypoint": ["nc"], "cmd": ["-lk", "-p", "18888", "-e", "hostname", "-i"]}
+        script = f"""
+            until peer=$(nc -w2 peer 18888 </dev/null); do sleep 0.1; done
+            dns=$(awk '/^nameserver /{{print $2; exit}}' /etc/resolv.conf)
+            nslookup -type=A peer "$dns"
+            echo local "$peer" "$dns"
+            echo now
+            {self.WAIT}
+            read peer dns < /workspace/go
+            if nc -w3 "$peer" 18888 </dev/null; then exit 1; fi
+            if nc -w3 "$dns" 53 </dev/null; then exit 1; fi
+            nslookup -type=A peer "$dns" 2>&1 | grep 'no servers could be reached'
+            echo checked
+            while [ ! -f /workspace/end ]; do sleep 0.1; done"""
+        jobs = [self.running([step(script)], github={"actor": owner, "repository_owner": owner, "repository": f"{owner}/fruit"},
+                             body={"services": {"peer": service}}) for owner in ("erin", "bob")]
+        addresses = [re.search(r"^local ([0-9.]+) ([0-9.]+)$", job.text(), re.M).groups() for job in jobs]
+        for pair in zip(*addresses):
+            self.assertNotEqual(*pair)
+        rooms = [self.runner.data / "rooms" / str(job.id) / "work" for job in jobs]
+        for room, other in zip(rooms, reversed(addresses)):
+            (room / "addresses").write_text(" ".join(other) + "\n")
+            (room / "addresses").rename(room / "go")
+        for job in jobs:
+            self.assertTrue(self.server.wait(lambda: job.end or "checked" in job.text().splitlines(), 60), job.text())
+            self.assertIsNone(job.end, job.text())
+        for room in rooms:
+            (room / "end").touch()
+        for job in jobs:
+            self.assertEqual(self.done(job).end["result"], "success", job.text())
+        self.assert_clean()
+
     def test_what_a_job_puts_in_the_place_of_its_files(self):
         for do, says in (
             ("rm $GITHUB_OUTPUT; ln -s /etc/hostname $GITHUB_OUTPUT", "GITHUB_OUTPUT cannot be used"),

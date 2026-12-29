@@ -243,6 +243,59 @@ int32_t cos_sha256(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
     return COS_OK;
 }
 
+int32_t cos_sha512(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    int code = cos_load();
+    unsigned int written = 0;
+    if (code != COS_OK) return code;
+    if (cap != 64) return fail_with(COS_USAGE, "SHA-512 has 64 bytes");
+    api.ERR_clear_error();
+    if (api.EVP_Digest(data, len, out, &written, api.EVP_sha512(), NULL) != 1 || written != 64)
+        return fail_openssl(COS_FAILED, "SHA-512 failed");
+    return COS_OK;
+}
+
+int32_t cos_sha256_open(uint64_t *handle) {
+    *handle = 0;
+    int code = cos_load();
+    if (code != COS_OK) return code;
+    api.ERR_clear_error();
+    EVP_MD_CTX *ctx = api.EVP_MD_CTX_new();
+    if (!ctx) return fail_openssl(COS_FAILED, "cannot start SHA-256");
+    if (api.EVP_DigestInit_ex(ctx, api.EVP_sha256(), NULL) != 1) {
+        api.EVP_MD_CTX_free(ctx);
+        return fail_openssl(COS_FAILED, "cannot start SHA-256");
+    }
+    *handle = (uint64_t)(uintptr_t)ctx;
+    return COS_OK;
+}
+
+int32_t cos_sha256_update(uint64_t handle, const uint8_t *data, size_t len) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    if (!ctx) return fail_with(COS_USAGE, "the SHA-256 hash is closed");
+    if (len == 0) return COS_OK;
+    api.ERR_clear_error();
+    if (api.EVP_DigestUpdate(ctx, data, len) != 1) return fail_openssl(COS_FAILED, "SHA-256 update failed");
+    return COS_OK;
+}
+
+int32_t cos_sha256_finish(uint64_t handle, uint8_t *out, size_t cap) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    unsigned int written = 0;
+    if (!ctx) return fail_with(COS_USAGE, "the SHA-256 hash is closed");
+    if (cap != 32) return fail_with(COS_USAGE, "SHA-256 has 32 bytes");
+    api.ERR_clear_error();
+    if (api.EVP_DigestFinal_ex(ctx, out, &written) != 1 || written != 32)
+        return fail_openssl(COS_FAILED, "SHA-256 failed");
+    return COS_OK;
+}
+
+void cos_sha256_close(uint64_t handle) {
+    EVP_MD_CTX *ctx = (EVP_MD_CTX *)(uintptr_t)handle;
+    if (!ctx) return;
+    api.EVP_MD_CTX_free(ctx);
+    api.ERR_clear_error();
+}
+
 /* HMAC with SHA-256, or with SHA-1 for receivers that know nothing newer. */
 int32_t cos_hmac(int32_t sha1, const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
     int code = cos_load();
@@ -425,8 +478,9 @@ static int number(OSSL_PARAM *out, const char *name, const uint8_t *big, size_t 
     return 1;
 }
 
-/* RSA with SHA-256: PSS with a salt of 32 bytes (PS256) when `pss` is set, else PKCS #1 (RS256). */
-int32_t cos_verify_rsa(int32_t pss, const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len, const uint8_t *data,
+/* RSA: PKCS #1 with SHA-256 (RS256) if `form` is 0, PSS with SHA-256 and a salt of 32 bytes (PS256) if it is 1,
+ * and PKCS #1 with SHA-512 (RS512) if it is 2. */
+int32_t cos_verify_rsa(int32_t form, const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len, const uint8_t *data,
                        size_t len, const uint8_t *signature, size_t signature_len) {
     uint8_t n_space[MAX_RSA_BITS / 8], e_space[MAX_EXPONENT];
     OSSL_PARAM parts[3];
@@ -447,16 +501,16 @@ int32_t cos_verify_rsa(int32_t pss, const uint8_t *n, size_t n_len, const uint8_
     if (api.EVP_PKEY_get_bits(key) < MIN_RSA_BITS) {
         code = fail_with(COS_KEY, "the RSA key is shorter than 2048 bits");
     } else {
-        code = verify(key, "SHA256", pss ? API_RSA_PKCS1_PSS_PADDING : API_RSA_PKCS1_PADDING, data, len, signature, signature_len);
+        code = verify(key, form == 2 ? "SHA512" : "SHA256", form == 1 ? API_RSA_PKCS1_PSS_PADDING : API_RSA_PKCS1_PADDING, data, len, signature, signature_len);
     }
     api.EVP_PKEY_free(key);
     return code;
 }
 
-/* OpenSSL takes r and s as ASN.1. Returns the length in `out`, or 0. */
-static int ecdsa_to_der(const uint8_t *raw, uint8_t *out, int cap) {
+/* OpenSSL takes r and s as ASN.1. Each has `size` bytes. Returns the length in `out`, or 0. */
+static int ecdsa_to_der(const uint8_t *raw, int size, uint8_t *out, int cap) {
     ECDSA_SIG *pair = api.ECDSA_SIG_new();
-    BIGNUM *r = api.BN_bin2bn(raw, 32, NULL), *s = api.BN_bin2bn(raw + 32, 32, NULL);
+    BIGNUM *r = api.BN_bin2bn(raw, size, NULL), *s = api.BN_bin2bn(raw + size, size, NULL);
     int len = 0;
     if (pair && r && s && api.ECDSA_SIG_set0(pair, r, s) == 1) {
         r = s = NULL; /* they belong to the pair now */
@@ -469,37 +523,44 @@ static int ecdsa_to_der(const uint8_t *raw, uint8_t *out, int cap) {
     return len;
 }
 
-/* ES256: ECDSA on P-256 with SHA-256. The signature is r and s, 32 bytes each. */
-int32_t cos_verify_p256(const uint8_t *x, size_t x_len, const uint8_t *y, size_t y_len, const uint8_t *data, size_t len,
-                        const uint8_t *signature, size_t signature_len) {
-    uint8_t point[65] = {4}; /* not compressed */
-    uint8_t der[80];
-    char curve[] = "prime256v1";
+enum { MAX_COORDINATE = 66 };
+
+/* ECDSA on a curve of NIST: P-256 with SHA-256 (ES256), P-384 with SHA-384 (ES384) and P-521 with SHA-512 (ES512).
+ * The signature is r and s, each as long as a coordinate. */
+int32_t cos_verify_ecdsa(uint32_t bits, const uint8_t *x, size_t x_len, const uint8_t *y, size_t y_len, const uint8_t *data, size_t len,
+                         const uint8_t *signature, size_t signature_len) {
+    uint8_t point[1 + 2 * MAX_COORDINATE] = {4}; /* not compressed */
+    uint8_t der[2 * MAX_COORDINATE + 16];
+    char curve[16];
     OSSL_PARAM parts[3];
+    size_t size = (bits + 7) / 8;
+    const char *digest = bits == 256 ? "SHA256" : bits == 384 ? "SHA384" : "SHA512";
     int code = cos_load();
     if (code != COS_OK) return code;
-    if (x_len != 32 || y_len != 32) return fail_with(COS_KEY, "a P-256 key has two parts of 32 bytes");
-    if (signature_len != 64) return fail_with(COS_SIGNATURE, "an ES256 signature has 64 bytes");
-    memcpy(point + 1, x, 32);
-    memcpy(point + 33, y, 32);
+    if (bits != 256 && bits != 384 && bits != 521) return fail_with(COS_USAGE, "there is no such curve");
+    snprintf(curve, sizeof curve, "%s", bits == 256 ? "prime256v1" : bits == 384 ? "secp384r1" : "secp521r1");
+    if (x_len != size || y_len != size) return fail_with(COS_KEY, "the parts of the key are not as long as its curve says");
+    if (signature_len != 2 * size) return fail_with(COS_SIGNATURE, "the signature is not as long as its curve says");
+    memcpy(point + 1, x, size);
+    memcpy(point + 1 + size, y, size);
     api.ERR_clear_error();
     parts[0] = api.OSSL_PARAM_construct_utf8_string("group", curve, 0);
-    parts[1] = api.OSSL_PARAM_construct_octet_string("pub", point, sizeof point);
+    parts[1] = api.OSSL_PARAM_construct_octet_string("pub", point, 1 + 2 * size);
     parts[2] = api.OSSL_PARAM_construct_end();
     EVP_PKEY *key = make_key("EC", parts);
-    if (!key) return fail_openssl(COS_KEY, "the P-256 key is not valid");
+    if (!key) return fail_openssl(COS_KEY, "the key is not valid for its curve");
     EVP_PKEY_CTX *ctx = api.EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
     /* Whether the point is on the curve. */
     int sound = ctx && api.EVP_PKEY_public_check(ctx) == 1;
     api.EVP_PKEY_CTX_free(ctx);
     if (!sound) {
-        code = fail_openssl(COS_KEY, "the P-256 key is not valid");
+        code = fail_openssl(COS_KEY, "the key is not valid for its curve");
     } else {
-        int der_len = ecdsa_to_der(signature, der, sizeof der);
+        int der_len = ecdsa_to_der(signature, (int)size, der, sizeof der);
         if (der_len == 0) {
-            code = fail_openssl(COS_FAILED, "cannot read an ES256 signature");
+            code = fail_openssl(COS_FAILED, "cannot read an ECDSA signature");
         } else {
-            code = verify(key, "SHA256", 0, data, len, der, (size_t)der_len);
+            code = verify(key, digest, 0, data, len, der, (size_t)der_len);
         }
     }
     api.EVP_PKEY_free(key);
@@ -517,6 +578,25 @@ int32_t cos_verify_ed25519(const uint8_t *x, size_t x_len, const uint8_t *data, 
     EVP_PKEY *key = api.EVP_PKEY_new_raw_public_key_ex(NULL, "ED25519", NULL, x, x_len);
     if (!key) return fail_openssl(COS_KEY, "the Ed25519 key is not valid");
     code = verify(key, NULL, 0, data, len, signature, signature_len);
+    api.EVP_PKEY_free(key);
+    return code;
+}
+
+/* Signs `data` with Ed25519 and the private key `seed`. `half` gets its public half. */
+int32_t cos_sign_ed25519(const uint8_t *seed, size_t seed_len, const uint8_t *data, size_t len, uint8_t *signature, size_t signature_cap,
+                         uint8_t *half, size_t half_cap) {
+    int code = cos_load();
+    size_t written = signature_cap, half_len = half_cap;
+    if (code != COS_OK) return code;
+    if (seed_len != 32 || signature_cap != 64 || half_cap != 32) return fail_with(COS_USAGE, "an Ed25519 key has 32 bytes and a signature 64");
+    api.ERR_clear_error();
+    EVP_PKEY *key = api.EVP_PKEY_new_raw_private_key_ex(NULL, "ED25519", NULL, seed, seed_len);
+    EVP_MD_CTX *ctx = key ? api.EVP_MD_CTX_new() : NULL;
+    if (!ctx || api.EVP_PKEY_get_raw_public_key(key, half, &half_len) != 1 || half_len != 32 ||
+        api.EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) != 1 ||
+        api.EVP_DigestSign(ctx, signature, &written, data, len) != 1 || written != 64)
+        code = fail_openssl(COS_FAILED, "cannot sign");
+    api.EVP_MD_CTX_free(ctx);
     api.EVP_PKEY_free(key);
     return code;
 }

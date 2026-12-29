@@ -1,6 +1,14 @@
-import type { CommitRow, Diff } from './shapes-history';
-import type { AllIssuesData, IssueFilter, IssueLine, Text, TimelineData } from './shapes-issues';
-import type { OfRepo, Someone } from './shapes';
+import type { CommitRow, Diff, Piece } from './shapes-history';
+import type {
+  AllIssuesData,
+  IssueFilter,
+  IssueLine,
+  Links,
+  SpentTime,
+  Text,
+  TimelineData,
+} from './shapes-issues';
+import type { Offer, OfRepo, Someone } from './shapes';
 import type { Held } from './shapes-actions';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
@@ -59,6 +67,8 @@ export interface Waiting<T extends IssueLine> {
 /** `/user/waiting`. One merge request can be in several of these. */
 export interface WaitingData {
   page: 'waiting';
+  /** For them, or for an organisation where they can create repositories. */
+  offers: Offer[];
   /** Others want their review. */
   reviews: Waiting<MergeLine>;
   /** Their own, with a review that asks for changes. */
@@ -106,6 +116,8 @@ export interface NewMergeData extends OfRepo {
 }
 
 export interface Merge extends IssueLine {
+  /** The title in pieces, if some of them lead to another tracker. */
+  title_parts?: Piece[];
   base: string;
   base_tip: string | null;
   head: MergeHead;
@@ -204,10 +216,20 @@ export interface Talks {
 export type Method = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
 
 export interface Obstacle {
-  kind: 'not-allowed' | 'approvals' | 'changes' | 'reviews' | 'behind' | 'checks' | 'files';
+  kind:
+    | 'not-allowed'
+    | 'approvals'
+    | 'changes'
+    | 'reviews'
+    | 'behind'
+    | 'checks'
+    | 'files'
+    | 'dependencies'
+    | 'signatures'
+    | 'too-many-commits';
   has: number;
   needs: number;
-  /** Of checks or files. */
+  /** Of checks or files, or one of the commits. */
   names: string[];
 }
 
@@ -268,6 +290,8 @@ export interface MergeData extends OfMerge {
   /** Everybody whom `talks` names. */
   people: Someone[];
   reviewers: Reviewer[];
+  links: Links | null;
+  time: SpentTime | null;
   checks: { state: CheckState | ''; items: Check[] };
   /** Runs from outside that wait for an approval. Only for those who may give it. */
   held: Held | null;

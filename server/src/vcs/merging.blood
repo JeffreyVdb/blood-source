@@ -145,17 +145,22 @@ priv fn make_merge(repo: Repository, new: NewMerge) -> Merging needs { Machine }
         .Merge => parents.push(new.theirs),
         .Squash => if tree == read_commits(repo, [new.ours])?[0].tree { return .NothingChanged },
     }
-    let commit = commit_tree(repo, tree, parents, new.author, new.committer, new.message)?
-    sync_new(repo)?
+    let commit = commit_tree(repo, tree, parents, new.author, new.committer, new.message, true)?
+    sync_new(repo, commit, new.ours, new.theirs)?
     .Made { commit }
 }
 
-/// Syncs every directory of loose objects. Which ones Git wrote into during a merge it does not say.
-/// Those without changes cost next to nothing.
-priv fn sync_new(repo: Repository) needs { Machine } fails { Error } {
-    let entries = std.sys.Fs.list("${repo.dir}/objects") catch { e => fail system("look at the objects of a repository", e) }
-    for e in entries { if is_loose_directory(e) { sync_if_there("${repo.dir}/objects/${e.name}")? } }
-    sync_if_there("${repo.dir}/objects")?
+/// merge-tree names only the top tree. Walk everything the result adds to the two inputs,
+/// including merged blobs, nested trees and every intermediate commit of a rebase.
+priv fn sync_new(repo: Repository, tip: ObjectId, ours: ObjectId, theirs: ObjectId) needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", "--objects", "--no-object-names", tip.hex(), "^${ours.hex()}", "^${theirs.hex()}"]
+    let effort = Effort.long(MERGE_MS)
+    let said = ask(repo, effort.command(args), [])?
+    let ids: Vec<ObjectId> = []
+    for line in split_bytes(said, '\n') {
+        if !line.is_empty() { ids.push(id_of_digits(line) ?? fail damaged_tree()) }
+    }
+    sync_loose(repo, ids, effort)?
 }
 
 /// As `git rebase` does it: a commit that is on top of the right one already stays, and one whose
@@ -189,12 +194,12 @@ priv fn make_rebase(repo: Repository, new: NewRebase) -> Rebased needs { Machine
         tree = .Some(merged)
         made = true
     }
-    if made { sync_new(repo)? }
+    if made { sync_new(repo, tip, new.onto, new.head)? }
     .Done { tip }
 }
 
 /// The commit `old` with another directory, parent and committer. Everything else stays byte for byte, but
-/// the signature, which would be wrong now.
+/// the signature, which would be wrong now. The server signs it instead.
 priv fn commit_again(repo: Repository, old: ObjectId, tree: ObjectId, parent: ObjectId, committer: Person) -> ObjectId needs { Machine } fails { Error } {
     let t = open_objects(repo)?
     defer Talk.stop(move t)
@@ -213,8 +218,7 @@ priv fn commit_again(repo: Repository, old: ObjectId, tree: ObjectId, parent: Ob
                 // As Git does when it commits again: Latin-1 becomes UTF-8.
                 out.push_bytes(text_in(f.value, is_latin_in(fields)).bytes())
                 out.push_byte('\n')
-                out.push_str("committer ${without_marks(usable_name(committer.name)).trim()} <${without_marks(committer.email.lossy())}> ")
-                out.push_str("${std.num.max<i64>(committer.seconds, 0)} ${zone_text(committer.zone)}\n")
+                out.push_str("committer ${person_line(committer)}\n")
             },
             "encoding" => if is_latin(f.value) { message = text_in(message, true).bytes().to_vec() } else {
                 out.push_str("encoding ")
@@ -226,7 +230,7 @@ priv fn commit_again(repo: Repository, old: ObjectId, tree: ObjectId, parent: Ob
     }
     out.push_byte('\n')
     out.push_bytes(message)
-    id_said(ask(repo, Command { args: ["hash-object", "-t", "commit", "-w", "--stdin"] }, out.view_of())?)?
+    write_raw_commit(repo, signed(out.view_of(), tree.hash()))?
 }
 
 priv fn is_latin_in(fields: Vec<Field>) -> bool {
@@ -234,17 +238,24 @@ priv fn is_latin_in(fields: Vec<Field>) -> bool {
     false
 }
 
-priv fn commit_tree(repo: Repository, tree: ObjectId, parents: Vec<ObjectId>, author: Person, committer: Person, message: str) -> ObjectId needs { Machine } fails { Error } {
-    let args: Vec<str> = ["commit-tree", tree.hex()]
-    for p in parents { args.push("-p"); args.push(p.hex()) }
-    args.push("-F")
-    args.push("-")
-    let vars = person_vars("AUTHOR", author)
-    for v in person_vars("COMMITTER", committer) { vars.push(v.clone()) }
+/// Writes a commit. If `signs`, the server signs it, which says that it made the commit for whoever is its committer.
+priv fn commit_tree(repo: Repository, tree: ObjectId, parents: Vec<ObjectId>, author: Person, committer: Person, message: str, signs: bool) -> ObjectId needs { Machine } fails { Error } {
+    let out = bytes_of("tree ${tree.hex()}\n")
+    for p in parents { out.push_bytes(bytes_of("parent ${p.hex()}\n")) }
+    out.push_bytes(bytes_of("author ${person_line(author)}\ncommitter ${person_line(committer)}\n\n$message"))
     // A message is lines, and the last one ends as well.
-    let bytes = std.bytes.of_str(message)
-    if !bytes.is_empty() && bytes[bytes.len() - 1] != '\n' { bytes.push('\n') }
-    id_said(ask(repo, Command { args, vars }, bytes)?)?
+    if !message.is_empty() && !message.ends_with("\n") { out.push('\n') }
+    write_raw_commit(repo, if signs { signed(out, tree.hash()) } else { out })?
+}
+
+/// Git looks whether it is well formed.
+priv fn write_raw_commit(repo: Repository, raw: Vec<u8>) -> ObjectId needs { Machine } fails { Error } {
+    id_said(ask(repo, Command { args: ["hash-object", "-t", "commit", "-w", "--stdin"] }, raw)?)?
+}
+
+/// As it stands in a commit or tag.
+priv fn person_line(p: Person) -> str {
+    "${without_marks(usable_name(p.name)).trim()} <${without_marks(p.email.lossy()).trim()}> ${std.num.max<i64>(p.seconds, 0)} ${zone_text(p.zone)}"
 }
 
 /// Git checks that everything is there before it says that it is done. The objects come as a pack, which

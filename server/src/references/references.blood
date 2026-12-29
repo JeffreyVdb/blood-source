@@ -34,6 +34,10 @@ pub struct Mention {
     pub at: i64,
 }
 
+/// A stretch of a text, and where it leads.
+@derive(Eq, Show, std.Json)
+pub struct Piece { pub text: str, @std.Json(omit_empty) pub href: Option<str> }
+
 /// Texts with links, and who speaks of an issue. Everything is for whoever looks: what they may not know of
 /// stays the text that it is, just like what does not exist.
 pub service References {
@@ -41,17 +45,38 @@ pub service References {
     fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure };
     /// Markdown of an issue or comment as HTML that is safe to put into our page. `site` as in [[Source]].
     fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure };
+    /// Markdown preview with a cap on signed external image URLs per request.
+    fn render_preview(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure };
     /// The same for many texts of one repository, such as all comments of a page. Much faster than one by one.
     fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
+    /// Parts of a plain text such as a commit message in pieces, with links to the issues of an external tracker. `None` if there are none.
+    fn outside(who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> fails { bs.work.Failure };
+    /// The notes of releases, for whoever may read the code. An issue that they may not read stays text, as everywhere.
+    fn render_notes(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
     /// The same for what jobs wrote about a run. It takes the right to read Actions, and none for issues: whoever has none sees no links to them.
     fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
 }
 
-pub layer References.Live: References needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } {
+pub layer References.Live: References needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl, bs.images.ImageProxy } {
+    // This layer is made once per request, also when a page asks for its timeline, reviews and title separately.
+    let tracker: bs.settings.TrackerPage = bs.settings.tracker_page()
     fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure } { list_mentions(who, repository, number, page)? }
-    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } { render_texts(who, repository, .ReadIssues, [text.clone()], site)?[0].clone() }
-    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(who, repository, .ReadIssues, texts, site)? }
-    fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(who, repository, .ReadActions, texts, site)? }
+    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, [text.clone()], site, 0)?[0].clone()
+    }
+    fn render_preview(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, [text.clone()], site, bs.images.PREVIEW_MAX_URLS)?[0].clone()
+    }
+    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, texts, site, 0)?
+    }
+    fn render_notes(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadReleases, texts, site, 0)?
+    }
+    fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadActions, texts, site, 0)?
+    }
+    fn outside(who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> fails { bs.work.Failure } { outside_of(tracker, who, repository, texts)? }
 }
 
 @derive(Copy, sql.Row)
@@ -64,6 +89,12 @@ priv struct Row { id: i64, target_id: i64, closes: bool }
 /// For a merge request, give title and body: what it closes is said in either.
 pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let wanted = wanted_in(markdown.candidates(text, from.site), from.site)
+    let baseline = sql"SELECT original FROM import_texts WHERE issue_id=${from.issue} AND entry=coalesce(${from.entry},0)"
+    let old = baseline.scalar_opt<str>() catch { e => fail bs.work.Failure.Database(e) }
+    if old is .Some(original) {
+        let earlier = wanted_in(markdown.candidates(original, from.site), from.site)
+        wanted.retain({ w => !earlier.any({ was => was.text == w.text }) })
+    }
     // What each text means, whether `who` may know or not. Nobody is told.
     let closes: std.Map<i64, bool> = std.Map.new()
     let by_word: std.Map<str, bool> = std.Map.new()
@@ -72,11 +103,11 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
         if m.id == from.issue { continue }
         closes.insert(m.id, (closes.lookup(m.id) ?? false) || (by_word.lookup(m.word) ?? false))
     }
-    let visible = issues_meant(from.repository, wanted, bs.access.repositories_with_visible_issues(who))?
+    let visible = issues_meant(from.repository, wanted, bs.access.visible_conversations(who))?
     let known: std.Set<i64> = std.Set.new()
     for m in visible { let _ = known.insert(m.id) }
     let there: std.Set<i64> = std.Set.new()
-    for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
+    for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE historical=0 AND from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
         let id = old.id
         if closes.lookup(old.target_id) is .Some(now) {
             let _ = there.insert(old.target_id)
@@ -100,7 +131,7 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
 /// close nothing.
 pub fn to_close(who: bs.access.Subject, merge: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     let named = bs.work.all<Target>(sql"SELECT DISTINCT i.id, i.repository_id, i.author_id FROM issue_references f JOIN issues i ON i.id = f.target_id
-        WHERE f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
+        WHERE f.historical=0 AND f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
         AND i.is_merge = 0 AND i.closed_at IS NULL AND ${is_there()} ORDER BY i.id")?
     let out: Vec<i64> = []
     for t in named { if may_close(who, t)? { out.push(t.id) } }
@@ -112,30 +143,29 @@ priv struct Target { id: i64, repository_id: i64, author_id: i64 }
 
 /// As for closing by hand: whoever may manage issues, and the author.
 priv fn may_close(who: bs.access.Subject, t: Target) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.repositories.look_up(who, t.repository_id) catch { e => fail bs.work.Failure.Database(e) }
-    let .Some(k) = found else { return false }
-    if bs.access.decide(who, .ManageIssues, .Repository(k.facts)) is .Allow { return true }
-    who.account_id() == .Some(t.author_id) && bs.access.decide(who, .Discuss, .Repository(k.facts)) is .Allow
+    if bs.work.may_on(who, t.repository_id, false, .ManageIssues)? { return true }
+    who.account_id() == .Some(t.author_id) && bs.work.may_on(who, t.repository_id, false, .Discuss)?
 }
 
 priv fn list_mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let issue = bs.work.ids(sql"SELECT i.id FROM issues i WHERE i.repository_id = $repository AND i.number = $number AND ${is_there()}")?
+    let issue = bs.work.ids(sql"SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id
+        WHERE i.repository_id = $repository AND i.number = $number AND ${is_there()} AND ${bs.access.visible_conversations(who)}")?
     if issue.is_empty() { fail bs.work.Failure.NotFound }
     let target = issue[0]
     // `r` is where it was said, and `i` the issue that says it.
     let from = sql"FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id LEFT JOIN issues i ON i.id = f.from_issue_id
         LEFT JOIN timeline t ON t.id = f.from_timeline_id
         WHERE f.target_id = $target AND CASE WHEN f.commit_id IS NOT NULL THEN ${bs.access.visible_repositories(who)}
-            ELSE t.deleted_at IS NULL AND ${is_there()} AND ${bs.access.repositories_with_visible_issues(who)} END"
+            ELSE t.deleted_at IS NULL AND ${is_there()} AND ${bs.access.visible_conversations(who)} END"
     let total = bs.work.number(sql"SELECT COUNT(DISTINCT COALESCE(f.commit_id || ' ' || f.from_repository_id, f.from_issue_id)) $from")?
     let items = bs.work.all<Mention>(sql"WITH said AS (
             SELECT MIN(f.id) AS id, MAX(f.closes) AS closes $from GROUP BY COALESCE(f.commit_id || ' ' || f.from_repository_id, f.from_issue_id)
         )
         SELECT o.name AS owner, r.name, i.number, i.title, COALESCE(i.is_merge, 0) AS is_merge, i.closed_at IS NOT NULL AS is_closed,
-            m.merged_at IS NOT NULL AS is_merged, f.commit_id AS \"commit\", said.closes, a.name AS \"by\", f.created_at AS at
+            m.merged_at IS NOT NULL AS is_merged, f.commit_id AS \"commit\", said.closes, ${bs.accounts.author_name(sql"f.actor_id")} AS \"by\", f.created_at AS at
         FROM said JOIN issue_references f ON f.id = said.id JOIN repositories r ON r.id = f.from_repository_id JOIN accounts o ON o.id = r.owner_id
-        LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN merge_requests m ON m.issue_id = i.id LEFT JOIN accounts a ON a.id = f.actor_id
+        LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN merge_requests m ON m.issue_id = i.id
         ORDER BY f.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }

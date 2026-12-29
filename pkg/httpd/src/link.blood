@@ -175,6 +175,7 @@ priv struct Patience {
     priv ms: u64,
     priv min_bytes: u64,
     priv spent_ns: u64 = 0,
+    priv until_ns: u64 = std.u64.MAX,
     priv moved: u64 = 0,
 }
 
@@ -403,7 +404,9 @@ priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
     let limit_ns = ms_to_ns(p.ms)
     if p.spent_ns >= limit_ns { fail .TooSlow }
     let began = Io.now_ns(l)
-    let ms = std.num.max<u64>(1, (limit_ns - p.spent_ns) / 1_000_000)
+    if began >= p.until_ns { fail .TooSlow }
+    let left = std.num.min(limit_ns - p.spent_ns, p.until_ns - began)
+    let ms = std.num.max<u64>(1, left / 1_000_000)
     let _ = Io.wait(mut l, want, ms)?
     let spent = std.u64.saturating_sub(Io.now_ns(l), began)
     if want is .Write {
@@ -418,6 +421,7 @@ priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
 /// client's side.
 priv fn link_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
     loop {
+        if l.reading.until_ns != std.u64.MAX && Io.now_ns(l) >= l.reading.until_ns { fail .TooSlow }
         if Io.try_recv(mut l, mut into, max)? is .Some(n) {
             link_received(mut l, n)
             if n == 0 { l.ended = true }

@@ -79,7 +79,8 @@ pub fn crew(ids: Vec<i64>) -> Crew needs { bs.issues.Issues } fails { bs.web.Ref
     while from < all.len() {
         let end = std.num.min(from + 500, all.len())
         for a in bs.web.from_work(try bs.issues.Issues.people(all[from..end].to_vec()))? {
-            known.insert(a.id, bs.web.page.PersonShape { name: if a.full_name == "" { a.name.clone() } else { a.full_name.clone() }, account: .Some(a.name.clone()), agent: a.kind is .Agent })
+            known.insert(a.id, bs.web.page.PersonShape { name: if a.full_name == "" { a.name.clone() } else { a.full_name.clone() },
+                account: if a.name == "" { .None } else { .Some(a.name.clone()) }, agent: a.kind is .Agent })
         }
         from = end
     }
@@ -203,8 +204,13 @@ pub struct FilterShape {
 @derive(std.Json, Copy)
 pub struct MayHere { open: bool, manage: bool, admin: bool }
 
+/// For what issues and merge requests share.
 pub fn may_here(at: bs.web.At) -> MayHere needs { bs.repositories.Repositories } {
     MayHere { open: at.may(.Discuss), manage: at.may(.ManageIssues), admin: at.may(.AdminRepository) }
+}
+/// For issues only.
+pub fn may_with_issues(at: bs.web.At) -> MayHere needs { bs.repositories.Repositories } {
+    MayHere { open: at.may_on(false, .Discuss), manage: at.may_on(false, .ManageIssues), admin: at.may(.AdminRepository) }
 }
 
 @derive(std.Json)
@@ -323,7 +329,7 @@ priv fn list_one(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
     let page = a.f.page
     let found = survey(who, a)?
     let pinned: Vec<bs.issues.Issue> = if a.is_plain && page.page == 1 && a.f.state == .Open { bs.web.from_work(try bs.issues.Issues.pinned(who, id, false))? } else { [] }
-    let may = may_here(s.at)
+    let may = may_with_issues(s.at)
     let deleted: i64 = if may.admin { bs.web.from_work(try bs.issues.Issues.deleted(who, id, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
     bs.web.page.reply(mut call, ListPage {
         page: "issues", repo: s.repo, may, open: found.open, closed: found.closed, pinned: issue_lines(pinned)?, deleted,
@@ -367,7 +373,7 @@ priv const MILESTONE_PAGES: u64 = 4
 pub fn choices(at: bs.web.At, is_merge: bool) -> Choices needs { bs.web.Services } fails { bs.web.Refusal } {
     let (who, id) = (at.who.clone(), at.it.id)
     let crowd = bs.web.from_work(try bs.issues.Issues.crowd(who, id, is_merge))?
-    let writers: Vec<i64> = if at.may(.ManageIssues) { bs.web.from_repositories(try bs.repositories.Repositories.writers(who, id))? } else { [] }
+    let writers: Vec<i64> = if at.may_on(is_merge, .ManageIssues) { bs.web.from_repositories(try bs.repositories.Repositories.writers(who, id, if is_merge { .Merges } else { .Issues }))? } else { [] }
     let milestones: Vec<MilestoneLine> = []
     for (state, pages) in [(bs.issues.State.Open, MILESTONE_PAGES), (.Closed, 1u64)] {
         for page in 1..pages + 1 {

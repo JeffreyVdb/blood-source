@@ -126,6 +126,17 @@ size = "1g"
         let Result.Err(e) = try read_config(text) else { fail std.Malformed { at: 0 } }
         assert e.all.len() == count
     }
+    let unbounded = read_config("server = \"https://a.b\"\nsecret_file = \"/x\"\n[limits]\nmemory = \"all\"\nprocessors = \" ALL \"\nprocesses = 64")?
+    assert unbounded.bounds.memory == 0 && unbounded.bounds.processors == 0 && unbounded.bounds.processes == 64
+    let mem_only = read_config("server = \"https://a.b\"\nsecret_file = \"/x\"\n[limits]\nmemory = \"All\"\nprocessors = 1.25")?
+    assert mem_only.bounds.memory == 0 && mem_only.bounds.processors == 1250
+    let cpu_only = read_config("server = \"https://a.b\"\nsecret_file = \"/x\"\n[limits]\nmemory = \"512m\"\nprocessors = \"all\"")?
+    assert cpu_only.bounds.memory == 536_870_912 && cpu_only.bounds.processors == 0
+    for bad_all in [
+        "server = \"https://a.b\"\nsecret_file = \"/x\"\n[limits]\nprocesses = \"all\"",
+        "server = \"https://a.b\"\nsecret_file = \"/x\"\n[limits]\nlog = \"all\"",
+        "server = \"https://a.b\"\nsecret_file = \"/x\"\n[caches]\nsize = \"all\"",
+    ] { assert (try read_config(bad_all)).is_err() }
 }
 
 test "lines that both sides lost leave a mark for each" {

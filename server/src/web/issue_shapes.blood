@@ -106,7 +106,7 @@ pub struct TimelineShape {
     pub project_id: i64,
     pub old_milestone: Option<MilestoneShape>,
     pub milestone: Option<MilestoneShape>,
-    pub tracked_time: Option<Never>,
+    pub tracked_time: Option<TimeNoted>,
     pub old_title: str,
     pub new_title: str,
     pub old_ref: str,
@@ -121,7 +121,24 @@ pub struct TimelineShape {
     pub assignee_team: Option<Never>,
     pub removed_assignee: bool,
     pub resolve_doer: Option<UserShape>,
-    pub dependent_issue: Option<Never>,
+    pub dependent_issue: Option<IssueShape>,
+}
+
+/// `TrackedTime` as it was when somebody wrote it down. What became of it is in the list of times.
+@derive(std.Json)
+pub struct TimeNoted {
+    pub id: i64, pub created: str, pub time: i64, pub user_id: i64, pub user_name: str, pub issue_id: i64,
+    /// The timeline is that of the issue, so it is not there again.
+    pub issue: Option<Never>,
+}
+
+/// `1 hour 5 minutes 3 seconds`, as clients of both servers show it.
+pub fn duration_words(seconds: i64) -> str {
+    let parts: Vec<str> = []
+    for (count, word) in [(seconds / 3600, "hour"), (seconds / 60 % 60, "minute"), (seconds % 60, "second")] {
+        if count > 0 { parts.push("$count $word${if count == 1 { "" } else { "s" }}") }
+    }
+    std.text.join(parts, " ")
 }
 
 /// `Reaction`.
@@ -159,6 +176,12 @@ pub fn persons(ids: Vec<i64>, site: str) -> Persons needs { bs.issues.Issues } f
     Persons { site: site.clone(), known }
 }
 
+/// Text fields have no separate login and display name.
+pub fn Persons.display(p: Persons, id: i64) -> str {
+    let user = p.shape(.Some(id))
+    if user.login == "" { user.full_name.clone() } else { user.login.clone() }
+}
+
 /// An account that was deleted, or that never was one, is a ghost, as in Forgejo.
 pub fn Persons.shape(p: Persons, id: Option<i64>) -> UserShape {
     if id is .Some(some) && p.known.lookup(some) is .Some(there) { return there }
@@ -179,12 +202,15 @@ pub struct AttachmentShape {
     pub width: Option<i64>,
     @std.Json(omit_empty)
     pub height: Option<i64>,
+    /// Of its content, in our own answers about releases.
+    @std.Json(omit_empty)
+    pub sha256: Option<str>,
 }
 
 pub fn attachment_shape(a: bs.attachments.Attachment, site: str) -> AttachmentShape {
     AttachmentShape {
         id: a.id, name: a.name.clone(), size: a.size, download_count: a.downloads, created_at: time_text(a.created_at), uuid: a.uuid.clone(),
-        browser_download_url: "$site/attachments/${a.uuid}", type: "attachment", uploader: (a.uploader ?? "").clone(), format: a.format.clone(), width: a.width, height: a.height,
+        browser_download_url: "$site/attachments/${a.uuid}", type: "attachment", uploader: (a.uploader ?? "").clone(), format: a.format.clone(), width: a.width, height: a.height, sha256: .None,
     }
 }
 
@@ -223,7 +249,7 @@ pub fn issue_shape(i: bs.issues.Issue, people: Persons, site: str) -> IssueShape
         assignee: if i.assignees.get_view(0) is .Some(a) { .Some(people.shape(.Some(a.to_owned()))) } else { .None },
         assignees: if assignees.is_empty() { .None } else { .Some(assignees) }, state: state_word(i.closed_at is .Some(_)),
         is_locked: i.locked_at is .Some(_), comments: i.comments, created_at: time_text(i.created_at), updated_at: time_text(i.updated_at),
-        closed_at: time_or_none(i.closed_at), due_date: time_or_none(i.due_at), time_estimate: 0,
+        closed_at: time_or_none(i.closed_at), due_date: time_or_none(i.due_at), time_estimate: i.estimate,
         pull_request: if i.merge is .Some(m) {
             .Some(MergeMeta { merged: m.merged_at is .Some(_), merged_at: time_or_none(m.merged_at), draft: m.is_draft, html_url: page })
         } else { .None },
@@ -290,14 +316,15 @@ pub fn timeline_shapes(entries: Vec<bs.issues.Entry>, r: bs.repositories.Reposit
 priv fn timeline_shape(e: bs.issues.Entry, r: bs.repositories.Repository, number: i64, is_merge: bool, people: Persons, site: str) -> TimelineShape {
     let (issue_url, pull_request_url) = urls_of(page_url(site, r), number, is_merge)
     let d = e.detail.clone()
+    let is_link = timeline_type(e) is "add_dependency" | "remove_dependency"
     let out = TimelineShape {
         id: e.id, type: timeline_type(e), html_url: "$issue_url$pull_request_url#issuecomment-${e.id}", pull_request_url, issue_url,
         user: people.shape(e.actor), body: e.body.clone(), created_at: time_text(e.created_at), updated_at: time_text(e.updated_at), old_project_id: 0,
         project_id: 0, old_milestone: .None, milestone: .None, tracked_time: .None, old_title: "", new_title: "", old_ref: "", new_ref: "",
-        ref_issue: if e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None }, ref_comment: .None, ref_action: "none",
+        ref_issue: if !is_link && e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None }, ref_comment: .None, ref_action: "none",
         ref_commit_sha: if e.commit is .Some(c) { c.id.clone() } else { "" }, review_id: bs.issues.number_in(d, "review") ?? 0, label: .None,
         assignee: .None, assignee_team: .None, removed_assignee: e.kind == "unassigned" || e.kind == "review-unrequested", resolve_doer: .None,
-        dependent_issue: .None,
+        dependent_issue: if is_link && e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None },
     }
     match e.kind {
         "labelled" | "unlabelled" => {
@@ -327,6 +354,16 @@ priv fn timeline_shape(e: bs.issues.Entry, r: bs.repositories.Repository, number
             // The new date, and behind a bar the one before, as clients of Forgejo know it.
             out.body = std.text.join([time_text(t)[0..10].clone() for t in [to ?? 0, from ?? 0] if t != 0], "|")
         },
+        "time-added" => {
+            let (account, seconds) = (people.shape(bs.issues.number_in(d, "account")), bs.issues.number_in(d, "seconds") ?? 0)
+            out.tracked_time = .Some(TimeNoted {
+                id: bs.issues.number_in(d, "time") ?? 0, created: time_text(bs.issues.number_in(d, "at") ?? e.created_at), time: seconds, user_id: account.id,
+                user_name: account.login.clone(), issue_id: 0, issue: .None,
+            })
+            out.body = duration_words(seconds)
+        },
+        "time-removed" => out.body = duration_words(bs.issues.number_in(d, "seconds") ?? 0),
+        "estimate" => out.body = duration_words(bs.issues.number_in(d, "to") ?? 0),
         "locked" | "review-dismissed" => out.body = text_in(d, "reason"),
         "merged" => out.ref_commit_sha = text_in(d, "commit"),
         "pushed" => {
@@ -374,6 +411,11 @@ priv fn timeline_type(e: bs.issues.Entry) -> str {
         "merged" => "merge_pull",
         "auto-merge" => "pull_scheduled_merge",
         "auto-merge-ended" => "pull_cancel_scheduled_merge",
+        "dependency-added" | "blocks-added" => "add_dependency",
+        "dependency-removed" | "blocks-removed" => "remove_dependency",
+        "time-added" => if e.detail.get_view("stopwatch") is .Some(s) && s.as_bool() == .Some(true) { "stop_tracking" } else { "add_time_manual" },
+        "time-removed" => "delete_time_manual",
+        "estimate" => "change_time_estimate",
         "referenced" => if e.commit is .Some(_) { "commit_ref" } else if bs.issues.number_in(e.detail, "comment") is .Some(_) { "comment_ref" } else if e.issue is .Some(i) && i.is_merge { "pull_ref" } else { "issue_ref" },
         _ => e.kind.clone(),
     }
@@ -387,6 +429,9 @@ pub fn read_day(text: str) -> Option<i64> fails { Refusal } {
     let end = std.time.parse_rfc3339("${day}T23:59:59Z") ?? fail refuse(422, .BadDate)
     .Some(end.ns / 1_000_000)
 }
+
+/// A moment in a body, such as when something was done.
+pub fn read_moment(text: str) -> i64 fails { Refusal } { any_time(text) ?? fail refuse(422, .BadDate) }
 
 /// A time in the query, if there is one.
 pub fn time_in_query(call: httpd.Call, name: str) -> Option<i64> fails { Refusal } {

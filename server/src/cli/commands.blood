@@ -44,7 +44,7 @@ pub struct Arguments {
 /// The options that every command takes, before or after its name.
 @derive(cli.Command)
 pub struct Globals {
-    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]")
+    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]. For import plan, the old app.ini")
     pub config: Option<str>,
     @cli.Command(value_name: "DIR", section: "Global Options", help: "Keep everything in DIR [default: /var/lib/blood-source]")
     pub data: Option<str>,
@@ -83,6 +83,8 @@ another disk or machine, and check them with "backup verify". They hold
 all of the server's data, so keep them private. The configuration file is not in
 them."#)
     Backup(BackupArguments),
+    @cli.Command(help: "Plan a move from a local Forgejo or Gitea installation")
+    Import(ImportArguments),
     @cli.Command(help: r#"Fill an empty data directory from a backup
 
 The server must be stopped. A directory that is not empty is refused, so nothing
@@ -138,6 +140,10 @@ your merge requests with changes asked for or failed checks."#)
 
 It talks to a server over HTTP, with a token."#)
     File(FileArguments),
+    @cli.Command(help: r#"Make releases on a server, and get their files
+
+A release is a tag with notes and files. The server is found as for "issue"."#)
+    Release(ReleaseArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -152,6 +158,12 @@ Nobody types this command. Git runs it while the server handles a push."#)
 "runner check" looks whether jobs are kept away from everything else on it. It asks
 a server for jobs and runs them in containers with Podman. docs/RUNNERS.md explains it."#)
     Runner(RunnerArguments),
+    @cli.Command(help: r#"Check for and install a newer version of blood-source
+
+Works for standalone binaries and runners, verifying signed releases or a Blood
+Source server's own binary before replacing the program. A server installed with
+systemd is upgraded with install.sh instead, so backups are taken first."#)
+    Update(UpdateArguments),
     @cli.Command(help: r#"Shrink a picture, for the server
 
 Nobody types this command. The server runs it with little memory, because the
@@ -189,6 +201,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Migrate(a) => migrate(globals, a)?,
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
+        .Import(a) => import_command(globals, a)?,
         .Restore(a) => restore(globals, a)?,
         .Admin(a) => admin(globals, a)?,
         .Maintenance(a) => maintenance(globals, a)?,
@@ -202,11 +215,13 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Workflow(a) => workflow_command(a)?,
         .Waiting(a) => waiting(a)?,
         .File(a) => file(a)?,
+        .Release(a) => release(a)?,
         .Ssh(a) => ssh(a)?,
         .Preview(a) => preview(a)?,
         .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
         .Runner(a) => runner(globals, a)?,
+        .Update(a) => update(a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,
         .Help(a) => help(a)?,

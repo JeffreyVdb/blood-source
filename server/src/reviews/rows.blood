@@ -37,7 +37,7 @@ priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -
 
 /// Whether `who` looks after the words of others. A token can have the scope for issues or the one for code.
 priv fn may_moderate(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    may(who, repository, .ManageIssues)? || may(who, repository, .ManageMerges)?
+    bs.work.may_on(who, repository, true, .ManageIssues)? || may(who, repository, .ManageMerges)?
 }
 
 /// The condition that `who` may know of the review `r`: it was submitted, or it is their own.
@@ -46,7 +46,7 @@ priv fn seen_by(who: bs.access.Subject) -> sql.Query {
 }
 
 priv fn review_columns() -> sql.Query {
-    sql.frag("r.id, r.author_id, r.state, r.body, r.version, r.commit_id, r.created_at, r.updated_at, r.submitted_at, r.edited_at, r.is_stale,
+    sql.frag("r.historical, r.id, r.author_id, r.state, r.body, r.version, r.commit_id, r.created_at, r.updated_at, r.submitted_at, r.edited_at, r.is_stale,
         r.dismissed_at, r.dismissed_by, r.dismiss_reason, r.timeline_id,
         (SELECT count(*) FROM line_comments l WHERE l.review_id = r.id AND l.deleted_at IS NULL) AS comments")
 }
@@ -186,8 +186,8 @@ pub fn verdicts(issue: i64) -> Vec<Verdict> needs { sql.Db } fails { bs.work.Fai
     let last = bs.work.all<Last>(sql"SELECT r.author_id, r.state, r.is_stale,
             r.base_branch <> m.base_branch AS is_elsewhere, r.dismissed_at
         FROM reviews r JOIN merge_requests m ON m.issue_id = r.issue_id
-        WHERE r.issue_id = $issue AND r.state IN ('approve', 'changes') AND NOT EXISTS (SELECT 1 FROM reviews n
-            WHERE n.issue_id = r.issue_id AND n.author_id = r.author_id AND n.state IN ('approve', 'changes')
+        WHERE r.issue_id = $issue AND r.historical=0 AND r.state IN ('approve', 'changes') AND NOT EXISTS (SELECT 1 FROM reviews n
+            WHERE n.issue_id = r.issue_id AND n.historical=0 AND n.author_id = r.author_id AND n.state IN ('approve', 'changes')
                 AND (n.submitted_at > r.submitted_at OR (n.submitted_at = r.submitted_at AND n.id > r.id)))
         ORDER BY r.submitted_at, r.id")?
     [Verdict { account: r.author_id, approves: r.state == .Approve, is_stale: r.is_stale, is_elsewhere: r.is_elsewhere } for r in last if r.dismissed_at is .None]
@@ -202,10 +202,10 @@ priv fn as_subject(account: i64) -> Option<bs.access.Subject> needs { sql.Db } f
     }
 }
 
-/// Whether the account may read the repository, as far as `asker` may know it.
+/// Whether the account may read merge requests of the repository, as far as `asker` may know it.
 priv fn reads(asker: i64, repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     match try bs.accounts.subject_for(.Some(asker), account) {
-        .Ok(.Some(one)) => may(one, repository, .ReadRepository)?,
+        .Ok(.Some(one)) => may(one, repository, .ReadMerges)?,
         .Err(.Database(e)) => fail bs.work.Failure.Database(e),
         _ => false,
     }
@@ -221,7 +221,7 @@ priv fn may_name(who: bs.access.Subject, repository: i64, account: i64) -> bool 
                 AND (m.is_public = 1 OR EXISTS (SELECT 1 FROM organisation_members w WHERE w.organisation_id = r.owner_id AND w.account_id = $me)))))
         OR EXISTS (SELECT 1 FROM issues i WHERE i.repository_id = $repository AND i.deleted_at IS NULL AND (i.author_id = $account
             OR EXISTS (SELECT 1 FROM timeline t WHERE t.issue_id = i.id AND t.actor_id = $account AND t.deleted_at IS NULL)
-            OR EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id = $account AND v.state <> 'pending')
+            OR EXISTS (SELECT 1 FROM reviews v WHERE v.historical=0 AND v.issue_id = i.id AND v.author_id = $account AND v.state <> 'pending')
             OR EXISTS (SELECT 1 FROM review_requests q WHERE q.issue_id = i.id AND q.account_id = $account)
             OR EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id AND a.account_id = $account)))")? == 1
 }

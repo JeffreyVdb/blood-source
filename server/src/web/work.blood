@@ -68,6 +68,10 @@ priv struct Reference {
     at: str,
 }
 
+/// An open issue or merge request that has to be closed first.
+@derive(std.Json)
+priv struct Waited { repository: str, number: i64, title: str, merge_request: bool }
+
 @derive(std.Json)
 priv struct Comment {
     id: i64,
@@ -141,6 +145,8 @@ priv struct StillOpen {
     tasks_done: u64,
     /// The open merge requests that will close it.
     merge_requests: Vec<Reference>,
+    /// What has to be closed before it is done.
+    waits_for: Vec<Waited>,
 }
 
 /// A text of an answer, and what was left out of it.
@@ -158,7 +164,7 @@ priv fn names_of(ids: Vec<i64>) -> Map<i64, str> needs { bs.issues.Issues } fail
     let wanted: std.Set<i64> = std.Set.new()
     let each = [id for id in ids if wanted.insert(id)]
     let out: Map<i64, str> = Map.new()
-    for a in bs.web.from_work(try bs.issues.Issues.people(each))? { out.insert(a.id, a.name.clone()) }
+    for a in bs.web.from_work(try bs.issues.Issues.people(each))? { out.insert(a.id, if a.name == "" { a.full_name.clone() } else { a.name.clone() }) }
     out
 }
 
@@ -275,13 +281,21 @@ priv fn show_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd
     let closing: Vec<Reference> = []
     for r in references { if r.closes && r.kind == "merge-request" && r.state == .Some("open") { closing.push(r.clone()) } }
     let comments = show_comments(call, read, names, mut cutter)?
+    let waits_for: Vec<Waited> = []
+    // A repository without dependencies has no such list.
+    let linked = try bs.issues.Issues.linked(at.who, at.it.id, number, .WaitsFor)
+    if !(linked is .Err(.NotFound)) {
+        for o in bs.web.from_work(move linked)? {
+            if o.closed_at is .None { waits_for.push(Waited { repository: "${o.owner}/${o.repository}", number: o.number, title: o.title.clone(), merge_request: o.is_merge }) }
+        }
+    }
     bs.web.reply_json(mut call, 200, IssueBrief {
         repository: "${at.it.owner}/${at.it.name}", number, url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/issues/$number", title: i.title.clone(),
         state: if i.closed_at is .Some(_) { "closed" } else { "open" }, closed_as: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None },
         author: names.lookup(i.author), labels: [l.name.clone() for l in i.labels], milestone: if i.milestone is .Some(m) { .Some(m.title.clone()) } else { .None },
         assignees: named(names, i.assignees), due_at: bs.web.time_or_none(i.due_at), locked: i.locked_at is .Some(_), created_at: bs.web.time_text(i.created_at),
         updated_at: bs.web.time_text(i.updated_at), version: i.version, body: text,
-        files: files_of(call, bs.web.attachments.of_issue(i.id)?, .None), open: StillOpen { tasks, tasks_done, merge_requests: closing }, references, comments,
+        files: files_of(call, bs.web.attachments.of_issue(i.id)?, .None), open: StillOpen { tasks, tasks_done, merge_requests: closing, waits_for }, references, comments,
         cut: cutter.notes.clone(),
     })?
 }
@@ -420,7 +434,7 @@ priv struct LineShape {
 }
 
 priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, .ReadRepository)?
+    let at = bs.web.repository_at(call, .ReadMerges)?
     let (who, repository, number) = (at.who.clone(), at.it.id, index(call)?)
     let s = bs.web.from_work(try bs.merges.Merges.get(who, repository, number))?
     let m = s.it.clone()

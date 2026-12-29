@@ -143,6 +143,7 @@ test "administration is there for administrators only" {
         assert expect(t, t.ada, "GET", "$people/bot", "", 200)?.contains("\"belongs_to\":\"bob\"")
         assert expect(t, t.ada, "GET", "$people/ada", "", 200)?.contains("\"me\":true")
 
+        assert field(expect(t, t.ada, "GET", "$PAGES/admin/runners", "", 200)?, "site") == "null"
         let state = expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?
         assert state.contains("\"ready\":true") && field(state, "people") == "3" && field(state, "agents") == "1" && field(state, "disabled") == "1"
         assert state.contains("\"maintenance\":[]") && state.contains("\"counting\":[]")
@@ -165,7 +166,7 @@ test "settings of a repository are for those who administer it" {
         }
         let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
         // The interface makes its links from this list.
-        let sections = r#"["general","issues","merging","branches","tags","people","keys","large-files","hooks","actions","secrets","runners","danger"]"#
+        let sections = r#"["general","issues","merging","branches","tags","people","wiki","keys","large-files","hooks","actions","secrets","runners","danger"]"#
         assert expect(t, t.bob, "GET", page, "", 200)?.contains("\"section\":\"general\",\"sections\":$sections")
         assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x","topic"],"more":false"#)
         assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)

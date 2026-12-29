@@ -8,22 +8,44 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 - Every entry point (API, Git over HTTP, Git over SSH, web, admin socket) turns its credentials into a `Subject` and asks before it does anything. There is no second path.
 - What is not allowed by a line in that function is denied.
-- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
+- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may read no part of a repository gets `Hide`, for every action, and whoever may not read one part gets it for all that is about that part. `Refuse` (403) is only for people who may see it.
 - Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
-- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`, true exactly when `decide` allows `ReadRepository`), and a test compares that filter with `decide`.
+- Lists and counts are filtered in SQL by the same rules, and a test compares each of these conditions with `decide` for random people, agents, teams, tokens and jobs: `visible_repositories` for the code, `known_repositories` for that a repository is there, `visible_conversations` for issues and merge requests.
 
 **Permission on a repository** is the highest of:
 - site administrator: `Owner`
 - the owner itself, and the person an owning agent belongs to: `Owner`. Otherwise an agent, which has at most what its person has, could not read its own repositories
-- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
+- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`. The role member gives nothing by itself
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
+
+**Rights for each part** come from the teams of an organisation. All of the above count for the whole repository. A team instead has a right of its own, none, read or write, for each of code, issues, merge requests, releases, wiki, projects (the board), packages and actions, in repositories that it names or in all of the organisation (`bs.access.Rights`, `bs.organisations.Teams`).
+
+- For each part, the highest right counts: that of the whole repository, and those of all teams somebody is in. A team never takes anything away. An agent has for each part the lower one of its own and its person's.
+- Wiki and packages do not exist yet. Their rights are kept, and count as soon as they do.
+- **Who reads any part knows that the repository is there** (`SeeRepository`): its name, its description, its topics and its owner. All that comes from the code needs `ReadRepository`: files, commits, branches, statuses, sizes, the time of the last push, forks and clones. A part without a right is missing everywhere: in the API, on the pages, in counts, search, activity, lists over all repositories and what one is reminded of.
+- **Issues and merge requests share addresses, and not rights.** Code that knows which of the two it is about asks for that one (`allowed_on`, `may_on`). Only what both have, such as labels, milestones and the board, is content with either.
+- **Merge requests need the code.** They show commits, changes and lines of code, so without the right to read code nobody has a right to merge requests either, whatever a team says.
+- Reading issues and merge requests includes opening them and taking part, as in public repositories. Writing is for managing them. Merging is writing code.
+- A team never administers. It gives no settings, no collaborators and no new repositories. For that there are the roles, and collaborators with `admin`.
+- Whoever joins a team without being in the organisation becomes a member with the role member. Leaving the organisation ends all teams. Owners make, change and delete teams, members see them, and to others they do not exist, by number or name. There can be 100 in an organisation.
+- A transferred repository leaves its teams. A deleted account comes back into the teams that are still there.
+- **A public repository stays readable for everybody**, so a team only matters there for writing.
 
 Site administrators may create repositories for other people, with a token only if it has `write:admin`.
 
 Everybody may ask what they may do themselves, and `Admin` may ask about others. That somebody can do something only because they run the server is told to those who run it. A disabled account may do nothing. Who may write is told to those who may write too, because it says who is in an organisation.
 
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
+
+**Nobody gets a repository without being asked.** Owners give it at once to themselves or to an organisation in which they may create repositories. To anybody else they offer it, and until the receiver accepts, nothing changes: the owner keeps it, and pushes go on.
+- The receiver finds offers at `/user/waiting` and accepts or refuses there. They see the name, whether it is private, who offers it and until when. They cannot read a private repository before it is theirs. For an organisation, whoever may create repositories in it answers.
+- Site administrators can answer for any organisation through the API. Their list at `/user/waiting` shows offers to organisations only where they are owners or writers.
+- An offer ends after [14 days by a reliable clock](BACKGROUND-WORK.md#what-is-deleted-for-its-age), when an owner takes it back, when the repository or one of the two accounts is deleted, and when it is accepted or refused. An attempt to accept after a clock jump or outside the stated dates ends the offer without moving the repository. When it is accepted, the right of whoever made it is asked again. If they lost it, the offer is not there any more for the receiver.
+- One person can have 20 offers waiting, and there can be 100 for one receiver. A repository is offered to one at a time.
+- If the receiver has a repository of that name already, accepting answers 409 and the offer stays.
+- Administrators of the site cannot push a repository on somebody through the API either. On the machine itself, whoever runs the server can.
+- [What a transfer ends](ISSUES-AND-MERGE-REQUESTS.md#forks) happens when it is accepted, not before.
 
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
@@ -51,6 +73,21 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 - **Renaming** leaves a redirect. It ends when another account takes the name.
 - **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
 - **Agents in organisations** are there only with their person, with the same role or a lower one. If the person gets a lower role or leaves, so do they.
+
+## Pictures
+
+People, organisations and repositories can have a picture. `bs.avatars` keeps it.
+
+- **What somebody sends is never kept or served.** It comes within JSON, with at most 10 MB. `blood-source preview`, a process of its own with little memory and time ([LARGE-FILES.md](LARGE-FILES.md)), reads it and makes a new picture of the square in its middle, with sides of 320 pixels at most: JPEG, or PNG if something shows through. PNG, JPEG, GIF and WebP work. SVG is refused, because it is a program and not a picture.
+- **It is in the database**, in the row that says whose it is. It has some ten kilobytes, so it needs no place of its own on the disk: it is there with its row or not at all, and every backup has it.
+- One person can upload one picture at a time. The server takes at most eight requests, each with a minute to send at most 14 MiB of JSON (112 MiB of body data in all). Only after the body arrives does it take one of four places for decoding. If there is more than one decoder, one stays free for previews. A busy server answers 503 so the upload can be tried again.
+- **Nobody else is ever asked.** Who has no picture gets a cell in the colour that belongs to the name. The web interface draws it with initials, and `/avatars/{name}` sends it as PNG without them, for other programs. There is no Gravatar and nothing like it.
+- **Who may see the account or the repository sees its picture**, and for everybody else it is missing like the rest. Whoever may change the profile or the settings may change it.
+- **Agents have none.** They have the sign of an agent everywhere, so that none of them passes for a person.
+- **A picture belongs to an account, not to a name in a commit.** An author whose email address belongs to nobody here has initials, also if somebody else has that name.
+- Another picture takes the place of the old one, which is gone. Those of a deleted account are gone after 30 days, with the rest of it, and those of a repository when it is deleted for good.
+
+Addresses are `/avatars/{name}` and `/repo-avatars/{owner}/{repo}`. With `?v=` and the version, a browser keeps a public one for good. All others it has to ask for each time, because rights can end.
 
 ## Signing in
 
@@ -161,8 +198,8 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
 3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks up again who pushes, because an upload can take hours: whether the account is disabled, whether the token or the SSH key is still there and good for this, whether they still administer the site, and what they may do in this repository. For a change of refs by the API it is the same. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Before all this it looks for [large files](LARGE-FILES.md#large-files-in-ordinary-commits) in the quarantine directory: one can be larger than the repository takes, and several can be a reason for a hint, which goes to the client with the answer. Phase 4 puts protected branches here.
    While somebody changes a rule for branches or tags, pushes wait for that, and it waits for those that were allowed before: [A rule that changes](ISSUES-AND-MERGE-REQUESTS.md#a-rule-that-changes).
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
-5. Git moves the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
-6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
+5. After the server says yes to the whole push, the hook links the pack into the repository and syncs its directory. Git finishes moving the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
+6. The server compares the refs with the table `refs`, syncs the pack directory, then the directories of the refs that differ. Git synced the pack files and ref locks before renaming them.
 7. In one transaction: write `ref_changes` and an event, update `refs`, close the push.
 8. Now the client gets Git's answer. **So whatever a client was told is on disk, in Git and in the database.** If step 6 or 7 fails, the connection is cut, and the outcome is unknown to the client, which is the truth.
 
@@ -278,7 +315,24 @@ The smaller of physical memory and the limits of the enclosing control groups co
 
 Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
 
-Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
+Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's. Anyone can put that address in a commit. Neither the address nor the picture beside it proves who wrote it.
+
+The server signs such a commit if the committer is who is signed in, see [Signed commits](#signed-commits).
+
+## Signed commits
+
+`bs.vcs` checks whether a signature fits a commit, and `bs.signing` says whose it is.
+
+- **What counts.** The signature is by an SSH key of an account here, and that account has the committer's address: one that it confirmed, or `<name>@noreply.<host>`. Or it is by the server itself. Everything else is not certain, and pages say why.
+- **Now, not then.** The key, the address and the account have to be there at the moment somebody looks. A key that was removed, or an account that is disabled, takes its signatures with it. The dates in a commit prove nothing, because whoever makes it writes them.
+- **The committer, not the author.** A signature speaks for whoever made the commit. The author can be somebody else, so pages always name who signed.
+- **How.** The server checks them itself with OpenSSL, in the form of OpenSSH (`gpg.format=ssh`), for Ed25519, RSA from 2048 bits, ECDSA, and security keys that somebody touched. No program is started. Of OpenPGP and X.509 it only says the kind: checking them would need another library, and lists of keys that nobody has here yet.
+- **In doubt it does not count:** two signatures, two committers, a signature for the other object format, a commit of more than a megabyte.
+- **For a protected branch**, one push has 30 seconds for 1,000 different commits of at most 1 MiB each and 256 MiB in all, headers included. All branches share these limits. The server reads up to 64 at a time. A merge has the same limits. When a limit stops the check, the server refuses the change and says to send smaller parts.
+- **The server's own key** is Ed25519, made at the first start. It signs merges, squashes, rebased commits, updates of a branch, and files that somebody changes through the API as themselves. It says that the server made the commit for its committer, who was signed in. Everybody can read the public half at `/api/v1/signing-key.ssh`. With each of its lines behind `* namespaces="git" ` in a file, `git -c gpg.ssh.allowedSignersFile=<file> verify-commit` checks the same.
+- **The private half** is in the database, encrypted with `secret-key`, and so in every backup. If `secret-key` was replaced, the server makes a new one and keeps the old public halves, so older commits still count. If it is missing or damaged while something else needs it, nothing is signed, the log says so, and branches that ask for signatures take no merges that need a new commit.
+
+Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
 
 ## Events
 
@@ -290,28 +344,57 @@ Such a commit has the full name of the account, or its name, and its main email 
 
 - **Fork:** as creating, with the branches and tags of the original fetched in `tmp`, while `maintenance.lock` is held shared. The refs and the event are in the same transaction as the row. See [Forks](ISSUES-AND-MERGE-REQUESTS.md#forks).
 - **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory in `tmp`, which the next start deletes, or one in its place that nobody refers to; `doctor` names that one. If the row is refused, the directory goes the way of a purge.
+- **Wiki:** a row and a directory like those of a repository, with `wiki_of` set: [WIKI.md](WIKI.md).
 - **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
 - **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.
 - Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `receive.autogc=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`, `core.hooksPath` (ours for a push, `/dev/null` for everything else). The whole list with everything else that a call gets is in `server/src/vcs/run.blood`.
 - **The file `config` of a repository is the server's own, to the letter** (`bs.vcs.config_text`): the format, `bare` and `filemode`. Git obeys what is in it, and settings such as `filter.<name>.smudge`, `diff.<name>.textconv` and `merge.<name>.driver` start programs under names that anybody can choose, so `-c` cannot switch them off. Those with a fixed name are set with every call all the same, and `GIT_ALLOW_PROTOCOL=file` keeps Git from going anywhere else. A restore writes this file anew. `doctor` reports a file that differs, and files that the server never makes: `hooks`, `info/attributes`, `info/grafts`, `objects/info/alternates`, `shallow` and a few more.
 - Git gets an environment made from nothing: no `GIT_*` of the server, no configuration of the user or the system.
 
-**What Git syncs, and what we do.** Seen with `strace` on Git 2.43 and 2.56, with `core.fsync=all`:
+**What Git syncs, and what we do.** Measured on Git 2.56.1 with `core.fsync=all` and `core.fsyncMethod=fsync`, except for a new fork as indicated. The counts are the sums of the `fsync/hardware-flush` counters in `GIT_TRACE2_EVENT`, including child processes. We compared the files before and after each command and recorded which files Git synced. A pack holds many objects in one file. No command here synced a directory.
 
-| Operation | Git syncs | Git does not sync |
-|---|---|---|
-| Object | its file, before it gets its name | `objects/`, `objects/xx/` |
-| Push | pack, index and reverse index, and the lock file of each ref before it is renamed | any directory |
-| Ref created or changed | the lock file, before it is renamed | `refs/...`, the log of the ref |
-| Ref deleted | `packed-refs.new`, before it is renamed | the directory of the repository |
-| `symbolic-ref` | nothing | `HEAD`, the directory of the repository |
-| Repack, commit graph | each new file, except the list of commit graphs | `objects/pack/`, `objects/info/` |
+| Command and example | Files written | Git flushes | What Blood Source syncs |
+|---|---|---|---|
+| `init --bare --template=` | `HEAD`, `config` | 0 | All files and directories of the new repository and its parent |
+| `mktree -z` (formerly used for edits) | 1 tree | **0** | Replaced by the next command |
+| `hash-object -w --stdin`, also with `-t tree` or `-t commit` | 1 blob, tree or commit per call, including signed commits | 1 each, including an LFS pointer and the empty tree | Each loose file and its directories |
+| `mktag` | 1 annotated tag, also for a release | 1 | Each loose file and its directories |
+| `merge-tree --write-tree`, also with `--merge-base` | 1 merged blob in `a/b/file` and 3 trees | 4 each for merge, squash and one rebase step | All objects the result adds to the two inputs, including the commits made afterwards |
+| Repeating a blob, tree, commit or merge | No new files | 0 | The same loose files and directories as on the first write |
+| `update-ref` for a branch or lightweight tag | 1 ref and its logs | 1 for the lock file | Directories of the ref and its logs |
+| Delete a loose or packed ref | Remove the ref or rewrite `packed-refs` | 0 or 1 | Ref directories and the repository directory |
+| `symbolic-ref` | `HEAD` | 0 | `HEAD` and its directory |
+| `receive-pack`, one branch and 20 objects | Pack, index, reverse index, ref and logs | 5 including a batch flush and the ref lock | Pack directory in `pre-receive` before Git moves any ref, then again before ref directories and the answer |
+| `fetch` from another repository, 20 objects | Pack, index, reverse index | 3 | Pack directory before making a ref |
+| New fork, `fetch` and `pack-refs --all` with `core.fsync=none` | The three pack files and refs | 0 and 0 | All files and directories before the fork gets its name |
+| New repository from a template, `pack-objects --revs` (3 objects) | Pack, index, reverse index | 3 | All files and directories before the repository gets its name |
+| `index-pack` for a copied pack or a missing index | Index and reverse index | 2 | The copy before indexing, files before moving them in, then the pack directory |
+| `pack-objects`, quick (1 object), full (20), cruft (7) | Three pack files, also `.mtimes` for cruft | 3, 3, 4 | Files and pack directory before old packs go |
+| `multi-pack-index write --bitmap`, `commit-graph write --split` | Index and bitmap, graph and chain | 2 and 1 (graph only) | Each file including the chain before moving it in, then its directories |
+| `prune-packed`, `reflog expire` | Remove packed loose files, shorten logs | 0 and 0 | Replacement packs are already durable. The record of ref changes is in the database |
 
-So Git never syncs a directory. `bs.vcs` syncs those that changed before an operation returns, `HEAD` too, and `VersionControl.sync_push` does it after a push: first `objects/pack`, then the refs. The logs of refs are not synced: they are a help, and `ref_changes` is the record.
+**A push.** Git syncs the pack, index and reverse index in quarantine. With Git 2.56.1 we saw it then link them into `objects/pack`, sync `refs/heads/main.lock` and rename it to `main`. Only after that did the server sync the pack directory. Cutting power in that gap on ext4, XFS and Btrfs showed no damage. The old branch and both packs were there and `git fsck` passed. But syncing a file in one directory gives no guarantee that names in another directory will survive.
+
+Now the hook waits for the server to accept all the changes. It links the pack, its reverse index if present and its index, in that order, then syncs `objects/pack` once. The index comes last because it makes the pack visible to Git. A name already there must have the same contents, and we sync the directory even then. If any step fails the hook refuses the push before Git moves a ref. Git does its usual move, finds the names there and handles its own `.keep` file. We saw the directory sync before the ref lock sync with Git 2.43.0, 2.47.3, 2.52.1 and 2.56.1. A deletion or an empty pack directory needs no links. The sync after Git ends stays in place.
+
+Git discards the quarantine when the server's rules refuse a push. As before, if Git later refuses a ref or stops, readers who know an object's id can read it even without a branch. [Maintenance](#maintenance) rebuilds a missing index and can remove unreachable objects after 30 days.
+
+For a change on the page or through the API, Git syncs a new object before it gets its name. For trees we sort the names as bytes, with a final slash for a directory, reject duplicates and check the types of the entries with `cat-file`. A submodule names a commit elsewhere. Deleting the last file writes the empty tree. A fast-forward or a lightweight tag needs only a ref. Wiki edits use the same writer and wiki pushes use the same Git transport. There is no separate writer for reverts.
+
+An object may already be there because an earlier command never finished. Before moving a ref, `sync_loose` opens each distinct loose object without following a link and syncs it, then each directory `objects/xx` once and finally `objects`. If the file is absent, Git must find the object in a pack. Its files were synced before publication and we sync `objects/pack` as well.
+
+This covers the objects an edit writes and those a merge adds to its inputs, even when Git reuses a loose file left by an older version. Untouched trees inherited from the parents are outside this check. An edit can touch up to 4096 directories, counting the root and all parents on both sides of a move, checked before the first write. A merge reports only its top tree, so `rev-list --objects` finds everything newly reachable, down to merged files and through every commit of a rebase. Listing and syncing these objects share a two-minute deadline, checked between files and before returning. A preview stays in a temporary directory. A restore copies the files and syncs the whole directory tree before removing the marker of an unfinished restore.
 
 `git repack -d` deletes old packs right after it named the new ones, without a sync in between. So the server does not use it. It runs the two commands that it consists of, `pack-objects` and `multi-pack-index write`, syncs, and deletes the old packs itself, the index of each first. A power cut leaves the old packs, the new ones, or both.
 
 Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 ms for one ref and 0.6 to 6.7 seconds for a hundred.
+
+**Other files.**
+
+- LFS uploads, release files and attachments share the large file store. It syncs the temporary file, renames it and syncs all three directories up to `large-files` before committing the rows.
+- Each artifact block and its directory are synced before the row is marked written. Joining blocks syncs the resulting file before renaming it and syncing its directory. A single block is already synced and can be linked. Job logs sync each batch.
+- The pre-receive hook, identity and secret key are synced under temporary names, then renamed. Their directories are synced too. The hook is made again at every start. SSH public keys, the sealed signing key and uploaded account and repository pictures are rows in SQLite.
+- Each new directory above the database is synced in its parent. The database is created in `tmp` and renamed, then the data directory is synced. SQLite uses WAL with `synchronous=FULL`, and the server checks the sync of the directory containing the WAL.
 
 ## Maintenance
 
@@ -336,7 +419,7 @@ One thread of the server (`bs.maintenance`) looks after it, one repository at a 
 - **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `packing` is on another disk, the new packs need space on both.
 - **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
 - **Stopping** the server ends Git, and packing begins again after the next start. New packs that were finished are used then.
-- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
+- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. After the same two days, maintenance removes an index and the other small files left behind when a pack is gone. Backups skip them. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
 ## Activity
@@ -469,3 +552,11 @@ All branches and tags of two public repositories were pushed at once into a new 
 Accounts and organisations share one space of names, and a name that is taken has to be refused. So whoever wants a name learns that it is taken, also by a private organisation. What is private is everything else about it: its page, its members and its repositories are 404.
 
 To keep people from trying a whole dictionary, a person can hear "taken" 60 times in a minute, together with their agents. After that, creating and renaming answer 429 with `asked-too-often` until the minute is over. The one who runs the server is not counted.
+
+## Historical names
+
+[`import apply`](IMPORT.md) keeps old identities by source and number in
+`import_accounts`. An unjoined identity has no row in `accounts`. Triggers
+check `import_names` on creation, rename, transfer and restoration. Only
+the operator socket accepts `import resolve`. Releasing a reservation
+cannot make a later registration the author of an old record.

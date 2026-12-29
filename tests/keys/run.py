@@ -138,6 +138,13 @@ class DeployKeys(Case):
         w.ask("bob", "POST", "repos/club/gift/forks", {"name": "copy"}, 202)
         self.assertIn(MISSING, self.said(w.git("given", "ls-remote", w.url("bob/copy", None, "ssh"), ok=False)))
 
+        # An offer to somebody else changes nothing, and their yes ends the keys of whoever had it before.
+        w.ask("bob", "POST", "repos/club/gift/transfer", {"new_owner": "carol"}, 201)
+        w.git("given", "ls-remote", w.url("club/gift", None, "ssh"))
+        w.ask("carol", "POST", "repos/club/gift/transfer/accept", None, 202)
+        w.git("given", "ls-remote", w.url("carol/gift", None, "ssh"), ok=False)
+        self.assertEqual(w.query("SELECT is_active, off_because FROM deploy_keys WHERE title = 'given'"), [(0, "maker")])
+
     def test_a_revoked_key_does_not_finish_its_push(self):
         w = self.world()
         made, here = self.tool(w)

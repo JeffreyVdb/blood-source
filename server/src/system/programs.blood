@@ -2,8 +2,46 @@
 namespace bs.system
 
 pub shareable extern service Programs {
-    priv fn run(words: [u8], args: u64, limit_ms: u32, mut out: [u8], mut errors: [u8], mut lens: [u64]) -> i32 = "bs_system_run"
+    priv fn install_lock(fd: i32, inherit: i32) -> i32 = "bs_system_install_lock"
+    priv fn run(words: [u8], args: u64, limit_ms: u32, lock: i32, mut out: [u8], mut errors: [u8], mut lens: [u64]) -> i32 = "bs_system_run"
+    priv fn target_bytes(mut out: [u8]) -> u64 = "bs_system_target"
+    priv fn file_id(path: [u8], mut out: [u64]) -> i32 = "bs_system_file_identity"
 }
+
+/// The compile-time target of this binary (`"linux-x64"` or `"linux-arm64"`).
+pub fn target() -> str needs { Programs } {
+    let buf = std.bytes.Bytes.zeroed(32)
+    let n = Programs.target_bytes(mut buf.slice_mut(0, 32))
+    buf.truncate(std.num.min(n, 32))
+    buf.to_str() ?? ""
+}
+
+/// Device, inode, and byte size of a regular file.
+@derive(Copy, Eq, Show)
+pub struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+}
+
+/// Stats a regular file at `path`, returning `None` if it is missing, invalid, or not a regular file.
+pub fn file_identity(path: str) -> Option<FileIdentity> needs { Programs } {
+    let out: [u64; 3] = [0; 3]
+    if Programs.file_id(std.bytes.of_str(path), mut out) != 0 { return .None }
+    .Some(FileIdentity { dev: out[0], ino: out[1], size: out[2] })
+}
+
+/// Shared by the installer, update and runner setup. Keep the lock file across replacements.
+pub fn installation_lock(path: str, inherit: bool) -> std.os.Fd needs { std.sys.Fs, Programs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let got = Programs.install_lock(fd.borrow().raw_fd(), if inherit { 1 } else { 0 })
+    if got == 0 { fail std.sys.io(.WouldBlock, path) }
+    if got < 0 { fail std.sys.io_of(0 - got, path) }
+    fd
+}
+
+pub fn runner_lock(name: str) -> str { "/run/blood-source-update-$name.lock" }
 
 /// What a program said, and how it ended.
 pub struct Said {
@@ -20,6 +58,11 @@ pub const TOO_MUCH: i32 = 513
 /// Runs `words` without a shell, with nothing to read, and with an environment that has only a PATH of the system. More
 /// than `most` bytes of output, or more time than `limit_ms`, ends it. `None` if there is no such program.
 pub fn run_program(words: Vec<str>, limit_ms: u32, most: u64) -> Option<Said> needs { Programs } {
+    run_with_lock(words, limit_ms, most, -1)
+}
+
+/// As [[run_program]], handing the installation lock to runner setup.
+pub fn run_with_lock(words: Vec<str>, limit_ms: u32, most: u64, lock: i32) -> Option<Said> needs { Programs } {
     let all = std.bytes.Bytes.new()
     for w in words {
         for i in 0..w.len() { if w.byte(i) == 0 { return .None } }
@@ -30,7 +73,7 @@ pub fn run_program(words: Vec<str>, limit_ms: u32, most: u64) -> Option<Said> ne
     let out = std.bytes.Bytes.zeroed(std.num.max<u64>(most, 1))
     let errors = std.bytes.Bytes.zeroed(8192)
     let lens: [u64; 2] = [0; 2]
-    let code = Programs.run(all.view_of(), words.len(), limit_ms, mut out.slice_mut(0, out.len()), mut errors.slice_mut(0, 8192), mut lens)
+    let code = Programs.run(all.view_of(), words.len(), limit_ms, lock, mut out.slice_mut(0, out.len()), mut errors.slice_mut(0, 8192), mut lens)
     if code < 0 { return .None }
     .Some(Said {
         code,

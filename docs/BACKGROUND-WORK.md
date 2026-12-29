@@ -143,15 +143,17 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 - **If the clock goes back,** things only wait longer.
 - **A number in the table that is no time** ends no wait: everything begins to wait anew.
 - **A new installation begins with that wait.** So does an upgrade to this version, unless the schedules say that the server ran until less than a day before it. Then the clock counts as right.
-- **A wait begins no earlier than the time last written down before the clock went back** (`bs.db.waits_from`). The server remembers that time across restarts, separately from the lower reading it needs to detect a jump back to the right time. If even the last jump is more than a day in the future, the server starts over. The hourly record can be up to an hour behind. That holds for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
+- **A wait begins no earlier than the time last written down before the clock went back** (`bs.db.waits_from`). The server remembers that time across restarts, separately from the lower reading it needs to detect a jump back to the right time. If even the last jump is more than a day in the future, the server starts over. The hourly record can be up to an hour behind. That holds for offers of a repository, for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
 - Whatever waits can be brought back for as long as it is there, also after its date.
 
 | By this rule | Wait |
 |---|---|
 | Objects that no ref leads to, refs that keep what was replaced, entries in the logs of refs | 30 days |
+| Offers of a repository | 14 days. The server removes the offer when it checks the clock or before an answer. After a clock jump, the receiver can still refuse. An attempt to accept with an uncertain clock or outside the stated dates ends the offer and leaves ownership unchanged. Setting the clock back cannot revive an ended offer. |
 | Deleted repositories, and what was kept of deleted accounts | 30 days |
 | Deleted issues, comments, reviews and their versions, and line comments | 30 days |
-| Attachments that were deleted, and those that nothing names | 30 days, and 7 |
+| Deleted releases | 30 days |
+| Attachments (including release files) that were deleted, and those that nothing names | 30 days, and 7 |
 | Files of Git LFS that nothing in Git points to, and large files that no repository has any more | [30 days for each](LARGE-FILES.md#the-store) |
 | Sessions, invitations that ended, the log of webhooks | 30 days |
 | Wrong passwords, and runners that nobody approved | 1 day |
@@ -160,7 +162,7 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | Logs of jobs, and artifacts whose time is over | As long as [the settings](CONFIGURATION.md#settings) say, and the clock has to have been right for the last 30 days, or 7 for artifacts |
 | Artifacts that were never complete | 1 day |
 
-**What only ends goes by the clock as it is:** a session or an invitation is not valid after its time, whatever the clock did. Caches are not covered, because they can be made again, and neither is `backup --keep`, which counts and does not look at dates.
+**Sessions and invitations** are no longer valid after their time, whatever the clock did. Caches are not covered, because they can be made again, and neither is `backup --keep`, which counts and does not look at dates.
 
 **Git compares dates too.** It reads a time of 0 as "now", so with a clock near 1970 it would take every object for old. The server never gives it such a time.
 
@@ -228,6 +230,17 @@ What it does not give:
 3. A text under `background-work.worker*` in `locales/en-GB.po` and a branch in `TasksSection.tsx`, for the administrators' page.
 4. A test that gives the server a false result of this kind. `server/src/worker/testing/worker_trial.blood` has an example of a kind, and `jobs_tests.blood` of the lies.
 
+## Imported repositories
+
+[`import apply`](IMPORT.md) inserts the Git record directly. It emits no
+ordinary events. An imported repository and its wiki start with
+`import_hold` set and Actions off. The common `has_actions` check covers
+followers and schedules. The owner's explicit switch starts at the newest
+event. No old job, workflow, hook or schedule is enqueued. A new external
+integration needs separate approval and a fresh starting point. Local
+maintenance continues. File collection counts `import_files` until
+publication or abandonment.
+
 ## Who asks for work
 
 A change that needs work adds the task itself. Where that would tie the code of pushes to everything that follows from one, a thread reads the events and asks instead. Its place in the events moves in the same transaction as the tasks, so nothing is left out:
@@ -235,6 +248,7 @@ A change that needs work adds the task itself. Where that would tie the code of 
 - `bs.hooks.follow_events` makes deliveries of events.
 - `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed. `merge.files` is asked for by whatever brings commits from one repository into another, if [looking for their large files](LARGE-FILES.md#the-store) took too long.
 - `bs.actions.follow_events` starts workflows: it writes the runs itself, and `actions.advance` for each takes it further. `actions.due` starts one whose schedule says so. `actions.deadlines` looks every minute for jobs whose runner is silent or that take too long, for what waited more than seven days, and for steps that got lost. An event that fails for five minutes is left out, with an error in the log, so that one damaged repository does not stop all others.
+- `bs.releases` asks for `release.finish` in the transaction that announces a new tag for a release. It finds out what became of the tag if [publishing](RELEASES-AND-TOPICS.md#the-tag) was cut short, and comes back while a push for one is still going on. `release.lost` does nothing but fail, to say that a release was published without files that its notes name.
 - `bs.references.follow_pushes` reads commits, and `bs.activity.follow_repositories` counts them. Both write in the transaction that moves their place, and need no tasks.
 
 ## Schedules

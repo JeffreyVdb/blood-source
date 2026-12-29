@@ -158,7 +158,10 @@ function Removal(props: { removal: NonNullable<LargeFilesData['large_files']['re
   const time = () => <Time at={props.removal.ended_at!} />;
   return (
     <Show when={!props.removal.looking} fallback={<p class="notice wait">{t.removalLooking}</p>}>
-      <Show when={!props.removal.failed} fallback={<p>{t.removalFailed}</p>}>
+      <Show
+        when={!props.removal.failed}
+        fallback={<p>{props.removal.clock_ahead ? t.removalClockAhead : t.removalFailed}</p>}
+      >
         <Show when={props.removal.ended_at}>
           <p class="muted">
             {props.removal.count > 0

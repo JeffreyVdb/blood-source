@@ -21,7 +21,7 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
             bs.web.page.reply(mut call, Hooks { page: PAGE, section, hooks: view })?
         },
         "runners" => {
-            let machines = bs.web.page.shelves.machines(call, me.subject, .Server)?
+            let machines = bs.web.page.shelves.machines(me.subject, .Server)?
             bs.web.page.reply(mut call, Runners { page: PAGE, section: "runners", machines, queue: bs.web.page.shelves.queue(me.subject)? })?
         },
         "tasks" => tasks(mut call, me)?,

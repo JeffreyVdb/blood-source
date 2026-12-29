@@ -19,6 +19,9 @@ pub service Copies {
     /// Makes the repository `key` with all branches and tags of `from`, and answers them. As with
     /// [[Storage.create]], whoever sees it in its place sees all of it, also after a power cut.
     fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed };
+    /// Makes the repository `key` with one commit that has the files of `from`, as `start` says. In its place it is whole, as with
+    /// `copy`. An empty `from` gives an empty one.
+    fn begin(from: str, key: str, format: bs.vcs.HashKind, start: Start) -> Begun fails { CopyFailed, Unusable };
     /// Copies what `branch` of `from` leads to into the repository `into`, where no ref leads to it yet.
     fn bring(from: str, into: str, branch: str, commit: str) fails { CopyFailed };
     /// How many commits only `mine` in `key` has, and how many only `theirs` in `other`. Without `mine`
@@ -33,18 +36,19 @@ priv const HOLD_MS: u64 = 60_000
 
 pub layer Copies.On(layout: bs.store.Layout): Copies needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } {
     fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed } { copy_held(layout, from, key, branch, format)? }
+    fn begin(from: str, key: str, format: bs.vcs.HashKind, start: Start) -> Begun fails { CopyFailed, Unusable } { begin_held(layout, from, key, format, start)? }
     fn bring(from: str, into: str, branch: str, commit: str) fails { CopyFailed } {
         let (source, target) = (there(layout, from)?, there(layout, into)?)
         let name = bs.vcs.RefName.branch(branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(branch)} cannot be a branch." }
         let id = object_named(commit)?
-        let held = hold_files(layout)?
+        let held = hold_files(layout, .None)?
         defer std.sys.Fs.close_quiet(move held)
         bs.vcs.VersionControl.copy_branch(source, target, name, id) catch { e => fail from_git(e) }
     }
     fn distance(key: str, mine: Option<str>, other: str, theirs: str) -> bs.vcs.AheadBehind fails { CopyFailed } {
         let (here, far) = (there(layout, key)?, there(layout, other)?)
         let b = object_named(theirs)?
-        let held = hold_files(layout)?
+        let held = hold_files(layout, .None)?
         defer std.sys.Fs.close_quiet(move held)
         if mine is .Some(id) {
             let a = object_named(id)?
@@ -70,7 +74,7 @@ priv fn from_disk(doing: str, e: std.sys.IoError) -> CopyFailed {
 }
 
 /// Shares the file that whoever deletes files of repositories needs for itself. Closing it gives it back.
-priv fn hold_files(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { CopyFailed } {
+priv fn hold_files(l: bs.store.Layout, effort: Option<bs.vcs.Effort>) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { CopyFailed } {
     let fd = open_maintenance_lock(l) catch { e => fail from_disk("lock ${l.repositories}", e) }
     errdefer std.sys.Fs.close_quiet(move fd)
     let until = std.sys.Clock.now() + HOLD_MS * 1_000_000
@@ -82,6 +86,7 @@ priv fn hold_files(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys.
                 if e.kind is .Other { code } && code == std.os.ENOTSUP { break }
                 if !(e.kind is .WouldBlock) { fail from_disk("lock ${l.repositories}", e) }
                 if std.sys.Clock.now() > until { fail CopyFailed.Busy }
+                if effort is .Some(e) { in_time(e)? }
             },
         }
         std.time.sleep(std.time.millis(20))
@@ -92,19 +97,29 @@ priv fn hold_files(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys.
 priv fn copy_held(l: bs.store.Layout, from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str>
 needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fails { CopyFailed } {
     let (source, target) = (there(l, from)?, there(l, key)?)
-    let held = hold_files(l)?
+    let held = hold_files(l, .None)?
     defer std.sys.Fs.close_quiet(move held)
-    let size = (bs.vcs.VersionControl.count_objects(source) catch { e => fail from_git(e) }).bytes
-    let free = bs.ops.free_space(l.tmp) catch { e => fail from_disk("ask for the free space in ${l.tmp}", e) }
-    if free < std.u64.saturating_add(size, SPARE_BYTES) { fail CopyFailed.DiskFull }
+    require_room(l, source)?
     let fresh = std.path.join(l.tmp, "$key.git")
-    make_fresh(fresh, branch, format) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
+    make_fresh(fresh, branch, format, .None) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
     // Nobody else knows of it. If the server dies, the next start clears `tmp`.
     errdefer discard(fresh)
     let refs = bs.vcs.VersionControl.copy_all(source, bs.vcs.Repository.at(fresh)) catch { e => fail from_git(e) }
-    sync_tree(fresh) catch { e => fail from_disk("write $fresh", e) }
-    put_in_place(l, fresh, target.dir) catch { e => fail from_disk("create ${target.dir}", e) }
+    finish_copy(l, fresh, target.dir, .None)?
     refs.targets.clone()
+}
+
+/// Syncs the new repository in `fresh`, and gives it its place.
+priv fn finish_copy(l: bs.store.Layout, fresh: str, place: str, effort: Option<bs.vcs.Effort>) needs { std.sys.Fs } fails { CopyFailed } {
+    sync_tree(fresh) catch { e => fail from_disk("write $fresh", e) }
+    if effort is .Some(e) { in_time(e)? }
+    put_in_place(l, fresh, place) catch { e => fail from_disk("create $place", e) }
+}
+
+priv fn require_room(l: bs.store.Layout, source: bs.vcs.Repository) needs { bs.vcs.VersionControl, bs.ops.Disk } fails { CopyFailed } {
+    let size = (bs.vcs.VersionControl.count_objects(source) catch { e => fail from_git(e) }).bytes
+    let free = bs.ops.free_space(l.tmp) catch { e => fail from_disk("ask for the free space in ${l.tmp}", e) }
+    if free < std.u64.saturating_add(size, SPARE_BYTES) { fail CopyFailed.DiskFull }
 }
 
 @derive(sql.Row, Copy)
