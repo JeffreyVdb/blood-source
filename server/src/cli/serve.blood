@@ -400,7 +400,10 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
 priv fn companion(directory: Option<str>, target: str, mut all: Vec<bs.web.RunnerBinary>) -> Option<std.os.Fd> needs { Machine } {
     let root = directory ?? return .None
     let commit = bs.build_info.COMMIT
-    if commit == "" { return .None }
+    if commit == "" {
+        std.Log.log(.Warn, "serve", "runner downloads for the other architecture need a build with a known commit", [])
+        return .None
+    }
     let path = "$root/$commit/$target"
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
         _ => {

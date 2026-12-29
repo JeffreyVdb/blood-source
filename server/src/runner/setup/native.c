@@ -538,10 +538,18 @@ int32_t bs_setup_code(int32_t use_stdin, uint8_t *out, size_t room) {
     if (tcsetattr(fd, TCSAFLUSH, &hidden) != 0) goto done;
     dprintf(use_stdin ? STDERR_FILENO : fd, "Runner code (paste, then press Enter, input hidden): ");
     size_t n = 0;
+    int64_t end = monotonic_ms() + 180000;
     for (;;) {
         uint8_t c;
         struct pollfd p = { .fd = fd, .events = POLLIN };
-        if (poll(&p, 1, 180000) <= 0 || read(fd, &c, 1) != 1 || c == 3 || c == 4) break;
+        int64_t left = end - monotonic_ms();
+        if (left <= 0) break;
+        int ready = poll(&p, 1, (int)left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        ssize_t got = read(fd, &c, 1);
+        if (got < 0 && errno == EINTR) continue;
+        if (got != 1 || c == 3 || c == 4) break;
         if (c == '\n' || c == '\r') {
             if (n <= room) result = (int32_t)n;
             break;

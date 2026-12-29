@@ -218,11 +218,20 @@ class Installer(accounts.Case):
     def test_terminal_code_needs_only_enter(self):
         server = self.serve()
         code = self.admin("runner", "code").strip().encode()
+        url = f"http://{server.address}"
+        script = self.dir / "install.sh"
+        with urllib.request.urlopen(url + "/api/blood-source/v1/runner/install.sh", timeout=10) as response:
+            script.write_bytes(response.read())
+        flags = ["--as-name", NAME, "--server", url, "--code-file", "-", *Machine.options]
+        for setup in ([BINARY, "runner", "setup"], ["bash", script, "--runner", "--from-server"]):
+            with self.subTest(program=setup[0]):
+                self.decline_at_terminal(["sudo", "-n", *setup, *flags], code)
+
+    def decline_at_terminal(self, args, code):
         # A terminal stays open while setup asks the next question. Decline the plan.
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        args = ["sudo", "-n", BINARY, "runner", "setup", "--as-name", NAME, "--server", f"http://{server.address}", "--code-file", "-", *Machine.options]
         with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave) as child:
             try:
                 output = b""
@@ -231,7 +240,7 @@ class Installer(accounts.Case):
                         self.assertTrue(select.select([master], [], [], 30)[0], output.replace(code, b"[code]"))
                         output += os.read(master, 8192)
                     os.write(master, answer + b"\n")
-                self.assertNotIn(code, output)
+                self.assertTrue(code not in output, "the terminal echoed the code")
                 self.assertNotEqual(child.wait(timeout=30), 0)
             finally:
                 if child.poll() is None:

@@ -17344,17 +17344,17 @@ msgstr ""
 
 #. Below “Runner machines”.
 msgctxt "runners.aboutRepository"
-msgid "These runners take jobs from this repository."
+msgid "These runners take jobs from this repository. Usage refreshes every 30 seconds while this page is open."
 msgstr ""
 
 #. Below “Runner machines”.
 msgctxt "runners.aboutOrganisation"
-msgid "These runners take jobs from repositories in this organisation."
+msgid "These runners take jobs from repositories in this organisation. Usage refreshes every 30 seconds while this page is open."
 msgstr ""
 
 #. Below “Runner machines”.
 msgctxt "runners.aboutAccount"
-msgid "These runners take jobs from your repositories."
+msgid "These runners take jobs from your repositories. Usage refreshes every 30 seconds while this page is open."
 msgstr ""
 
 #. Below “Runner machines”.

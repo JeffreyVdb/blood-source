@@ -345,7 +345,14 @@ function Stands(props: { of: Machine }) {
           <State name={one().jobs > 0 ? 'running' : 'passed'} word={full() ? t.full : t.online} />
         </Show>
       </Show>
-      <Show when={one().resources} fallback={<span>{t.hasJobs({ count: one().jobs })}</span>}>
+      <Show
+        when={one().resources}
+        fallback={
+          <Show when={one().jobs > 0}>
+            <span>{t.hasJobs({ count: one().jobs })}</span>
+          </Show>
+        }
+      >
         {(info) => <span>{t.jobSlots({ used: one().jobs, total: info().slots })}</span>}
       </Show>
       <Show when={one().sampled_at}>
@@ -385,7 +392,11 @@ function Add(props: { place: Place; machines: Machines }) {
   const targets = () =>
     props.machines.has_release_key ? ['linux-x64', 'linux-arm64'] : props.machines.targets;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(timer));
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    clearTimeout(timer);
+  });
   const dismiss = () => {
     clearTimeout(timer);
     setCode(undefined);
@@ -416,11 +427,18 @@ function Add(props: { place: Place; machines: Machines }) {
     setShowErrors(false);
     const { runners } = props.place;
     return run('code', async () => {
-      const read = (json: unknown) => ({
-        token: readText(json, 'token'),
-        expires: Date.parse(readText(json, 'expires_at')),
-      });
+      // Registration codes last an hour. A skewed local clock must not hide a newly issued code.
+      const hour = 60 * 60 * 1000;
+      const latest = Date.now() + hour;
+      const read = (json: unknown) => {
+        const expires = Date.parse(readText(json, 'expires_at'));
+        return {
+          token: readText(json, 'token'),
+          expires: expires > Date.now() && expires <= latest ? expires : latest,
+        };
+      };
       const result = await change('POST', `${runners}/codes`, undefined, { forget: [], read });
+      if (closed) return;
       dismiss();
       setExpired(false);
       setCode(result);

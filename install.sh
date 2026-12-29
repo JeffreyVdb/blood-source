@@ -102,7 +102,7 @@ Binary options (with --binary):
   --server URL          the Blood Source server (used with --from-server, or to match its version)
   --from-server         download the binary directly from --server instead of GitHub Releases
   --code CODE           visible in the process list. Prefer --code-file -
-  --code-file FILE      read the runner code from FILE, or from standard input with -
+  --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
   --allow-http          allow plain http:// for --from-server on non-loopback hosts
 
@@ -110,7 +110,7 @@ Runner options (with --runner):
   --server URL          the address of the Blood Source server
   --from-server         download the binary directly from --server instead of GitHub Releases
   --code CODE           visible in the process list. Prefer --code-file -
-  --code-file FILE      read the code from FILE, or from standard input with -
+  --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --name NAME           what this machine is called on the server [default: its host name]
   --data-dir DIR        directory for the runner program and disks
   --disk SIZE           the disk for jobs, such as 60g
