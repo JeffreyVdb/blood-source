@@ -1,7 +1,7 @@
 /// Stars, subscriptions and the inbox. See docs/BACKGROUND-WORK.md.
 namespace bs.store
 
-priv const M0033: str = r#"
+priv const M0034: str = r#"
 INSERT INTO event_consumers (name, position, updated_at) SELECT 'following', coalesce(max(id), 0), 0 FROM events;
 
 -- Do not replay a queued event when a part comes back.
