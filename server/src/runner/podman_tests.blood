@@ -4,6 +4,15 @@ test "limits are never above those of the runner" {
     let b = Bounds { memory: 1000, processors: 1500, processes: 50 }
     assert limits_of(b, Wishes {}) == ["--memory=1000", "--memory-swap=1000", "--cpus=1.500", "--pids-limit=50"]
     assert limits_of(b, Wishes { memory: .Some(5000), processors: .Some(20), processes: .Some(7) }) == ["--memory=1000", "--memory-swap=1000", "--cpus=0.020", "--pids-limit=7"]
+    let no_mem = Bounds { memory: 0, processors: 1500, processes: 50 }
+    assert limits_of(no_mem, Wishes {}) == ["--cpus=1.500", "--pids-limit=50"]
+    assert limits_of(no_mem, Wishes { memory: .Some(2048) }) == ["--memory=2048", "--memory-swap=2048", "--cpus=1.500", "--pids-limit=50"]
+    let no_cpu = Bounds { memory: 1000, processors: 0, processes: 50 }
+    assert limits_of(no_cpu, Wishes {}) == ["--memory=1000", "--memory-swap=1000", "--pids-limit=50"]
+    assert limits_of(no_cpu, Wishes { processors: .Some(750) }) == ["--memory=1000", "--memory-swap=1000", "--cpus=0.750", "--pids-limit=50"]
+    let all = Bounds { memory: 0, processors: 0, processes: 50 }
+    assert limits_of(all, Wishes {}) == ["--pids-limit=50"]
+    assert limits_of(all, Wishes { memory: .Some(4096), processors: .Some(250), processes: .Some(99) }) == ["--memory=4096", "--memory-swap=4096", "--cpus=0.250", "--pids-limit=50"]
 }
 
 test "a frame for the helper" {

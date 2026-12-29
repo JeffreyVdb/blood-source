@@ -8,7 +8,7 @@ namespace bs.runner.setup
 
 @derive(std.Json, Eq, Show)
 pub struct Part {
-    /// `file`, `directory`, `group`, `account`, `subuid`, `subgid` or `table`.
+    /// `file`, `directory`, `data`, `mount`, `group`, `account`, `subuid`, `subgid` or `table`.
     pub kind: str,
     /// Its path or name.
     pub name: str,
@@ -27,7 +27,7 @@ priv const OLD_BEGINNING: str = "{\"version\":1,\"server\":\""
 priv const SIGNS: [str; 2] = ["# Written by \"blood-source runner setup\"", "# The settings of this runner. docs/RUNNERS.md explains them."]
 /// The description of the account in /etc/passwd, and the comment of the table.
 pub const COMMENT: str = "Made by blood-source runner setup"
-/// A file in the directory in /var/lib with [[COMMENT]] in it.
+/// A file in the data directory with [[COMMENT]] in it.
 priv const SIGN_FILE: str = "made-by-blood-source-runner-setup"
 /// The detail of that directory while it is still without that file, because an older version made it. Never in a record.
 priv const UNSIGNED: str = "unsigned"
@@ -100,6 +100,7 @@ priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
         "subuid" | "subgid" => p.detail != "" && lines_of("/etc/${p.kind}", p.name).contains("${p.name}:${p.detail}"),
         // People may change the settings, also their first line.
         "file" => if p.name.ends_with("/runner.toml") { is_plain(p.name) } else { p.is_marked() },
+        "data" => p.detail != "" && p.detail == data_identity(p.name),
         "directory" => p.is_marked() || (p.detail == UNSIGNED && is_directory(p.name)),
         _ => p.is_there(),
     }
@@ -113,7 +114,11 @@ pub fn Part.is_marked(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
             lines_of("/etc/passwd", p.name).any({ l => l.split(":").len() == 7 && l.split(":")[4] == COMMENT })
         },
         "table" => is_table_ours(table_text(p.name)),
-        "directory" => is_directory(p.name) && is_plain("${p.name}/$SIGN_FILE") && text_of("${p.name}/$SIGN_FILE").trim() == COMMENT,
+        "directory" => {
+            if !is_directory(p.name) || !is_plain("${p.name}/$SIGN_FILE") { return false }
+            let sign = text_of("${p.name}/$SIGN_FILE")
+            sign.trim() == COMMENT || sign.starts_with("$COMMENT ")
+        },
         "file" => {
             if !is_plain(p.name) { return false }
             let text = text_of(p.name)
@@ -138,7 +143,7 @@ pub fn Part.for_person(p: Part) -> str {
         "table" => "the table \"inet ${p.name}\" of nftables (sudo nft delete table inet ${p.name})",
         // The record says that setup made it, and it does not look like that any more.
         "file" if p.is_made => "${p.name}, which setup made and which is another file now (if somebody needs it, move it away. If it is only damaged, delete it: setup writes a new one)",
-        "directory" if p.is_made => "${p.name}, which setup made and which is without its file $SIGN_FILE now (if it is still the one of the runner: echo '$COMMENT' | sudo tee ${p.name}/$SIGN_FILE. Otherwise move it away)",
+        "directory" if p.is_made => "${p.name}, which is missing its original $SIGN_FILE (check the mount and restore the original files)",
         _ => p.name.clone(),
     }
 }
@@ -158,7 +163,7 @@ pub fn parts_of(n: Names, has_ca: bool) -> Vec<Part> {
 /// The files of systemd, in the order in which they are written.
 pub fn Names.unit_files(n: Names) -> Vec<str> {
     let out = [m.file.clone() for m in n.mounts()]
-    for path in [n.slice_file(), n.jobs_file(), n.fence_file(), n.unit_file()] { out.push(path.clone()) }
+    for path in [n.storage_file(), n.slice_file(), n.jobs_file(), n.fence_file(), n.unit_file()] { out.push(path.clone()) }
     out
 }
 
@@ -177,7 +182,7 @@ pub fn with_parts(n: Names, w: Wanted) -> Wanted needs { bs.system.Programs, std
     let account = account_of(n)
     let range = range_of(n)
     for p in parts_of(n, w.has_ca) {
-        if !p.is_there() || p.name == n.fence_file() { continue }
+        if (n.forget_data && p.kind == "directory") || !p.is_there() || p.name == n.fence_file() || p.name == n.storage_file() { continue }
         let detail = match p.kind {
             "group" | "account" => if account is .Some(a) { if p.kind == "group" { "${a.gid}" } else { "${a.uid}:${a.gid}" } } else { continue },
             "subuid" | "subgid" => if range is .Some(r) { if r.count != RANGE { continue } else { "${r.first}:${r.count}" } } else { continue },
@@ -221,6 +226,101 @@ priv fn beside_parts(n: Names, w: Wanted, removing: bool) -> Vec<str> needs { st
     out
 }
 
+/// The disks and the two directories that stay visible on the host. A mounted
+/// home or state hides the mount point, so those can only be removed when empty.
+priv fn permanent_data(n: Names) -> Vec<str> { [n.disk(), n.state_disk(), n.root(), "${n.base()}/program"] }
+
+/// An operator can put another disk or directory under the same name after setup.
+/// The sign on the enclosing directory alone cannot identify that replacement.
+priv fn data_identity(path: str) -> str needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return ""
+    let parent = (try std.sys.Fs.lstat(parent_dir(path))).ok() ?? return ""
+    if parent.dev != st.dev { return "" }
+    if path.ends_with(".disk") || path.ends_with(".disk.new") {
+        if st.kind != .File || st.nlink != 1 { return "" }
+    } else if st.kind != .Dir { return "" }
+    "${st.inode}"
+}
+
+priv fn sign_text(id: str) -> str { if id == "" { "$COMMENT\n" } else { "$COMMENT $id\n" } }
+
+/// The record may describe an upgrade interrupted on either side of the
+/// atomic sign change. Only the old sign or the planned one is valid then.
+priv fn check_storage(n: Names, w: Wanted) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let path = "${n.base()}/$SIGN_FILE"
+    if !w.is_leaving && w.is_done && (!is_plain(n.disk()) || !is_plain(n.state_disk())) { fail missing_drive(n) }
+    if is_there(path) {
+        let raw = std.os.lstat(path) ?? fail foreign(path)
+        if !is_plain(path) || std.sys.stat_uid(raw) != 0 || std.sys.stat_meta(raw).mode & 18 != 0 { fail foreign(path) }
+    }
+    if w.storage_id == "" && w.pending_id == "" {
+        if is_there(path) && text_of(path) != sign_text("") { fail missing_drive(n) }
+        return
+    }
+    if w.is_leaving && w.storage_released && !is_there(path) && !data_paths(n, w).any({ p => is_there(p) }) { return }
+    let id = if w.storage_id == "" { w.pending_id.clone() } else { w.storage_id.clone() }
+    if id.len() != 32 || !bs.runner.is_hex(id) { fail foreign(n.mark()) }
+    if w.storage_id == "" && !w.is_done && !is_there(path) && (!is_there(n.base()) || waiting_for_sign(w, n)) { return }
+    if !is_plain(path) { fail missing_drive(n) }
+    let sign = text_of(path)
+    if sign != sign_text(id) && !(w.storage_id == "" && w.is_done && sign == sign_text("")) { fail missing_drive(n) }
+}
+
+priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    if n.forget_data { return }
+    check_storage(n, w)?
+    if n.dir == "" && w.storage_id == "" && w.pending_id == "" { return }
+    for path in [n.home(), n.state()] {
+        if is_there(path) && !is_directory(path) { fail foreign(path) }
+    }
+    for path in permanent_data(n) {
+        let staged = "$path.new"
+        let found = is_there(path)
+        if found && is_there(staged) { fail foreign(staged) }
+        if !found && !is_there(staged) {
+            if !w.is_leaving && w.part("data", path) is .Some(p) && p.is_made { fail missing_drive(n) }
+            continue
+        }
+        let current = if found { path.clone() } else { staged.clone() }
+        let raw = std.os.lstat(current) ?? fail foreign(current)
+        if std.sys.stat_uid(raw) != 0 { fail foreign(current) }
+        let p = w.part("data", path) ?? fail foreign(current)
+        if !found && !p.is_made && p.detail == "" && data_identity(staged) != "" {
+            let st = std.sys.Fs.lstat(staged) catch { _ => fail foreign(staged) }
+            if st.kind == .Dir || st.len == 0 { continue }
+        }
+        if p.detail == "" || p.detail != data_identity(current) { fail foreign(current) }
+    }
+}
+
+/// Nothing that setup will use may already be in a directory provided by the operator.
+/// Until the sign is in place a kill can leave only the plan and an unfinished sign.
+priv fn occupied(n: Names, first: bool, pending: str = "") -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(n.base()) ?? return [n.base()]
+    let out: Vec<str> = []
+    for entry in entries {
+        let path = "${n.base()}/${entry.name}"
+        if !first && entry.name == staged_for(SIGN_FILE) && is_plain(path) && sign_text(pending).starts_with(text_of(path)) { continue }
+        out.push(path)
+    }
+    out
+}
+
+priv fn data_paths(n: Names, w: Wanted) -> Vec<str> {
+    let paths = permanent_data(n)
+    paths.append_cloned([n.home(), n.state(), "${n.disk()}.new", "${n.state_disk()}.new"])
+    for path in [n.root(), "${n.base()}/program"] {
+        if w.part("data", path) is .Some(_) { paths.push("$path.new") }
+    }
+    paths
+}
+
+/// The directory existed before setup. A plan alone gives no right to its contents.
+priv fn waiting_for_sign(w: Wanted, n: Names) -> bool needs { std.sys.Fs } {
+    let part = w.part("directory", n.base()) ?? return false
+    w.keep_base && !part.is_made && !is_there("${n.base()}/$SIGN_FILE")
+}
+
 /// What is there with a name that setup needs and was not made by setup, for a person to read. If there is anything, setup
 /// changes nothing.
 pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, copenssl.Sys } {
@@ -231,12 +331,19 @@ pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, cop
     if record is .Whole(_) {
         for p in parts_of(n, w.has_ca || takes_ca) {
             if !p.is_there() { continue }
+            if p.kind == "directory" && waiting_for_sign(w, n) {
+                out.append_cloned(occupied(n, false, w.pending_id))
+                continue
+            }
             let known = w.part(p.kind, p.name) ?? p.clone()
             if w.part(p.kind, p.name) is .None || !known.is_ours() { out.push(known.for_person()) }
         }
         return out
     }
-    for p in parts_of(n, true) { if p.is_there() { out.push(p.for_person()) } }
+    for p in parts_of(n, true) {
+        if !p.is_there() { continue }
+        if p.kind == "directory" && n.dir != "" && record is .None { out.append_cloned(occupied(n, true)) } else { out.push(p.for_person()) }
+    }
     if is_there(n.etc()) { out.push(n.etc()) }
     if is_there(staged_for(n.base())) { out.push(staged_for(n.base())) }
     if is_there(n.group()) { out.push("the control group ${n.group()}, which a unit uses (systemctl status ${n.slice()})") }

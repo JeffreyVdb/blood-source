@@ -601,7 +601,7 @@ priv layer BlockingDnsWire(
     block_self: std.sync.Shared<std.sync.Atomic<u64>>,
 ): bs.hooks.Wire {
     fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
-    fn look_up(host: str, _limit_ms: u32, _owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
+    fn look_up(host: str, _limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
         if host == "git.self.example" {
             let _ = self_lookups.with { a => a.fetch_add(1, .Release) }
             let should_block = block_self.with { a => a.load(.Acquire) }
@@ -612,6 +612,7 @@ priv layer BlockingDnsWire(
             return [.V4(std.sys.Ipv4Addr.from_octets([93, 184, 216, 40]))]
         }
         let _ = lookups.with { a => a.fetch_add(1, .Release) }
+        if host == "prime.example.org" && owner == -1 { fail copenssl.Failure { kind: .Busy, why: "owner full" } }
         if host.starts_with("slow-dns-") {
             let _ = entered.send(1u8)
             let _ = try gate.recv()
@@ -667,6 +668,7 @@ test "bounds image DNS concurrency across balanced owner buckets and singlefligh
                 let primed = ImageProxy.fetch(sp, ep)?
                 Fetched.release(move primed)
                 assert self_lookups.with { a => a.load(.Acquire) } == 1
+                assert lookups.with { a => a.load(.Acquire) } == 2
 
                 // Hold MAX_CONCURRENT_DNS lookups and prove the next DNS lookup fails immediately.
                 scope {

@@ -1,16 +1,25 @@
-import { Show, untrack } from 'solid-js';
+import { createSignal, createUniqueId, Show, untrack } from 'solid-js';
 import * as t from '#texts/runners';
 import * as fields from '#texts/fields';
 import type { Machine } from '../../api/shapes-actions';
 import { createForm } from '../../app/form';
+import { CopyButton } from '../../design/CopyButton';
 import { Dialog } from '../../design/Dialog';
 import { FormError, NameField, SendButton, TextField } from '../../design/Field';
 import { inText } from '../../design/Name';
 import { toast } from '../../design/toast';
 import type { Place } from '../actions/settings-place';
 import { keepPlace } from '../settings/act';
+import {
+  buildUpdateCommand,
+  defaultSetupValues,
+  hasErrors,
+  validateSetup,
+  type SetupValues,
+} from './command';
 import { labelsIn } from './labels';
 import { changeRunner } from './RunnersSection';
+import { SetupOptions } from './SetupOptions';
 
 /** Whether jobs of people from outside may come to it. They wait for an approval all the same. */
 function TakesOutside(props: { of: Machine }) {
@@ -75,6 +84,11 @@ export function LetIn(props: { of: Machine; place: Place; onClose: () => void })
 /** What people call a machine, and which jobs it takes. */
 export function ChangeRunner(props: { of: Machine; place: Place; onClose: () => void }) {
   const back = keepPlace();
+  const commandLabelId = createUniqueId();
+  const [machineValues, setMachineValues] = createSignal<SetupValues>(defaultSetupValues('edit'));
+  const [machineAdvanced, setMachineAdvanced] = createSignal(false);
+  const machineErrors = () => validateSetup(machineValues(), 'edit');
+  const updateCommand = () => buildUpdateCommand(machineValues());
   const { busy, at, submit } = createForm<
     'runner-name' | 'runner-description' | 'runner-labels' | 'takes-outside'
   >({
@@ -126,6 +140,31 @@ export function ChangeRunner(props: { of: Machine; place: Place; onClose: () => 
           </button>
         </div>
       </form>
+      <details class="more runner-machine-section">
+        <summary>{t.machineSettings}</summary>
+        <div class="runner-machine-body">
+          <p class="muted runner-note">{t.machineSettingsAbout}</p>
+          <SetupOptions
+            mode="edit"
+            values={machineValues()}
+            errors={machineErrors()}
+            onChange={setMachineValues}
+            advancedOpen={machineAdvanced()}
+            onAdvancedToggle={setMachineAdvanced}
+          />
+          <Show when={!hasErrors(machineErrors())} fallback={<FormError text={t.fixOptions} />}>
+            <div class="runner-command-group" role="group" aria-labelledby={commandLabelId}>
+              <span class="runner-command-label" id={commandLabelId}>
+                {t.machineCommandLabel}
+              </span>
+              <div class="runner-command">
+                <pre tabindex="0">{updateCommand()}</pre>
+                <CopyButton text={updateCommand()} label={t.copyUpdateCommand} />
+              </div>
+            </div>
+          </Show>
+        </div>
+      </details>
     </Dialog>
   );
 }

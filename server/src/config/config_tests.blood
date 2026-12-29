@@ -164,7 +164,7 @@ test "the public address is scheme and host" {
     assert read_public_url("https://Git.Example.com/") == Result<Option<str>, str>.Ok(.Some("https://git.example.com"))
     assert read_public_url("http://localhost:3000") == Result<Option<str>, str>.Ok(.Some("http://localhost:3000"))
     assert read_public_url("") == Result<Option<str>, str>.Ok(.None)
-    for bad in ["git.example.com", "ftp://a", "https://", "https://a/b", "https://a?b", "https://a#b", "https://u:p@a", "javascript:alert(1)", "https://a b"] {
+    for bad in ["git.example.com", "ftp://a", "https://", "https://a/b", "https://a?b", "https://a#b", "https://u:p@a", "javascript:alert(1)", "https://a b", "https://a'b", "https://a$$b"] {
         assert read_public_url(bad).is_err()
     }
 }

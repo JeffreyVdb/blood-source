@@ -403,14 +403,14 @@ priv fn decrement_host(mut st: Slots, host: str) {
 /// Allocates a DNS slot and dynamically assigns an owner bucket in `{-1, -2}` (at most 4 per bucket,
 /// 8 total of `copenssl`'s 24 owner slots), avoiding hash collisions across distinct hosts while
 /// leaving webhooks and OIDC permanently isolated.
-priv fn try_enter_dns(slots: std.sync.Shared<std.sync.Mutex<Slots>>) -> Option<i64> {
+priv fn try_enter_dns(slots: std.sync.Shared<std.sync.Mutex<Slots>>, busy: i64 = 0) -> Option<i64> {
     slots.with_mutex({ mut st =>
         if st.dns_b1 + st.dns_b2 >= MAX_CONCURRENT_DNS { return Option<i64>.None }
-        if st.dns_b1 < DNS_PER_BUCKET {
+        if busy != -1 && st.dns_b1 < DNS_PER_BUCKET {
             st.dns_b1 += 1
             return Option<i64>.Some(-1)
         }
-        if st.dns_b2 < DNS_PER_BUCKET {
+        if busy != -2 && st.dns_b2 < DNS_PER_BUCKET {
             st.dns_b2 += 1
             return Option<i64>.Some(-2)
         }
@@ -589,6 +589,13 @@ priv fn do_hops(
         let dns_owner = try_enter_dns(slots) ?? fail .TooBusy
         let dns_result = try bs.hooks.Wire.look_up(place.host, connect_ms, dns_owner)
         leave_dns(slots, dns_owner)
+        // A timed-out resolver can still hold its native place. Busy means
+        // no lookup started, so ask the other owner for a place.
+        if dns_result is .Err(copenssl.Failure { kind: .Busy, .. }) {
+            let other = try_enter_dns(slots, dns_owner) ?? fail .TooBusy
+            dns_result = try bs.hooks.Wire.look_up(place.host, connect_ms, other)
+            leave_dns(slots, other)
+        }
         let found = match dns_result {
             .Ok(v) => v,
             .Err(copenssl.Failure { kind: .Busy, .. }) => fail .TooBusy,

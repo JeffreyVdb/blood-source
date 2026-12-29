@@ -158,6 +158,9 @@ priv fn canonical_target_path(path: str) -> str needs { bs.system.Programs } {
 pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: Option<str>) -> Mode needs { std.sys.Fs, bs.system.Programs } {
     let has_unit = has_server_systemd_unit()
     let resolved = canonical_target_path(exe_path)
+    if (!force_runner || as_name is .None) && resolved.ends_with("/program/blood-source") {
+        if bs.runner.setup.runner_at(resolved) is .Some(name) { return .Runner { name } }
+    }
     let base_mode = detect_mode(resolved, force_runner, as_name, has_unit)
     if base_mode is .Standalone { .. } && has_unit {
         if bs.system.file_identity("/usr/bin/blood-source") is .Some(server_id) {
@@ -398,7 +401,11 @@ priv fn installed_version(mode: Mode) -> BinaryVersion needs { std.sys.Fs, std.o
     let current = BinaryVersion { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT }
     let path = match mode {
         .ManagedServer => return current,
-        .Runner { name } => "/var/lib/$name/program/blood-source",
+        .Runner { name } => {
+            let base = bs.runner.setup.Names.new(name) ?? fail Trouble { what: "Invalid runner installation name.", kind: .Misused }
+            let n = bs.runner.setup.host_names(base) catch { t => fail Trouble { what: t.what.clone(), next: t.next.clone(), kind: .NotAllowed } }
+            n.program()
+        },
         .Standalone { path } => path.clone(),
     }
     if !trusted_program(path) {
