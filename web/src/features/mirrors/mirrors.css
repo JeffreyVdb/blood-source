@@ -8,6 +8,9 @@
   align-items: center;
   gap: 2px var(--s3);
 }
+.mirror-state .state {
+  white-space: normal;
+}
 .mirror-address {
   color: var(--muted);
   overflow-wrap: anywhere;

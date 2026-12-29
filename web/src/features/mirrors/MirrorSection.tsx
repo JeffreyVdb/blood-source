@@ -1,5 +1,5 @@
 import { useNavigate } from '@solidjs/router';
-import { createSignal, Show } from 'solid-js';
+import { createMemo, createSignal, Show } from 'solid-js';
 import * as t from '#texts/mirrors';
 import { forgetOnLeaving } from '../../api/page';
 import type { Repo } from '../../api/shapes';
@@ -17,6 +17,13 @@ import { MirrorWay } from './MirrorWay';
 import { MirrorState, needsKey, useProgress } from './parts';
 import { changeMirror, mirrorAddress, mirrorsAddress, shortAddress } from './place';
 
+/**
+ * What was there last. A dialog on the screen still reads the mirror or the key that it has just
+ * ended, and what `Show` hands down cannot be read any more by then.
+ */
+const createLast = <T,>(now: () => T | null | undefined) =>
+  createMemo<T | null | undefined>((before) => now() ?? before);
+
 /** One mirror: how it goes, the keys on both sides, its settings, and the end of it. */
 export default function MirrorSection(props: { data: MirrorsData }) {
   const repo = () => props.data.repo;
@@ -27,9 +34,10 @@ export default function MirrorSection(props: { data: MirrorsData }) {
     },
     () => [props.data.mirrors.mirror],
   );
+  const last = createLast(() => props.data.mirrors.mirror);
   return (
     <Show when={props.data.mirrors.mirror} fallback={<NoMirror repo={repo()} />}>
-      {(mirror) => <One repo={repo()} mirror={mirror()} isServerOff={!props.data.mirrors.on} />}
+      <One repo={repo()} mirror={last()!} isServerOff={!props.data.mirrors.on} />
     </Show>
   );
 }
@@ -51,6 +59,7 @@ function NoMirror(props: { repo: Repo }) {
 function One(props: { repo: Repo; mirror: Mirror; isServerOff: boolean }) {
   const isPull = () => props.mirror.direction === 'pull';
   const mayChange = () => !props.repo.archived && !props.isServerOff;
+  const offered = createLast(() => props.mirror.offered_key);
   const refused = () => (props.repo.archived ? t.archived : t.serverOff);
   return (
     <>
@@ -59,14 +68,12 @@ function One(props: { repo: Repo; mirror: Mirror; isServerOff: boolean }) {
         <NotOffered>{refused()}</NotOffered>
       </Show>
       <Show when={props.mirror.offered_key}>
-        {(offered) => (
-          <KeyChanged
-            repo={props.repo}
-            mirror={props.mirror}
-            offered={offered()}
-            mayChange={mayChange()}
-          />
-        )}
+        <KeyChanged
+          repo={props.repo}
+          mirror={props.mirror}
+          offered={offered()!}
+          mayChange={mayChange()}
+        />
       </Show>
       <Syncs repo={props.repo} mirror={props.mirror} mayChange={mayChange()} />
       <Show when={props.mirror.public_key}>
@@ -133,7 +140,7 @@ function Syncs(props: { repo: Repo; mirror: Mirror; mayChange: boolean }) {
     const { repo, mirror } = props;
     void act.run('off', () => turn(repo, mirror, false), t.switchedOff);
   };
-  const next = () => (props.mayChange && !props.mirror.offered_key ? props.mirror.next_at : null);
+  const goesOn = () => props.mayChange && props.mirror.is_active && !props.mirror.offered_key;
   return (
     <Part title={t.syncs}>
       <FormError text={act.error()} />
@@ -203,11 +210,14 @@ function Syncs(props: { repo: Repo; mirror: Mirror; mayChange: boolean }) {
             </div>
           )}
         </Show>
-        <Show when={props.mirror.is_active}>
+        <Show when={goesOn()}>
           <div>
             <dt>{t.next}</dt>
             <dd>
-              <Show when={next()} fallback={props.mirror.on_push ? t.afterPushes : t.whenAsked}>
+              <Show
+                when={props.mirror.next_at}
+                fallback={props.mirror.on_push ? t.afterPushes : t.whenAsked}
+              >
                 {(at) => <Time at={at()} />}
               </Show>
             </dd>

@@ -49,3 +49,6 @@
   flex-wrap: wrap;
   gap: var(--s2);
 }
+.filling .state {
+  white-space: normal;
+}

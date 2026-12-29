@@ -17969,7 +17969,7 @@ msgstr ""
 
 #. When a mirror syncs. {interval} is such as “Every day” or “Every 8 hrs”.
 msgctxt "mirrors.afterPushesAnd"
-msgid "After pushes, and besides: {interval}"
+msgid "After pushes. {interval}."
 msgstr ""
 
 #. Heading above the form for a new mirror.

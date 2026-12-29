@@ -3,7 +3,7 @@ import * as t from '#texts/mirrors';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 const load = (name: keyof typeof import('./pages')) =>
-  sectionPage(lazy(() => import('./pages').then((pages) => ({ default: pages[name] }))));
+  sectionPage<never>(lazy(() => import('./pages').then((pages) => ({ default: pages[name] }))));
 
 /** The pages of mirrors in the settings of a repository: the list, a new one, and one of them. */
 export const MIRROR_SECTIONS: Section[] = [
