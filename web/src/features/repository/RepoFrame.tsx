@@ -2,8 +2,7 @@ import { useLocation, useParams, type RouteSectionProps } from '@solidjs/router'
 import * as t from '#texts/repository';
 import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
 import { fetchPage } from '../../api/page';
-import type { OfRepo, Point, Repo } from '../../api/shapes';
-import type { HomeAnswer } from '../../api/shapes-source';
+import type { HomeData, OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
 import { accountAddress, pointAddress, repoAddress, repoPicture } from '../../app/addresses';
 import { Extra } from '../../app/Extra';
@@ -12,7 +11,6 @@ import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { isPhone } from '../../design/media';
 import { Tabs, type Tab } from '../../design/Tabs';
-import { LicenceLinks } from '../source/LicenceLinks';
 
 const GoToFile = lazy(() => import('./GoToFile'));
 const Follow = lazy(() => import('../following/Follow'));
@@ -24,7 +22,7 @@ const Follow = lazy(() => import('../following/Follow'));
 export default function RepoFrame(props: RouteSectionProps) {
   const params = useParams<{ owner: string; repo: string }>();
   const location = useLocation();
-  const page = usePage<(OfRepo & { point?: Point }) | HomeAnswer>();
+  const page = usePage<(OfRepo & { point?: Point }) | HomeData>();
   const home = () => `/${encodeURIComponent(params.owner)}/${encodeURIComponent(params.repo)}`;
 
   // Known from another page of the repository, when this one has no answer yet, or none at all.
@@ -37,13 +35,6 @@ export default function RepoFrame(props: RouteSectionProps) {
     return known ?? (from?.home === home() ? from.repo : undefined);
   });
   const point = () => page().data?.point;
-  // With no description to follow, the licence shares the row with Star and Watch.
-  const withoutDescription = () => {
-    const data = page().data;
-    return data && 'page' in data && data.page === 'home' && !data.repo.description
-      ? data
-      : undefined;
-  };
   createEffect(
     () =>
       page().error?.status === 404 && !repo() && location.pathname !== home() ? home() : undefined,
@@ -74,9 +65,14 @@ export default function RepoFrame(props: RouteSectionProps) {
       });
     }
     if (now.has.code && !now.empty) {
+      // On phones, keep the total with Commits and leave the branch row for the licence.
+      const data = page().data;
+      const commits =
+        isPhone() && data && 'page' in data && data.page === 'home' ? data.commits : null;
       list.push(
         {
           words: t.commits,
+          count: commits ?? undefined,
           icon: 'commit',
           to: pointAddress(now, here, '', 'commits'),
           current: /^\/(commits?|graph)(\/|$)/.test(rest),
@@ -210,11 +206,7 @@ export default function RepoFrame(props: RouteSectionProps) {
       <Show when={repo()}>
         {(repo) => (
           <div class="repo-head">
-            <Name
-              repo={repo()}
-              atHome={path() === home() || path() === home() + '/'}
-              brief={withoutDescription()}
-            />
+            <Name repo={repo()} atHome={path() === home() || path() === home() + '/'} />
             <Tabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
           </div>
         )}
@@ -234,14 +226,14 @@ function RepoPicture(props: { repo: Repo }) {
   return (
     <Show
       when={repoPicture(props.repo)}
-      fallback={<Icon name={props.repo.private ? 'lock' : 'repo'} />}
+      fallback={props.repo.private ? <Icon name="lock" /> : !isPhone() && <Icon name="repo" />}
     >
       {(address) => <img class="repo-picture" src={address()} alt="" width="28" height="28" />}
     </Show>
   );
 }
 
-function Name(props: { repo: Repo; atHome: boolean; brief?: HomeAnswer }) {
+function Name(props: { repo: Repo; atHome: boolean }) {
   return (
     <div class="repo-name">
       <RepoPicture repo={props.repo} />
@@ -266,11 +258,6 @@ function Name(props: { repo: Repo; atHome: boolean; brief?: HomeAnswer }) {
       </Show>
       {/* Its place is kept, and on a phone it is only on the first page. */}
       <div class={['follow', { 'wide-only': !props.atHome }]}>
-        <Show when={props.brief}>
-          {(data) => (
-            <LicenceLinks repo={data().repo} point={data().point} licences={data().licences} />
-          )}
-        </Show>
         <Extra>
           <Follow repo={props.repo} />
         </Extra>

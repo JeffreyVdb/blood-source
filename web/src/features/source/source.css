@@ -8,16 +8,6 @@
 .about:empty {
   display: none;
 }
-.follow:has(> .licences) {
-  flex: 1 1 auto;
-  min-width: 0;
-  align-items: center;
-}
-.follow > .licences {
-  margin-inline-end: auto;
-  font-size: var(--t-body);
-  max-width: 100%;
-}
 .begin {
   display: grid;
   gap: var(--s5);
@@ -109,16 +99,20 @@
   max-width: calc(100% - var(--s3));
 }
 @media (max-width: 640px) {
-  .follow:has(> .licences) {
-    flex-basis: 100%;
+  /* The licence shares the branch row when there is no description. */
+  .source-tools:has(> .licences):not(:has(.source-tools-end > a)) {
     flex-wrap: nowrap;
   }
-  .follow > .licences {
-    min-width: 0;
-    font-size: var(--t-small);
+  .source-tools > .licences {
+    flex: none;
+    max-width: 32%;
+    line-height: 1.25;
   }
-  .follow > .licences a {
-    text-decoration: underline;
+  .source-tools > .licences .licence {
+    min-height: var(--control);
+  }
+  .source-tools .licence.none > .icon {
+    display: none;
   }
   .about {
     gap: var(--s1) var(--s3);
@@ -129,5 +123,12 @@
   .repo-description .licence {
     vertical-align: middle;
     margin-inline-end: var(--s2);
+  }
+}
+@media (max-width: 419px) {
+  .source-tools:has(.source-tools-end > a) .licence > .icon,
+  .source-tools:has(> .licences) .ref-button > .icon:first-child,
+  .source-tools:has(> .licences) .source-tools-end > .button:not(.quiet) .icon {
+    display: none;
   }
 }

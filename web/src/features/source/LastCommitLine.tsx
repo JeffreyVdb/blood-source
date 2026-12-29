@@ -4,7 +4,7 @@ import { commitAddress, shortId } from '../../app/addresses';
 import { Author } from '../../design/Avatar';
 import { Time } from '../../design/Time';
 
-/** The commit that changed something last, on one line. */
+/** The commit that changed something last, above the files. */
 export function LastCommitLine(props: { repo: Repo; commit: CommitLine; vessel?: boolean }) {
   const address = () => commitAddress(props.repo, props.commit.id);
   return (
@@ -13,12 +13,13 @@ export function LastCommitLine(props: { repo: Repo; commit: CommitLine; vessel?:
       <a class="last-subject" href={address()}>
         {props.commit.subject}
       </a>
-      <span class="last-when">
-        <a class="last-id" href={address()} aria-label={t.commit({ id: shortId(props.commit.id) })}>
-          <code>{shortId(props.commit.id)}</code>
-        </a>
+      <a class="last-when" href={address()}>
+        <span class="sr">{t.commit({ id: shortId(props.commit.id) })} </span>
+        <code class="last-id" aria-hidden="true">
+          {shortId(props.commit.id)}
+        </code>
         <Time at={props.commit.committed_at} />
-      </span>
+      </a>
     </header>
   );
 }
