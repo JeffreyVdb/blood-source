@@ -15,17 +15,35 @@ export interface Tab {
 }
 
 /** Links to the parts of something. On a phone they go off the edge, with the current one in view. */
-export function Tabs(props: { label: string; tabs: Tab[] }) {
+export function Tabs(props: {
+  label: string;
+  tabs: Tab[];
+  onOverflow?: (overflow: boolean) => void;
+}) {
   let nav: HTMLElement | undefined;
+  const reveal = () => {
+    const current = nav?.querySelector<HTMLElement>('[aria-current]');
+    if (!nav || !current) return;
+    const tab = current.getBoundingClientRect();
+    const bounds = nav.getBoundingClientRect();
+    if (tab.left < bounds.left || tab.right > bounds.right)
+      nav.scrollLeft += (tab.left + tab.right - bounds.left - bounds.right) / 2;
+  };
   createEffect(
-    () => props.tabs.find((tab) => tab.current)?.words,
+    () => props.tabs,
     () => {
-      const current = nav?.querySelector<HTMLElement>('[aria-current]');
-      if (!nav || !current) return;
-      const tab = current.getBoundingClientRect();
-      const bounds = nav.getBoundingClientRect();
-      if (tab.left < bounds.left || tab.right > bounds.right)
-        nav.scrollLeft += (tab.left + tab.right - bounds.left - bounds.right) / 2;
+      reveal();
+      const strip = nav;
+      const row = strip?.parentElement;
+      if (!props.onOverflow || !strip || !row || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => {
+        // Compare with the whole row so the extra button can disappear again.
+        props.onOverflow?.(strip.scrollWidth > row.clientWidth);
+        reveal();
+      });
+      observer.observe(strip);
+      for (const link of strip.children) observer.observe(link);
+      return () => observer.disconnect();
     },
   );
   return (

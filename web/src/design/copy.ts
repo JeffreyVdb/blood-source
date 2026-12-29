@@ -19,8 +19,12 @@ function copyTheOldWay(text: string): boolean {
   // Inside an open dialog or menu, what is outside can't have the focus.
   (before?.closest('dialog, [popover]') ?? document.body).append(area);
   area.select();
-  const done = document.execCommand('copy');
-  area.remove();
-  if (before instanceof HTMLElement) before.focus({ preventScroll: true });
-  return done;
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    if (before instanceof HTMLElement) before.focus({ preventScroll: true });
+  }
 }

@@ -1,6 +1,6 @@
 import { useLocation, useParams, type RouteSectionProps } from '@solidjs/router';
 import * as t from '#texts/repository';
-import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js';
 import { fetchPage } from '../../api/page';
 import type { HomeData, OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
@@ -9,6 +9,7 @@ import { Extra } from '../../app/Extra';
 import { RepoContext } from '../../app/repo';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
+import { Menu } from '../../design/Menu';
 import { isPhone } from '../../design/media';
 import { Tabs, type Tab } from '../../design/Tabs';
 
@@ -207,7 +208,7 @@ export default function RepoFrame(props: RouteSectionProps) {
         {(repo) => (
           <div class="repo-head">
             <Name repo={repo()} atHome={path() === home() || path() === home() + '/'} />
-            <Tabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
+            <RepoTabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
           </div>
         )}
       </Show>
@@ -218,6 +219,43 @@ export default function RepoFrame(props: RouteSectionProps) {
         </Show>
       </Loading>
     </RepoContext>
+  );
+}
+
+/** When the tabs scroll, keep a second way to reach even the last one. */
+function RepoTabs(props: { label: string; tabs: Tab[] }) {
+  const [overflow, setOverflow] = createSignal(false);
+  return (
+    <div class="repo-tabs">
+      <Tabs label={props.label} tabs={props.tabs} onOverflow={setOverflow} />
+      <Show when={overflow()}>
+        <Menu
+          class="bar-link"
+          button={
+            <>
+              {t.moreTabs}
+              <Icon name="down" />
+            </>
+          }
+          label={t.allTabs}
+          title={t.allTabs}
+          align="end"
+        >
+          <For each={props.tabs}>
+            {(tab) => (
+              <a
+                href={tab.to}
+                aria-current={tab.current ? 'page' : undefined}
+                rel={tab.isOutside ? 'nofollow noopener noreferrer external' : undefined}
+              >
+                <Icon name={tab.current ? 'check' : (tab.icon ?? 'arrow')} />
+                {tab.words}
+              </a>
+            )}
+          </For>
+        </Menu>
+      </Show>
+    </div>
   );
 }
 

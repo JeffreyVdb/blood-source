@@ -2,5 +2,5 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--nucleus);
+  color: var(--release);
 }

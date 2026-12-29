@@ -8,6 +8,7 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
     let me = bs.web.signed_in(call)?
     match section {
         "profile" => profile(mut call, me)?,
+        "appearance" => bs.web.page.reply(mut call, Appearance { page: PAGE, section: "appearance" })?,
         "emails" => emails(mut call, me)?,
         "sign-in" => ways_in(mut call, me)?,
         "tokens" => {
@@ -38,6 +39,10 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
         _ => fail bs.web.missing(),
     }
 }
+
+/// The choices themselves stay in the browser.
+@derive(std.Json)
+priv struct Appearance { page: str, section: str }
 
 @derive(std.Json)
 priv struct Secrets { page: str, section: str, shelf: bs.web.page.shelves.Shelf }

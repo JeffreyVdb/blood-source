@@ -6,12 +6,21 @@ import { Icon } from './Icon';
 const SAID_MS = 2000;
 
 /** Copies something, and says whether that worked. `label` says what: 'Copy the address'. */
-export function CopyButton(props: { text: string; label: string; class?: string }) {
+export function CopyButton(props: {
+  text: string;
+  label: string;
+  class?: string;
+  onResult?: (copied: boolean) => void;
+}) {
   const [said, setSaid] = createSignal<'copied' | 'notCopied'>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
   const copy = async () => {
-    setSaid((await copyText(props.text)) ? 'copied' : 'notCopied');
+    const text = props.text;
+    const copied = await copyText(text);
+    if (props.text !== text) return;
+    setSaid(copied ? 'copied' : 'notCopied');
+    props.onResult?.(copied);
     clearTimeout(timer);
     timer = setTimeout(() => setSaid(undefined), SAID_MS);
   };

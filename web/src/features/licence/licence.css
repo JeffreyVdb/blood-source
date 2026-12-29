@@ -47,7 +47,7 @@
 }
 .may .rule-mark {
   background: var(--pass);
-  color: var(--paper);
+  color: var(--sheet);
 }
 .must .rule-mark {
   border-radius: 6px;
@@ -55,8 +55,8 @@
   color: var(--clot);
 }
 .not .rule-mark {
-  border: 2px solid var(--clot);
-  color: var(--clot);
+  border: 2px solid var(--ink);
+  color: var(--ink);
 }
 .licence-more {
   padding-top: 0;
