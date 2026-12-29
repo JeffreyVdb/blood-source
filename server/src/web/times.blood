@@ -113,7 +113,7 @@ priv fn shapes_of(who: bs.access.Subject, all: Vec<bs.issues.Spent>, site: str) 
     for i in bs.web.issue_shapes(bs.web.from_work(try bs.issues.Issues.several(who, ids))?, site)? { issues.insert(i.id, i.clone()) }
     let people = bs.web.persons([t.account_id for t in all], site)?
     [TimeShape {
-        id: t.id, created: bs.web.time_text(t.spent_at), time: t.seconds, user_id: t.account_id, user_name: people.shape(.Some(t.account_id)).login,
+        id: t.id, created: bs.web.time_text(t.spent_at), time: t.seconds, user_id: t.account_id, user_name: people.display(t.account_id),
         issue_id: t.issue_id, issue: issues.lookup(t.issue_id),
     } for t in all]
 }

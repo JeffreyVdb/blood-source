@@ -176,6 +176,12 @@ pub fn persons(ids: Vec<i64>, site: str) -> Persons needs { bs.issues.Issues } f
     Persons { site: site.clone(), known }
 }
 
+/// Text fields have no separate login and display name.
+pub fn Persons.display(p: Persons, id: i64) -> str {
+    let user = p.shape(.Some(id))
+    if user.login == "" { user.full_name.clone() } else { user.login.clone() }
+}
+
 /// An account that was deleted, or that never was one, is a ghost, as in Forgejo.
 pub fn Persons.shape(p: Persons, id: Option<i64>) -> UserShape {
     if id is .Some(some) && p.known.lookup(some) is .Some(there) { return there }
