@@ -308,12 +308,13 @@ def publication(top):
         for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes"):
             assert not rows(f"SELECT 1 FROM {table}"), table
         assert not rows("SELECT id FROM events WHERE repository_id IS NOT NULL")
-        # A restart counts the default branch without producing a push.
-        # Wait for the durable tally before comparing the database.
-        with waiting.deadline("count the imported branch after restart", 45):
+        # Startup counts the branch and packs both Git trees. Packing writes
+        # their sizes and maintenance records in a separate transaction.
+        with waiting.deadline("count and pack the imported trees after restart", 45):
             while not rows("""SELECT 1 FROM repositories r JOIN refs f ON f.repository_id=r.id
                               JOIN commit_tallies t ON t.repository_id=r.id AND t.counted_to=f.target
-                              WHERE r.name='Red.Cell' AND f.name='refs/heads/' || r.default_branch"""):
+                              WHERE r.name='Red.Cell' AND f.name='refs/heads/' || r.default_branch
+                                AND NOT EXISTS(SELECT 1 FROM maintenance WHERE pushes_since>0)"""):
                 time.sleep(0.025)
         with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as store:
             # A scheduled task can advance while we compare. Still check
