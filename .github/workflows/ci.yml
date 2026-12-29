@@ -123,17 +123,12 @@ jobs:
         env: *checkout-network
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.14.0
-          package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/downloads
             ~/.cache/blood/v1/pkgs
-            ~/.npm
           key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
           restore-keys: |
             downloads-${{ runner.arch }}-
@@ -143,11 +138,12 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-unit-${{ runner.arch }}-
       - run: scripts/ci-prepare
-      - run: scripts/setup
+      - run: scripts/setup --no-web
       - run: scripts/check check lint test external
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         run: scripts/trim-objects
@@ -157,6 +153,7 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: ${{ steps.objects.outputs.cache-primary-key }}
 
   tests-arm64:
@@ -168,17 +165,12 @@ jobs:
         env: *checkout-network
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.14.0
-          package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/downloads
             ~/.cache/blood/v1/pkgs
-            ~/.npm
           key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
           restore-keys: |
             downloads-${{ runner.arch }}-
@@ -188,11 +180,12 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-unit-${{ runner.arch }}-
       - run: scripts/ci-prepare
-      - run: scripts/setup
+      - run: scripts/setup --no-web
       - run: scripts/check test
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         run: scripts/trim-objects
@@ -202,6 +195,7 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: ${{ steps.objects.outputs.cache-primary-key }}
 
   arm64:

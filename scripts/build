@@ -35,69 +35,6 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-pack_empty_web() {
-    if have node; then
-        "$root/scripts/pack-web" --empty
-        return
-    fi
-    python3 - "$root" <<'PY'
-import gzip, hashlib, os, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-target = root / "server" / "generated" / "web.inc"
-not_built = (
-    '<!doctype html>\n'
-    '<html lang="en">\n'
-    '<meta charset="utf-8">\n'
-    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-    '<title>Web interface not built: Blood Source</title>\n'
-    '<h1>The web interface is not in this build</h1>\n'
-    '<p>The server works, but it was built without its web interface.</p>\n'
-    '<p>To add it, run <code>npm ci</code> and <code>npm run build</code> in <code>web/</code>, '
-    'then <code>scripts/pack-web</code>, and build the server again.</p>\n'
-    '</html>\n'
-).encode()
-files = [
-    ("/index.html", "text/html; charset=utf-8", not_built),
-    ("/licences.txt", "text/plain; charset=utf-8", (root / "THIRD-PARTY-NOTICES.md").read_bytes()),
-]
-def literal(raw):
-    if not raw:
-        return '""'
-    return "\n".join(
-        '"' + "".join(f"\\{b:03o}" for b in raw[i:i + 64]) + '"'
-        for i in range(0, len(raw), 64)
-    )
-def pack_gz(raw):
-    buf = bytearray(gzip.compress(raw, compresslevel=9, mtime=0))
-    buf[9] = 255
-    return bytes(buf)
-data, table = [], []
-for idx, (path, ctype, plain) in enumerate(files):
-    gz = pack_gz(plain)
-    forms = [plain, gz if len(gz) < len(plain) * 0.95 else None, None]
-    cells = []
-    for fidx, form in enumerate(forms):
-        if form is None:
-            cells.append('{0, 0, ""}')
-        else:
-            data.append(f"static const unsigned char web_{idx}_{fidx}[] =\n{literal(form)};")
-            digest = hashlib.sha256(form).hexdigest()[:32]
-            cells.append(f'{{web_{idx}_{fidx}, {len(form)}, "{digest}"}}')
-    table.append(f'  {{"{path}", "{ctype}", 0, {{{", ".join(cells)}}}}},')
-target.parent.mkdir(parents=True, exist_ok=True)
-tmp = target.with_name(f"{target.name}.new.{os.getpid()}")
-tmp.write_text(
-    "/* Made by scripts/build --no-web. Do not edit. */\n"
-    + "\n".join(data) + "\n"
-    + "static const struct web_file web_files[] = {\n"
-    + "\n".join(table) + "\n};\n",
-    encoding="utf-8",
-)
-tmp.replace(target)
-print("Packed a page that says the web interface was not built.")
-PY
-}
-
 # The oldest processors that Enterprise Linux 9 runs on, so that the binary asks for no more than
 # the system does. Blood's own defaults are higher: x86-64-v3, and armv8.2-a on arm64.
 # "generic" is armv8-a, where atomic operations look for the faster instructions of
@@ -116,21 +53,37 @@ case $web in
     build) build_web ;;
     empty) pack_empty_web ;;
     packed)
-        if [ ! -f "$root/web/dist/index.html" ] || [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ]; then
-            die "the web interface is not packed. Run scripts/check web, or leave --packed-web out."
-        fi
+        python3 - "$root" <<'PY' || die "the web interface is not packed or is out of date. Run scripts/check web, or leave --packed-web out."
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+dist = root / "web" / "dist"
+notices = root / "THIRD-PARTY-NOTICES.md"
+inc = root / "server" / "generated" / "web.inc"
+stamp = root / "build" / "web.packed"
+if not (dist / "index.html").is_file() or not notices.is_file() or not inc.is_file() or not stamp.is_file():
+    sys.exit(1)
+recorded = stamp.read_text(encoding="utf-8").strip()
+if not recorded.startswith("packed "):
+    sys.exit(1)
+files = [
+    ("/" + p.relative_to(dist).as_posix(), p.read_bytes())
+    for p in dist.rglob("*") if p.is_file()
+]
+files.append(("/licences.txt", notices.read_bytes()))
+files.sort(key=lambda item: item[0])
+h = hashlib.sha256()
+for path, raw in files:
+    h.update(f"{path}\0{len(raw)}\0".encode("utf-8"))
+    h.update(raw)
+inc_bytes = inc.read_bytes()
+h.update(f"web.inc\0{len(inc_bytes)}\0".encode("utf-8"))
+h.update(inc_bytes)
+if recorded != f"packed {h.hexdigest()}":
+    sys.exit(1)
+PY
         ;;
 esac
-sysroot=$("$root/scripts/sysroot" "$target")
-
-# Blood starts the program in BLOOD_CC as its C compiler and linker. The name has to be "clang".
-mkdir -p "$build_dir/cc/$target"
-cat > "$build_dir/cc/$target/clang.$$" <<END
-#!/bin/sh
-exec "$(command -v clang)" --sysroot="$sysroot" "\$@"
-END
-chmod +x "$build_dir/cc/$target/clang.$$"
-mv "$build_dir/cc/$target/clang.$$" "$build_dir/cc/$target/clang"
+cc=$(prepare_cc "$target")
 
 name=$target
 [ "$mode" = release ] || name=$target-dev
@@ -141,7 +94,7 @@ entry=$(manifest_field "$root/server/package.blood" entry)
 # Settings from the shell of whoever builds must not change the result.
 unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELOCS
 # Loaders before glibc 2.36 do not know packed relocations (DT_RELR).
-export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
+export BLOOD_NO_RELR=1 BLOOD_CC="$cc" BLOOD_CPU=$cpu
 cd "$root"
 blood --frozen --db "$build_dir/db/$name" build --target "$target" "--$mode" "$entry" -o "$out"
 say "$out ($cpu)"

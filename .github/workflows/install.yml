@@ -111,9 +111,9 @@ jobs:
           restore-keys: |
             objects-build-${{ runner.arch }}-
       - run: scripts/ci-prepare
-      - run: scripts/setup --tools
+      - run: scripts/setup --tools --no-web
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
-      - run: scripts/build --packed-web
+      - run: scripts/build --no-web
       - run: scripts/build-helpers
       - name: Build the old version
         if: steps.old.outputs.cache-hit != 'true'

@@ -71,12 +71,15 @@ pub shareable service Trade {
     /// Does a job. `given` is the directory of the order, and `place` the one for all that is written. Every process that it
     /// starts has to inherit the open file `claim`, see [[bs.vcs.Repository.claim]]. Answers what came of it.
     fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error };
+    /// How long to wait before the next try after a crash. Production uses [[default_pause]].
+    fn pause_after(tries: u64) -> i64;
 }
 
 /// No kind of job is there yet.
 pub layer Trade.None: Trade {
     fn knows(kind: str) -> bool { false }
     fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } { fail bs.vcs.Error.WrongKind }
+    fn pause_after(tries: u64) -> i64 { default_pause(tries) }
 }
 
 /// What doing a job needs.
@@ -326,7 +329,7 @@ pub enum Turn {
 pub const MOST_TRIES: u64 = 4
 
 /// How long to wait before the next try, after so many.
-priv fn pause_after(tries: u64) -> i64 { match tries { 0 => 0, 1 => 1000, 2 => 4000, _ => 16_000 } }
+pub fn default_pause(tries: u64) -> i64 { match tries { 0 => 0, 1 => 1000, 2 => 4000, _ => 16_000 } }
 
 /// Whether somebody is doing a job just now, as far as the worker says.
 pub fn is_claimed(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
@@ -374,7 +377,7 @@ pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     let begin = std.sys.Clock.now()
     let tries = tries_of(l, name)
     if tries > 0 && tries < MOST_TRIES {
-        let left = pause_after(tries) - since_last_try(place)
+        let left = Trade.pause_after(tries) - since_last_try(place)
         if left > 0 { return .Wait(left) }
     }
     let noted = tries >= MOST_TRIES || (try note_try(place)).is_ok()

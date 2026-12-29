@@ -7,5 +7,49 @@ set -euo pipefail
 [ -n "${CI:-}" ] || die "scripts/trim-objects throws away compiled code and is only for CI."
 use_blood
 cd "$root"
-blood cache prune --max-gb 1
-find build/db/*/k2-objects -type f -mtime +7 -delete
+blood cache prune --max-gb "${BLOOD_TRIM_MAX_GB:-1}"
+python3 - "$build_dir/db" <<'PY'
+import pathlib, sys, time
+
+db = pathlib.Path(sys.argv[1])
+if not db.is_dir():
+    sys.exit(0)
+cutoff = time.time() - 7 * 86400
+
+def cap_dir(directory, high_mb, low_mb, skip_subdir=None):
+    if not directory.is_dir():
+        return
+    files = []
+    total = 0
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            continue
+        if st.st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+            continue
+        if skip_subdir and skip_subdir in path.relative_to(directory).parts:
+            continue
+        files.append((st.st_mtime, st.st_size, path))
+        total += st.st_size
+    if total <= high_mb * 1024 * 1024:
+        return
+    files.sort(key=lambda item: item[0])
+    target = low_mb * 1024 * 1024
+    for _, size, path in files:
+        if total <= target:
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+
+for entry in sorted(db.iterdir()):
+    if not entry.is_dir():
+        continue
+    # Keep tiny object_receipt/*.k2r files (<1 MiB total) so cached objects stay reusable,
+    # while capping accumulated per-push .v5/.v3/.o files so CI caches never bloat past ~150 MiB/db.
+    cap_dir(entry / "k2-objects", high_mb=150, low_mb=110, skip_subdir="object_receipt")
+    cap_dir(entry / "k2-cache" / "presentations-v2", high_mb=60, low_mb=40)
+PY
