@@ -217,11 +217,13 @@ priv fn way_to(place: str, r: Remote, is_stranger: bool) -> Way needs { Machine 
     let known = "$place/${if is_stranger { OFFERED_HOSTS } else { KNOWN_HOSTS }}"
     let is_known = !is_stranger && r.host_key != ""
     if is_known || !(std.sys.Fs.exists(known) ?? false) { std.sys.Fs.write(known, std.bytes.of_str(if is_known { "$THE_HOST ${r.host_key}\n" } else { "" })) catch { e => fail system("write the key of a host", e) } }
+    // Leave time for the next checked address if this one never sends its greeting.
+    let connect_s = std.num.clamp<u64>(std.num.min(r.limit_ms, r.silence_ms) / 2000, 1, CONNECT_S)
     let options: Vec<str> = [
         "HostName=${r.addresses[0]}", "HostKeyAlias=$THE_HOST", "CheckHostIP=no", "UserKnownHostsFile=${ssh_path(known)?}", "GlobalKnownHostsFile=/dev/null",
         "StrictHostKeyChecking=${if is_known { "yes" } else { "accept-new" }}", "HashKnownHosts=no", "UpdateHostKeys=no", "VerifyHostKeyDNS=no",
         "BatchMode=yes", "IdentityAgent=none", "IdentitiesOnly=yes", "ControlMaster=no", "ControlPath=none", "ProxyCommand=none",
-        "ClearAllForwardings=yes", "PermitLocalCommand=no", "ConnectTimeout=$CONNECT_S", "ServerAliveInterval=30", "ServerAliveCountMax=4", "LogLevel=ERROR",
+        "ClearAllForwardings=yes", "PermitLocalCommand=no", "ConnectTimeout=$connect_s", "ServerAliveInterval=30", "ServerAliveCountMax=4", "LogLevel=ERROR",
     ]
     let key: i32 = -1
     if is_stranger {
@@ -250,14 +252,16 @@ pub const TOKEN_LOGIN: str = "x-access-token"
 /// address, `after` behind it.
 priv fn converse(repo: Option<Repository>, place: str, r: Remote, args: Vec<str>, after: Vec<str>, is_stranger: bool, claim: i32) -> Done needs { Machine } fails { Error } {
     if r.scheme != "ssh" || r.addresses.len() < 2 { return contact(repo, place, r, args, after, is_stranger, claim)? }
-    // Retry only before connecting. Once Git may have changed refs on the far side it must not be sent again.
+    // Retry only before the SSH greeting. Once Git may have changed refs on the far side it must not be sent again.
     let until = now_ns() + ns_of(r.limit_ms)
     for i in 0..r.addresses.len() {
         let left = std.u64.saturating_sub(until, now_ns()) / 1_000_000
         if left == 0 { break }
         let one = Remote { addresses: [r.addresses[i].clone()], limit_ms: left, ..r.clone() }
         let done = contact(repo, place, one, args, after, is_stranger, claim)?
-        if done.code == 0 || i + 1 == r.addresses.len() || !std.text.from_utf8_lossy(done.errors).lines().any({ l => l.starts_with("ssh: connect to host ") }) { return done }
+        if done.code == 0 || i + 1 == r.addresses.len() { return done }
+        let errors = std.text.from_utf8_lossy(done.errors)
+        if !errors.starts_with("ssh: connect to host ") && !errors.starts_with("Connection timed out during banner exchange") { return done }
     }
     fail Error.Mirror { reason: NO_ANSWER.clone() }
 }

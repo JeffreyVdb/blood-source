@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -242,15 +243,22 @@ def pull_and_push():
 
 def ssh_and_rights():
     """The host changes keys. Only the exact replacement confirmed by an administrator can be used."""
-    with worlds(lambda top: plain(top, ssh=True), lambda top: Here(top, **lookup(top))) as (there, here):
+    with worlds(lambda top: plain(top, ssh=True), lambda top: Here(top, BLOOD_SOURCE_MIRRORS_SILENCE_SECONDS="12", **lookup(top))) as (there, here):
         src, work = source(there, private=True)
         # sshd listens on the second checked address only.
         (here.top / "names").write_text("ssh.test 127.0.0.3 127.0.0.1\n")
         copy = here.pull(there.url("ada/src", "ada", "ssh").replace("127.0.0.1", "ssh.test"))["id"]
         mirror = here.mirror("bob/copy")
         there.ask("ada", "POST", "repos/ada/src/keys", {"title": "mirror", "key": mirror["public_key"], "read_only": True}, 201)
-        here.sync("bob/copy")
-        here.synced(copy)
+        # The first address accepts a connection but never sends an SSH greeting.
+        with socket.socket() as quiet:
+            quiet.bind(("127.0.0.3", there.sshd.port))
+            quiet.listen()
+            quiet.settimeout(45)
+            here.sync("bob/copy")
+            connection, _ = quiet.accept()
+        with connection:
+            here.synced(copy)
         assert here.check(copy) == there.refs(src)
         assert (here.top / "asked-ssh.test").read_text() == "x"
         old = here.mirror("bob/copy")["host_key"]["key"]
