@@ -803,6 +803,12 @@ class DataDirectory(Machine):
         self.cut_setup(setup, "staged sign")
         runner("remove", "--yes", check=True)
         self.assertEqual(sudo("ls", "-A", data, check=True).stdout, "")
+        # Removal can give up the sign before setup finished recording its ID.
+        self.cut_setup(setup, "storage signed")
+        self.cut_setup(["remove"], "disks removed")
+        self.assertTrue(json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["storage_released"])
+        runner("remove", "--yes", check=True)
+        self.assertEqual(sudo("ls", "-A", data, check=True).stdout, "")
         for path in ("root.new", "home.disk.new", "state.disk.new", "program.new"):
             self.cut_setup(setup, f"created {data}/{path}")
         self.interrupted("join", *setup, "--code", CODE)
@@ -867,6 +873,9 @@ class DataDirectory(Machine):
                 self.assertIn("missing", refused.stderr)
             self.assertEqual(sudo("cat", mark, check=True).stdout, record)
 
+        # After systemd unmounts the inner disks, the kernel can still have
+        # their backing files open until the last loop-device user goes away.
+        self.until(lambda: all(not sudo("losetup", "--associated", data / f"{name}.disk", check=True).stdout for name in ("home", "state")))
         sudo("umount", drive, check=True)
         missing()
         self.assertEqual(sudo("ls", "-A", drive, check=True).stdout, "")
@@ -888,7 +897,16 @@ class DataDirectory(Machine):
         extra = data / "other"
         sudo("touch", extra, check=True)
         self.addCleanup(sudo, "unlink", extra, check=True)
+        # Failed starts can leave the holder running. Stop it, then apply the fence's
+        # stop action to an empty slice so the next start has to create launch while frozen.
+        sudo("systemctl", "stop", f"{NAME}-jobs", check=True)
+        sudo("systemctl", "start", f"{TABLE}.slice", check=True)
+        runner("fence", "--hold", check=True)
+        sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch", check=True)
+        self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "1")
         sudo("systemctl", "start", NAME, check=True)
+        self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "0")
+        self.assertEqual(sudo("systemctl", "is-active", NAME, check=True).stdout.strip(), "active")
         runner("setup", "--yes", "--no-wait", check=True)
         removed = runner("remove", "--yes", check=True)
         self.assertIn(str(extra), removed.stderr)

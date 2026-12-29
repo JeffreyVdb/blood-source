@@ -893,7 +893,7 @@ priv fn drop_base(n: Names, w: Wanted) needs { Change } fails { Trouble } {
         Progress.reached("removed $path")
     }
     let rest = std.sys.Fs.list(base) catch { e => fail trouble_of("The directory of the runner cannot be read", e) }
-    if w.storage_id != "" && !w.storage_released {
+    if (w.storage_id != "" || w.pending_id != "") && !w.storage_released {
         let released = w.clone()
         released.storage_released = true
         write_mark(n, released)?

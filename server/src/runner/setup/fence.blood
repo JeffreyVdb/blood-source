@@ -46,9 +46,14 @@ pub fn raise(base: Names) -> (str, Vec<str>) needs { Host, std.os.Libc, copenssl
     let f = Fence { table: n.table(), uid: account.uid, ids, servers, resolvers: read_resolvers(text_of("/etc/resolv.conf")), routers, devices, near, refuse: w.refuse.clone() }
     let now = load(f, is_old_table(w))?
     place_helpers(n, account)?
-    open_way(n, account)?
-    if is_there(n.state_disk()) && !reserve(n.state_disk()) { notes.push("The room for ${n.state_disk()} cannot be reserved. If the disk of this machine gets full, logs can be lost.") }
+    // The holder may itself be frozen. Only after reading back the complete
+    // table can it run to make launch. Restore the hold on either start or reload.
     hold(n, false)?
+    if (try open_way(n, account)) is .Err(e) {
+        hold(n, true)?
+        fail e
+    }
+    if is_there(n.state_disk()) && !reserve(n.state_disk()) { notes.push("The room for ${n.state_disk()} cannot be reserved. If the disk of this machine gets full, logs can be lost.") }
     (now, notes)
 }
 
