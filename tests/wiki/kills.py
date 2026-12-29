@@ -158,12 +158,13 @@ def deleting(k):
     assert k.write("Home", "home") == 201
     [one] = k.wikis()
 
-    def back(_=None):
-        return k.call("POST", f"{OWN}/deleted-wikis/{one}/undelete", {})[0]
+    def back():
+        return k.call("POST", f"{OWN}/deleted-wikis/{one}/undelete", {})
 
     def there(n=None):
         if not k.wikis():
-            assert back() == 204
+            status, answer = back()
+            assert status == 204, (status, answer, n)
         assert k.pages() == {"Home": "home"}
 
     def gone(n=None):
@@ -176,8 +177,8 @@ def deleting(k):
 
     def restored(_, status, name):
         assert status in (0, 204) and (not status or k.wikis() == [one]), status
-        there()
-    return k.every_step(there, lambda _: k.call("DELETE", f"{OWN}/wiki")[0], deleted) + k.every_step(gone, back, restored)
+        there(name)
+    return k.every_step(there, lambda _: k.call("DELETE", f"{OWN}/wiki")[0], deleted) + k.every_step(gone, lambda _: back()[0], restored)
 
 
 def main():
