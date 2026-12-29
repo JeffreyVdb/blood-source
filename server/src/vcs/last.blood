@@ -30,6 +30,9 @@ priv fn find_last_commits(repo: Repository, at: ObjectId, path: TreePath, effort
         match try ask_last_modified(repo, at, path, effort) {
             // In some histories with merges Git 2.56 stops with "BUG: paths remaining beyond boundary".
             .Err(.Git { .. }) => (),
+            // Git 2.52 takes no paths: it drops the "--" before them and calls each an "unknown revision". If the
+            // directory really is not there, the other way says so.
+            .Err(.NotFound) => (),
             .Err(.TooSlow) => return LastCommits { found: [], is_cut: true },
             other => return other?,
         }
