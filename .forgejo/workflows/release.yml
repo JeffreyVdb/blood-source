@@ -1,20 +1,16 @@
-# Builds everything a release needs, and shows that it can be installed. docs/RELEASING.md explains it.
-#
-# It publishes only if all of this is true: a tag v<version> was pushed, the variable RELEASES of this
-# repository is "on", and the environment "release" has the signing key. None of these exists yet. In every
-# other run the files are signed with a key that is made for that run and thrown away, they are kept for
-# three days as artifacts of the run, and nothing else happens: no release, no image, no attestation.
+# Build native archives on Blood Source. Only disposable guests can test installation.
+# Sign and draft on a trusted machine after review. See docs/RELEASING.md.
 name: Release
 
 on:
   workflow_dispatch:
-  # Not for pull requests, which would get six more jobs. Start it by hand on the branch if you change it.
+  # Not for pull requests, which would get extra jobs. Start it by hand on the branch if you change it.
   # The paths count for main only, not for tags.
   push:
     branches: [main]
     tags: ["v[0-9]*"]
     paths:
-      - .github/workflows/release.yml
+      - .forgejo/workflows/release.yml
       - scripts/pack-release
       - scripts/pack-sbom
       - scripts/sign-release
@@ -33,21 +29,18 @@ defaults:
 # No job here uses a cache: what a pull request can write must not get into a release.
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+  build-x64:
+    name: Build linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix: &matrix
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
     env:
-      TARGET: ${{ matrix.target }}
-    steps:
+      TARGET: linux-x64
+    steps: &build
+      - name: Require both architectures and installation tests for a tag
+        if: github.ref_type == 'tag' && (vars.HAS_ARM64_RUNNER != 'true' || vars.HAS_INSTALL_GUEST != 'true')
+        run: |
+          echo "::error::Release tags need native runners and disposable installation guests."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -87,19 +80,34 @@ jobs:
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
+          name: release-${{ env.TARGET }}
           path: dist
           if-no-files-found: error
           retention-days: 3
 
+  build-arm64:
+    name: Build linux-arm64
+    if: vars.HAS_ARM64_RUNNER == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      TARGET: linux-arm64
+    steps: *build
+
   try:
+    if: vars.HAS_ARM64_RUNNER == 'true' && vars.HAS_INSTALL_GUEST == 'true'
     name: Install it on ${{ matrix.target }}
-    needs: build
+    needs: [build-x64, build-arm64]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix: *matrix
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -128,58 +136,3 @@ jobs:
           curl --fail --silent --show-error --retry 60 --retry-delay 1 --retry-max-time 60 --retry-all-errors http://127.0.0.1:3000/readyz
           podman logs blood-source 2>&1 | grep 'url=http://localhost:3000/setup#'
           podman stop blood-source
-
-  sign:
-    name: Sign
-    needs: [build, try]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && vars.RELEASES == 'on'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Whoever may approve it and which tags get in is set in the environment, not here.
-    environment: release
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: release-*
-          path: dist
-          merge-multiple: true
-      - name: Sign, and check with the key in install.sh
-        env:
-          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
-          scripts/sign-release dist "$RUNNER_TEMP/key"
-          rm "$RUNNER_TEMP/key"
-          public=$(sed -nE 's/^RELEASE_KEY="(.+)"$/\1/p' install.sh)
-          [ -n "$public" ] || { echo "install.sh has no public key"; exit 1; }
-          printf 'release@blood-source namespaces="blood-source-release" %s\n' "$public" > "$RUNNER_TEMP/signers"
-          ssh-keygen -Y verify -f "$RUNNER_TEMP/signers" -I release@blood-source -n blood-source-release \
-            -s dist/SHA256SUMS.sig < dist/SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signed
-          path: dist
-          if-no-files-found: error
-          retention-days: 3
-
-  draft:
-    name: Draft the release
-    needs: sign
-    if: github.event_name == 'push' && github.ref_type == 'tag' && vars.RELEASES == 'on'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed
-          path: dist
-      # A draft: nobody sees it, and install.sh does not find it, until a person publishes it.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Blood Source ${GITHUB_REF_NAME#v}" --generate-notes dist/*

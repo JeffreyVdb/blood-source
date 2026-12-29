@@ -84,7 +84,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates (done), topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors. Also the first part of easy runners: adding one with one command, and finding machines through Tailscale. **It ends with a live test:** a real machine beside the deployed server is found through Tailscale, becomes a runner, and runs this project's own workflow for x86-64.
    **5b. Speed and memory.** After 4b and 5, before 6 (asked for by the user on 2026-12-28). Everything in [BENCHMARK.md](BENCHMARK.md) where Blood Source is behind: the first visit in a browser, pages that nothing was kept for, memory under load and idle, pushes, and what travels. Goal: ahead of both others wherever that is possible without weakening durability, security or what a page shows; where it is not, say why with a measurement.
-6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI moves over for good: a job leaves GitHub once it has passed on both for a while, and arm64 stays there until a runner with that architecture exists. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
+6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI runs on Blood Source. GitHub is a Git mirror only. Arm64 jobs wait for a native runner. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server. The search is built on a [rewrite of Zoekt in Blood](AGENT-ACCESS.md#the-rewrite-of-zoekt) that exists already, and not written anew (decided by the user on 2026-12-28).
    **7b. Packages.** Container images and generic files first, on the store for large files. Others by demand.
 8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture.
@@ -144,7 +144,7 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 
 How to install is in [INSTALL.md](INSTALL.md), how a release is made in [RELEASING.md](RELEASING.md), and what was measured in [BENCHMARK.md](BENCHMARK.md).
 
-- **Nothing is published yet.** The release workflow builds, signs and tests, and was run without its last steps. The first release waits for the security review. Until then `install.sh` says so and changes nothing, and the README shows the container that is built from source.
+- **Nothing is published yet.** The release workflow builds archives and tests installation with a temporary key when disposable guests are available. Maintainers sign and draft releases on a trusted machine. The first release waits for the security review. Until then `install.sh` says so and changes nothing, and the README shows the container that is built from source.
 - **The first administrator** is created in the browser with a link from the server's log. Its code has 120 random bits, is compared in constant time, and works once and only while there is no account. Checking it and creating the account are one step in the database, so of two at once only one wins. Strangers who guess cannot keep the owner out. [SIGN-IN.md](SIGN-IN.md#the-first-administrator) has the limits.
 - **An upgrade makes two backups with the old program**, one while the server runs and one after it stopped, so that nothing confirmed is missing. The script never deletes a backup, and going back never deletes data: it moves it aside.
 - **The script starts nothing if in doubt.** If the settings or the data are not those of the server that ran before, it leaves the server stopped and says why, because an empty server would take pushes.
@@ -338,7 +338,7 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **A unit of root watches the rules** that keep jobs away from the machine, and stops all jobs while any part is missing. The account of the runner cannot start them again.
 - **Artifacts are kept on the server or in an S3 bucket, caches on the runner's machine.** Losing a cache only costs time.
 - **Artifacts and logs have their own files**, not the store of large files: they go when their days are over, and that store keeps what nobody uses for 30 days more.
-- **Our own CI** uses [the same workflows](CI.md#on-our-own-runner) for pull request checks and sanitizers. The three runner suites need GitHub or a local check. Run arm64 jobs only where a native runner is available.
+- **Our own CI** uses [the same workflows](CI.md#on-our-own-runner) for pull request checks and sanitizers. The three runner suites need the full local check. Run arm64 jobs only where a native runner is available.
 - **Backups have format 5** since logs and artifacts are in them. Older versions of Blood Source cannot restore them.
 
 ### Languages (from phase 3)
@@ -511,7 +511,7 @@ From phase 1:
 - Many slow clients from many addresses share the places for fetches and downloads with everybody else. The slowest give way, so others get their turn, but they can have to wait some seconds. How it was measured is in [PERFORMANCE.md](PERFORMANCE.md#slow-clients).
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
 - The web shell was tested in Chrome only.
-- The arm64 build is made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.
+- The arm64 build was made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.
 
 From phase 2:
 
@@ -577,7 +577,7 @@ From phase 3:
 From phase 3b:
 
 *Installation*
-- The jobs that sign and draft a release have not run on GitHub, nor has the script downloaded from a real release: it was tested with files from a test run and with a server of our own.
+- A disposable Blood Source server served a signed test release to the installer after the CLI created and published a draft. No public release has been made yet.
 - Not tested: SELinux in enforcing mode with containers, machines in FIPS mode, RHEL, Rocky and Oracle Linux themselves (AlmaLinux 9 was), a power cut, a really full disk while the settings of sshd are put back.
 - How long the server is away during an upgrade was measured with small repositories only.
 - If the kernel runs out of memory, it ended the server together with Git in 9 of 30 tries in CI. systemd started it again. Raising `oom_score_adj` for the Git processes could spare the server; nobody has tried that yet.

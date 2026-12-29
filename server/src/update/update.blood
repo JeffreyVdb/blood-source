@@ -4,7 +4,7 @@
 /// database backups are always taken first by `install.sh`.
 namespace bs.update
 
-pub const DEFAULT_GITHUB: str = "https://github.com/JeffreyVdb/blood-source"
+pub const DEFAULT_RELEASES: str = "https://source.vandenborne.co/jeff/blood-source"
 priv const METADATA_TIMEOUT_MS: u32 = 30_000
 priv const DOWNLOAD_TIMEOUT_MS: u32 = 300_000
 priv const COPY_CHUNK: u64 = 1_048_576
@@ -22,7 +22,7 @@ pub struct Trouble {
 
 @derive(Eq)
 pub enum Source {
-    GitHub { base_url: str },
+    Releases { base_url: str },
     Directory { path: str },
     Server { url: str, token: str },
 }
@@ -235,9 +235,9 @@ pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, std.os.Libc, 
             let p = plan_from_directory(path, key, mode, target, current_version, current_commit, opts.version, explicit_version)?
             (p, warnings)
         },
-        .GitHub { base_url } => {
+        .Releases { base_url } => {
             let key = pubkey ?? fail no_release_key()
-            let p = plan_from_github(base_url, key, ca_file, mode, target, current_version, current_commit, opts.version, explicit_version, opts.allow_http)?
+            let p = plan_from_releases(base_url, key, ca_file, mode, target, current_version, current_commit, opts.version, explicit_version, opts.allow_http)?
             (p, warnings)
         },
     }
@@ -300,7 +300,7 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.o
             verify_sha256(got_sha, entry.sha256, entry.archive)?
             extract_and_verify(archive_path, work_dir, entry, p.target)?
         },
-        .GitHub { base_url } => {
+        .Releases { base_url } => {
             let entry = p.archive.clone() ?? fail Trouble { what: "Missing release archive metadata.", next: "Nothing was changed." }
             let archive_path = std.path.join(work_dir, entry.archive)
             let url = parse_url("${trim_slash(base_url)}/releases/download/v${entry.version}/${entry.archive}") ?? fail Trouble {
@@ -499,14 +499,14 @@ priv fn resolve_source(opts: Options, mode: Mode, mut warnings: Vec<str>) -> (So
     }
 
     let key = load_release_key(opts.test_key_file, mut warnings)?
-    let base = opts.test_source.clone() ?? DEFAULT_GITHUB
+    let base = opts.test_source.clone() ?? DEFAULT_RELEASES
     let base_url = parse_url(base) ?? fail Trouble {
         what: "${bs.system.quoted(base)} is not a valid release address.",
-        next: "Write it like https://github.com/JeffreyVdb/blood-source.",
+        next: "Write it like https://source.vandenborne.co/jeff/blood-source.",
         kind: .Misused,
     }
     check_url_allowed(base_url, opts.allow_http)?
-    (.GitHub { base_url: trim_slash(base) }, opts.ca_file.clone(), key)
+    (.Releases { base_url: trim_slash(base) }, opts.ca_file.clone(), key)
 }
 
 /// Whether two server addresses name the same scheme, host, port, and path.
@@ -678,7 +678,7 @@ priv fn plan_from_directory(
     }
 }
 
-priv fn plan_from_github(
+priv fn plan_from_releases(
     base_url: str, pubkey: Ed25519Key, ca_file: Option<str>, mode: Mode, target: str,
     current_version: str, current_commit: str, wanted_version: Option<str>, explicit_version: bool, allow_http: bool,
 ) -> Plan needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
@@ -692,7 +692,7 @@ priv fn plan_from_github(
         },
         .None => match runner_server_version(mode, ca_file, allow_http)? {
             .Some(v) => v,
-            .None => latest_github_version(base_url, ca_file, allow_http)?,
+            .None => latest_release_version(base_url, ca_file, allow_http)?,
         },
     }
     let sums_url = parse_url("${trim_slash(base_url)}/releases/download/v$version/SHA256SUMS") ?? fail Trouble {
@@ -723,7 +723,7 @@ priv fn plan_from_github(
     let entry = parse_sha256sums(sums_text, target, .Some(version))?
     Plan {
         mode: mode.clone(),
-        source: .GitHub { base_url: base_url.clone() },
+        source: .Releases { base_url: base_url.clone() },
         source_label: base_url.clone(),
         target: target.clone(),
         current_version: current_version.clone(),
@@ -769,7 +769,7 @@ priv fn runner_server_version(mode: Mode, explicit_ca: Option<str>, allow_http: 
     .Some(norm)
 }
 
-priv fn latest_github_version(base_url: str, ca_file: Option<str>, allow_http: bool) -> str needs { copenssl.Sys } fails { Trouble } {
+priv fn latest_release_version(base_url: str, ca_file: Option<str>, allow_http: bool) -> str needs { copenssl.Sys } fails { Trouble } {
     let url = parse_url("${trim_slash(base_url)}/releases/latest") ?? fail Trouble {
         what: "The release address is invalid.", next: "Nothing was changed.", kind: .Misused,
     }
@@ -792,7 +792,7 @@ priv fn latest_github_version(base_url: str, ca_file: Option<str>, allow_http: b
     version
 }
 
-/// Extracts `0.2.0` from a path such as `/JeffreyVdb/blood-source/releases/tag/v0.2.0`.
+/// Extracts `0.2.0` from a path such as `/jeff/blood-source/releases/tag/v0.2.0`.
 pub fn extract_tag_version(target: str) -> Option<str> {
     let marker = "/releases/tag/v"
     let at = try { target.find(marker)? } catch { std.NotFound { .. } => return .None }

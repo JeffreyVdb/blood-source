@@ -1,4 +1,4 @@
-"""Checks the workflows in .github/workflows: what runs where, how many jobs that takes, and what they may write.
+"""Checks the workflows in .forgejo/workflows: what runs where, how many jobs that takes, and what they may write.
 
 docs/CI.md explains the rules. Each of them has a test in tests/scripts. Python's standard library only.
 """
@@ -18,7 +18,7 @@ RUNNERS = {
 }
 X64, ARM64 = "linux-x64", "linux-arm64"
 
-# As GitHub counts them: each entry of a matrix is a job, and one that is skipped is listed too.
+# Each entry of a matrix is a job, and one that is skipped is listed too.
 MOST_IN_CI = 8
 MOST_ON_A_PULL_REQUEST = 10
 MOST_ON_MAIN_ONLY = 4
@@ -32,8 +32,8 @@ ARM64_STEPS = {"build", "binary", "smoke", EL9}
 ARM64_SUITES = {"git", "repos"}
 # There is no Chrome for Linux on arm64.
 ONLY_X64 = {"web"}
-# Our own server may have no machine for arm64. On GitHub this is always true, so such a job counts.
-WHERE_ARM64_IS = "github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'"
+# Count arm64 coverage when a native runner is available.
+WHERE_ARM64_IS = "vars.HAS_ARM64_RUNNER == 'true'"
 # The only condition under which a cache may be written.
 ON_MAIN = ("github.event_name == 'push'", "github.ref == 'refs/heads/main'")
 
@@ -365,7 +365,7 @@ class Project:
                     yield f"unknown web test file {name!r}"
 
 
-def check_job(where, job, project, notes, own_ci):
+def check_job(where, job, project, notes):
     """Answers what is wrong with a job. `notes` are the Seen for each architecture, or None if it does not always run."""
     for row in expand_matrix(job.get("strategy")):
         env = dict(job["workflow_env"])
@@ -375,7 +375,7 @@ def check_job(where, job, project, notes, own_ci):
         machines = runners_of(job.get("runs-on", ""), ctx)
         for machine in machines:
             if machine not in RUNNERS:
-                yield f"{where}: runner {machine!r} is not one of the free {sorted(RUNNERS)}"
+                yield f"{where}: runner {machine!r} is not one of {sorted(RUNNERS)}"
         if len(machines) != 1 or machines[0] not in RUNNERS:
             continue
         target = RUNNERS[machines[0]]
@@ -383,7 +383,8 @@ def check_job(where, job, project, notes, own_ci):
         if declared and declared != target:
             yield f"{where}: target {declared!r} does not match runner {machines[0]!r} ({target})"
         # Asked for each row, because a matrix can have both architectures.
-        if own_ci and target == ARM64 and job.get("if") != WHERE_ARM64_IS:
+        condition = str(job.get("if", ""))
+        if target == ARM64 and ("||" in condition or WHERE_ARM64_IS not in condition.split(" && ")):
             yield f"{where}: arm64 jobs need 'if: {WHERE_ARM64_IS}'"
         always = "if" not in job or (target == ARM64 and job["if"] == WHERE_ARM64_IS)
         for step in job.get("steps") or []:
@@ -428,9 +429,12 @@ def missing(project, on_pull_request, everywhere):
 
 
 def check(root):
-    directory = root / ".github" / "workflows"
+    directory = root / ".forgejo" / "workflows"
     if not (directory / "ci.yml").is_file():
         return [f"missing workflow: {directory / 'ci.yml'}"]
+    mirror = root / ".github" / "workflows"
+    if any(mirror.glob("*.yml")) or any(mirror.glob("*.yaml")):
+        return ["GitHub is a mirror. Put all workflows in .forgejo/workflows"]
     project = Project(root)
     problems, counts = [], {}
     on_pull_request, on_main = ({t: Seen() for t in (X64, ARM64)} for _ in range(2))
@@ -456,7 +460,7 @@ def check(root):
             problems.append("ci.yml has to run for every pull request and for every push to main")
         for name, job in jobs.items():
             where = f"{path.name}, job {name}"
-            problems += check_job(where, {**job, "workflow_env": workflow.get("env") or {}}, project, notes, path.name in ("ci.yml", "main.yml"))
+            problems += check_job(where, {**job, "workflow_env": workflow.get("env") or {}}, project, notes)
             for step in job.get("steps") or []:
                 problems += cache_problems(where, step)
 
