@@ -230,7 +230,7 @@ test "units name what belongs to this installation only" {
     let slice = slice_text(n, w)
     for line in ["MemoryMax=4294967296", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=9216"] { assert slice.contains("\n$line\n") }
     assert jobs_text(n).contains("Delegate=yes") && jobs_text(n).contains("/sys/fs/cgroup/some_runner.slice/some-runner-jobs.service/launch")
-    for m in n.mounts() { assert mount_text(m).contains("Options=loop,nosuid,nodev,noatime") && mount_text(m).contains("Where=${m.directory}\n") }
+    for m in n.mounts() { assert mount_text(m, n.storage()).contains("Options=loop,nosuid,nodev,noatime") && mount_text(m, n.storage()).contains("Where=${m.directory}\n") }
     assert containers_text(true).contains("pasta") && !containers_text(false).contains("pasta")
 }
 
@@ -289,4 +289,41 @@ test "only the lock that was read can be taken over, and the ids keep their owne
         assert std.sys.stat_uid(before.fstat()?) == std.sys.stat_uid(after.fstat()?) && std.sys.stat_gid(before.fstat()?) == std.sys.stat_gid(after.fstat()?)
         assert std.sys.Fs.stat_fd(before)?.mode == std.sys.Fs.stat_fd(after)?.mode
     }
+}
+
+test "the data directory moves only the sources of the service's mounts" {
+    for bad in ["/", "/etc/x", "/home", "relative", "/mnt/../x", "/mnt/x//y", "/x %s", "/x:y", "/a${"-".repeat(62)}"] {
+        assert clean_data_dir(bad) is .Err(_)
+    }
+    for parent in ["/home", "/srv", "/mnt"] {
+        let path = "$parent/NAME-DIRECTORY/ci"
+        assert clean_data_dir("$path/") == .Ok(path.clone())
+        let n = names().with_dir(path)
+        let unit = unit_text(n)
+        assert unit.contains("$path/home:/var/lib/some-runner/home") && unit.contains("$path/state/run:/run/some-runner")
+        assert unit.contains("RootDirectory=$path/root") && unit.contains("AssertPathIsSymbolicLink=!$path/home/tmp")
+        assert fence_unit_text(n).contains("ExecStart=$path/program/blood-source runner fence")
+        for m in n.mounts() { assert mount_text(m, n.storage()).contains("What=${m.disk}\nWhere=${m.directory}\n") }
+    }
+    let n = names().with_dir("/mnt/ci-1")
+    assert n.mounts()[1].unit == "mnt-ci\\x2d1-state.mount"
+}
+
+test "all leaves memory for the system and keeps the limit on processes" {
+    assert available_memory(512 * 1_048_576) == 0
+    assert available_memory(2 * GIB) == 1536 * 1_048_576
+    assert available_memory(10 * GIB) == 9 * GIB
+    let w = Wanted { server: "https://git.example.com", title: "shed", memory: available_memory(10 * GIB), processors: 4000, jobs: 2, disk: 6 * GIB, memory_all: true, processors_all: true }
+    let slice = slice_text(names(), w)
+    assert slice.contains("MemoryMax=${9 * GIB}\n") && slice.contains("TasksMax=9216") && !slice.contains("CPUQuota=")
+    let c = bs.runner.read_config(config_text(names(), w, LOG))?
+    assert c.bounds.memory == 0 && c.bounds.processors == 0 && c.bounds.processes == 2048
+    let old = std.json.decode<Wanted>(r#"{"made_by":"blood-source runner setup","version":2,"memory":2147483648,"processors":2000,"jobs":2,"disk":3221225472}"#)?
+    assert !old.memory_all && !old.processors_all && !old.keep_base && old.data_dir == ""
+}
+
+test "SELinux enforcing stops new installations but allows upgrades" {
+    assert refuse_new_runner("1", .None) && refuse_new_runner("1\n", .Some(Wanted {}))
+    assert !refuse_new_runner("1", .Some(Wanted { is_done: true }))
+    assert !refuse_new_runner("0", .None) && !refuse_new_runner("", .None)
 }

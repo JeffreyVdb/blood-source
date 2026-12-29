@@ -25,7 +25,10 @@ priv fn count_handles(text: str) -> u64 { text.split("# handle ").len() - 1 }
 
 /// Reads the state of the machine and replaces the table, then lets jobs go on. Only for root. Answers the table as it is now,
 /// and what has to be said about it.
-pub fn raise(n: Names) -> (str, Vec<str>) needs { Host, copenssl.Sys } fails { Trouble } {
+pub fn raise(base: Names) -> (str, Vec<str>) needs { Host, std.os.Libc, copenssl.Sys } fails { Trouble } {
+    let n = host_names(base)?
+    require_parent("${n.base()}/program", false)?
+    if !is_plain(n.state_disk()) { fail foreign(n.state_disk()) }
     let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing or cannot be read, so there is no runner called ${n.name} here" }
     let account = account_of(n) ?? fail Trouble { what: "There is no account ${n.name}" }
     let ids = range_of(n) ?? fail Trouble { what: "The account ${n.name} has no range of subordinate ids" }
@@ -125,14 +128,14 @@ priv const AGAIN_NS: u64 = 1_000_000_000
 
 /// Loads the rules and stays, as a unit of root. Whenever the table is not exactly what was loaded, the jobs stand still until it
 /// is again. `SIGHUP` loads the rules anew, for example after the server moved.
-pub fn watch(n: Names) needs { Host, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
+pub fn watch(n: Names) needs { Host, std.os.Libc, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
     let out = try watch_until(n, signals)
     std.sys.Signals.close(move signals) ?? ()
     match out { .Ok(_) => (), .Err(e) => fail e }
 }
 
-priv fn watch_until(n: Names, signals: std.sys.SignalWatcher) needs { Host, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
+priv fn watch_until(n: Names, signals: std.sys.SignalWatcher) needs { Host, std.os.Libc, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let known = raise_told(n)?
     // Before the table is looked at: a change after this has another number.
     let seen: i64 = -1
@@ -176,7 +179,7 @@ priv fn watch_until(n: Names, signals: std.sys.SignalWatcher) needs { Host, cope
     }
 }
 
-priv fn raise_told(n: Names) -> str needs { Host, copenssl.Sys, std.Log } fails { Trouble } {
+priv fn raise_told(n: Names) -> str needs { Host, std.os.Libc, copenssl.Sys, std.Log } fails { Trouble } {
     let (text, notes) = raise(n)?
     for note in notes { std.Log.log(.Warn, "runner", note, []) }
     text

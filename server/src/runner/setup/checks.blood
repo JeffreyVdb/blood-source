@@ -135,12 +135,15 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys, std.tasks.Tasks } 
     let limits: Vec<str> = []
     for (file, what) in [("memory.max", "memory"), ("pids.max", "processes"), ("cpu.max", "processors")] {
         let now = text_of("${n.group()}/$file").trim().clone()
-        if now == "" || now.starts_with("max") { limits.push("Nothing limits its $what.") }
+        if file == "cpu.max" && w.processors_all {
+            if !now.starts_with("max ") { limits.push("The processor quota was not cleared ($now).") }
+        } else if now == "" || now.starts_with("max") { limits.push("Nothing limits its $what.") }
+        if file == "memory.max" && bs.runner.limit_in(now) != .Some(w.memory) { limits.push("The memory limit differs from setup ($now).") }
     }
     if (try enter(n)) is .Err(t) { limits.push("${t.what}.") }
     let shared = std.text.split_whitespace(text_of("${n.group()}/${n.jobs()}/cgroup.subtree_control"))
     for c in ["cpu", "memory", "pids"] { if !shared.contains(c) { limits.push("Jobs cannot get a limit of their own ($c).") } }
-    out.push(one("limits", limits, "Memory, processors and processes of all jobs together are limited."))
+    out.push(one("limits", limits, if w.processors_all { "Memory and processes are limited. Jobs may use all processors." } else { "Memory, processors and processes of all jobs together are limited." }))
 
     out.push(one("disk", disk_faults(n, w), "Jobs have a disk of their own with ${size_text(w.disk)}."))
 
