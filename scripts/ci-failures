@@ -2,38 +2,39 @@
 """Show the first diagnostic of each failed attempt on main, including runs later made green."""
 
 import argparse
+import itertools
 import json
 import re
-import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from ci_api import pages, read
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--limit", type=int, default=30, help="number of recent runs to inspect")
 args = parser.parse_args()
 
-
-def gh(*words):
-    return subprocess.check_output(["gh", "run", *words], text=True)
-
-
-runs = json.loads(gh("list", "--branch", "main", "--limit", str(args.limit),
-                     "--json", "databaseId,workflowName,attempt,conclusion,url,headSha"))
+runs = list(itertools.islice(pages("actions/runs", "workflow_runs", branch="main"), args.limit))
 found = 0
 for run in runs:
-    for attempt in range(1, run["attempt"] + 1):
-        command = ["view", str(run["databaseId"]), "--attempt", str(attempt)]
-        result = run["conclusion"] if attempt == run["attempt"] else json.loads(gh(*command, "--json", "conclusion"))["conclusion"]
-        if result not in ("failure", "timed_out", "startup_failure"):
+    for attempt in range(1, run["run_attempt"] + 1):
+        path = f"actions/runs/{run['id']}/attempts/{attempt}"
+        result = (run if attempt == run["run_attempt"] else json.loads(read(path)))["conclusion"]
+        if result != "failure":
             continue
         found += 1
-        print(f'{run["workflowName"]} {run["headSha"][:12]} {run["url"]}/attempts/{attempt}')
-        logs = subprocess.run(["gh", "run", *command, "--log-failed"], capture_output=True, text=True)
-        seen = set()
-        for line in logs.stdout.splitlines():
-            if re.search(r"AssertionError|\bFAILED\b|\bFAIL:|\berror:|timed out|##\[error\]|\w+Error:", line, re.I):
-                job, _, message = line.partition("\t")
-                if job not in seen:
-                    print(f"  {job}  {message.strip()[:400]}")
-                    seen.add(job)
-        if not seen:
-            print("  " + (logs.stderr.strip() or f"{result}, see the job log"))
+        print(f'{run["workflow_id"]} {run["head_sha"][:12]} {run["html_url"]} attempt {attempt}')
+        for job in pages(f"{path}/jobs", "jobs"):
+            if job["conclusion"] != "failure":
+                continue
+            logs = f"actions/jobs/{job['id']}/logs"
+            text = read(logs, missing=True)
+            reason = "log unavailable"
+            if text:
+                lines = text.decode(errors="replace").splitlines()
+                reason = next((line for line in lines if re.search(
+                    r"AssertionError|\bFAILED\b(?![=]0\b)|\bFAIL:|\berror:|timed out|##\[error\]|\w+Error:|\bKilled\b", line, re.I)), "see the job log")
+            print(f"  {job['name']}  {reason[:400]}  {job['url']}/logs")
 print(f"{found} failed attempts in {len(runs)} runs")

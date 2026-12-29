@@ -1,6 +1,6 @@
 """The part of tests/install that runs as root inside a system: inside.py GROUP RELEASES
 
-It installs, breaks and removes Blood Source on the machine it runs on. Only run it in a disposable guest or on a machine of GitHub. Never run it on a machine that you need.
+It installs, breaks and removes Blood Source on the machine it runs on. Only run it in a disposable guest. Never run it on a machine that you need.
 """
 
 import contextlib

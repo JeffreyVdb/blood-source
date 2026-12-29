@@ -21,9 +21,13 @@ required file scripts/build-helpers
 required file scripts/lib/check_ci.py
 required file scripts/lib/check_test_ports.py
 required file scripts/lib/run_suites.py
+required file scripts/lib/ci_api.py
+required file scripts/ci-failures
 required file scripts/check-commit-green
-required file .github/workflows/ci.yml
-required file .github/workflows/main.yml
+required file .forgejo/workflows/install.yml
+required file .forgejo/workflows/release.yml
+required file .forgejo/workflows/ci.yml
+required file .forgejo/workflows/main.yml
 required file scripts/pack-web
 required file scripts/pack-helper
 required file scripts/pack-installer

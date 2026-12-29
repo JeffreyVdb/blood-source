@@ -143,7 +143,7 @@ def fast_targets(changed):
         if parts[:2] == ("tests",) or (len(parts) >= 2 and parts[0] == "tests"):
             if parts[1] in all_suites:
                 suites.add(parts[1])
-        elif parts[0] == "scripts" or path.startswith(".github/workflows/"):
+        elif parts[0] == "scripts" or path.startswith(".forgejo/workflows/"):
             suites.add("scripts")
         elif parts[0] == "pkg" and len(parts) >= 2:
             targets.add(f"pkg/{parts[1]}")

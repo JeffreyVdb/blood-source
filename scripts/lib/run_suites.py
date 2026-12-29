@@ -28,7 +28,7 @@ RUNNERS = {"actions_whole", "runner", "runner_setup"}
 
 # Only these suites need privileges unavailable inside our CI image.
 SKIPPED = 77
-IN_JOB = os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1" and os.getenv("GITHUB_SERVER_URL") != "https://github.com"
+IN_JOB = os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1"
 
 printing = threading.Lock()
 

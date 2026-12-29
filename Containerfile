@@ -30,7 +30,7 @@ COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/licenses/blood-source/
 ENV BLOOD_SOURCE_HTTP_LISTEN=0.0.0.0:3000 BLOOD_SOURCE_HTTP_TRUSTED_PROXIES=none
 LABEL org.opencontainers.image.title="Blood Source" \
     org.opencontainers.image.description="A self-hosted Git forge" \
-    org.opencontainers.image.source="https://github.com/JeffreyVdb/blood-source" \
+    org.opencontainers.image.source="https://source.vandenborne.co/jeff/blood-source" \
     org.opencontainers.image.licenses="MIT"
 USER 970:970
 WORKDIR /var/lib/blood-source

@@ -9,7 +9,7 @@ pub struct UpdateArguments {
     pub version: Option<str>,
     @cli.Command(value_name: "DIR", help: "Read SHA256SUMS, SHA256SUMS.sig and the release archive from DIR")
     pub from: Option<str>,
-    @cli.Command(value_name: "URL", help: "Download the binary from a Blood Source server instead of GitHub releases")
+    @cli.Command(value_name: "URL", help: "Download the binary from a Blood Source server instead of a signed release")
     pub from_server: Option<str>,
     @cli.Command(value_name: "CODE", help: "Visible in the process list. Prefer --code-file for the runner code or secret")
     pub code: Option<str>,
@@ -27,7 +27,7 @@ pub struct UpdateArguments {
     pub json: bool,
     @cli.Command(value_name: "FILE", hidden: true, help: "Trust the public key in FILE instead of the release key, for tests")
     pub test_key: Option<str>,
-    @cli.Command(value_name: "URL", hidden: true, help: "Download releases from URL instead of GitHub, for tests")
+    @cli.Command(value_name: "URL", hidden: true, help: "Download releases from URL instead of the release repository, for tests")
     pub test_source: Option<str>,
     @cli.Command(value_name: "NAME", hidden: true, help: "Another runner installation name, for tests")
     pub as_name: Option<str>,
