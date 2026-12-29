@@ -1,0 +1,215 @@
+/// Historical people and the local principals chosen by the operator.
+namespace bs.ops
+
+priv fn decline(message: str) -> bs.link.NotNow { bs.link.NotNow { message: message.clone() } }
+priv fn mismatch() -> bs.link.NotNow { decline("The import source, ownership or destination has changed. Check the plan.") }
+
+priv fn random_key() -> str needs { bs.secrets.Secrets } { std.text.to_hex(bs.secrets.Secrets.random(16).into_vec()) }
+
+priv fn creation(seconds: i64) -> i64 fails { bs.link.NotNow } {
+    if seconds < 1 || seconds > 253402300799 { fail decline("An old record has an invalid creation time.") }
+    seconds * 1000
+}
+
+priv fn check_person(name: str, id: i64) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if name == "" && id == 0 { return }
+    if id <= 0 || bs.db.number(sql"SELECT count(*) FROM accounts WHERE id=$id AND name_key=${bs.names.key(name)}
+        AND kind='person' AND disabled_at IS NULL AND deleted_at IS NULL")? != 1 { fail mismatch() }
+}
+
+priv fn reserve(source: str, owner: i64, old: i64, name: str) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    let key = bs.names.key(name)
+    if owner == 0 {
+        bs.names.check_account(name) catch { _ => fail mismatch() }
+        if bs.db.number(sql"SELECT (SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL)
+            + (SELECT count(*) FROM account_redirects WHERE name_key=$key)")? > 0 { fail mismatch() }
+    } else {
+        bs.names.check_repository(name) catch { _ => fail mismatch() }
+        if bs.db.number(sql"SELECT (SELECT count(*) FROM repositories WHERE owner_id=$owner AND name_key=$key AND deleted_at IS NULL)
+            + (SELECT count(*) FROM repository_redirects WHERE owner_id=$owner AND name_key=$key)")? > 0 { fail mismatch() }
+    }
+    let _ = bs.db.run(sql"INSERT INTO import_names(owner_id,name_key,source,old_id) VALUES($owner,$key,$source,$old)")?
+}
+
+@derive(sql.Row)
+priv struct Source { id: str, digest: str }
+
+/// Owners can be supplied later for entries which had none. Freeze every
+/// other choice and check the owner separately against the saved mapping.
+priv fn roster_digest(begin: Introduction) -> str {
+    let identity = begin.clone()
+    identity.public = []
+    for i in 0..identity.accounts.len() {
+        identity.accounts[i].owner = ""
+        identity.accounts[i].owner_id = 0
+        identity.accounts[i].decision = ""
+    }
+    fingerprint(std.json.encode(identity))
+}
+
+/// A replay does not re-grant a role somebody here has taken away.
+priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skipped: Vec<u64>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+    let marks = begin.roster.marks.clone()
+    if begin.protocol != 2 || begin.roster.units.len() > 40000 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
+        || begin.roster.teams.len() > 10000 || begin.roster.members.len() > 20000 || begin.roster.secrets.len() > 10000
+        || begin.roster.redirects.len() > 10000 || bs.db.number(sql"SELECT count(*) FROM instance WHERE id=${begin.destination}")? != 1 {
+        fail mismatch()
+    }
+    let existing = bs.db.first<Source>(sql"SELECT id,digest FROM import_sources WHERE marks=$marks")?
+    let now = bs.db.now()
+    let source = if existing is .Some(row) {
+        if row.digest != digest { fail mismatch() }
+        row.id.clone()
+    } else {
+        let id = random_key()
+        let _ = bs.db.run(sql"INSERT INTO import_sources(id,marks,digest,created_at) VALUES($id,$marks,$digest,$now)")?
+        id
+    }
+    let assigned: std.Set<i64> = std.Set.new()
+    let people: std.Map<i64, i64> = std.Map.new()
+    let organisations: std.Map<i64, i64> = std.Map.new()
+    for i in 0..begin.accounts.len() {
+        let a = begin.accounts[i]
+        if a.id < 1 || (a.kind != "person" && a.kind != "organisation") { fail mismatch() }
+        bs.names.check_account(a.name) catch { _ => fail mismatch() }
+        bs.names.check_account(a.target) catch { _ => fail mismatch() }
+        check_person(a.join, a.joined_id)?
+        check_person(a.owner, a.owner_id)?
+        let created = creation(a.created)?
+        if a.kind == "person" && a.joined_id > 0 { people.insert(a.id, a.joined_id) }
+        let entry = entries[i]
+        if existing is .Some {
+            let previous = bs.db.number(sql"SELECT coalesce(max(approved_owner),0) FROM import_accounts WHERE source=$source AND old_id=${a.id}")?
+            if previous == a.owner_id { continue }
+            if previous != 0 || a.owner_id <= 0 { fail mismatch() }
+            if a.kind == "organisation" {
+                let freed = bs.db.run(sql"DELETE FROM import_names WHERE source=$source AND old_id=${a.id} AND owner_id=0 AND name_key=${bs.names.key(a.target)}")?
+                if freed != 1 { fail mismatch() }
+            }
+        }
+        assigned.insert(a.id)
+        let account: Option<i64> = .None
+        let owner: Option<i64> = if a.owner_id > 0 { .Some(a.owner_id) } else { .None }
+        if a.kind == "organisation" {
+            if a.join != "" || a.joined_id != 0 { fail mismatch() }
+            if a.owner_id > 0 {
+                if bs.db.number(sql"SELECT count(*) FROM account_redirects WHERE name_key=${bs.names.key(a.target)}")? != 0 { fail mismatch() }
+                let updated = creation(a.updated)?
+                bs.accounts.check_text(.FullName, a.title, 100)?
+                bs.accounts.check_text(.Description, a.description, 2000)?
+                let id = bs.db.insert(sql"INSERT INTO accounts(kind,name,name_key,full_name,description,is_private,created_at,updated_at)
+                    VALUES('organisation',${a.target},${bs.names.key(a.target)},${a.title},${a.description},1,$created,$updated) RETURNING id", .NameTaken)?
+                let _ = bs.db.run(sql"INSERT INTO organisation_members(organisation_id,account_id,role,created_at) VALUES($id,${a.owner_id},'owner',$now)")?
+                organisations.insert(a.id, id)
+                account = .Some(id)
+                owner = .Some(id)
+            }
+        } else if a.joined_id > 0 {
+            account = .Some(a.joined_id)
+        }
+        if existing is .Some {
+            let changed = bs.db.run(sql"UPDATE import_accounts SET account_id=coalesce(account_id,$account),owner_id=$owner,
+                approved_owner=${a.owner_id},digest=$entry WHERE source=$source AND old_id=${a.id} AND approved_owner IS NULL")?
+            if changed != 1 { fail mismatch() }
+        } else {
+            if account is .None { reserve(source, 0, a.id, a.target)? }
+            let _ = bs.db.run(sql"INSERT INTO import_accounts(source,old_id,kind,name,account_id,owner_id,approved_owner,digest)
+                VALUES($source,${a.id},${a.kind},${a.name},$account,$owner,nullif(${a.owner_id},0),$entry)")?
+        }
+    }
+    if assigned.is_empty() { return source }
+    for i in 0..begin.roster.redirects.len() {
+        let alias = begin.roster.redirects[i]
+        let owner = if alias.owner == 0 {
+            if existing is .Some { continue }
+            0i64
+        } else {
+            if !assigned.contains(alias.owner) { continue }
+            let id = bs.db.number(sql"SELECT coalesce(max(owner_id),0) FROM import_accounts WHERE source=$source AND old_id=${alias.owner}")?
+            if id == 0 { continue }
+            id
+        }
+        let busy = alias_taken(owner, bs.names.key(alias.name), "") catch { e => fail bs.accounts.Problem.Database(e) }
+        if busy { skipped.push(i); continue }
+        reserve(source, owner, alias.target, alias.name)?
+    }
+    for s in begin.roster.secrets {
+        if existing is .Some { break }
+        if s.name == "" || s.name.len() > 256 || bs.system.has_invisible(s.name) || s.owner < 0 || s.project < 0 { fail mismatch() }
+        let _ = bs.db.run(sql"INSERT INTO import_secret_names(source,old_owner,old_repository,name) VALUES($source,${s.owner},${s.project},${s.name})")?
+    }
+    let teams: std.Map<i64, i64> = std.Map.new()
+    for t in begin.roster.teams {
+        if t.owners { continue }
+        let org = organisations.lookup(t.org) ?? continue
+        if t.id <= 0 || t.name.trim() == "" || t.name != t.name.trim() { fail mismatch() }
+        let name = t.name.clone()
+        if special_team(name) { fail mismatch() }
+        bs.accounts.check_text(.TeamName, name, 100)?
+        bs.accounts.check_text(.Description, t.description, 2000)?
+        let id = bs.db.insert(sql"INSERT INTO teams(organisation_id,name,name_key,description,created_at)
+            VALUES($org,$name,${bs.names.key(name)},${t.description},$now) RETURNING id", .NameTaken)?
+        let _ = bs.db.run(sql"INSERT INTO import_teams(source,old_id,team_id) VALUES($source,${t.id},$id)")?
+        teams.insert(t.id, id)
+    }
+    if begin.rights {
+        for m in begin.roster.members {
+            let org = organisations.lookup(m.org) ?? continue
+            let person = people.lookup(m.person) ?? continue
+            if m.team == 0 {
+                let _ = bs.db.run(sql"INSERT INTO organisation_members(organisation_id,account_id,role,created_at)
+                    VALUES($org,$person,'member',$now) ON CONFLICT DO NOTHING")?
+            } else {
+                let team = teams.lookup(m.team) ?? fail mismatch()
+                let _ = bs.db.run(sql"INSERT INTO team_members(organisation_id,account_id,team_id,created_at) VALUES($org,$person,$team,$now) ON CONFLICT DO NOTHING")?
+            }
+        }
+    }
+    for t in begin.roster.teams {
+        let id = teams.lookup(t.id) ?? continue
+        let state = team_state(id)?
+        let _ = bs.db.run(sql"UPDATE import_teams SET digest=$state WHERE team_id=$id")?
+    }
+    source
+}
+
+/// Resolve a historical author without replaying memberships or changing
+/// the ownership of a repository. Only the operator can make this choice.
+@derive(std.Json)
+pub struct Resolution {
+    pub source: str,
+    pub old_id: i64,
+    pub join: Option<str>,
+    pub free: bool,
+    pub repository: bool,
+}
+
+priv fn resolve_author(r: Resolution) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if !bs.store.is_storage_key(r.source) || r.old_id <= 0 || r.free == (r.join is .Some) { fail bad_input() }
+    if r.free {
+        let removed = bs.db.run(sql"DELETE FROM import_names WHERE source=${r.source} AND old_id=${r.old_id} AND (owner_id>0)=${r.repository}")?
+        if removed == 0 { fail mismatch() }
+        return
+    }
+    if r.repository { fail bad_input() }
+    let who = bs.db.number(sql"SELECT count(*) FROM import_accounts
+        WHERE source=${r.source} AND old_id=${r.old_id} AND kind='person' AND account_id IS NULL")?
+    if who != 1 { fail mismatch() }
+    if r.join is .Some(name) {
+        bs.names.check_account(name) catch { _ => fail mismatch() }
+        let id = bs.db.number(sql"SELECT coalesce(max(id),0) FROM accounts WHERE kind='person' AND name_key=${bs.names.key(name)}
+            AND disabled_at IS NULL AND deleted_at IS NULL")?
+        if id == 0 { fail mismatch() }
+        let _ = bs.db.run(sql"UPDATE import_accounts SET account_id=$id WHERE source=${r.source} AND old_id=${r.old_id}")?
+    }
+    let _ = bs.db.run(sql"DELETE FROM import_names WHERE source=${r.source} AND old_id=${r.old_id} AND owner_id=0")?
+}
+
+pub fn resolve_import(data: str, choice: Resolution) needs { bs.link.Caller } fails { Error } {
+    if (choice.repository && !choice.free) || choice.free == (choice.join is .Some) { fail import_error("Use exactly one of --free or --join NAME.") }
+    let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
+    defer std.sys.Net.close_quiet(move fd)
+    send_note(fd, "resolve")?
+    send_note(fd, std.json.encode(choice))?
+    let _ = reply(fd, true)?
+}

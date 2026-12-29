@@ -43,7 +43,8 @@ pub fn user_shape(a: bs.accounts.Account, email: str, site: str) -> UserShape {
     let shut = a.disabled_at is .Some(_)
     UserShape {
         id: a.id, login: a.name.clone(), login_name: "", source_id: 0, full_name: a.full_name.clone(), email: email.clone(),
-        avatar_url: "$site/avatars/${a.name}", html_url: "$site/${a.name}", language: "", is_admin: a.is_admin, last_login: NEVER.clone(),
+        avatar_url: if a.name == "" { "" } else { "$site/avatars/${a.name}" }, html_url: if a.name == "" { "" } else { "$site/${a.name}" },
+        language: "", is_admin: a.is_admin, last_login: NEVER.clone(),
         created: time_text(a.created_at), restricted: false, active: !shut, prohibit_login: shut, location: a.location.clone(),
         pronouns: "", website: a.website.clone(), description: a.description.clone(), visibility: visibility_word(a.is_private),
         followers_count: 0, following_count: 0, starred_repos_count: 0, username: a.name.clone(),

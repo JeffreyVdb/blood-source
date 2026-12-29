@@ -546,3 +546,11 @@ All branches and tags of two public repositories were pushed at once into a new 
 Accounts and organisations share one space of names, and a name that is taken has to be refused. So whoever wants a name learns that it is taken, also by a private organisation. What is private is everything else about it: its page, its members and its repositories are 404.
 
 To keep people from trying a whole dictionary, a person can hear "taken" 60 times in a minute, together with their agents. After that, creating and renaming answer 429 with `asked-too-often` until the minute is over. The one who runs the server is not counted.
+
+## Historical names
+
+[`import apply`](IMPORT.md) keeps old identities by source and number in
+`import_accounts`. An unjoined identity has no row in `accounts`. Triggers
+check `import_names` on creation, rename, transfer and restoration. Only
+the operator socket accepts `import resolve`. Releasing a reservation
+cannot make a later registration the author of an old record.

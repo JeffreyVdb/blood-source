@@ -1,0 +1,8 @@
+namespace bs.ops
+
+test "the plan names the migrations which store the old records" {
+    let migrations = bs.store.migrations()
+    for (_, name, _) in import_storage() {
+        assert migrations.any({ m => m.name == name })
+    }
+}

@@ -1,0 +1,125 @@
+/// Plan choices for records that share a namespace. Do the same work
+/// again when applying, before the server sees any names.
+namespace bs.ops
+
+priv fn review_roster(mut plan: ImportPlan) -> std.Set<i64> {
+    let blocked: std.Set<i64> = std.Set.new()
+    let names: std.Map<i64, str> = std.Map.new()
+    for i in 0..plan.accounts.len() {
+        let a = plan.accounts[i].clone()
+        names.insert(a.id, a.name.clone())
+        if a.kind != "organisation" { continue }
+        if (try bs.accounts.check_text(.FullName, a.title, 100)).is_err() {
+            plan.losses.push("${a.name}: invalid or overlong organisation title.")
+            plan.accounts[i].title = ""
+            blocked.insert(a.id)
+        }
+        if (try bs.accounts.check_text(.Description, a.description, 2000)).is_err() {
+            plan.losses.push("${a.name}: invalid or overlong organisation description.")
+            plan.accounts[i].description = ""
+            blocked.insert(a.id)
+        }
+    }
+    let teams: std.Map<i64, i64> = std.Map.new()
+    let taken: std.Set<str> = std.Set.new()
+    let next: std.Map<str, i64> = std.Map.new()
+    for i in 0..plan.roster.teams.len() {
+        let t = plan.roster.teams[i].clone()
+        if t.owners { continue }
+        let org = names.lookup(t.org) ?? "organisation ${t.org}"
+        let label = "$org/${bs.system.visible_line(t.name)} (team ${t.id})"
+        teams.insert(t.id, t.org)
+        if (try bs.accounts.check_text(.Description, t.description, 2000)).is_err() {
+            plan.losses.push("$label: invalid or overlong team description.")
+            t.description = ""
+            blocked.insert(t.org)
+        }
+        let name = t.name.trim().clone()
+        if name == "" || (try bs.accounts.check_text(.TeamName, name, 100)).is_err() {
+            plan.losses.push("$label: invalid or overlong team name.")
+            blocked.insert(t.org)
+            name = "Imported team ${t.id}"
+        } else if special_team(name) {
+            name = "Imported $name"
+        }
+        let base = bs.system.beginning(name, std.num.min(name.len(), 88))
+        let key = "${t.org}/${bs.names.key(base)}"
+        let n = next.lookup(key) ?? 2
+        while !taken.insert("${t.org}/${bs.names.key(name)}") {
+            name = "$base $n"
+            n += 1
+        }
+        next.insert(key, n)
+        if name != t.name { plan.losses.push("$label: original team name. Use $name here.") }
+        t.name = name
+        plan.roster.teams[i] = t
+    }
+    let owners: std.Set<i64> = std.Set.new()
+    for t in plan.roster.teams { if t.owners { owners.insert(t.id) } }
+    let members: std.Set<str> = std.Set.new()
+    let accepted: Vec<OldMember> = []
+    for m in plan.roster.members {
+        if owners.contains(m.team) {
+            let person = names.lookup(m.person) ?? "person ${m.person}"
+            let org = names.lookup(m.org) ?? "organisation ${m.org}"
+            plan.losses.push("$org: former owner $person. Only the named owner will own the organisation.")
+            continue
+        }
+        let key = "${m.org}/${m.person}"
+        if m.team == 0 { members.insert(key.clone()) }
+        else if !members.contains(key) || teams.lookup(m.team) != .Some(m.org) {
+            let person = names.lookup(m.person) ?? "person ${m.person}"
+            let org = names.lookup(m.org) ?? "organisation ${m.org}"
+            plan.losses.push("$person in $org team ${m.team}: missing organisation membership or team.")
+            continue
+        }
+        accepted.push(m)
+    }
+    plan.roster.members = accepted
+    blocked
+}
+
+priv fn alias_loss(a: OldAlias) -> str {
+    let what = if a.owner == 0 { "account" } else { "repository of owner ${a.owner}" }
+    "Redirect ${bs.system.visible_line(a.name)} ($what, target ${a.target}): invalid or taken."
+}
+
+priv fn filter_redirects(mut plan: ImportPlan) {
+    let owners: std.Map<i64, str> = std.Map.new()
+    let taken: std.Set<str> = std.Set.new()
+    let projects: std.Set<i64> = std.Set.new()
+    for a in plan.accounts {
+        let name = if a.kind == "organisation" { a.target.clone() } else if a.owner != "" { a.owner.clone() } else { a.target.clone() }
+        owners.insert(a.id, bs.names.key(name))
+        taken.insert("/${bs.names.key(a.target)}")
+    }
+    for r in plan.repositories {
+        let owner = owners.lookup(r.owner) ?? continue
+        taken.insert("$owner/${bs.names.key(r.target)}")
+        projects.insert(r.id)
+    }
+    let kept: Vec<OldAlias> = []
+    for alias in plan.roster.redirects {
+        let owner = owners.lookup(alias.owner) ?? ""
+        let valid = if alias.owner == 0 { owners.contains(alias.target) && (try bs.names.check_account(alias.name)).is_ok() }
+            else { owner != "" && projects.contains(alias.target) && (try bs.names.check_repository(alias.name)).is_ok() }
+        if valid && taken.insert("$owner/${bs.names.key(alias.name)}") { kept.push(alias.clone()) }
+        else { plan.losses.push(alias_loss(alias)) }
+    }
+    plan.roster.redirects = kept
+}
+
+/// Check again at registration. A name can be taken between the two checks.
+priv fn alias_taken(owner: i64, key: str, source: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let name = if owner == 0 {
+        sql"SELECT 1 FROM accounts WHERE name_key=$key AND deleted_at IS NULL UNION ALL SELECT 1 FROM account_redirects WHERE name_key=$key"
+    } else {
+        sql"SELECT 1 FROM repositories WHERE owner_id=$owner AND name_key=$key AND deleted_at IS NULL
+            UNION ALL SELECT 1 FROM repository_redirects WHERE owner_id=$owner AND name_key=$key"
+    }
+    sql"SELECT EXISTS($name UNION ALL SELECT 1 FROM import_names WHERE owner_id=$owner AND name_key=$key AND source!=$source)".scalar<i64>()? != 0
+}
+
+priv fn special_team(name: str) -> bool {
+    match bs.names.key(name) { "owners" | "writers" | "readers" => true, _ => false }
+}

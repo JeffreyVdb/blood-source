@@ -126,8 +126,8 @@ priv fn dressed(rows: Vec<CardRow>) -> Vec<Card> needs { sql.Db } fails { bs.wor
         labels.insert(l.issue_id, some)
     }
     let people: std.Map<i64, Vec<str>> = std.Map.new()
-    for p in bs.work.all<NameRow>(sql"SELECT t.issue_id, a.name FROM issue_assignees t JOIN accounts a ON a.id = t.account_id
-            WHERE a.deleted_at IS NULL AND t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY t.assigned_at, a.id")? {
+    for p in bs.work.all<NameRow>(sql"SELECT t.issue_id, coalesce(nullif(a.name,''),a.full_name) AS name FROM issue_assignees t
+            JOIN ${bs.accounts.authors()} a ON a.id=t.account_id WHERE t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY t.assigned_at, a.id")? {
         let some = people.lookup(p.issue_id) ?? []
         some.push(p.name.clone())
         people.insert(p.issue_id, some)

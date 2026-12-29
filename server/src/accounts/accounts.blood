@@ -307,6 +307,7 @@ priv fn rename_in(who: bs.access.Subject, id: i64, name: str) -> Account needs {
     let old = bs.names.key(a.name)
     let key = bs.names.key(name)
     let now = bs.db.now()
+    check_reservation(key)?
     let _ = bs.db.run_unique(sql"UPDATE accounts SET name = $name, name_key = $key, updated_at = $now WHERE id = $id", .NameTaken)?
     if key != old {
         let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?

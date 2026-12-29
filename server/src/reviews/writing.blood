@@ -285,7 +285,7 @@ priv fn dismiss_in(who: bs.access.Subject, of: Of, id: i64, reason: str, priors:
     check_text(reason, .Review)?
     let all: Vec<i64> = [id]
     if priors {
-        for other in bs.work.ids(sql"SELECT id FROM reviews WHERE issue_id = ${m.id} AND author_id = ${r.author_id} AND id <> $id
+        for other in bs.work.ids(sql"SELECT id FROM reviews WHERE historical=0 AND issue_id = ${m.id} AND author_id = ${r.author_id} AND id <> $id
             AND state IN ('approve', 'changes') AND (submitted_at < ${r.submitted_at} OR (submitted_at = ${r.submitted_at} AND id < $id)) ORDER BY id")? { all.push(other) }
     }
     let now = bs.db.now()
