@@ -113,7 +113,7 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
         .Err(.Over) => (),
         .Err(.Memory(mb)) => {
             if !o.wants_alone && (o.alone_since is .None || (o.alone_since ?? 0) <= bs.db.aged_or_error(bs.db.DAY)? - bs.db.DAY) {
-                let _ = sql"UPDATE mirrors SET wants_alone = 1 WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+                let _ = sql"UPDATE mirrors SET completed = completed + 1, wants_alone = 1 WHERE id = ${o.id} AND updated_at = ${o.updated_at} AND completed = ${o.completed}".exec()?
                 if job is .Some(j) { bs.worker.discard(l, j.name) }
                 return .Later { at: bs.db.now() + TURN_MS }
             }
@@ -130,7 +130,7 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
             std.Log.log(.Error, "mirrors", "a mirror could not be synced", about)
         },
     }
-    // Last: if the server ends before, the same is done once more, and changes nothing.
+    // A restart between the commit and discard sees the new count and drops this order.
     if job is .Some(j) { bs.worker.discard(l, j.name) }
     .Done
 }
@@ -165,7 +165,7 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
     let now = bs.db.now()
     let next: Option<i64> = if o.interval_ms > 0 { .Some(now + o.interval_ms) } else { .None }
     let alone: Option<i64> = if o.wants_alone { .Some(database(try bs.db.waits_from_or_error())?) } else { o.alone_since }
-    if database(try sql"UPDATE mirrors SET tried_at = $now, alone_since = $alone, next_at = $next WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec())? == 0 { fail Stop.Over }
+    if database(try sql"UPDATE mirrors SET tried_at = $now, alone_since = $alone, next_at = $next WHERE id = ${o.id} AND updated_at = ${o.updated_at} AND completed = ${o.completed}".exec())? == 0 { fail Stop.Over }
     let repo = bs.vcs.Repository.at(l.repository(o.storage_key))
     let tips = database(try tips_of(o.repository_id))?
     if o.direction == PUSH && !patterns(o.branch_filter).is_empty() {
@@ -176,7 +176,8 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
         tips = some
     }
     if tips.len() > bs.vcs.MOST_TIPS { fail Stop.Reason("There are too many branches and tags for a mirror.") }
-    let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(), tips, revision: o.updated_at, alone: o.wants_alone }
+    let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(), tips,
+        revision: o.updated_at, completed: o.completed, alone: o.wants_alone }
     let about = bs.worker.About { kind: bs.worker.MIRROR.clone(), repository: o.repository_id, storage_key: o.storage_key.clone(),
         limit_s: (duration(Turns.limits(), o.wants_alone) / 1000).to_i64(), mark: "m${o.id}" }
     bs.worker.make(l, about, { _ => .Ok(std.json.encode(errand)) }) catch {
@@ -242,7 +243,7 @@ priv fn clean(o: Order, words: str) -> str needs { bs.secrets.Vault } fails { St
 
 /// Whether the mirror is still what the job was made for.
 priv fn require_same(o: Order) needs { sql.Db } fails { Stop } {
-    let same = database(try sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE m.id = ${o.id} AND m.updated_at = ${o.updated_at}
+    let same = database(try sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE m.id = ${o.id} AND m.updated_at = ${o.updated_at} AND m.completed = ${o.completed}
         AND m.is_active = 1 AND r.has_code = 1 AND r.import_hold = 0 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
     if same == 0 { fail Stop.Over }
 }
@@ -377,22 +378,22 @@ priv fn pause_after(failures: i64) -> i64 {
 priv fn write_success(o: Order, out: bs.worker.Mirrored, remarks: str, took: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     if o.is_once && remarks == "" {
         // From now on it is a repository like any other.
-        let _ = sql"DELETE FROM mirrors WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+        let _ = sql"DELETE FROM mirrors WHERE id = ${o.id} AND updated_at = ${o.updated_at} AND completed = ${o.completed}".exec()?
         return
     }
     let now = bs.db.now()
     let next: Option<i64> = if o.interval_ms > 0 { .Some(now + o.interval_ms) } else { .None }
-    let _ = sql"UPDATE mirrors SET wants_alone = 0, synced_at = $now, next_at = $next, failures = 0, took_ms = $took, last_error = $remarks,
-        host_key = CASE host_key WHEN '' THEN ${out.host_key ?? ""} ELSE host_key END WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+    let _ = sql"UPDATE mirrors SET completed = completed + 1, wants_alone = 0, synced_at = $now, next_at = $next, failures = 0, took_ms = $took, last_error = $remarks,
+        host_key = CASE host_key WHEN '' THEN ${out.host_key ?? ""} ELSE host_key END WHERE id = ${o.id} AND updated_at = ${o.updated_at} AND completed = ${o.completed}".exec()?
 }
 
 priv fn write_failure(o: Order, out: bs.worker.Mirrored, why: str, took: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()
     let next = now + pause_after(o.failures + 1)
-    let _ = sql"UPDATE mirrors SET wants_alone = 0, failures = failures + 1, took_ms = $took, last_error = ${bs.system.shortened(why, 2000)},
+    let _ = sql"UPDATE mirrors SET completed = completed + 1, wants_alone = 0, failures = failures + 1, took_ms = $took, last_error = ${bs.system.shortened(why, 2000)},
         next_at = CASE WHEN interval_ms > 0 OR on_push = 1 THEN $next END,
         host_key = CASE host_key WHEN '' THEN ${out.host_key ?? ""} ELSE host_key END, offered_key = ${out.offered_key ?? ""}
-        WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+        WHERE id = ${o.id} AND updated_at = ${o.updated_at} AND completed = ${o.completed}".exec()?
 }
 
 @derive(sql.Row, Copy)

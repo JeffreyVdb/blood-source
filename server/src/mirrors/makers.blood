@@ -30,7 +30,7 @@ priv fn switch_off(id: i64, repository: i64, by: Option<i64>) needs { sql.Db, st
 @derive(sql.Row, Eq)
 priv struct Order {
     id: i64, repository_id: i64, direction: str, address: str, login: str, secret: Option<str>, private_key: Option<str>, branch_filter: str, prune: bool,
-    is_once: bool, interval_ms: i64, host_key: str, offered_key: str, is_active: bool, maker: i64, updated_at: i64, synced_at: Option<i64>, failures: i64,
+    is_once: bool, interval_ms: i64, host_key: str, offered_key: str, is_active: bool, maker: i64, updated_at: i64, completed: i64, synced_at: Option<i64>, failures: i64,
     took_ms: Option<i64>, wants_alone: bool, alone_since: Option<i64>,
     most_in_commit: Option<i64>, storage_key: str, object_format: str, default_branch: str, owner_id: i64, is_shut: bool,
     /// The person behind the maker, whose doing it is.
@@ -39,7 +39,7 @@ priv struct Order {
 
 priv fn order(id: i64) -> Option<Order> needs { sql.Db } fails { sql.Error } {
     sql"SELECT m.id, m.repository_id, m.direction, m.address, m.login, hex(m.secret) AS secret, hex(m.private_key) AS private_key, m.branch_filter, m.prune,
-            m.is_once, m.interval_ms, m.host_key, m.offered_key, m.is_active, m.created_by AS maker, m.updated_at, m.synced_at, m.failures, m.took_ms, m.wants_alone, m.alone_since,
+            m.is_once, m.interval_ms, m.host_key, m.offered_key, m.is_active, m.created_by AS maker, m.updated_at, m.completed, m.synced_at, m.failures, m.took_ms, m.wants_alone, m.alone_since,
             r.most_in_commit, r.storage_key, r.object_format, r.default_branch, r.owner_id,
             (r.has_code = 0 OR r.import_hold = 1 OR r.archived_at IS NOT NULL OR r.deleted_at IS NOT NULL) AS is_shut,
             COALESCE(a.owner_id, a.id) AS person

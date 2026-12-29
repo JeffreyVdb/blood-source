@@ -426,10 +426,23 @@ LOOKUP = r"""
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+/* Just before the server discards a job whose result it has committed. */
+static void discard(const char *to) {
+    if (getenv("BS_TEST_DISCARD") && strstr(to, "/work/orders/") && strstr(to, ".gone")) raise(SIGKILL);
+}
+int rename(const char *from, const char *to) {
+    discard(to);
+    return ((__typeof__(&rename))dlsym(RTLD_NEXT, "rename"))(from, to);
+}
+int renameat(int a, const char *from, int b, const char *to) {
+    discard(to);
+    return ((__typeof__(&renameat))dlsym(RTLD_NEXT, "renameat"))(a, from, b, to);
+}
 /* Names that end with .test are in the file NAMES, as "name first then": the first question about one gets the first
  * address, and every later one the other. Each question is written down. */
 int getaddrinfo(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **out) {
@@ -556,9 +569,17 @@ def killed_while_pushing_out():
         here.reached("kill")
         here.server.kill()
         here.open_gate("kill")
+        here.start(**lookup(here.top), BS_TEST_DISCARD="1")
+        assert here.server.process.wait(timeout=60) == -9
+        assert here.jobs() and here.query("SELECT synced_at FROM mirrors")[0][0]
         here.restart()
         here.synced(mine, "push")
         assert here.commands("push") == 1 and there.check(target) == here.refs(mine)
+        here.commit(work, "after restart")
+        push(here, work, "own", "main", who="bob")
+        here.ask("bob", "POST", "repos/bob/own/push_mirrors-sync")
+        here.synced(mine, "push")
+        assert here.commands("push") == 2 and there.check(target) == here.refs(mine)
 
 
 def the_disk_is_full():

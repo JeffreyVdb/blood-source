@@ -23,6 +23,7 @@ pub struct Errand {
     pub filter: str,
     pub tips: Vec<bs.vcs.Tip>,
     pub revision: i64,
+    pub completed: i64,
     pub alone: bool,
 }
 

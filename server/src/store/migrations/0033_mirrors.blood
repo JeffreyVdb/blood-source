@@ -39,6 +39,8 @@ CREATE TABLE mirrors (
     created_at     INTEGER NOT NULL,
     -- When somebody last changed it. Work that began before is not used.
     updated_at     INTEGER NOT NULL,
+    -- A job is current only until the transaction recording its result commits.
+    completed      INTEGER NOT NULL DEFAULT 0,
     tried_at       INTEGER,
     synced_at      INTEGER,
     -- NULL: not by itself.

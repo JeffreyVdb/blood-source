@@ -74,7 +74,7 @@ priv fn find_ticket(l: bs.store.Layout, limits: Limits, name: str) -> bs.worker.
 /// Whether the job is for the mirror and the repository as they are now.
 priv fn is_for(job: bs.worker.Job, o: Order) -> bool {
     bs.worker.errand(job) is .Some(e) && e.mirror == o.id && e.direction == o.direction && job.repository == o.repository_id
-        && job.storage_key == o.storage_key && e.revision == o.updated_at && e.alone == o.wants_alone
+        && job.storage_key == o.storage_key && e.revision == o.updated_at && e.completed == o.completed && e.alone == o.wants_alone
 }
 
 priv fn open(sealed: Option<str>, what: str) -> str needs { bs.secrets.Vault } fails { bs.secrets.Sealed } {
