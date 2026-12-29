@@ -259,7 +259,7 @@
   color: var(--muted);
 }
 .ansi-black {
-  color: var(--clot);
+  color: var(--ink);
 }
 .ansi-white,
 .ansi-dim {
@@ -273,12 +273,13 @@
 .ansi-on-cyan,
 .ansi-on-white,
 .ansi-on-black {
-  color: var(--clot);
+  color: var(--ink);
 }
 .ansi-on-red {
   background: var(--removed);
 }
 .ansi-on-yellow {
+  color: var(--clot);
   background: var(--plasma);
 }
 .ansi-on-blue,

@@ -16,6 +16,24 @@ test("sign in, read private code and an issue, merge, save settings, publish, wr
     await field("Password").press("Enter");
     await text("Your tokens");
 
+    await page.getByRole("link", { name: "Appearance" }).click();
+    const radio = (name) => page.getByRole("radio", { name, exact: true });
+    const background = () => page.locator("body").evaluate((body) => getComputedStyle(body).backgroundColor);
+    await radio("System").waitFor();
+    assert.ok(await radio("System").isChecked());
+    assert.ok(await radio("Standard").isChecked());
+    await page.emulateMedia({ colorScheme: "light" });
+    const light = await background();
+    await page.emulateMedia({ colorScheme: "dark" });
+    assert.notEqual(await background(), light);
+    await radio("Light").check();
+    const standard = await page.locator("main").boundingBox();
+    await radio("Wide").check();
+    await page.reload();
+    await radio("Wide").waitFor();
+    assert.equal(await background(), light);
+    assert.ok((await page.locator("main").boundingBox()).width > standard.width);
+
     await page.goto("/ada/engine/src/branch/main/file");
     await text("commit 0");
     await button("More about this file").click();

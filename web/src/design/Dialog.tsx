@@ -43,8 +43,8 @@ export function Dialog(props: {
       onPointerDown={(event) => event.target === dialog && props.onClose()}
     >
       <div class="dialog-body">
-        <header class={{ sr: props.kind === 'top' }}>
-          <h2 class="title" id={id} tabindex="-1">
+        <header>
+          <h2 class={['title', { sr: props.kind === 'top' }]} id={id} tabindex="-1">
             {props.title}
           </h2>
           <button

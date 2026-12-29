@@ -8,16 +8,22 @@
   /* inks */
   --scarlet:#cf0f27; --crimson:#8f0a20; --clot:#3a0510;
   --blush:#ffe1da; --bone:#fff3ee; --serum:#fff1ed; --paper:#fff8f5; --bruise:#8a2c3a;
-  --coral:#ff5257; --dimple:#c40f27; --nucleus:#6f3f98; --plasma:#ffc24d; --pass:#1f6f63;
-  --added:#d3e2fc; --added-word:#a9c8fb; --removed:#ffd2b8; --removed-word:#ffb184;
+  --coral:#ff5257; --dimple:#c40f27; --nucleus:#6f3f98; --plasma:#ffc24d; --pass:light-dark(#1f6f63,#75d6c5);
+  --added:light-dark(#d3e2fc,#203956); --added-word:light-dark(#a9c8fb,#2e5075);
+  --removed:light-dark(#ffd2b8,#503126); --removed-word:light-dark(#ffb184,#693e2b);
   /* syntax */
-  --syn-keyword:#a30d22; --syn-type:#17568c; --syn-function:#3a0510; --syn-string:#7f4300; --syn-number:#7f4300; --syn-comment:#75505a;
+  --syn-keyword:light-dark(#a30d22,#ffadb0); --syn-type:light-dark(#17568c,#9dd8ff);
+  --syn-function:var(--ink); --syn-string:light-dark(#7f4300,#ffd08d);
+  --syn-number:var(--syn-string); --syn-comment:light-dark(#75505a,#d6bcc4);
   /* the heat map: days with more and more commits, on Clot */
   --flow-1:#ba3a4b; --flow-2:#db4350; --flow-3:#ff6661; --flow-4:#ff8f88; --flow-5:#ffbab1;
-  --hairline:#e9bdb8; --edge:#a9545f;
+  --hairline:#e9bdb8; --edge:light-dark(#a9545f,#ac848a);
   /* below pictures that other people made */
   --neutral:#cdcdcd;
 
+  /* working pages */
+  --page-width:1180px; --page-x:clamp(16px,4vw,40px);
+  --page-inset:max(var(--page-x),calc((100% - var(--page-width))/2 + var(--page-x)));
   /* type */
   --display:"Bagel Fat One",system-ui,sans-serif;
   --sans:"Hanken Grotesk",system-ui,sans-serif;
@@ -36,11 +42,14 @@
   --float:0 14px 34px -8px rgb(58 5 16 / .35);
   --ease:cubic-bezier(.16,1,.3,1); --quick:.14s;
 }
-/* Roles on a pale, reading page. The class brings them back inside another ground. */
+/* Roles on a reading page. The class brings them back inside another ground. */
 :root,.on-serum{
-  --ground:var(--serum); --sheet:var(--paper); --ink:var(--clot); --muted:var(--bruise);
-  --act:var(--scarlet); --act-hover:#a90c20; --on-act:var(--bone); --focus:var(--clot);
-  --line:var(--hairline); --control-edge:var(--edge); --hover:#ffe3dd;
+  --ground:light-dark(var(--serum),#1c171a); --sheet:light-dark(var(--paper),#272124);
+  --ink:light-dark(var(--clot),#fff1ed); --muted:light-dark(var(--bruise),#d2baba);
+  --release:light-dark(var(--nucleus),#d5acf8);
+  --act:light-dark(var(--scarlet),#ff9193); --act-hover:light-dark(#a90c20,#ffbab1);
+  --on-act:light-dark(var(--bone),var(--clot)); --focus:var(--ink);
+  --line:light-dark(var(--hairline),#503c42); --control-edge:var(--edge); --hover:light-dark(#ffe3dd,#402e34);
 }
 /* The same roles on Scarlet and on Clot. Put the class on any region. */
 .on-scarlet{
@@ -57,3 +66,4 @@
 [data-mono=ubuntu]{--mono:"Ubuntu Sans Mono",var(--system-mono)}
 [data-mono=commit]{--mono:"Commit Mono",var(--system-mono)}
 [data-mono=system]{--mono:var(--system-mono)}
+[data-width=wide]{--page-width:1480px}

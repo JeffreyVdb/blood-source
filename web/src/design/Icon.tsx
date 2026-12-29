@@ -17,6 +17,7 @@ export type IconName =
   | 'link'
   | 'submodule'
   | 'search'
+  | 'find-file'
   | 'run'
   | 'play'
   | 'pause'
@@ -83,21 +84,21 @@ export function State(props: { name: StateName; word: string }) {
   );
 }
 
-/** The icon, and what is read out before the name. */
+/** The icon and the kind read out before the name. */
 const KINDS = {
-  dir: ['folder', ''],
-  file: ['file', ''],
+  dir: ['folder', t.folder],
+  file: ['file', t.file],
   program: ['program', t.program],
   link: ['link', t.symbolicLink],
   submodule: ['submodule', t.submodule],
 } as const;
 
-/** What an entry of a directory is. Only what is not a plain file or directory is read out. */
+/** Read the kind of entry before its name. */
 export function FileIcon(props: { kind: keyof typeof KINDS }) {
   return (
     <span class={['file-icon', props.kind]}>
       <Icon name={KINDS[props.kind][0]} />
-      {KINDS[props.kind][1] ? <span class="sr">{KINDS[props.kind][1]} </span> : null}
+      <span class="sr">{KINDS[props.kind][1]} </span>
     </span>
   );
 }

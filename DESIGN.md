@@ -127,7 +127,9 @@ A few inks on scarlet, as if each cost a separate screen.
 - **Bruise** (#8a2c3a): secondary text on Serum (7.6:1).
 
 ### Named Rules
-**The Drenched Front, Clear Inside Rule.** Pages that present Blood Source stand on Scarlet. Pages where people read stand on Serum and Paper, with Scarlet in the bar and the vessels at full strength. Reading comes first there.
+**The Drenched Front, Clear Inside Rule.** Pages that present Blood Source stand on Scarlet. In light mode, pages where people read stand on Serum and Paper. The Scarlet bar and Clot vessels keep their colours in both themes.
+
+Working pages follow the device theme by default. In dark mode the ground is #1c171a and sheets are #272124. Text is #fff1ed, secondary text #d2baba and actions #ff9193 with Clot lettering. Use the reading roles in `ui/tokens.css` for both modes, including menus opened from the bar. The diff grounds remain blue and peach with lighter syntax colours.
 
 **The Clot Rule.** Red never means failure, because everything is red. Failure is a dark clot with an icon and a word.
 
@@ -171,6 +173,8 @@ The forge serves the fonts from `ui/fonts/`. Canonical’s original Ubuntu Sans 
 ## Layout
 
 On poster pages the artery is the grid. It enters at the top edge, runs the length of the page and leaves at the bottom, and sections hang from its branches. Text stands on calm Scarlet between vessels. A vessel or cell never passes behind running text.
+
+Working pages and the contents of the bar share a centred column. Standard allows 1100px for content and Wide allows 1400px, plus up to 40px on each side. In Wide, side-by-side diffs can use 1640px for content. Appearance remembers width and theme separately in this browser.
 
 On working pages the graph is a column at the left with one commit to a row, and everything else is an ordinary dense list. On phones the graph keeps the default branch and folds the others into a count.
 

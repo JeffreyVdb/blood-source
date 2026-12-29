@@ -10,7 +10,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--s5);
-  padding: var(--s7) clamp(16px, 4vw, 40px) var(--s8);
+  padding: var(--s7) var(--page-x) var(--s8);
   background: var(--scarlet) url(../../../../ui/art/hero-flow.webp) right center / auto 100%
     no-repeat;
 }
@@ -26,7 +26,7 @@
 @media (min-width: 960px) {
   .front {
     align-content: center;
-    padding-inline-start: max(40px, calc((100vw - 1180px) / 2 + 40px));
+    padding-inline-start: var(--page-inset);
   }
 }
 /* On a phone there is no room beside the words, and a vessel never passes behind them. */

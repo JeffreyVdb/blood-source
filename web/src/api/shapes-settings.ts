@@ -176,6 +176,7 @@ export interface DeletedData extends OfAccount {
 
 export type AccountSettings =
   | ProfileData
+  | (OfAccount & { section: 'appearance' })
   | EmailsData
   | WaysInData
   | TokensData

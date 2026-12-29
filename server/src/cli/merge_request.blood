@@ -165,7 +165,7 @@ priv fn merge_request(a: MergeRequestArguments) -> Exit needs { Machine } fails 
             // A check that has to pass may not have reported anything yet.
             let end: Exit = if checks.state == "failure" { .Found } else if checks.state == "pending" || !missing.is_empty() { .Waiting } else { .Fine }
             if c.output.json { print(std.json.encode(ChecksAnswer { state: checks.state, total: checks.total, items: checks.items, missing }))? } else {
-                print(safe("${check_words(checks)}${listed("Have to pass", missing)}"))?
+                print(safe("${check_words(checks, m.repository)}${listed("Have to pass", missing)}"))?
             }
             end
         },
