@@ -110,13 +110,18 @@ def old_settings(s, rid, repo):
         s.audit.kind("Actions", repo)
     if 1 not in units:
         s.audit.unknown("access", "No code unit.", repo)
-    limited = False
+    limited = restricted_board = False
     for unit, row in units.items():
         if unit not in range(1, 11):
             s.audit.unknown("settings", f"Unknown unit {unit}.", repo)
         if any(row.get(k) for k in ("default_permissions", "anonymous_access_mode", "everyone_access_mode")):
-            limited = True
-            s.audit.unknown("access", "Non-default per-unit visibility.", repo)
+            if unit == 8:
+                # The destination has no separate board visibility policy. It must stay off.
+                restricted_board = True
+                s.add("board permissions", repo, "custom")
+            else:
+                limited = True
+                s.audit.unknown("access", "Non-default per-unit visibility.", repo)
         config = json.loads(row["config"] or "{}")
         if unit == 7:
             s.add("trackers", repo, "external", url=config.get("ExternalTrackerURL"),
@@ -130,7 +135,7 @@ def old_settings(s, rid, repo):
                 s.audit.unknown("settings", f"Unmapped unit {unit} setting {key}.", repo)
     if 6 in units:
         values["has_wiki"] = 1
-    return values, limited
+    return values, limited, restricted_board
 
 
 def new_settings(s, rid):
@@ -149,10 +154,10 @@ def repositories(s):
                   "select * from repositories where wiki_of is null and deleted_at is null"):
         rid = r["id"]
         repo = s.repo(rid)
-        options, limited = None, False
+        options, limited, restricted_board = None, False, False
         with s.audit.check("settings", s, repo):
             if s.old:
-                options, limited = old_settings(s, rid, repo)
+                options, limited, restricted_board = old_settings(s, rid, repo)
             else:
                 options = new_settings(s, rid)
         with s.audit.check("repositories", s, repo):
@@ -168,6 +173,9 @@ def repositories(s):
                 lfs = int(flag(s, "server", "lfs_start_server"))
                 if r["is_mirror"]:
                     s.audit.kind("mirrors", repo)
+                # An earlier migration's address can contain credentials. Never print it.
+                if dict(r).get("original_url") or dict(r).get("original_service_type"):
+                    s.add("repository origins", repo, "earlier migration")
                 if r["template_id"] or r["close_issues_via_commit_in_any_branch"] or r["trust_model"]:
                     s.add("additional repository settings", repo, "origin or policy")
             else:
@@ -187,6 +195,7 @@ def repositories(s):
                   archived_at=archive_date, template=template, fork=s.repo(fork), format=fmt)
             if options is None:
                 continue
+            s.add("board access", repo, "enabled", enabled=0 if restricted_board else options["has_board"])
             # Switches that have no meaning when the corresponding unit is off.
             for key in tuple(options):
                 if not options["has_merge_requests"] and key.startswith(("allow_", "default_", "find_merged_", "delete_branch",
@@ -424,6 +433,7 @@ def comments(s):
         updated = millis(r["updated_unix"]) if s.old else r["updated_at"]
         if s.old and r["type"] in (3, 5, 6):
             s.add("issue references", repo, number, source=s.issue(r["ref_issue_id"]),
+                  repository=s.repo(r["ref_repo_id"]),
                   comment=s.comment(r["ref_comment_id"]), closes=r["ref_action"] == 1, actor=author, created=created)
         elif (r["type"] == 0 if s.old else r["kind"] == "comment"):
             s.add("comments", repo, number, author=author, created=created, updated=updated,
@@ -439,7 +449,11 @@ def comments(s):
     if not s.old:
         for r in s.rows("select * from issue_references"):
             source = s.issue(r["from_issue_id"]) if r["from_issue_id"] else r["commit_id"]
+            if not dict(r).get("historical"):
+                repo, number = s.issue(r["target_id"])
+                s.problem("work", repo, number, "imported issue reference is active")
             s.add("issue references", *s.issue(r["target_id"]), source=source,
+                  repository=s.repo(r["from_repository_id"]),
                   comment=s.comment(r["from_timeline_id"], "timeline"), closes=bool(r["closes"]),
                   actor=s.attribution(r["actor_id"]), created=r["created_at"])
     # The old history records the text after each edit. Blood Source saves the previous text.

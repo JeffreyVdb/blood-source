@@ -36,7 +36,7 @@ def make(root, binary):
 
     git("init", "--bare", "--initial-branch=main", "--template=")
     commit = git("commit-tree", git("mktree"), "-m", "Seed")
-    refs = ("refs/heads/main", "refs/heads/shade", "refs/pull/3/head", "refs/tags/v1")
+    refs = ("refs/heads/main", "refs/heads/shade", "refs/pull/3/head", "refs/tags/v1", "refs/pull/7/head")
     for ref in refs:
         git("update-ref", ref, commit)
     retained = git("commit-tree", git("mktree"), "-p", commit, "-m", "Former head")
@@ -59,12 +59,13 @@ def make(root, binary):
                    repo_transfer follow user_redirect repo_redirect""".split():
         src.execute(f"create table {name}(id)")
     src.execute("update repository set is_private=0")
+    src.execute("delete from repo_unit where type=8")
     src.execute("alter table user add column passwd")
     marker = secrets.token_hex(32)
     src.execute("update user set passwd=? where id=1", (marker,))
     dst = sqlite3.connect(new / "blood-source.db")
-    # The base release predates the historical flag on reviews and statuses.
-    for table in ("reviews", "commit_statuses"):
+    # The base release predates the historical flag.
+    for table in ("reviews", "commit_statuses", "issue_references"):
         if "historical" not in {r[1] for r in dst.execute(f"pragma table_info({table})")}:
             dst.execute(f"alter table {table} add column historical integer default 0")
     dst.executescript((HERE / "new.sql").read_text().replace("COMMIT", commit))
@@ -121,6 +122,9 @@ CHANGES = {
     "revisions": "update revisions set body='New text'",
     "events": "delete from timeline where kind='closed'",
     "board": "insert into board_columns(repository_id,name,place,created_at) values(1,'Done',1,1)",
+    "board access": "update repository_settings set has_board=1",
+    "issue references": "update issue_references set closes=0",
+    "live reference": "update issue_references set historical=0",
     "merge requests": "update merge_requests set head_branch='gone'",
     "commit statuses": "update commit_statuses set state='failure'",
     "live status": "update commit_statuses set historical=0",
@@ -171,7 +175,8 @@ def test(root, binary):
         assert run.returncode == int(bool(kind)), (kind, run.stdout, run.stderr)
         results = json.loads(run.stdout)["kinds"]
         if kind:
-            expected = {"Git objects": "Git", "retention": "Git refs", "live status": "work", "live approval": "work"}
+            expected = {"Git objects": "Git", "retention": "Git refs",
+                        "live status": "work", "live approval": "work", "live reference": "work"}
             assert not results[expected.get(kind, kind)]["accepted"], kind
         else:
             assert results["Git refs"]["verified_retention_refs"] == 2
