@@ -504,7 +504,8 @@ def merging_and_webhooks_work(world):
 
 
 def uninstalling_keeps_the_data(world):
-    run("systemctl", "stop", "blood-source")
+    # The worker can still remove a finished mirror's temporary files after the server stops.
+    run("systemctl", "stop", "blood-source", WORKER)
     before = {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
     said = run("bash", INSTALL, "--uninstall").stdout
     assert str(DATA) in said and str(BACKUPS) in said and "/etc/blood-source" in said, said
@@ -512,7 +513,8 @@ def uninstalling_keeps_the_data(world):
     assert not list(Path("/etc/systemd/system/multi-user.target.wants").glob("blood-source*"))
     assert not PROGRAM.exists() and not UNIT.exists() and not OWN.exists() and served()[0] is None
     assert unit("LoadState") == "not-found" and not Path("/etc/systemd/system/multi-user.target.wants/blood-source.service").is_symlink()
-    assert before == {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    after = {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    assert before == after, [p for p in before.keys() | after.keys() if before.get(p) != after.get(p)]
     assert "a line of the owner" in CONFIG.read_text() and list(BACKUPS.iterdir())
     run("bash", INSTALL, "--uninstall")  # once more does no harm
     install()
