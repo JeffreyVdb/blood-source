@@ -44,6 +44,8 @@ class Audit:
             create table records(kind, repo, identity, fields, balance integer,
                                   primary key(kind,repo,identity,fields)) without rowid;
             create table roots(repo, oid, primary key(repo,oid)) without rowid;
+            create table rule_order(repo, pattern, side, priority, id,
+                                    primary key(repo,pattern,side)) without rowid;
         """)
         self.results = {}
         self.features = defaultdict(dict)
