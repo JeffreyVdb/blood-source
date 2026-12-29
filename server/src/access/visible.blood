@@ -24,8 +24,11 @@ pub fn known_repositories(who: Subject) -> sql.Query {
 /// Published releases of `r`, including their files. Jobs use the contents permission.
 pub fn visible_releases(who: Subject) -> sql.Query {
     if decide(who, .ReadReleases, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
-    sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_releases = 0)
-        AND ${readable(who, .Releases)})"
+    sql"(${releases_on()} AND ${readable(who, .Releases)})"
+}
+
+pub fn releases_on() -> sql.Query {
+    sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_releases = 0))"
 }
 
 /// The condition that `who` may read issues of the repository `r`, but not which of them. Where there is an issue, ask
@@ -51,7 +54,11 @@ pub fn visible_conversations(who: Subject) -> sql.Query {
     let may = if who is .Known { credential: .Job { id, repository, rights }, .. } {
         sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
     } else { readable(who, .OfIssue) }
-    sql"($may AND CASE i.is_merge WHEN 1 THEN ${conversation_on(true)} ELSE ${conversation_on(false)} END)"
+    sql"($may AND ${conversation_enabled()})"
+}
+
+pub fn conversation_enabled() -> sql.Query {
+    sql"(CASE i.is_merge WHEN 1 THEN ${conversation_on(true)} ELSE ${conversation_on(false)} END)"
 }
 
 /// The local switch for issues or merge requests in repository `r`.
@@ -138,18 +145,36 @@ pub fn may_list(who: Subject) -> Verdict { decide(who, .ReadRepository, .Reposit
 
 /// That the account may read something in the repository: all of it, or what a team gives.
 priv fn has_tie(account: i64, w: Wanted) -> sql.Query {
+    tie_of(sql"$account", w)
+}
+
+/// Whether the active account `a` may hear about a published release or conversation in `r`.
+/// The caller checks the part switch and the state of the subject itself.
+pub fn may_notify(release: bool) -> sql.Query {
+    let w: Wanted = if release { .Releases } else { .OfIssue }
+    let own = tie_of(sql"a.id", w)
+    let person = tie_of(sql"a.owner_id", w)
+    let enabled = if release { releases_on() } else { conversation_enabled() }
+    sql"($enabled AND r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR
+        CASE WHEN a.owner_id IS NULL THEN a.is_admin = 1 OR $own
+        ELSE $own AND ($person OR EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND p.is_admin = 1)) END))"
+}
+
+priv fn tie_of(account: sql.Query, w: Wanted) -> sql.Query {
     // One team may give the code, and another one its merge requests.
-    let merges = sql"EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.merges > 0) AND EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.code > 0)"
-    if w == .Merges { return sql"(${is_whole(account)} OR ($merges))" }
+    let merges = sql"EXISTS (SELECT 1 FROM ${teams_for(account)} AND t.merges > 0) AND EXISTS (SELECT 1 FROM ${teams_for(account)} AND t.code > 0)"
+    if w == .Merges { return sql"(${whole_for(account)} OR ($merges))" }
     if w == .OfIssue {
-        return sql"(${is_whole(account)} OR CASE i.is_merge WHEN 1 THEN $merges ELSE EXISTS (SELECT 1 FROM ${teams_of(account)} AND t.issues > 0) END)"
+        return sql"(${whole_for(account)} OR CASE i.is_merge WHEN 1 THEN $merges ELSE EXISTS (SELECT 1 FROM ${teams_for(account)} AND t.issues > 0) END)"
     }
-    sql"(${is_whole(account)} OR EXISTS (SELECT 1 FROM ${teams_of(account)} AND ${given_by_team(w)}))"
+    sql"(${whole_for(account)} OR EXISTS (SELECT 1 FROM ${teams_for(account)} AND ${given_by_team(w)}))"
 }
 
 /// That the account owns the repository, itself or through an agent, or has any role or
 /// permission for all of it. The least of them is reading.
-priv fn is_whole(account: i64) -> sql.Query {
+priv fn is_whole(account: i64) -> sql.Query { whole_for(sql"$account") }
+
+priv fn whole_for(account: sql.Query) -> sql.Query {
     sql"(r.owner_id = $account
         OR EXISTS (SELECT 1 FROM accounts o WHERE o.id = r.owner_id AND o.owner_id = $account)
         OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = r.owner_id AND m.account_id = $account AND m.role <> 'member')
@@ -157,7 +182,9 @@ priv fn is_whole(account: i64) -> sql.Query {
 }
 
 /// The teams `t` of the account that have the repository `r`, for behind `FROM`. A condition can follow.
-pub fn teams_of(account: i64) -> sql.Query {
+pub fn teams_of(account: i64) -> sql.Query { teams_for(sql"$account") }
+
+priv fn teams_for(account: sql.Query) -> sql.Query {
     sql"team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.organisation_id = r.owner_id AND tm.account_id = $account
         AND t.organisation_id = r.owner_id
         AND (t.all_repositories = 1 OR EXISTS (SELECT 1 FROM team_repositories x WHERE x.team_id = t.id AND x.repository_id = COALESCE(r.wiki_of, r.id)))"

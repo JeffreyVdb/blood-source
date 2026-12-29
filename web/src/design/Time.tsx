@@ -14,7 +14,7 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ['minute', MINUTE],
 ];
 
-/** One clock for all times on a page. */
+/** One clock for all times on a page. What comes between two of its strokes has the time of its own. */
 const [now, setNow] = createSignal(Date.now());
 setInterval(() => document.visibilityState === 'visible' && setNow(Date.now()), 60_000);
 
@@ -33,7 +33,7 @@ export function Time(props: { at: string }) {
   const time = () => Date.parse(props.at);
   return (
     <time datetime={props.at} title={full(time())}>
-      {Number.isNaN(time()) ? t.unknownTime : howLongAgo(time(), now())}
+      {Number.isNaN(time()) ? t.unknownTime : howLongAgo(time(), Math.max(now(), Date.now()))}
     </time>
   );
 }

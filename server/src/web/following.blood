@@ -1,0 +1,125 @@
+/// Stars, watching and subscriptions.
+namespace bs.web.following
+
+priv const MINE: u32 = 1
+priv const WATCHED: u32 = 2
+priv const THEIRS: u32 = 3
+priv const THEIR_WATCHES: u32 = 4
+priv const STARRED: u32 = 5
+priv const STAR: u32 = 6
+priv const UNSTAR: u32 = 7
+priv const STARS: u32 = 8
+priv const WATCHERS: u32 = 9
+priv const WATCH: u32 = 10
+priv const START: u32 = 11
+priv const STOP: u32 = 12
+priv const STATE: u32 = 13
+priv const CHANGE: u32 = 14
+priv const SUBSCRIBERS: u32 = 15
+priv const CHECK: u32 = 16
+priv const JOIN: u32 = 17
+priv const LEAVE: u32 = 18
+
+priv fn route(method: http.Method, path: str, id: u32) -> bs.web.Route { bs.web.Route { method, path: path.clone(), id } }
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let r = "/api/v1/repos/{owner}/{repo}"
+    let s = "/api/v1/user/starred/{owner}/{repo}"
+    let one = "$r/issues/{index}/subscriptions"
+    let buttons = "/api/blood-source/v1/repos/{owner}/{repo}/following"
+    [
+        route(.Get, "/api/v1/user/starred", MINE), route(.Get, "/api/v1/user/subscriptions", WATCHED),
+        route(.Get, "/api/v1/users/{username}/starred", THEIRS), route(.Get, "/api/v1/users/{username}/subscriptions", THEIR_WATCHES),
+        route(.Get, s, STARRED), route(.Put, s, STAR), route(.Delete, s, UNSTAR),
+        route(.Get, "$r/stargazers", STARS), route(.Get, "$r/subscribers", WATCHERS),
+        route(.Get, "$r/subscription", WATCH), route(.Put, "$r/subscription", START), route(.Delete, "$r/subscription", STOP),
+        route(.Get, buttons, STATE), route(.Put, buttons, CHANGE),
+        route(.Get, one, SUBSCRIBERS), route(.Get, "$one/check", CHECK), route(.Put, "$one/{user}", JOIN), route(.Delete, "$one/{user}", LEAVE),
+    ]
+}
+
+@derive(std.Json)
+priv struct Subscription { subscribed: Option<bool>, ignored: Option<bool> }
+
+@derive(std.Json)
+priv struct Change { starred: Option<bool>, watch: Option<str> }
+
+@derive(std.Json)
+priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, created_at: str, url: str, repository_url: str }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    bs.web.say_for_whom(mut call)
+    if id <= THEIR_WATCHES {
+        let who = bs.web.who_asks(call)?.subject()
+        let person = if id == MINE || id == WATCHED {
+            bs.web.from_work(try bs.work.require(bs.access.personal(who, .Repository, false)))?
+            bs.web.from_work(try bs.work.doer(who))?
+        } else { bs.web.person_at(call, "username")?.id }
+        let filter = if id == MINE || id == THEIRS { bs.repositories.Filter { starred_by: .Some(person) } }
+            else { bs.repositories.Filter { watched_by: .Some(person) } }
+        return bs.web.repos.list(mut call, who, filter)?
+    }
+    let at = bs.web.repository_at(call, if id >= SUBSCRIBERS { .ReadIssues } else { .SeeRepository })?
+    let (who, r) = (at.who.clone(), at.it.id)
+    let api = bs.web.api_url(bs.web.site_url(call), at.it)
+    match id {
+        STARS | WATCHERS | SUBSCRIBERS => {
+            let which: bs.following.People = match id { STARS => .Stars, WATCHERS => .Watchers, _ => .Subscribers(bs.web.number(call, "index")?) }
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.following.Following.people(who, r, which, page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let users: Vec<bs.web.UserShape> = []
+            for account in found.items {
+                match try bs.accounts.Accounts.get(.Stranger, account) {
+                    .Ok(a) => users.push(bs.web.user_shape(a, "", bs.web.site_url(call))),
+                    .Err(.NotFound) => (),
+                    .Err(e) => fail e,
+                }
+            }
+            bs.web.reply_json(mut call, 200, users)?
+        },
+        STAR | UNSTAR | STOP => {
+            let change = if id == STOP { Change { starred: .None, watch: .Some("participating") } } else { Change { starred: .Some(id == STAR), watch: .None } }
+            bs.web.from_work(try bs.following.Following.choose(who, r, change.starred, change.watch))?
+            bs.web.reply_nothing(mut call)?
+        },
+        CHECK => {
+            let number = bs.web.number(call, "index")?
+            let c = bs.web.from_work(try bs.following.Following.check(who, r, number))?
+            let reason: Option<str> = if c.reason == "" { .None } else { .Some(c.reason.clone()) }
+            bs.web.reply_json(mut call, 200, Watch { subscribed: c.subscribed, ignored: c.ignored, reason, created_at: bs.web.time_text(c.created_at),
+                url: "$api/issues/$number/subscriptions", repository_url: api })?
+        },
+        JOIN | LEAVE => {
+            let user = bs.web.person_at(call, "user")?
+            let changed = bs.web.from_work(try bs.following.Following.subscribe(who, r, bs.web.number(call, "index")?, user.id, id == JOIN))?
+            call.reply(http.Response.empty(if changed { 201 } else { 200 }))?
+        },
+        _ => {
+            if id == START || id == CHANGE {
+                let change = if id == START {
+                    let bytes = call.read_all(65536)?
+                    let mode = if bytes.len() == 0 { "all" } else {
+                        let given = bs.web.decode_json<Subscription>(move bytes)?
+                        if given.ignored == .Some(true) { "none" } else if given.subscribed == .Some(false) { "participating" } else { "all" }
+                    }
+                    Change { starred: .None, watch: .Some(mode) }
+                } else {
+                    let _ = at.signed_in()?
+                    bs.web.read_json<Change>(mut call)?
+                }
+                bs.web.from_work(try bs.following.Following.choose(who, r, change.starred, change.watch))?
+            }
+            let s = bs.web.from_work(try bs.following.Following.state(who, r))?
+            if id == STARRED {
+                if !s.starred { fail bs.web.missing() }
+                return bs.web.reply_nothing(mut call)?
+            }
+            if id == STATE || id == CHANGE { return bs.web.reply_json(mut call, 200, s)? }
+            if id == WATCH && s.watch == "participating" { fail bs.web.missing() }
+            bs.web.reply_json(mut call, 200, Watch { subscribed: s.watch == "all", ignored: s.watch == "none", reason: .None, created_at: bs.web.time_text(s.created_at),
+                url: "$api/subscription", repository_url: api })?
+        },
+    }
+}

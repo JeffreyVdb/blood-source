@@ -19,6 +19,7 @@ export default function WaitingPage() {
     <Answered page={page()} waiting={<RowsShape title={t.title} />}>
       {(data) => (
         <Page title={t.title}>
+          <p class="prose">{t.about({ link: (words) => <a href="/notifications">{words}</a> })}</p>
           <Show when={hasAny(data())} fallback={<Nothing />}>
             <div class="waiting">
               <Show when={data().offers.length > 0}>

@@ -19,6 +19,7 @@ import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
 import { TimeSpent } from '../discussion/TimeSpent';
 import { peopleIn, Timeline } from '../discussion/Timeline';
+import { IssueNotices } from '../following/IssueNotices';
 import { CloseButton, createStateChange, ReopenButton } from './Closing';
 import { IssueHead } from './IssueHead';
 import './issues.css';
@@ -92,6 +93,7 @@ function Issue(props: { data: IssueData }) {
             time={props.data.time}
             manage={may().manage}
           />
+          <IssueNotices repo={repo()} number={issue().number} after={props.data} />
         </aside>
         <div class="issue-main">
           <TextCard

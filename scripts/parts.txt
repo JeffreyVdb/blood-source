@@ -79,6 +79,7 @@ required file tests/packing/full_disk.py
 required file tests/ages.py
 required file tests/stops.py
 required file tests/hooks/run.py
+required file tests/following/run.py
 required file tests/agents/run.py
 required file tests/attachments/run.py
 required file tests/actions/run.py

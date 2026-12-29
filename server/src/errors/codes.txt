@@ -456,6 +456,7 @@ too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"dependencies","most":50} There can be at most 50 dependencies of one issue.
 too-many {"what":"deploy-keys","most":50} There can be at most 50 deploy keys in one repository.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
+too-many {"what":"following","most":50} There can be at most 50 choices of this kind per account.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
 too-many {"what":"mirrors","most":50} There can be at most 50 mirrors that belong to one owner or that one person set up.
@@ -463,6 +464,7 @@ too-many {"what":"names","most":50} One request can have at most 50 names.
 too-many {"what":"offers","most":50} There can be at most 50 offered repositories that wait for an answer.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
+too-many {"what":"pinned-notifications","most":50} There can be at most 50 pinned notifications.
 too-many {"what":"push-mirrors","most":50} There can be at most 50 mirrors that one repository is pushed to.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
 too-many {"what":"runners","most":50} There can be at most 50 runners in one place.

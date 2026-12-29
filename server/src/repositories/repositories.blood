@@ -55,11 +55,13 @@ pub struct Found {
 
 /// What a list is sorted by. Equal ones are in the order in which they were created.
 @derive(Copy, Eq, Show)
-pub enum Sort { Name, Created, Updated, Pushed, Size, Forks }
+pub enum Sort { Name, Created, Updated, Pushed, Size, Forks, Stars }
 
 /// Which repositories somebody wants to see. The defaults are all that they may see.
 @derive(Eq, Show)
 pub struct Filter {
+    pub starred_by: Option<i64> = .None,
+    pub watched_by: Option<i64> = .None,
     /// The name of an account.
     pub owner: Option<str> = .None,
     pub owner_id: Option<i64> = .None,
