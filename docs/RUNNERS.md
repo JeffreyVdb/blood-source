@@ -11,14 +11,16 @@ In a directory only you can write to, download the installer and read it. Run it
 ```sh
 curl -qfsS --proto '=https' https://git.example.com/api/blood-source/v1/runner/install.sh -o install.sh
 less install.sh
-sudo bash install.sh --runner --server https://git.example.com --code-file -
+sudo bash install.sh --runner --from-server --server https://git.example.com --code-file -
 ```
 
 `install.sh --runner` needs a Linux machine and gets `blood-source` in one of three ways:
 
 - from a signed release matching the server's version, once releases are published (there is no published signed release yet),
 - from `--from DIR` on a machine without internet, checking `SHA256SUMS` and `SHA256SUMS.sig`, or
-- directly from the Blood Source server (`--from-server`, also used automatically when no release is published yet), over HTTPS (or loopback HTTP for local testing) with SHA-256 verification when the server has the same architecture.
+- directly from the Blood Source server only with `--from-server`, over HTTPS (or loopback HTTP for local testing) with SHA-256 verification when the server has the same architecture.
+
+Until a release key is included, use `--from-server` as shown above. Once there is a release key, omit that option to verify a signed release. The command on the runners page follows this rule.
 
 Downloading directly from the server requires `--code`, `--code-file FILE`, `--code-file -`, or an existing runner secret for that server. With a signed release or `--from DIR`, omitting the code lets the runner wait for an administrator to approve it. Use `--version VERSION` to explicitly select an older version. The script passes the setup options below to `blood-source runner setup`.
 

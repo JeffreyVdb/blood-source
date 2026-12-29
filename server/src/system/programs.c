@@ -22,13 +22,13 @@ static int64_t now_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* install.sh and update both give runner setup the lock on descriptor 8. Keep the same open
+/* install.sh and update give runner setup or removal the lock on descriptor 8. Keep the same open
  * description even if the caller exits, but do not pass it on to services or other children. */
 enum { INSTALL_LOCK = 8 };
 
 int32_t bs_system_install_lock(int32_t fd, int32_t inherit) {
     struct stat ours, parent;
-    if (fstat(fd, &ours) || !S_ISREG(ours.st_mode) || ours.st_nlink != 1 || ours.st_uid != geteuid()) return -EINVAL;
+    if (fstat(fd, &ours) || !S_ISREG(ours.st_mode) || ours.st_nlink != 1 || ours.st_uid != geteuid() || (ours.st_mode & 0022)) return -EINVAL;
     if (inherit && fd != INSTALL_LOCK && fstat(INSTALL_LOCK, &parent) == 0 &&
             parent.st_dev == ours.st_dev && parent.st_ino == ours.st_ino) {
         if (dup3(INSTALL_LOCK, fd, O_CLOEXEC) < 0) return -errno;

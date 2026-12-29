@@ -52,7 +52,7 @@ pub struct MachineLine {
 pub struct Machines {
     pub list: Vec<MachineLine>, pub more: bool,
     /// What a machine has to be told: the address of this server, and the version that its program should have.
-    pub site: Option<str>, pub version: str,
+    pub site: Option<str>, pub version: str, pub has_release_key: bool,
 }
 
 /// Those of `home`, and those of others that take its jobs. The ones that wait come first.
@@ -68,7 +68,7 @@ pub fn machines(who: bs.access.Subject, home: bs.runners.Home) -> Machines needs
     let now = bs.db.now()
     let list: Vec<MachineLine> = []
     for r in found { list.push(MachineLine { it: bs.web.actions.own_shape(r, now), serves: serves(who, r.home())?, own: home == .Server || r.home() == home }) }
-    Machines { list, more, site: bs.web.Front.public_url(), version: bs.system.System.status().version }
+    Machines { list, more, site: bs.web.Front.public_url(), version: bs.system.System.status().version, has_release_key: bs.build_info.RELEASE_KEY != "" }
 }
 
 /// The name of a home, or nothing if whoever asks may not know it.

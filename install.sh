@@ -327,8 +327,8 @@ no_release() { die "There is no release of Blood Source yet, so there is nothing
     "docs/INSTALL.md shows how to run it from source."; }
 
 no_release_binary() {
-    die "There is no release of Blood Source yet, so there is nothing to install. Nothing was changed." \
-        "Pass --server URL to download the binary from your Blood Source server, or --from DIR to use a local release."
+    die "This installer has no release key to verify a signed release. Nothing was changed." \
+        "To trust a Blood Source server for both the program and its checksum, pass --from-server --server URL."
 }
 
 is_loopback_http() { # url
@@ -404,8 +404,6 @@ resolve_fetch_mode() {
         FETCH_MODE=server
     elif [ -n "$RELEASE_KEY" ] || [ -n "$TEST_KEY" ]; then
         FETCH_MODE=release
-    elif [ -n "$SERVER_URL" ]; then
-        FETCH_MODE=server
     else
         FETCH_MODE=none
     fi
@@ -1621,13 +1619,23 @@ check_bin_dir() {
     fi
 }
 
-# Descriptor 8 stays with runner setup, including when this script is interrupted.
-lock_installation() {
+# The directory is private to the installer or root. Create exclusively, and open an existing
+# regular file without writing to it. Never remove the lock while another process could use it.
+open_lock() {
     local lock=$1
+    check_path "$(dirname -- "$lock")"
+    if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+        (umask 077; set -C; : > "$lock") 2>/dev/null || [ -f "$lock" ] || die "Cannot create $lock."
+    fi
     check_path "$lock"
-    [ ! -e "$lock" ] || [ -f "$lock" ] || die "Cannot lock $lock. Nothing was changed."
-    exec 8>> "$lock"
-    flock -n 8 || die "Another installation or update is busy ($lock). Wait for it to finish."
+    [ -f "$lock" ] && [ "$(stat -c '%u:%h' -- "$lock")" = "$EUID:1" ] || die "Cannot lock $lock. Nothing was changed."
+    exec 8< "$lock"
+    [ ! -L "$lock" ] && [ "$lock" -ef /proc/self/fd/8 ] || die "Cannot lock $lock. Nothing was changed."
+}
+
+lock_installation() {
+    open_lock "$1"
+    flock -n 0 <&8 8<&- || die "Another installation or update is busy ($1). Wait for it to finish."
 }
 
 install_binary() {
@@ -1639,6 +1647,11 @@ install_binary() {
     mkdir -p -- "$BIN_DIR" || die "Could not create $BIN_DIR. Nothing was changed."
     check_path "$BIN_DIR"
     lock_installation "$target.update.lock"
+    put_binary "$target" 8<&-
+}
+
+put_binary() {
+    local target=$1
     step "Getting Blood Source"
     acquire_binary no "$target"
     step "Installing $target"
@@ -1681,8 +1694,8 @@ uninstall_binary() {
     refuse_managed_server_target "$target"
     check_path "$BIN_DIR"
     lock_installation "$target.update.lock"
-    rm -f -- "$target" || die "Could not remove $target."
-    sync -- "$BIN_DIR" || true
+    rm -f -- "$target" 8<&- || die "Could not remove $target."
+    sync -- "$BIN_DIR" 8<&- || true
     say "Removed $target."
 }
 
@@ -1708,7 +1721,7 @@ install_runner() {
     local name=${RUNNER_AS_NAME:-blood-source-runner}
     lock_installation "/run/blood-source-update-$name.lock"
     step "Getting Blood Source"
-    acquire_binary yes "/var/lib/$name/program/blood-source"
+    acquire_binary yes "/var/lib/$name/program/blood-source" 8<&-
     [ -z "$SERVER_URL" ] || args+=(--server "$SERVER_URL")
     [ -z "$CODE_WORK_FILE" ] || args+=(--code-file "$CODE_WORK_FILE")
     [ -z "$RUNNER_NAME" ] || args+=(--name "$RUNNER_NAME")
@@ -1730,18 +1743,21 @@ uninstall_runner() {
     local as_name=${RUNNER_AS_NAME:-blood-source-runner}
     local bin=/var/lib/$as_name/program/blood-source
     local args=(runner remove) status=0
-    check_path "$bin"
+    lock_installation "/run/blood-source-update-$as_name.lock"
+    check_path "$bin" 8<&-
     [ ! -L "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || die "No runner program was found at $bin. Nothing was changed."
     [ "$RUNNER_YES" = no ] || args+=(--yes)
     [ -z "$RUNNER_AS_NAME" ] || args+=(--as-name "$RUNNER_AS_NAME")
-    run_interactive "$bin" "${args[@]}" || status=$?
+    # No work directory to clean. Replace the shell, keeping the lock through removal.
+    run_interactive exec "$bin" "${args[@]}" || status=$?
     exit "$status"
 }
 
 # --- Beginning and end ---
 
 take_lock() {
-    exec 9> "$LOCK"
+    open_lock "$LOCK"
+    exec 9<&8 8<&-
     # What an earlier run started, such as a backup, also holds it, and may still be finishing.
     flock -w 15 9 || die "Another install.sh is running, or a backup that one started. Wait until it is done. Nothing was changed."
     LOCKED=yes
@@ -1750,6 +1766,7 @@ take_lock() {
 # shellcheck disable=SC2329 # called by a trap
 finish() {
     local status=$?
+    exec 8<&-
     trap - EXIT ERR
     set +e
     if [ "$LOCKED" = yes ]; then recover_ssh "Taking back what was changed for Git over SSH"; fi
@@ -1925,7 +1942,7 @@ main() {
     trap 'exit 143' TERM HUP
     local base=/tmp
     if [ "$EUID" -eq 0 ]; then base=/var/lib; fi
-    WORK=$(mktemp -d "$base/blood-source-install.XXXXXXXXXX")
+    if [ "$mode" != runner-uninstall ]; then WORK=$(mktemp -d "$base/blood-source-install.XXXXXXXXXX"); fi
 
     case $mode in
         install)

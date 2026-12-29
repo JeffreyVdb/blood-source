@@ -129,6 +129,7 @@ priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
 pub struct Download { pub owner: i64, pub person: i64, pub key: str }
 
 pub shareable service Downloads {
+    fn has_place(who: Download) -> bool;
     fn enter(who: Download) -> bool;
     fn leave(who: Download);
 }
@@ -137,16 +138,21 @@ pub layer Downloads.Live(places: u64): Downloads {
     let all: std.sync.Shared<std.sync.Mutex<Vec<Download>>> = new_downloads()
     defer drop_downloads(move all)
 
+    fn has_place(who: Download) -> bool { all.with_mutex({ mut v => may_download(v, who, places) }) }
     fn enter(who: Download) -> bool {
         all.with_mutex({ mut v =>
-            let limit = std.num.max<u64>(1, std.num.min<u64>(2, places / 2))
-            let free = !v.any({ d => d.key == who.key }) && [d.owner for d in v if d.owner == who.owner].len() < limit
-                && (who.person == 0 || [d.person for d in v if d.person == who.person].len() < limit)
+            let free = may_download(v, who, places)
             if free { v.push(who.clone()) }
             free
         })
     }
     fn leave(who: Download) { all.with_mutex({ mut v => v.retain({ d => d.key != who.key }) }) }
+}
+
+priv fn may_download(v: Vec<Download>, who: Download, places: u64) -> bool {
+    let limit = std.num.max<u64>(1, std.num.min<u64>(2, places / 2))
+    !v.any({ d => d.key == who.key }) && [d.owner for d in v if d.owner == who.owner].len() < limit
+        && (who.person == 0 || [d.person for d in v if d.person == who.person].len() < limit)
 }
 
 priv fn new_downloads() -> std.sync.Shared<std.sync.Mutex<Vec<Download>>> { std.sync.Shared.new_mutex<Vec<Download>>([]) }
@@ -155,13 +161,13 @@ priv fn drop_downloads(move all: std.sync.Shared<std.sync.Mutex<Vec<Download>>>)
 test "runner downloads leave places for other accounts and give a code its place back" {
     provide { Downloads.Live(4) } {
         let first = Download { owner: 1, person: 2, key: "1" }
-        assert Downloads.enter(first) && !Downloads.enter(first)
+        assert Downloads.has_place(first) && Downloads.enter(first) && !Downloads.has_place(first) && !Downloads.enter(first)
         assert Downloads.enter(Download { owner: 1, person: 2, key: "2" })
-        assert !Downloads.enter(Download { owner: 1, person: 3, key: "3" })
+        assert !Downloads.has_place(Download { owner: 1, person: 3, key: "3" })
         assert !Downloads.enter(Download { owner: 4, person: 2, key: "4" })
         assert Downloads.enter(Download { owner: 4, person: 3, key: "5" })
         Downloads.leave(first)
-        assert Downloads.enter(first)
+        assert Downloads.has_place(first) && Downloads.enter(first)
     }
 }
 
@@ -173,19 +179,22 @@ priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     if !is_known_target(target) { fail bs.web.missing() }
     let .Some(b) = bs.web.Front.self_binary() else { fail bs.web.missing() }
     if b.target != target { fail bs.web.missing() }
-    call.move_to(.Download)?
-    if !Downloads.enter(who) { fail bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) } }
-    defer Downloads.leave(who)
-    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
-    defer std.sys.Fs.close_quiet(move fd)
     let headers = http.HeaderBuf.new()
     let _ = headers.set("Content-Type", "application/octet-stream")
     let _ = headers.set("Content-Disposition", "attachment; filename=\"blood-source\"")
     let _ = headers.set("X-Blood-Source-Version", bs.build_info.VERSION)
     let _ = headers.set("X-Blood-Source-Sha256", b.sha256)
     let _ = headers.set("Cache-Control", "no-store")
+    if call.method() is .Head { call.start_sized(200, headers, b.size)?; return }
+    // Decline before the queue. Another request can still take the place while we wait.
+    let busy = bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) }
+    if !Downloads.has_place(who) { fail busy }
+    call.move_to(.Download)?
+    if !Downloads.enter(who) { fail busy }
+    defer Downloads.leave(who)
+    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
+    defer std.sys.Fs.close_quiet(move fd)
     call.start_sized(200, headers, b.size)?
-    if call.method() is .Head { return }
     let piece = std.bytes.Bytes.new()
     let sent: u64 = 0
     loop {

@@ -74,7 +74,7 @@ pub struct Options {
     pub ca_file: Option<str> = .None,
     pub force_runner: bool = false,
     pub force: bool = false,
-    pub as_name: str = bs.runner.setup.USUAL_NAME,
+    pub as_name: Option<str> = .None,
     pub target_path: Option<str> = .None,
     pub test_key_file: Option<str> = .None,
     pub test_source: Option<str> = .None,
@@ -117,10 +117,14 @@ priv struct ApiError {
 }
 
 /// Pure mode decision, separated from the filesystem for unit testing.
-priv fn detect_mode(exe_path: str, force_runner: bool, as_name: str, has_systemd_unit: bool) -> Mode {
-    if force_runner || exe_path == "/var/lib/$as_name/program/blood-source" {
-        return .Runner { name: as_name.clone() }
+priv fn detect_mode(exe_path: str, force_runner: bool, as_name: Option<str>, has_systemd_unit: bool) -> Mode {
+    if !force_runner || as_name is .None {
+        let parts = exe_path.split("/")
+        if parts.len() == 6 && bs.runner.setup.Names.new(parts[3]) is .Some(n) && exe_path == n.program() {
+            return .Runner { name: n.name.clone() }
+        }
     }
+    if force_runner { return .Runner { name: as_name.clone() ?? bs.runner.setup.USUAL_NAME } }
     if exe_path == "/usr/bin/blood-source" && has_systemd_unit {
         return .ManagedServer
     }
@@ -151,7 +155,7 @@ priv fn canonical_target_path(path: str) -> str needs { bs.system.Programs } {
     path.clone()
 }
 
-pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: str) -> Mode needs { std.sys.Fs, bs.system.Programs } {
+pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: Option<str>) -> Mode needs { std.sys.Fs, bs.system.Programs } {
     let has_unit = has_server_systemd_unit()
     let resolved = canonical_target_path(exe_path)
     let base_mode = detect_mode(resolved, force_runner, as_name, has_unit)
