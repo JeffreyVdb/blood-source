@@ -65,3 +65,27 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 ## Caches
 
 Only pushes to main save caches. Pull requests restore downloads, C and Blood objects by architecture and build mode. The keys use the hashes before setup generates build information. Save with the key that the restore step requested. The installer cache also includes the old revision. No cached test verdict counts as a pass.
+
+## On our own runner
+
+For [a runner without setup](RUNNERS.md#without-setup), build the image from the repository root as the runner account. Rebuild when `contrib/ci`, `scripts/ci-prepare` or `scripts/lib/common.sh` changes.
+
+```sh
+podman build --tag localhost/blood-source-ci --file contrib/ci/Containerfile .
+```
+
+In `runner.toml`, set the label and limits below. The labels replace the defaults. The process limit leaves room for servers that start threads for every processor on the host. In scripts use `processors` to respect the job's quota.
+
+```toml
+[labels]
+"ubuntu-24.04" = "localhost/blood-source-ci"
+
+[limits]
+memory = "8g"
+processors = 4
+processes = 8192
+```
+
+In `ci.yml` and `main.yml`, arm64 jobs show as skipped until a native runner has the label `ubuntu-24.04-arm` and the repository's Actions variable `HAS_ARM64_RUNNER` is `true`. Skipped jobs satisfy required checks. GitHub always runs these jobs. `scripts/check workflows` checks the condition.
+
+The installed runner job still runs the Enterprise Linux 9 smoke test. Nested containers share the job's processes and cannot enforce separate resource limits or create the required networks. Installation needs a disposable machine with systemd. Only in this image, `scripts/check external` reports exit 77 from `runner`, `actions_whole` and `runner_setup` as `SKIPPED`. GitHub and the full local check run all three.

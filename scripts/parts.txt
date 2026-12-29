@@ -45,6 +45,9 @@ required file tests/scripts/run.py
 required file tests/repositories/run.py
 required file tests/link/run.py
 required file tests/ssh/run.py
+required file contrib/ci/Containerfile
+required file contrib/ci/containers.conf
+required file contrib/ci/storage.conf
 required file contrib/selinux/blood-source.cil
 required file tests/accounts/run.py
 required file tests/signin/run.py

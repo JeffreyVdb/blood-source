@@ -178,6 +178,25 @@ priv fn read_from(vars: [str], name: str) -> Option<str> {
     .None
 }
 
+test "ignoring blanks applies the file limit to the files with a patch" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "a b\n")])?
+            let two = commit_on(repo, .Some(one), 1, "two", [
+                .Update { path: path("a"), content: b"a  b\n".to_vec(), kind: .None, before: .None },
+                write_file(path("b\tc"), "changed\n"), write_file(path("d"), "more\n"),
+            ])?
+            // Git 2.43 lists a in --raw but leaves it out of --numstat and the patch.
+            let d = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true, limits: DiffLimits { files: 1 } })?
+            assert d.total_files == 2 && d.files.len() == 1 && d.additions == 2
+            assert must(d.files[0].new)?.path == path("b\tc") && d.files[0].additions == 1
+        }
+    }
+}
+
 test "a directory is dated by a Git that takes no paths for that" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("vcs")?

@@ -87,18 +87,19 @@ def wait_for_line(match, path, count=1, seconds=90, label="matching line"):
 
 def start_desk():
     inside(": > /tmp/desk.log; chmod 666 /tmp/desk.log")
-    inside(f"exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
+    inside(f"echo $$ > /tmp/server.pid; exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
     wait_for("ready", "/tmp/desk.log")
 
 
 def stop_servers():
     """Ends them, and waits until they are gone: a server closes one socket after the other, and the next one is refused
     while anybody still listens at either."""
-    ours = "for p in /proc/[0-9]*; do case $(cat $p/comm) in link_desk | blood-source) grep -q '^State:.Z' $p/status || %s;; esac; done 2> /dev/null"
-    inside(ours % "kill ${p#/proc/}", ok=None)
+    # Nested containers see every process in the job. Stop only the server we started.
+    pid = int(inside("cat /tmp/server.pid").stdout)
+    inside(f"kill {pid}", user="blood-source")
     end = time.monotonic() + 40
-    while left := inside(ours % "echo ${p#/proc/}", ok=None).stdout:
-        assert time.monotonic() < end, f"the server did not stop: {left}"
+    while inside(f"test -e /proc/{pid}/status && ! grep -q '^State:.Z' /proc/{pid}/status", ok=None).returncode == 0:
+        assert time.monotonic() < end, f"the server did not stop: {pid}"
         time.sleep(0.05)
     inside(f"test ! -e {SOCKET}")
 
@@ -227,7 +228,7 @@ def without_a_server_people_learn_why():
         done = inside(f"/usr/bin/blood-source ssh session --socket {SOCKET} --key 1", user="git", ok=False)
         assert "Blood Source is not running" in done.stderr and done.stdout == "", done
         # The real server takes the documented settings.
-        inside("exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
+        inside("echo $$ > /tmp/server.pid; exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
         wait_for("listening", "/tmp/serve.log")
         inside(by_hand, user="git")
         stop_servers()
@@ -274,7 +275,9 @@ def main():
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     failed = not tests
     desk = helper("link_desk")
-    started = subprocess.run([ENGINE, "run", "-d", "--rm", "--init", "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
+    # In a job of our own runner, containers have no processes of their own: contrib/ci/containers.conf.
+    init = [] if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else ["--init"]
+    started = subprocess.run([ENGINE, "run", "-d", "--rm", *init, "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
     CONTAINER = started.stdout.strip()
     try:
         prepare(os.path.abspath(sys.argv[1]), desk)

@@ -175,9 +175,13 @@ pub fn run_session(socket: str, move visit: Visit) needs { Caller, std.sys.Stdio
     let request = SessionRequest { op: "session", key: visit.key, command: visit.command, protocol: visit.protocol, connection: visit.connection }
     // If this fails, the server is gone or has refused already, and reading says which.
     std.sys.Net.send(fd, encode(.Request, std.bytes.of_str(std.json.encode(request)))) ?? ()
+    let input_done = std.sync.Latch.new(1)
     scope {
-        let pump = fork { pass_input(fd) }
-        match try pass_output(fd) {
+        let pump = fork {
+            pass_input(fd)
+            input_done.count_down()
+        }
+        match try pass_output(fd, input_done) {
             .Ok(code) => std.sys.Process.exit(code),
             .Err(e) => {
                 std.sys.Stdio.eprintln("Blood Source: ${e.message()}")
@@ -188,32 +192,42 @@ pub fn run_session(socket: str, move visit: Visit) needs { Caller, std.sys.Stdio
     }
 }
 
-/// Everything from standard input to the server. Ends when either is gone.
+/// Everything from standard input to the server. If it has stopped reading, drain what is still
+/// coming from sshd until the end of the session.
 priv fn pass_input(fd: std.os.Fd) needs { std.sys.Net, std.os.Libc } {
     let bytes = std.bytes.Bytes.new()
+    let sending = true
     loop {
         bytes.clear()
         let n = std.sys.read_fd_within(0, "standard input", mut bytes, WAIT_NS, false) catch {
             e => if e.kind is .TimedOut { continue } else { return },
         }
-        let sent = try std.sys.Net.send(fd, if n == 0 { encode(.InputEnd, []) } else { encode(.Input, bytes) })
-        if n == 0 || sent is .Err(_) { return }
+        if sending { sending = (try std.sys.Net.send(fd, if n == 0 { encode(.InputEnd, []) } else { encode(.Input, bytes) })).is_ok() }
+        if n == 0 { return }
     }
 }
 
 priv const WAIT_NS: u64 = 3_600_000_000_000
 
 /// Everything from the server to standard output and error, up to the exit code.
-priv fn pass_output(fd: std.os.Fd) -> u8 needs { std.sys.Net, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { CallError } {
+priv fn pass_output(fd: std.os.Fd, input_done: std.sync.Latch) -> u8 needs { std.sys.Net, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { CallError } {
     let decoder = Decoder.new(MOST)
     let until: Option<u64> = .None
+    let sent_output = false
     loop {
         let next = decoder.next() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
         if next is .Some(frame) {
             let written: Result<(), std.sys.IoError> = match frame.kind {
-                .Output => try std.sys.Stdio.write_out_no_sigpipe(frame.content),
+                .Output => {
+                    sent_output = true
+                    try std.sys.Stdio.write_out_no_sigpipe(frame.content)
+                },
                 .Errors => try std.sys.Stdio.write_err_bytes_no_sigpipe(frame.content),
-                .Exit if frame.content.len() == 1 => return frame.content[0],
+                .Exit if frame.content.len() == 1 => {
+                    let code = frame.content[0]
+                    if code != 0 && sent_output { finish_refusal(input_done) }
+                    return code
+                },
                 .Refused => fail CallError.Refused { message: std.text.from_utf8_lossy(frame.content) },
                 _ => fail CallError.Refused { message: NO_SENSE.clone() },
             }
@@ -229,9 +243,18 @@ priv fn pass_output(fd: std.os.Fd) -> u8 needs { std.sys.Net, std.sys.Stdio, std
     }
 }
 
-/// How long the exit code may take after nobody reads our output any more. Git closes it as soon as it
-/// has read what it wanted, which can be a moment before the server says that all went well.
+/// How long to wait for the other end of a session once one side is done.
 priv const LAST_WORD_MS: u64 = 2000
+
+/// Git can still be writing when upload-pack refuses a request. In protocol 0 it writes 'done'
+/// separately, before reading the ERR packet. If ssh exits first that write kills Git with SIGPIPE.
+/// Give sshd EOF on both outputs, but keep the input pipe open until sshd closes its end. The
+/// server has already released the session. A client that never closes cannot keep us forever.
+priv fn finish_refusal(input_done: std.sync.Latch) needs { std.os.Libc } {
+    std.sys.close_raw(1)
+    std.sys.close_raw(2)
+    let _ = input_done.wait_timeout(std.time.millis(LAST_WORD_MS.to_i64()))
+}
 
 /// Waits until the server sends something. Fails if nobody is left to read it, which the end of
 /// standard input does not say: Git closes that while it still waits for an answer. `until` is when

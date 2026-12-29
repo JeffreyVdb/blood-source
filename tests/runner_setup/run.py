@@ -959,6 +959,9 @@ class DataDirectory(Machine):
 
 
 def main():
+    if os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1" and os.getenv("GITHUB_SERVER_URL") != "https://github.com":
+        print("::warning::SKIPPED " + Path(sys.argv[0]).parent.name + " because installation needs a disposable machine with systemd. GitHub runs it.")
+        sys.exit(77)
     global BINARY
     words = sys.argv[1:]
     if words and os.path.isfile(words[0]):

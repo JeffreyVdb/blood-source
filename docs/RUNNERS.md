@@ -269,6 +269,7 @@ The sizes for images and actions are looked at when the service starts and every
 
 - An image needs nothing special. For JavaScript actions it needs Node.js. If that is missing or too old, the runner mounts the one of the usual image beside it.
 - `actions/checkout` needs `git` in the image.
+- Steps run as the user of the image, and the workspace belongs to that one. An image of your own with a user that is not root needs nothing more for that. [`contrib/ci/Containerfile`](../contrib/ci/Containerfile) is an example: the image in which this project tests itself.
 - The registry is asked for a newer one every 12 hours. If it does not answer, the copy that is there is used.
 - For images from a private registry, Podman reads `.config/containers/auth.json` in the `home` disk under the data directory. Only images for labels use that. Workflows bring their own `credentials:`.
 - An image called `localhost/…` is one that is built on the machine, and nobody asks a registry for it. That works for a runner without setup, whose account can run `podman build`. Every workflow can name such an image, so put no secrets into it.
