@@ -61,7 +61,11 @@ test "a job sends lines and an artifact, and people get them" {
         let made = expect(t, job, "POST", "$SERVICE/CreateArtifact", "{$ids,\"name\":\"é 'b\",\"version\":7,\"mime_type\":\"text/html\"}", 200)?
         let place = path_in(made, "signed_upload_url")
         assert place.contains("/content?sig=")
-        for (name, body) in [("Mg==", "world"), ("MQ==", "hello ")] { let _ = expect(t, stranger(), "PUT", "$place&comp=block&blockid=${name.replace("=", "%3D")}", body, 201)? }
+        // One block stalls for longer than the ordinary 30 seconds while the other uploads compete for the line.
+        let first = "PUT $place&comp=block&blockid=Mg%3D%3D HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nwo"
+        let slow = httpd.Request.raw("${first}rld").in_pieces(first.len(), 35_000)
+        assert ask_in(slow, t.db, t.data)?.status == 201
+        let _ = expect(t, stranger(), "PUT", "$place&comp=block&blockid=MQ%3D%3D", "hello ", 201)?
         for bad in ["", "<BlockList>", "</BlockList><BlockList>", "<BlockList><Latest>NA==</Latest></BlockList>", "<BlockList><Latest>MQ==</Latest><Latest>MQ==</Latest></BlockList>",
             "<BlockList><Committed>MQ==</Committed></BlockList>", "<BlockList><Latest></Latest></BlockList>", "<BlockList><Latest"] {
             let got = send(t, stranger(), "PUT", "$place&comp=blocklist", bad)?

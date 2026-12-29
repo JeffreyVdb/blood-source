@@ -13,6 +13,7 @@ pub struct Request {
     /// Sent as it is instead of all of the above.
     priv raw: Option<std.bytes.Bytes> = .None,
     priv step: u64 = 65_536,
+    priv pause_ms: u64 = 0,
     priv leaves_after: Option<u64> = .None,
     priv stopping: bool = false,
 }
@@ -58,9 +59,10 @@ pub fn Request.in_chunks(move r: Request, size: u64) -> Request {
     r
 }
 
-/// Lets each read of the server see at most `size` bytes.
-pub fn Request.in_pieces(move r: Request, size: u64) -> Request {
+/// Lets each read see at most `size` bytes, with an optional pause on the script's clock between reads.
+pub fn Request.in_pieces(move r: Request, size: u64, pause_ms: u64 = 0) -> Request {
     r.step = std.num.max<u64>(1, size)
+    r.pause_ms = pause_ms
     r
 }
 
@@ -115,7 +117,7 @@ priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Byte
             fd: .None,
             poll: .None,
             control: std.sync.Shared.new<Control>(new_control(0)),
-            script: Script { input: r.wire(), step: r.step, leaves_after: r.leaves_after, stopping: r.stopping },
+            script: Script { input: r.wire(), step: r.step, pause_ms: r.pause_ms, leaves_after: r.leaves_after, stopping: r.stopping },
             reading: Patience { ms: config.body_ms, min_bytes: config.min_progress },
             writing: Patience { ms: config.write_ms, min_bytes: config.min_progress },
         },

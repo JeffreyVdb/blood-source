@@ -16,6 +16,8 @@ priv const GET: u32 = 7
 /// A list of [[bs.artifacts.MOST_BLOCKS]] blocks has far less.
 priv const MOST_LIST: u64 = 262_144
 priv const PIECE: u64 = 65_536
+/// Several blocks share the runner's uplink. Allow a pause on one while others progress, within the action's five-minute wait.
+priv const BLOCK_WAIT_MS: u64 = 120_000
 
 pub fn routes() -> Vec<bs.web.Route> {
     let service = "/twirp/github.actions.results.api.v1.ArtifactService"
@@ -180,6 +182,8 @@ priv fn put(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error,
     let what = call.query("comp") ?? ""
     // Before the body, and before it takes a place: anybody can call this address.
     if (try bs.artifacts.Artifacts.need_open(secret, artifact)) is .Err(e) { return answer_store(mut call, e)? }
+    // Before changing lanes: the poller waits for the beginning of the body too.
+    if what == "block" || what == "" { call.limit_wait(BLOCK_WAIT_MS) }
     // As long as the client takes, and as long as it takes to read all blocks again: the threads that answer pages do neither.
     call.move_to(.Exchange)?
     if what == "blocklist" {
