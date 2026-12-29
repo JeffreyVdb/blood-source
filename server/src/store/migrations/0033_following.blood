@@ -49,6 +49,7 @@ CREATE INDEX pending_resets ON watches (since_event) WHERE mode = 'participating
 CREATE INDEX watching_all ON watches (repository_id, account_id) WHERE mode = 'all';
 
 CREATE TABLE subscriptions (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
     issue_id INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
     account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     reason TEXT NOT NULL,
@@ -56,6 +57,7 @@ CREATE TABLE subscriptions (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (issue_id, account_id)
 ) STRICT;
+CREATE INDEX subscriptions_by_repo ON subscriptions (repository_id);
 CREATE INDEX subscriptions_by_person ON subscriptions (account_id, issue_id);
 
 -- A durable position per event in progress. Another turn goes to the back of the queue.

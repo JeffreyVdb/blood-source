@@ -198,8 +198,8 @@ priv fn admit(after: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
 
 priv fn participate(e: bs.events.Event, issue: i64, id: i64, reason: str) needs { sql.Db } fails { bs.work.Failure } {
     if id <= 0 { return }
-    let _ = bs.work.run(sql"INSERT INTO subscriptions (issue_id, account_id, reason, since_event, created_at)
-        SELECT $issue, a.id, $reason, ${e.id - 1}, ${e.happened_at} FROM accounts a JOIN issues i ON i.id = $issue JOIN repositories r ON r.id = i.repository_id
+    let _ = bs.work.run(sql"INSERT INTO subscriptions (repository_id, issue_id, account_id, reason, since_event, created_at)
+        SELECT r.id, $issue, a.id, $reason, ${e.id - 1}, ${e.happened_at} FROM accounts a JOIN issues i ON i.id = $issue JOIN repositories r ON r.id = i.repository_id
         WHERE a.id = $id AND ${bs.accounts.acting()} AND ${bs.access.may_notify(false)}
             AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.account_id = a.id AND w.repository_id = r.id AND (w.mode = 'none' OR w.since_event >= ${e.id}))
             AND (SELECT subscriptions FROM following_size WHERE id = 1) < 10000000

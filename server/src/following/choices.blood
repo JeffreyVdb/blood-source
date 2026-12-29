@@ -85,8 +85,8 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
             if me != account { fail bs.work.Failure.Refused(.Permission) }
             let was = current(me, repository, issue)?
             let reason = if yes { "subscribed" } else { "ignored" }
-            let _ = bs.work.run(sql"INSERT INTO subscriptions (issue_id, account_id, reason, since_event, created_at)
-                VALUES ($issue, $me, $reason, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
+            let _ = bs.work.run(sql"INSERT INTO subscriptions (repository_id, issue_id, account_id, reason, since_event, created_at)
+                VALUES ($repository, $issue, $me, $reason, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
                 ON CONFLICT (issue_id, account_id) DO UPDATE SET reason = excluded.reason, since_event = excluded.since_event, created_at = excluded.created_at
                 WHERE subscriptions.reason <> excluded.reason")?
             check_room(me)?
