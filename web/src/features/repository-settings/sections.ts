@@ -18,7 +18,7 @@ export const SECTIONS: Section[] = [
   },
   {
     name: 'issues',
-    words: t.issues,
+    words: t.partsShort,
     title: t.issuesTitle,
     component: sectionPage(lazy(() => import('./IssuesSection'))),
   },

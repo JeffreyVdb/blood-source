@@ -7,7 +7,7 @@ namespace bs.repositories
 priv enum Meanwhile { Nothing, Hidden, Private, Unmarked, Taken, Full, Stuck, Late }
 
 priv layer Copying(what: Meanwhile): Copies needs { sql.Db, std.sys.Clock } {
-    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed } { pretend(what)? }
+    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind, effort: bs.vcs.Effort) -> Map<str, str> fails { CopyFailed } { pretend(what)? }
     fn begin(from: str, key: str, format: bs.vcs.HashKind, start: Start) -> Begun fails { CopyFailed, Unusable } {
         let refs = pretend(what)?
         // The files are there, but no time is left for the database.
@@ -120,6 +120,23 @@ test "a repository from a template is there with everything or not at all" {
             let (refused, none, _, _) = make_while(.Nothing, .Some(more))?
             assert refused.err() is .Some(.Refused(.Permission))
             assert none == 0
+        }
+    }
+}
+
+test "forks and templates share one place per person and two on the server" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys } {
+        provide { Locks.Live } {
+            let soon = std.perf.now_ns()
+            assert Locks.begin_making(1, soon) && !Locks.begin_making(1, std.u64.MAX)
+            assert (try begin_copy(person(1), bs.vcs.Effort.long(MOST_MS), .Busy)).err() == .Some(Failure.Busy)
+            // Everybody else does not wait for a person, but for a place.
+            assert Locks.begin_making(2, soon) && !Locks.begin_making(3, soon)
+            Locks.end_making(1)
+            assert Locks.begin_making(3, soon) && !Locks.begin_making(1, soon)
+            Locks.end_making(2)
+            Locks.end_making(3)
+            assert Locks.begin_making(1, soon) && Locks.begin_making(2, soon)
         }
     }
 }

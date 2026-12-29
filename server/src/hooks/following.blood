@@ -69,7 +69,7 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
         if bs.vcs.Engine.is_halted() { return false }
         open = e.id
         let who = listeners(e)?
-        if who.is_empty() { continue }
+        if who.is_empty() || !still_shown(e)? { continue }
         if e.id <= old {
             match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
                 .Go => (),
@@ -83,7 +83,7 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
         if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
         let some = parcels?
         if some.is_empty() { continue }
-        write_down_for(e.id, who, some, quiet)?
+        write_down_for(e, who, some, quiet)?
         open = 0
     }
     if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
@@ -97,9 +97,37 @@ priv fn quiet_kinds(who: [Listener], parcels: [Parcel]) -> Vec<Vec<str>> {
     [[k.clone() for k in kinds if !has_news(k, p)] for p in parcels]
 }
 
+/// Before reading Git and again when saving a delivery. A comment on a merge request is also an `issue.` event.
+pub fn still_shown(e: bs.events.Event) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let id = e.repository_id ?? return false
+    if e.kind == "wiki.push" {
+        return bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories w JOIN repositories r ON r.id = w.wiki_of
+            LEFT JOIN repository_settings s ON s.repository_id = r.id WHERE w.id = $id AND COALESCE(s.has_wiki, 1) = 1 AND s.wiki_address IS NULL)")? > 0
+    }
+    if e.kind.starts_with("issue.") || e.kind.starts_with("merge.") {
+        return bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories r JOIN issues i ON i.repository_id = r.id
+            WHERE r.id = $id AND i.id = ${e.detail} ->> 'issue' AND CASE i.is_merge WHEN 1 THEN ${bs.access.conversation_on(true)}
+            ELSE ${bs.access.conversation_on(false)} END)")? > 0
+    }
+    if e.kind == "repository.forked" {
+        return bs.work.number(sql"SELECT count(*) FROM repositories WHERE id IN ($id, ${e.detail} ->> 'fork') AND has_code = 1")? == 2
+    }
+    if e.kind == "push" || e.kind == "status.created" || e.kind.starts_with("release.") {
+        let known = bs.repositories.look_up(.Stranger, id) catch { f => fail bs.work.Failure.Database(f) }
+        let .Some(k) = known else { return false }
+        return k.facts.parts.offers(if e.kind.starts_with("release.") { .Releases } else { .Code }, .Issue)
+    }
+    true
+}
+
 /// Writes down what the webhooks `who` get of the event `id`, and that it is done with. `quiet` is of [[quiet_kinds]].
-priv fn write_down_for(id: i64, who: [Listener], parcels: [Parcel], quiet: Vec<Vec<str>>) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+priv fn write_down_for(e: bs.events.Event, who: [Listener], parcels: [Parcel], quiet: Vec<Vec<str>>) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let id = e.id
+        if !still_shown(e)? {
+            bs.events.advance(CONSUMER, id) catch { d => fail bs.work.Failure.Database(d) }
+            return
+        }
         for i in 0..parcels.len() {
             let p = parcels[i]
             let payload: i64 = 0

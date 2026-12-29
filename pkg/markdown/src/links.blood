@@ -4,7 +4,7 @@ namespace markdown
 /// Where a page stands in its repository.
 pub struct Place {
     /// What comes before a path of the repository in a link, such as `/blood/forge/src/branch/main/`.
-    /// Percent-encoded, with a slash at both ends.
+    /// Percent-encoded, with a slash at both ends. Empty when the code is hidden.
     pub links: str
     /// The same for images, such as `/blood/forge/raw/branch/main/`.
     pub images: str
@@ -84,7 +84,9 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
         return .Inside
     }
     let path = d[0..mark]
-    out.push_str(if image { place.images } else { place.links })
+    let root = if image { place.images.clone() } else { place.links.clone() }
+    if root.is_empty() { return .Nowhere }
+    out.push_str(root)
     put_path(place.folder, path, mut out)
     if image { return .Inside }
     put_address(d[mark..hash], false, mut out)

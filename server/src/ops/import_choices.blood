@@ -101,10 +101,12 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         // Missing and duplicate units cannot establish public access either.
         let parts = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (1,2,3,5)".scalar<i64>()?
         let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
+        // The bare wiki can still be there when the owner switched the unit off.
+        plan.repositories[i].wiki_off = wiki_units != 1
         if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
         let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
+        plan.repositories[i].board_off = board != 1
         if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
-            plan.repositories[i].board_off = true
             plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
         }
         if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }

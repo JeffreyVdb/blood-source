@@ -11,7 +11,7 @@ import { createAct } from '../settings/act';
 import { createSettingsForm } from '../settings/form';
 import { ActButton, Confirm, NotOffered, Part } from '../settings/parts';
 import { dayInWords } from '../settings/words';
-import { changeRepo } from './api';
+import { changeRepo, partsAddress } from './api';
 import { Tick } from './Tick';
 
 const ours = (repo: Repo) => `${BASE}/repos${repoAddress(repo)}`;
@@ -40,14 +40,17 @@ export default function WikiSection(props: { data: WikiSettingsData }) {
 
 function Rules(props: { data: WikiSettingsData }) {
   const now = () => props.data.wiki;
-  const { busy, at, submit, keep } = createSettingsForm<'on' | 'open' | 'address' | 'branch'>({
-    send: ({ on, open, address, branch }) =>
+  const [address, setAddress] = createSignal<string>();
+  const here = () => now().on && !(address() ?? now().address).trim();
+  const { busy, at, submit, keep } = createSettingsForm<'open' | 'address' | 'branch'>({
+    send: ({ open, address, branch }) =>
       changeRepo(props.data.repo, {
-        has_wiki: on === 'on',
         globally_editable_wiki: open === 'on',
         external_wiki: { external_wiki_url: address.trim() },
         // Without a wiki there is no branch to choose.
-        ...(branch?.trim() && branch.trim() !== now().branch ? { wiki_branch: branch.trim() } : {}),
+        ...(!address.trim() && branch?.trim() && branch.trim() !== now().branch
+          ? { wiki_branch: branch.trim() }
+          : {}),
       }),
     saved: t.saved,
     explain: (error) => {
@@ -58,10 +61,24 @@ function Rules(props: { data: WikiSettingsData }) {
     },
   });
   return (
-    <Part title={t.rules}>
-      <form class="form" ref={keep} onSubmit={submit} novalidate>
+    <Part
+      title={t.rules}
+      about={(now().on ? t.isOn : t.isOff)({
+        link: (words) => <a href={partsAddress(props.data.repo)}>{words}</a>,
+      })}
+    >
+      <form
+        class="form"
+        ref={keep}
+        onSubmit={submit}
+        onInput={(event) => {
+          const field = event.target;
+          if (field instanceof HTMLInputElement && field.name === 'address')
+            setAddress(field.value);
+        }}
+        novalidate
+      >
         <FormError text={at('form')} />
-        <Tick name="on" on={now().on} words={t.on} hint={t.onHint} />
         <Tick name="open" on={now().open} words={t.open} hint={t.openHint} />
         <TextField
           name="address"
@@ -72,7 +89,7 @@ function Rules(props: { data: WikiSettingsData }) {
           exact
           error={at('address')}
         />
-        <Show when={now().branch}>
+        <Show when={here() && now().branch}>
           {(branch) => (
             <TextField
               name="branch"

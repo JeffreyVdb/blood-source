@@ -190,7 +190,8 @@ Options that name people or repositories can be repeated.
   `--public OWNER/NAME` requires eligible anonymous access, including the
   code, issues, merge requests and any wiki, a public unrestricted owner
   and a non-fork. When access to projects was restricted or uncertain,
-  imported board data stays behind a disabled board. Check
+  imported board data stays behind a disabled board. A disabled board
+  or built-in wiki stays off, even if its data is still present. Check
   environment overrides and all the old permissions before using it. Forks
   must stay private. Each records its old parent and links it here if
   already imported and present. A wiki shares access with its repository.
@@ -414,9 +415,10 @@ Repacking on the old side can change the file digest even with equal refs.
 
 Import does not append ordinary events or create jobs, schedules,
 webhooks, mirrors or deploy keys. Secret names have no values. Actions are
-off. A durable hold is checked by the common Actions gate, including
-followers and schedules. The owner's explicit switch starts at the current
-event boundary. Maintenance, packing and file cleanup continue with their
+off and code is on. A durable hold is checked by the common Actions gate,
+including followers and schedules. Only explicitly enabling Actions lifts
+the hold. Switching code off and back on leaves it in place. Runs start at
+the current event boundary once both switches are on. Maintenance, packing and file cleanup continue with their
 usual checks. Later integrations need their own explicit switch and a fresh
 event boundary. They must never replay history.
 

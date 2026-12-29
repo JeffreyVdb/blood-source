@@ -24,9 +24,10 @@ priv fn render_texts(page: bs.settings.TrackerPage, who: bs.access.Subject, repo
     let found = targets(who, it, all, site)?
     let branch = path_text(it.default_branch)
     let base = "/${it.owner}/${it.name}"
+    let code = it.rights.code.includes(.Read)
     let place = markdown.Place {
-        links: "$base/src/branch/$branch/",
-        images: "$base/media/branch/$branch/",
+        links: if code { "$base/src/branch/$branch/" } else { "" },
+        images: if code { "$base/media/branch/$branch/" } else { "" },
         folder: "",
         attached: "/attachments/",
         site: site.clone(),

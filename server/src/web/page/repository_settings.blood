@@ -43,10 +43,12 @@ priv struct Head {
 /// They stay readable while the repository is archived, although `decide` refuses to change most of
 /// them: how else would somebody find out how to unarchive it?
 pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let shown = bs.web.page.show(call, .ReadRepository)?
+    let shown = bs.web.page.show(call, .SeeRepository)?
     if shown.at.caller is .None { fail bs.accounts.Problem.Refused(.SignIn) }
     let r = shown.at.it.clone()
-    let sections = [s.name.clone() for s in all_sections() if r.permission.includes(s.needs)]
+    let code = shown.repo.has.code
+    if !code && !r.permission.includes(.Admin) { fail bs.web.missing() }
+    let sections = [s.name.clone() for s in all_sections() if r.permission.includes(s.needs) && (code || !["branches", "tags", "keys", "large-files"].any({ name => name == s.name }))]
     if sections.is_empty() { fail bs.accounts.Problem.Refused(.Permission) }
     let section = if wanted == "" { sections[0].clone() } else { wanted.clone() }
     if !sections.contains(section) { fail bs.web.missing() }
@@ -115,12 +117,16 @@ priv struct Branches {
 priv struct General { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, facts: Facts, branches: Branches }
 
 priv fn general(mut call: httpd.Call, move h: Head, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
-    let found = bs.browse.Refs.list(r.id, bs.browse.RefQuery { kind: .Branch, text: "", first: r.default_branch.clone(), skip: 0, limit: bs.db.MOST_ON_PAGE })?
-    let branches = Branches { names: [b.name.clone() for b in found.items], more: found.more }
+    let branches = Branches { names: [], more: false }
+    if h.repo.has.code {
+        let found = bs.browse.Refs.list(r.id, bs.browse.RefQuery { kind: .Branch, text: "", first: r.default_branch.clone(), skip: 0, limit: bs.db.MOST_ON_PAGE })?
+        branches = Branches { names: [b.name.clone() for b in found.items], more: found.more }
+    }
     bs.web.page.reply(mut call, General { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, facts: facts_of(r)?, branches })?
 }
 
 priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Oversight } fails { bs.accounts.Problem } {
+    if !r.rights.code.includes(.Read) { return Facts { size: 0, created_at: bs.web.time_text(r.created_at), packed_at: .None, packed_all_at: .None, failed_at: .None } }
     let kept = bs.oversight.Oversight.upkeep(r.id)?
     let (packed, all, failed): (Option<i64>, Option<i64>, Option<i64>) = match kept {
         .Some(u) => (u.last_repack_at, u.last_full_at, u.last_error_at),
@@ -135,7 +141,8 @@ priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Ov
 @derive(std.Json)
 priv struct Parts {
     page: str, section: str, sections: Vec<str>,
-    /// Which parts are turned on is in the head of every page.
+    /// The saved switches, even when one is waiting for code or for issues to come back.
+    switches: Switches,
     repo: bs.web.page.RepoShape,
     dependencies: bool, time: bool,
     /// Whether only writers may write down time.
@@ -143,15 +150,30 @@ priv struct Parts {
     tracker: Option<TrackerShape>,
 }
 
+@derive(std.Json, Copy)
+priv struct Switches { has_code: bool, has_issues: bool, has_pull_requests: bool, has_projects: bool, has_releases: bool, has_wiki: bool, has_actions: bool }
+
+priv fn saved(r: bs.repositories.Repository) -> bs.settings.Summary needs { bs.settings.Settings } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.settings.Settings.summaries([r.id]))?
+    let .Some(s) = found.get_view(0) else { fail bs.web.missing() }
+    s.to_owned()
+}
+
 /// Where the issues are, if that is not here.
 @derive(std.Json)
 priv struct TrackerShape { url: str, format: str, style: str, pattern: str }
 
 priv fn issues(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let k = bs.web.from_work(try bs.settings.Settings.get(me.subject, r.id))?
-    let t = bs.web.from_work(try bs.settings.Settings.tracker(me.subject, r.id))?
+    let s = saved(r)?
+    let k = s.settings.clone()
+    let switches = Switches {
+        has_code: s.has_code, has_issues: k.has_issues || s.tracker is .Some(_), has_pull_requests: k.has_merge_requests, has_projects: k.has_board,
+        has_releases: k.has_releases, has_wiki: k.has_wiki, has_actions: s.has_actions,
+    }
+    // When issues come back, the board will still have no cards from a tracker elsewhere.
+    let t = if switches.has_issues { s.tracker.clone() } else { bs.web.from_work(try bs.settings.Settings.tracker(me.subject, r.id))? }
     bs.web.page.reply(mut call, Parts {
-        page: PAGE, section: h.section, sections: h.sections, repo: h.repo, dependencies: k.has_dependencies, time: k.tracks_time, time_by_writers: k.only_writers_track,
+        page: PAGE, section: h.section, sections: h.sections, repo: h.repo, switches, dependencies: k.has_dependencies, time: k.tracks_time, time_by_writers: k.only_writers_track,
         tracker: if t is .Some(there) { .Some(TrackerShape { url: there.url.clone(), format: there.format.clone(), style: there.style.word(), pattern: there.pattern.clone() }) } else { .None },
     })?
 }
@@ -276,9 +298,9 @@ priv struct ActionsShape {
 }
 
 priv fn actions(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let on = bs.web.from_work(try bs.actions.Actions.is_on(me.subject, r.id))?
+    let on = saved(r)?.has_actions
     // In one that is archived nobody approves anything, so there is nobody to show either.
-    let trusted = if on && r.archived_at is .None { bs.web.runs.trusted(me.subject, r.id)? } else { [] }
+    let trusted = if on && h.repo.has.code && r.archived_at is .None { bs.web.runs.trusted(me.subject, r.id)? } else { [] }
     let (artifact_days, log_days) = bs.web.Front.days()
     bs.web.page.reply(mut call, ActionsShape { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, on, trusted, artifact_days, log_days })?
 }
