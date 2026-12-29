@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openTab } from "./browser.mjs";
 
-test("sign in, read private code and an issue, merge, save settings, publish and write a wiki page", async () => {
+test("sign in, read private code and an issue, merge, save settings, publish, write a wiki page and mirror", async () => {
   const browser = await launch();
   try {
     const page = await openTab(browser, { address: process.env.SITE });
@@ -41,6 +41,13 @@ test("sign in, read private code and an issue, merge, save settings, publish and
     await page.getByRole("textbox", { name: "Text" }).fill("Check the pump");
     await button("Save the page").click();
     await text("Check the pump");
+
+    await page.goto("/ada/engine/settings/mirrors");
+    await page.getByRole("link", { name: "Add a mirror" }).click();
+    await field("Address of the other repository").fill(`${process.env.SITE}/ada/copy.git`);
+    await field("Password or token").fill(process.env.TOKEN);
+    await button("Add this mirror").click();
+    await text("Synced");
     assert.deepEqual(page.problems, []);
   } finally {
     await browser.close();
