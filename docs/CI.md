@@ -32,7 +32,7 @@ Identify what a user would lose. Keep one direct check for acknowledged data, ac
 | Build and test (arm64) | Native release, binary checks, smoke including EL9, Git and repositories API |
 | Installed runner and workflow | Runner enrollment, job isolation, end-to-end Actions and EL9 |
 | Git, crashes and recovery | Git, crash, merges, logs, ops, link, OIDC, store and repository storage |
-| Files, worker and hooks | LFS, attachments, releases, wiki, avatars, packing, worker, hooks, setup and sshd |
+| Files, worker and hooks | LFS, attachments, releases, wiki, avatars, packing, worker, hooks, following, setup and sshd |
 | Browser and access | Daily browser journey, private routes, permissions, accounts, API, scripts, Actions and clients |
 
 [install.yml](../.github/workflows/install.yml) adds two native jobs for installation changes. Each tests signed installation, an upgrade from an older database, failed backup, interrupted upgrade, recovery and uninstall. [release.yml](../.github/workflows/release.yml) starts the built container. The cap is eight jobs in CI and ten across a pull request. Build and test on ubuntu-24.04 and ubuntu-24.04-arm, each on its native architecture.
