@@ -26,7 +26,7 @@ steps=(
     "parts       everything in scripts/parts.txt is there"
     "format      layout of text files, and text that is cut at a counted place"
     "shell       shellcheck on the scripts"
-    "workflows   actionlint and zizmor on .github/"
+    "workflows   actionlint and zizmor on .forgejo/workflows/"
     "vendor      SQLite's files are the published ones"
     "lock        package.lock belongs to the manifests"
     "check       blood check"
@@ -48,7 +48,7 @@ steps=(
 list() { printf '%s\n' "${steps[@]}"; }
 notice() {
     warn "$*"
-    # On GitHub this also shows on the page of the run.
+    # This also shows on the page of the run.
     if [ "${GITHUB_ACTIONS:-}" = true ]; then printf '::warning::%s\n' "$*"; fi
 }
 
@@ -136,8 +136,12 @@ step_workflows() {
     actionlint=$(tool actionlint)
     zizmor=$(tool zizmor)
     shellcheck=$(tool shellcheck)
-    if [ -n "$actionlint" ]; then "$actionlint" -shellcheck "$shellcheck"; fi
-    if [ -n "$zizmor" ]; then "$zizmor" --offline --quiet .github; fi
+    local files
+    shopt -s nullglob
+    files=(.forgejo/workflows/*.yml .forgejo/workflows/*.yaml)
+    shopt -u nullglob
+    if [ -n "$actionlint" ]; then "$actionlint" -shellcheck "$shellcheck" "${files[@]}"; fi
+    if [ -n "$zizmor" ]; then "$zizmor" --offline --quiet "${files[@]}"; fi
 }
 
 step_vendor() { (cd pkg/csqlite/native/sqlite && sha256sum --check --strict SHA256SUMS); }

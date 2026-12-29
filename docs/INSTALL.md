@@ -25,6 +25,8 @@ The service limits approximate the installer’s 80% setting. [What Git may use]
 
 ## In a container
 
+The public GitHub mirror provides the source checkout. CI builds and signed releases belong to [Blood Source](https://source.vandenborne.co/jeff/blood-source).
+
 ```sh
 git clone https://github.com/JeffreyVdb/blood-source.git
 cd blood-source
@@ -153,7 +155,7 @@ It needs Linux with systemd on x86-64 or arm64, glibc 2.34, Git 2.43 and OpenSSL
 The package `tzdata` is optional. Schedules of workflows that name a time zone need it; without it they can only use UTC. The container has it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/JeffreyVdb/blood-source/main/install.sh
+curl -fsSLO https://source.vandenborne.co/jeff/blood-source/releases/latest/download/install.sh
 less install.sh
 sudo bash install.sh
 ```

@@ -6,6 +6,8 @@
 Each test copies scripts/ into a small project of its own. Python's standard library only.
 """
 
+import hashlib
+import io
 import json
 import os
 import re
@@ -13,8 +15,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -313,7 +319,7 @@ class CiWorkflow(Case):
     def setUp(self):
         super().setUp()
         for name in ("ci.yml", "main.yml"):
-            self.write(f".github/workflows/{name}", (ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+            self.write(f".forgejo/workflows/{name}", (ROOT / ".forgejo/workflows" / name).read_text(encoding="utf-8"))
         for suite in (ROOT / "tests").glob("*/run.py"):
             self.write(f"tests/{suite.parent.name}/run.py", "")
         for mjs in (ROOT / "tests/web").glob("*.mjs"):
@@ -330,7 +336,7 @@ class CiWorkflow(Case):
 
     def broken(self, name, old, new, *reasons, count=1):
         """What the check says after a change to a workflow, which is then taken back."""
-        path = self.dir / ".github/workflows" / name
+        path = self.dir / ".forgejo/workflows" / name
         text = path.read_text(encoding="utf-8")
         with self.subTest(file=name, old=old, new=new):
             self.assertTrue(old in text, "the workflow has no such text any more")
@@ -341,10 +347,17 @@ class CiWorkflow(Case):
         path.write_text(text, encoding="utf-8")
 
     def other(self, n, on="  pull_request:", runner="ubuntu-24.04", steps=""):
-        self.write(".github/workflows/other.yml", OTHER.format(on=on, runner=runner, n=", ".join("abcdefghijkl"[:n]), steps=steps))
+        self.write(".forgejo/workflows/other.yml", OTHER.format(on=on, runner=runner, n=", ".join("abcdefghijkl"[:n]), steps=steps))
 
     def test_the_real_workflows(self):
         self.assertIn("external suites and", self.passes())
+
+    def test_no_workflow_on_the_mirror(self):
+        self.write(".github/workflows/again.yaml", "on: push")
+        self.fails(self.check_ci(), "GitHub is a mirror")
+
+    def test_native_runner_required(self):
+        self.broken("ci.yml", "vars.HAS_ARM64_RUNNER == 'true'", "true", "arm64 jobs need")
 
     def test_unassigned_suite_fails(self):
         self.write("tests/mystery/run.py", "")
@@ -370,7 +383,7 @@ class CiWorkflow(Case):
                 self.passes()
         # A matrix that another job uses again.
         self.other(2)
-        with (self.dir / ".github/workflows/other.yml").open("a", encoding="utf-8") as f:
+        with (self.dir / ".forgejo/workflows/other.yml").open("a", encoding="utf-8") as f:
             f.write("  b:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix: *many\n    steps:\n      - run: echo\n")
         self.fails(self.check_ci(), "a pull request can have 12 jobs")
 
@@ -384,41 +397,93 @@ class CiWorkflow(Case):
             self.assertEqual(self.check_ci().returncode != 0, fails, which)
 
 
-GH = """#!/usr/bin/env python3
-import json, pathlib, sys
-here = pathlib.Path(__file__).parent
-path = next(w for w in sys.argv if w.startswith("repos/")).removeprefix("repos/{owner}/{repo}/")
-name, _, query = path.partition("?")
-if name == "actions/runs":
-    given = dict(q.split("=") for q in query.split("&"))
-    runs = json.loads((here / "runs.json").read_text())
-    assert given["branch"] == "main" and given["event"] == "push", given
-    first = (int(given["page"]) - 1) * 100
-    print(json.dumps({"workflow_runs": runs[first:first + 100]}))
-elif name == "contents/.github/workflows":
-    print(json.dumps([{"name": p.name, "path": f".github/workflows/{p.name}"} for p in sorted(here.glob("*.yml"))]))
-else:
-    print((here / pathlib.Path(name).name).read_text())
-"""
-
-
 class CommitGreen(Case):
     SHA = "a" * 64
 
     def setUp(self):
         super().setUp()
-        self.write("gh/gh", GH)
-        (self.dir / "gh/gh").chmod(0o755)
-        for name in ("ci.yml", "main.yml"):
-            shutil.copy(ROOT / ".github/workflows" / name, self.dir / "gh" / name)
+        self.flows = {name: (ROOT / ".forgejo/workflows" / name).read_bytes() for name in ("ci.yml", "main.yml")}
+        self.replies = {}
+        self.runs = []
+        test = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                request = urlsplit(self.path)
+                path = request.path.removeprefix("/api/v1/repos/jeff/blood-source/")
+                query = parse_qs(request.query)
+                if self.headers.get("Authorization") != "token test":
+                    self.send_error(401)
+                    return
+                if path == "actions/runs":
+                    if query.get("branch") != ["main"]:
+                        self.send_error(400)
+                        return
+                    # A small page forces the client to read more than one.
+                    start = int(query["page"][0]) - 1
+                    answer = {"total_count": len(test.runs), "workflow_runs": test.runs[start:start + 1]}
+                elif path == "contents/.forgejo/workflows" and query.get("ref") == [test.SHA]:
+                    answer = [{"name": name, "path": f".forgejo/workflows/{name}"} for name in test.flows]
+                elif path.startswith("raw/.forgejo/workflows/") and query.get("ref") == [test.SHA]:
+                    answer = test.flows.get(Path(path).name)
+                else:
+                    answer = test.replies.get(path)
+                if answer is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write("token", "test\n")
+        self.env = dict(BLOOD_SOURCE_URL=f"http://127.0.0.1:{server.server_port}", BLOOD_SOURCE_TOKEN_FILE="token")
 
     def run_of(self, name, conclusion="success", number=1, **more):
-        return {"path": f".github/workflows/{name}", "run_number": number, "status": "completed", "conclusion": conclusion, "head_sha": self.SHA,
+        return {"path": f".forgejo/workflows/{name}@refs/heads/main", "workflow_id": name, "run_number": number, "id": number + 20,
+                "run_attempt": 1, "status": "completed", "conclusion": conclusion, "head_sha": self.SHA,
                 "head_branch": "main", "event": "push", "html_url": f"https://example.org/{name}/{number}", **more}
 
-    def ask(self, *runs, sha=SHA):
-        self.write("gh/runs.json", json.dumps(runs))
-        return self.run_it("scripts/check-commit-green", sha, PATH=f"{self.dir / 'gh'}:{os.environ['PATH']}")
+    def ask(self, *runs, sha=SHA, download=False):
+        self.runs = runs
+        options = ["--download", "linux-x64"] if download else []
+        return self.run_it("scripts/check-commit-green", sha, *options, **self.env)
+
+    def test_download_only_the_verified_program_from_the_green_run(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("blood-source", b"tested program")
+            archive.writestr("SHA256SUMS", hashlib.sha256(b"tested program").hexdigest() + "  blood-source\n")
+        artifact = {"name": "blood-source-linux-x64", "id": 30, "run_id": 21, "expired": False, "digest": "wrong"}
+        self.replies["actions/runs/21/artifacts"] = [artifact]
+        self.replies["actions/artifacts/30/zip"] = data.getvalue()
+        ci = self.run_of("ci.yml")
+        main = self.run_of("main.yml", number=2)
+        self.fails(self.ask(ci, download=True), "is not green")
+        self.fails(self.ask(ci, main, download=True), "digest mismatch")
+        self.assertFalse((self.dir / "program").exists())
+        artifact["digest"] = "sha256:" + hashlib.sha256(data.getvalue()).hexdigest()
+        result = self.ask(ci, main, download=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.dir / "program/blood-source").read_bytes(), b"tested program")
+
+    def test_failed_attempt_before_a_success(self):
+        self.runs = [self.run_of("ci.yml", run_attempt=2)]
+        self.replies["actions/runs/21/attempts/1"] = {"conclusion": "failure"}
+        self.replies["actions/runs/21/attempts/1/jobs"] = {"total_count": 1, "jobs": [
+            {"id": 44, "name": "Build", "conclusion": "failure", "url": "https://example.org/jobs/44"}]}
+        self.replies["actions/jobs/44/logs"] = b"passed=8 failed=0\nerror: disk full\n"
+        result = self.run_it("scripts/ci-failures", **self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Build  error: disk full", result.stdout)
 
     def test_green(self):
         r = self.ask(self.run_of("ci.yml"), self.run_of("main.yml"))
@@ -428,8 +493,8 @@ class CommitGreen(Case):
     def test_missing_running_or_red(self):
         ci = self.run_of("ci.yml")
         for runs, said in [
-            ([], "MISSING  .github/workflows/ci.yml"),
-            ([ci], "MISSING  .github/workflows/main.yml"),
+            ([], "MISSING  .forgejo/workflows/ci.yml"),
+            ([ci], "MISSING  .forgejo/workflows/main.yml"),
             ([ci, self.run_of("main.yml", "failure")], "main.yml: failure"),
             ([ci, self.run_of("main.yml", "cancelled")], "main.yml: cancelled"),
             ([ci, self.run_of("main.yml", "skipped")], "main.yml: skipped"),
@@ -438,6 +503,7 @@ class CommitGreen(Case):
             # The newest one counts, wherever it is in the answer.
             ([ci, self.run_of("main.yml", "failure", 2), self.run_of("main.yml", "success", 1)], "main.yml: failure"),
             # Something else that this commit started.
+            ([ci, self.run_of("main.yml", path=".forgejo/workflows/main.yml@refs/tags/main")], "MISSING"),
             ([ci, self.run_of("main.yml", event="pull_request")], "MISSING"),
             ([ci, self.run_of("main.yml", head_branch="other")], "MISSING"),
             ([ci, self.run_of("main.yml", head_sha="b" * 64)], "MISSING"),
@@ -448,11 +514,11 @@ class CommitGreen(Case):
                 self.assertIn(said, r.stdout)
 
     def test_one_that_looks_at_the_files(self):
-        self.write("gh/install.yml", OTHER.format(on="  push:\n    branches: [main]\n    paths: [install.sh]", runner="ubuntu-24.04", n="a", steps=""))
+        self.flows["install.yml"] = (ROOT / ".forgejo/workflows/install.yml").read_bytes()
         both = [self.run_of("ci.yml"), self.run_of("main.yml")]
         r = self.ask(*both)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("not run  .github/workflows/install.yml", r.stdout)
+        self.assertIn("not run  .forgejo/workflows/install.yml", r.stdout)
         self.assertEqual(self.ask(*both, self.run_of("install.yml")).returncode, 0)
         self.fails(self.ask(*both, self.run_of("install.yml", "failure")), "is not green")
 
@@ -470,7 +536,7 @@ class Release(Case):
 
     def test_a_container_that_never_answers_stops_the_release(self):
         """Runs the step as it stands in the workflow, with programs that only pretend."""
-        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        text = (ROOT / ".forgejo/workflows/release.yml").read_text(encoding="utf-8")
         step = re.search(r"- name: The container\n +run: \|\n((?: {10}.*\n)+)", text)[1]
         self.write("dist/x-linux-x64-container.tar.gz", "")
         self.write("tools/podman", '#!/bin/sh\n[ "$1" != logs ] || echo url=http://localhost:3000/setup#X\n')
@@ -479,7 +545,7 @@ class Release(Case):
             self.write("tools/curl", "#!/bin/sh\nexit " + ("0" if answers else "7") + "\n")
             for tool in (self.dir / "tools").iterdir():
                 tool.chmod(0o755)
-            # As GitHub calls it for "shell: bash".
+            # As the runner calls it for "shell: bash".
             r = self.run_it("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step, PATH=f"{self.dir}/tools:{os.environ['PATH']}", TARGET="linux-x64")
             self.assertEqual(r.returncode == 0, answers, r.stdout + r.stderr)
 

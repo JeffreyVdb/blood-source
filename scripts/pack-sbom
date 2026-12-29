@@ -52,7 +52,7 @@ def main():
     content = json.dumps(packages, sort_keys=True).encode()
     document = {
         "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": f"blood-source-{version}",
-        "documentNamespace": f"https://github.com/JeffreyVdb/blood-source/sbom/{version}-{hashlib.sha256(content).hexdigest()[:16]}",
+        "documentNamespace": f"https://source.vandenborne.co/jeff/blood-source/sbom/{version}-{hashlib.sha256(content).hexdigest()[:16]}",
         "creationInfo": {"created": datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "creators": ["Tool: scripts/pack-sbom"]},
         "packages": packages,
         "relationships": [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": "SPDXRef-0"}]

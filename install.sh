@@ -18,7 +18,7 @@
 #   5. starts the server, waits until it is ready, and says what to do next
 #
 # It never deletes data. You can run it again at any time, also after it was cut short.
-# docs/INSTALL.md in https://github.com/JeffreyVdb/blood-source has the long version.
+# docs/INSTALL.md in https://source.vandenborne.co/jeff/blood-source has the long version.
 
 if [ -z "${BASH_VERSION:-}" ]; then
     echo "error: this is a script for bash. Run it as: sudo bash install.sh" >&2
@@ -33,7 +33,7 @@ RELEASE_KEY=""
 SIGNED_AS=release@blood-source
 SIGNED_FOR=blood-source-release
 
-REPOSITORY=https://github.com/JeffreyVdb/blood-source
+REPOSITORY=https://source.vandenborne.co/jeff/blood-source
 SOURCE=$REPOSITORY
 OWNER=blood-source
 # The user of the worker, whom the server does not trust.
@@ -100,7 +100,7 @@ Binary options (with --binary):
   --dir DIR             where to put blood-source [default: /usr/local/bin for root, otherwise
                         $HOME/.local/bin]
   --server URL          the Blood Source server (used with --from-server, or to match its version)
-  --from-server         download the binary directly from --server instead of GitHub Releases
+  --from-server         download the binary directly from --server instead of a signed release
   --code CODE           visible in the process list. Prefer --code-file -
   --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
@@ -108,7 +108,7 @@ Binary options (with --binary):
 
 Runner options (with --runner):
   --server URL          the address of the Blood Source server
-  --from-server         download the binary directly from --server instead of GitHub Releases
+  --from-server         download the binary directly from --server instead of a signed release
   --code CODE           visible in the process list. Prefer --code-file -
   --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --name NAME           what this machine is called on the server [default: its host name]
@@ -125,7 +125,7 @@ Runner options (with --runner):
 
 Only for the tests of this script:
   --test-key FILE       trust the public key in FILE instead of the key of the releases
-  --test-source URL     download from URL instead of GitHub
+  --test-source URL     download from URL instead of the release repository
   --test-pause-at STEP  stop this process (SIGSTOP) when it gets to STEP
 END
 }

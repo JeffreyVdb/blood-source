@@ -521,8 +521,8 @@ class WithoutLimits(Case):
 
 
 def main():
-    if os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1" and os.getenv("GITHUB_SERVER_URL") != "https://github.com":
-        print("::warning::SKIPPED " + Path(sys.argv[0]).parent.name + " because containers need networks and limits of their own. GitHub runs it.")
+    if os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1":
+        print("::warning::SKIPPED " + Path(sys.argv[0]).parent.name + " because containers need networks and limits of their own. Run scripts/check locally.")
         sys.exit(77)
     global BINARY, WORLD
     words = sys.argv[1:]

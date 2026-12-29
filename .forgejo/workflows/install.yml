@@ -16,7 +16,7 @@ on:
       - scripts/pack-release
       - scripts/sign-release
       - server/src/ops/**
-      - .github/workflows/install.yml
+      - .forgejo/workflows/install.yml
   push:
     branches: [main]
     paths:
@@ -43,7 +43,7 @@ on:
       - server/src/ops/**
       - server/src/store/**
       - server/src/worker/**
-      - .github/workflows/install.yml
+      - .forgejo/workflows/install.yml
 
 permissions:
   contents: read
@@ -57,21 +57,13 @@ defaults:
     shell: bash
 
 jobs:
-  install:
-    name: Install on ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+  install-x64:
+    name: Install on linux-x64
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
     env:
-      TARGET: ${{ matrix.target }}
-    steps:
+      TARGET: linux-x64
+    steps: &install
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Let checkout retry a stalled Git transfer before tests start.
         env:
@@ -127,5 +119,26 @@ jobs:
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new
           cp build/install-old binaries/old
+      - name: Test signed CLI installation in the container
+        if: vars.HAS_INSTALL_GUEST != 'true'
+        run: |
+          echo "::notice::Systemd installation needs a disposable guest. Run scripts/check --vm before merging."
+          mkdir fixtures
+          tests/install/run.py binaries/new --old binaries/old --prepare fixtures
+          dest=$(mktemp -d)
+          bash install.sh --binary --dir "$dest" --from fixtures/new --test-key fixtures/key.pub
+          cmp binaries/new "$dest/blood-source"
+          bash install.sh --binary --dir "$dest" --uninstall
+          test ! -e "$dest/blood-source"
       - name: Install, recover an interrupted upgrade and remove
+        if: vars.HAS_INSTALL_GUEST == 'true'
         run: tests/install/run.py binaries/new --old binaries/old
+
+  install-arm64:
+    name: Install on linux-arm64
+    if: vars.HAS_ARM64_RUNNER == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      TARGET: linux-arm64
+    steps: *install
