@@ -265,6 +265,7 @@ priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, most: u64,
 }
 
 priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {
+    if direct_directory(repo, root, path, most) is .Some(found) { return found }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     let out = read_entries(mut t, root, path, Wanted { most })?
@@ -273,6 +274,7 @@ priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u
 }
 
 priv fn find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<Entry> needs { Machine } fails { Error } {
+    if direct_find_entry(repo, root, path) is .Some(found) { return found }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     let .Some((dir, name)) = path.split() else {
@@ -316,6 +318,9 @@ priv fn talk_to_file(repo: Repository, id: ObjectId, move how: Command) -> (Talk
 }
 
 priv fn read_file_part(repo: Repository, id: ObjectId, from: u64, most: u64, move how: Command) -> FilePart needs { Machine } fails { Error } {
+    if from == 0 && most <= MAX_DIRECT_OBJECT && (!how.stoppable || !Engine.is_halted()) && (how.until is .None || now_ns() < (how.until ?? 0)) {
+        if direct_file_part(repo, id, most) is .Some(part) { return part }
+    }
     let (t, size) = talk_to_file(repo, id, move how)?
     defer Talk.stop(move t)
     let looked = t.exactly(std.num.min(size, LOOK_BYTES))?

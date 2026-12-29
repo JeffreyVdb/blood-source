@@ -202,7 +202,7 @@ priv struct Slots {
 priv const SLOT_WAIT_MS: u64 = 20_000
 /// How many commands may wait like that for a listing, for a heavy question, and for a diff or an archive. Each keeps
 /// a request of http.workers waiting too, and pages have to find one that is free.
-priv const LISTING_QUEUE: u64 = 8
+priv const LISTING_QUEUE: u64 = 16
 priv const HEAVY_QUEUE: u64 = 16
 priv const STREAM_QUEUE: u64 = 8
 

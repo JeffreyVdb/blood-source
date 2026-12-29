@@ -86,12 +86,18 @@ priv fn verdicts_of(s: bs.web.page.Shown, ids: [bs.vcs.ObjectId]) -> std.Map<str
 }
 
 pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> Vec<Row> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let faces = bs.web.page.Faces.new(call)
+    let (out, _) = rows_tracked(s, steps, mut faces)?
+    out
+}
+
+/// Builds commit rows, tracking looked-up author emails in `faces` and reporting whether every commit is unsigned.
+priv fn rows_tracked(s: bs.web.page.Shown, steps: [bs.browse.Step], mut faces: bs.web.page.Faces) -> (Vec<Row>, bool) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let ids = [id for t in steps if bs.vcs.ObjectId.parse(t.id) is .Some(id)]
     let lines = bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
     let wanted: std.Set<str> = std.Set.new()
     for t in steps { let _ = wanted.insert(t.id.clone()) }
     let names = bs.web.from_git(try bs.browse.names_on(s.place, bs.browse.Refs.version(s.repo.id)?, s.repo.default_branch, wanted))?
-    let faces = bs.web.page.Faces.new(call)
     let emails: Vec<str> = []
     for t in steps {
         if lines.lookup(t.id) is .Some(l) {
@@ -101,15 +107,20 @@ pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> 
     }
     faces.prefetch(emails)?
     let verdicts = verdicts_of(s, ids)?
+    let all_unsigned = true
     let out: Vec<Row> = []
     for t in steps {
         let .Some(l) = lines.lookup(t.id) else { continue }
+        let signed: Option<Signer> = if verdicts.lookup(t.id) is .Some(v) {
+            if !(v is .Unsigned) { all_unsigned = false }
+            if v.is_verified() { signer_of(v) } else { .None }
+        } else { .None }
         out.push(Row {
             line: faces.line(l)?, parents: t.parents.clone(), refs: names.lookup(t.id) ?? Vec<bs.browse.RefWord>.new(), path: t.path.clone(), link: t.link.clone(),
-            signed: if verdicts.lookup(t.id) is .Some(v) && v.is_verified() { signer_of(v) } else { .None },
+            signed,
         })
     }
-    out
+    (out, all_unsigned)
 }
 
 /// Where the next page of a list begins: the address with `?at=`, `&skip=` and `&order=`. The order is
@@ -177,20 +188,40 @@ priv fn commits(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
         let id = s.at.object(text) ?? fail bs.web.missing()
         tip = bs.web.from_git(try bs.browse.commit_of(s.place, id))?
     }
+    let skip = skip_in(call)
+    let ord = call.query("order") ?? ""
+    let refs_version = bs.browse.Refs.version(s.repo.id)?
+    let packs = bs.web.takes_gzip(mut call)
+    let path_hex = bs.web.page.sha256_hex(here.path.bytes())
+    let pkey = "${here.point.kind}/${here.point.name}/${here.point.commit}/${tip.hex()}/$refs_version/$skip/$ord"
+    let mkey = "page-meta/${s.place.key}/commits/$pkey/$path_hex"
+    if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
+        let key = bs.web.page.page_cache_key(call, s.place, "commits", s.repo, pkey, path_hex, emails)?
+        if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
+    }
     let is_top = here.path.is_top()
     let kind: str = if is_top { "dir" } else { bs.web.from_git(try bs.browse.kind_at(s.place, tip, here.path))? }
     let follow = kind == "file"
-    let skip = skip_in(call)
     let found = bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: [tip], path: here.path.clone(), follow }, skip, order_in(call), bs.web.page.is_patient(call)))?
     // Nothing ever was at this path.
     if kind == "" && found.steps.is_empty() && !found.is_cut && skip == 0 { fail bs.web.missing() }
     let graph = is_top && found.is_ordered
     let trunk: Option<Trunk> = if graph { trunk_in(s, [tip], bs.web.page.time_for(call))? } else { .None }
-    bs.web.page.reply(mut call, Commits {
+    let faces = bs.web.page.Faces.new(call)
+    let (commit_rows, all_unsigned) = rows_tracked(s, found.steps, mut faces)?
+    let complete = !found.is_cut && (!graph || trunk is .Some(_)) && all_unsigned
+    let cache_key: Option<str> = if complete {
+        let seen = faces.snapshot()
+        let emails = [item.email.clone() for item in seen]
+        bs.web.page.store_page_emails(mkey, emails)
+        .Some(bs.web.page.page_cache_key_from(s.place, "commits", s.repo, pkey, path_hex, seen))
+    } else { .None }
+    let body = std.bytes.of_str(std.json.encode(Commits {
         page: "commits", repo: s.repo, point: .Some(here.point), path: here.path.lossy(), link: bs.browse.link_of(bs.vcs.Text.of_bytes(here.path.bytes())), kind,
-        commits: rows(call, s, found.steps)?, next: next_of(found, tip.hex(), skip),
+        commits: commit_rows, next: next_of(found, tip.hex(), skip),
         graph, trunk, complete: !found.is_cut, changed: false, branches: 0,
-    })?
+    }))
+    bs.web.page.reply_encoded_cached(mut call, cache_key, packs, move body)?
 }
 
 priv fn trunk_in(s: bs.web.page.Shown, tips: [bs.vcs.ObjectId], limit_ms: u64) -> Option<Trunk> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {

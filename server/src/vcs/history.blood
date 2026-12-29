@@ -91,7 +91,8 @@ priv fn follow_in_time(repo: Repository, q: HistoryQuery, limit_ms: u64) -> (Vec
     let args: Vec<str> = ["log", "--follow", "-M", "--name-status", "-z", "--format=%H"]
     if q.first_parent { args.push("--first-parent") }
     add_range(mut args, q.from, q.without)
-    let t = talk_about(repo, Command { args, paths: paths_of(.Some(path.clone())), limit_ms }, [])?
+    let cmd = Command { args, paths: paths_of(.Some(path.clone())), settings: [SMALL_BASES], limit_ms, slot: .Listing }
+    let t = talk_about(repo, cmd, [])?
     let out: Vec<(ObjectId, Option<TreePath>)> = []
     let read = try read_followed(mut t, q, path, mut out)
     Talk.stop(move t)

@@ -703,6 +703,13 @@ priv layer SlowImageBatch(ahead: std.sync.Shared<std.sync.Atomic<u64>>): bs.vcs.
         if each == bs.browse.PICTURE_BYTES { let _ = ahead.with { a => a.fetch_add((bs.browse.PAGE_MS + 1) * 1_000_000, .Relaxed) } }
         found
     }
+    fn read_starts(repo: bs.vcs.Repository, ids: Vec<bs.vcs.ObjectId>, each: u64, total: u64) -> Vec<Option<bs.vcs.FilePart>> fails { bs.vcs.Error } {
+        let found = bs.vcs.VersionControl.read_starts(repo, ids, each, total)?
+        if each == bs.browse.IMAGE_FAST_BYTES || each == bs.browse.PICTURE_BYTES {
+            let _ = ahead.with { a => a.fetch_add((bs.browse.PAGE_MS + 1) * 1_000_000, .Relaxed) }
+        }
+        found
+    }
     ..
 }
 

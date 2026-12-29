@@ -64,6 +64,7 @@ priv fn directory_paths(path: TreePath) -> Vec<Vec<u8>> {
 
 priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, effort: Effort) -> LastCommits needs { Machine } fails { Error } {
     let cmd = effort.command(["last-modified", "-z", "--max-depth=0", at.hex()])
+    if cmd.slot is .Short { cmd.slot = .Listing }
     cmd.paths = directory_paths(path)
     cmd.settings = [SMALL_BASES]
     let t = talk_about(repo, cmd, [])?

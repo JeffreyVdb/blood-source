@@ -173,6 +173,7 @@ priv fn find_apart(repo: Repository, refs: Vec<(RefName, ObjectId)>, base: Objec
 priv fn read_blobs(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> needs { Machine } fails { Error } {
     let out: Vec<Option<Vec<u8>>> = [.None for _ in ids]
     if ids.is_empty() { return out }
+    if direct_read_blobs(repo, ids, each, total) is .Some(found) { return found }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
@@ -195,10 +196,47 @@ priv fn read_blobs(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) 
     out
 }
 
+/// Largest single blob streamed through a batched prefix fallback; larger blobs fall back to individual reads.
+priv const MAX_BATCH_STREAM: u64 = 8_388_608
+
+/// Up to `each` bytes from the start of each file. Tries direct loose/pack prefix inflation first and
+/// batches any remaining blobs through a single `cat-file --batch-command`, discarding bytes past `each`.
+priv fn read_blob_starts(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<FilePart>> needs { Machine } fails { Error } {
+    if ids.is_empty() { return [] }
+    let out = direct_read_starts(repo, ids, each)
+    let missing: Vec<u64> = []
+    for i in 0..ids.len() { if out[i] is .None { missing.push(i) } }
+    if missing.is_empty() { return out }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for idx in missing { ask_object(mut t, true, std.bytes.of_str(ids[idx].hex())) }
+    flush_questions(mut t)
+    let wanted: Vec<u64> = []
+    let left = total
+    for idx in missing {
+        let .Some(head) = read_head(mut t)? else { continue }
+        if !(head.kind is .Blob) || head.size > MAX_BATCH_STREAM || head.size > left { continue }
+        left -= head.size
+        wanted.push(idx)
+    }
+    if wanted.is_empty() { return out }
+    for idx in wanted { ask_object(mut t, false, std.bytes.of_str(ids[idx].hex())) }
+    flush_questions(mut t)
+    for idx in wanted {
+        let head = read_head(mut t)? ?? fail t.broken()
+        let keep = std.num.min(head.size, each)
+        let bytes = if keep == 0 { [] } else { t.exactly(keep)? }
+        t.skip(head.size - keep + 1)?
+        out[idx] = .Some(FilePart { size: head.size, is_binary: is_binary(bytes), bytes })
+    }
+    out
+}
+
 /// The sizes of these files, `None` for what is missing or no file.
 priv fn read_sizes(repo: Repository, ids: Vec<ObjectId>, effort: Option<Effort>) -> Vec<Option<u64>> needs { Machine } fails { Error } {
     let out: Vec<Option<u64>> = []
     if ids.is_empty() { return out }
+    if effort is .None && direct_read_sizes(repo, ids) is .Some(found) { return found }
     let t = if effort is .Some(e) { open_objects_for(repo, e)? } else { open_objects(repo)? }
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }

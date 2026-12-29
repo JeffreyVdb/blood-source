@@ -82,14 +82,24 @@ priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) 
     let kind: str = if t.follow { "file-walk" } else if is_ordered { "walk" } else { "walk-by-date" }
     let start = key_of(p, kind, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
     let limit_ms = if is_patient { PATIENT_MS } else { WALK_MS }
-    if searched<Steps>("$start/$skip", limit_ms, PATIENT_MS) is .Some(one) { return one }
-    // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
-    let count = if along && skip == 0 && !is_patient { PAGE_COMMITS } else { WALKED_AT_ONCE }
+    let page_key = "$start/$skip"
+    if searched<Steps>(page_key, limit_ms, PATIENT_MS) is .Some(one) { return one }
+    match Answers.join_work(page_key, deadline_ns(limit_ms)) {
+        .Got { bytes } => if (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) { return one },
+        .Over => return Steps { steps: [], more: false, is_cut: true, is_ordered },
+        .Work => (),
+    }
+    // Along a path every commit costs Git a look, so never walk ahead past the requested page.
+    let count = if along { PAGE_COMMITS } else { WALKED_AT_ONCE }
     let path: Option<bs.vcs.TreePath> = if along { .Some(t.path.clone()) } else { .None }
-    let found = bs.vcs.VersionControl.walk(p.git, bs.vcs.WalkQuery {
+    let walked = try bs.vcs.VersionControl.walk(p.git, bs.vcs.WalkQuery {
         tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if order == .Graph && !along { .Topology } else { .Date }, skip, limit: count,
         limit_ms,
-    })?
+    })
+    let found = match walked {
+        .Ok(w) => w,
+        .Err(e) => { Answers.finish_work(page_key, .None); fail e },
+    }
     let first = Steps { steps: [], more: false, is_cut: false, is_ordered }
     let from: u64 = 0
     loop {
@@ -103,6 +113,7 @@ priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) 
         from = end
         if from >= found.nodes.len() || end % PAGE_COMMITS != 0 { break }
     }
+    Answers.finish_work(page_key, if first.is_cut { .None } else { .Some(std.bytes.of_str(std.json.encode(first))) })
     first
 }
 
@@ -183,12 +194,26 @@ pub fn by_date(p: Place, version: i64, kind: RefKind) -> Vec<Dated> needs { Read
     let key = key_of(p, "by-date", "$version/${kind.word()}", [])
     let text = ""
     if Cache.get(key) is .Some(bytes) { text = std.text.from_utf8_lossy(bytes) } else {
-        let out = std.bytes.Bytes.new()
-        for r in bs.vcs.VersionControl.list_refs(p.git, bs.vcs.RefQuery { prefix: kind.prefix(), limit: MOST_REFS, newest: true })?.refs {
-            out.push_str("${r.target.hex()} ${if r.commit is .Some(id) { id.hex() } else { "-" }} ${r.name.short()}\n")
+        let turn = Answers.join_work(key, deadline_ns(30_000))
+        match turn {
+            .Got { bytes } => { text = std.text.from_utf8_lossy(bytes) },
+            .Over | .Work => {
+                let is_leader = turn is .Work
+                let listed = try bs.vcs.VersionControl.list_refs(p.git, bs.vcs.RefQuery { prefix: kind.prefix(), limit: MOST_REFS, newest: true })
+                let page = match listed {
+                    .Ok(v) => v,
+                    .Err(e) => { if is_leader { Answers.finish_work(key, .None) }; fail e },
+                }
+                let out = std.bytes.Bytes.new()
+                for r in page.refs {
+                    out.push_str("${r.target.hex()} ${if r.commit is .Some(id) { id.hex() } else { "-" }} ${r.name.short()}\n")
+                }
+                let bytes = out.into_vec()
+                Cache.put(key, bytes)
+                if is_leader { Answers.finish_work(key, .Some(bytes.clone())) }
+                text = std.text.from_utf8_lossy(bytes)
+            },
         }
-        Cache.put(key, out.view_of())
-        text = std.text.from_utf8_lossy(out.view_of())
     }
     let all: Vec<Dated> = []
     let from: u64 = 0
@@ -242,14 +267,27 @@ pub fn holding(p: Place, version: i64, commit: bs.vcs.ObjectId, kind: RefKind, l
         if (try std.json.decode_bytes<Holding>(bytes)) is .Ok(found) { return .Some(found) }
         if limit_ms <= PAGE_MS { return .None }
     }
+    match Answers.join_work(key, deadline_ns(limit_ms)) {
+        .Got { bytes } => if (try std.json.decode_bytes<Holding>(bytes)) is .Ok(found) { return .Some(found) },
+        .Over => return .None,
+        .Work => (),
+    }
     let named: bs.vcs.RefKind = if kind is .Branch { .Branch } else { .Tag }
-    let .Some(found) = bs.vcs.VersionControl.holders(p.git, commit, named, 50, limit_ms)? else {
+    let queried = try bs.vcs.VersionControl.holders(p.git, commit, named, 50, limit_ms)
+    let maybe = match queried {
+        .Ok(v) => v,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
+    }
+    let .Some(found) = maybe else {
+        Answers.finish_work(key, .None)
         took_too_long(key)
         return .None
     }
     let start = kind.prefix().len()
     let out = Holding { names: [n[start..n.len()].clone() for n in found.names if n.len() > start], more: found.more }
-    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    let encoded = std.bytes.of_str(std.json.encode(out))
+    Cache.put(key, encoded)
+    Answers.finish_work(key, .Some(encoded))
     .Some(out)
 }
 

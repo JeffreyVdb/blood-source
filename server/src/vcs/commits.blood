@@ -66,6 +66,7 @@ priv const MAX_NAME_SHOWN: u64 = 1024
 priv fn read_commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> needs { Machine } fails { Error } {
     if ids.is_empty() { return [] }
     if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    if direct_read_commits(repo, ids) is .Some(found) { return found }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
@@ -208,6 +209,24 @@ priv fn read_whole_record(mut t: Talk) -> Vec<u8> needs { Machine } fails { Erro
     let .Some(head) = read_head(mut t)? else { fail .NotFound }
     if head.size > MAX_MESSAGE { fail .TooLarge { max: MAX_MESSAGE } }
     read_body(mut t, head)?
+}
+
+/// Parses a commit or tag already in memory, capping its message at `most` bytes.
+priv fn record_from_bytes(id: ObjectId, kind: ObjectKind, raw: [u8], most: u64) -> Record {
+    let h = Headers {}
+    let start = h.feed(raw)
+    let message: Vec<u8> = []
+    let is_cut = false
+    if start is .Some(at) {
+        let avail = raw.len() - at
+        let take = std.num.min(avail, most)
+        // slice: `at + take <= raw.len()`.
+        message = raw[at..at + take].to_vec()
+        is_cut = take < avail
+    } else if h.length > 0 {
+        h.take_line()
+    }
+    Record { head: Head { id, kind, size: raw.len() }, fields: h.fields, message, is_cut, kept: h.kept }
 }
 
 /// The headers, and where the message starts.

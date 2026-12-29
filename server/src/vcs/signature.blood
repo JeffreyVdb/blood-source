@@ -50,6 +50,7 @@ priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>, required: Option<u64>)
     let left = required ?? MOST_CHECKED
     if ids.is_empty() { return ([], left) }
     if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    if direct_read_proofs(repo, ids, required) is .Some(found) { return found }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }

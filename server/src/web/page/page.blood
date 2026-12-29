@@ -67,9 +67,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
 }
 
-/// Every gzipped answer (from `PACK_FROM` up) is kept by its content hash so warm hits do not
-/// re-run gzip level 6 on pages under 16 KiB.
-priv const KEEP_FROM: u64 = bs.web.PACK_FROM
+/// Every gzipped page answer (from `PAGE_PACK_FROM` up) is kept by its content hash so warm hits
+/// do not re-run gzip level 6. Using 256 bytes also ensures compact incomplete page replies gzip.
+priv const PAGE_PACK_FROM: u64 = 256
+priv const KEEP_FROM: u64 = PAGE_PACK_FROM
 
 /// Lowercase 64-byte SHA-256 hex digest without temporary `Vec<u8>` allocations.
 pub fn sha256_hex(bytes: [u8]) -> str {
@@ -98,7 +99,7 @@ priv fn reply_encoded_with(mut call: httpd.Call, packs: bool, move body: Vec<u8>
     let full = sha256_hex(body)
     // slice: 64-byte ASCII hex SHA-256 digest.
     let tag = full[0..32].clone()
-    let is_packed = packs && body.len() >= bs.web.PACK_FROM
+    let is_packed = packs && body.len() >= PAGE_PACK_FROM
     // Packed it is another file, so it has another name.
     if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
     if !is_packed { return bs.web.reply_bytes(mut call, 200, move body, false)? }
@@ -161,7 +162,7 @@ pub fn reply_encoded_cached(mut call: httpd.Call, cache_key: Option<str>, packs:
     let full = sha256_hex(body)
     // slice: 64-byte ASCII hex SHA-256 digest.
     let tag = full[0..32].clone()
-    let is_packed = packs && body.len() >= bs.web.PACK_FROM
+    let is_packed = packs && body.len() >= PAGE_PACK_FROM
     if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
     let payload: Vec<u8> = if is_packed {
         std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL)

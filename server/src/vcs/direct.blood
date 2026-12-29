@@ -1,0 +1,978 @@
+/// Fast read-only access to loose and packed Git objects without spawning `git`.
+///
+/// Every entry point is an optional fast path: whenever a repository uses alternates,
+/// quarantine, legacy `.idx` v1, unsupported config extensions, or hits a concurrent repack
+/// or damaged object, this returns `None` and the caller falls back to Git.
+namespace bs.vcs
+
+/// Maximum `.idx` files scanned per repository before falling back to Git.
+priv const MAX_DIRECT_PACKS: u64 = 64
+/// `.idx` files up to this size are kept in a local buffer for the duration of one call.
+priv const SMALL_IDX_BYTES: u64 = 65_536
+/// Maximum uncompressed object read directly; larger objects fall back to Git.
+priv const MAX_DIRECT_OBJECT: u64 = 4_194_304
+/// Maximum compressed chunk read directly from a loose or packed object.
+priv const MAX_DIRECT_COMPRESSED: u64 = 6_291_456
+/// Maximum delta chain depth (matches Git's default 50 with headroom).
+priv const MAX_DELTA_DEPTH: u64 = 64
+/// Direct-mapped delta base cache slots, active only during a single `DirectReader` call.
+priv const DIRECT_BASE_SLOTS: u64 = 32
+/// Largest delta base kept in the per-call base cache.
+priv const DIRECT_BASE_MAX: u64 = 262_144
+
+// Git pack entry type codes (3-bit header field).
+priv const PACK_COMMIT: u8 = 1
+priv const PACK_TREE: u8 = 2
+priv const PACK_BLOB: u8 = 3
+priv const PACK_TAG: u8 = 4
+priv const PACK_OFS_DELTA: u8 = 6
+priv const PACK_REF_DELTA: u8 = 7
+
+/// One opened `.idx` v2 + `.pack` pair.
+priv linear struct PackFile {
+    priv idx_fd: std.os.Fd,
+    priv pack_fd: std.os.Fd,
+    priv idx_len: u64,
+    priv pack_len: u64,
+    priv hash_len: u64,
+    priv count: u64,
+    priv fanout: Vec<u32>,
+    priv oid_off: u64,
+    priv off32_off: u64,
+    priv off64_off: u64,
+    priv off64_count: u64,
+    /// Present only for small `.idx` files (`<= SMALL_IDX_BYTES`).
+    priv small_idx: Option<Vec<u8>>,
+}
+
+priv struct BaseSlot {
+    priv valid: bool = false,
+    priv pack_idx: u64 = 0,
+    priv offset: u64 = 0,
+    priv kind: ObjectKind = .Blob,
+    priv data: Vec<u8> = [],
+}
+
+/// Short-lived direct reader for one repository operation. Always closed via `DirectReader.close`.
+priv linear struct DirectReader {
+    priv objects_dir: str,
+    priv hash: HashKind,
+    priv packs: Vec<PackFile>,
+    priv scratch: std.compress.deflate.InflateScratch,
+    priv bases: Vec<BaseSlot>,
+}
+
+priv struct RawDirect {
+    priv kind: ObjectKind,
+    priv data: Vec<u8>,
+}
+
+@derive(Copy)
+priv struct PackHeader {
+    priv kind_code: u8,
+    priv size: u64,
+    priv body_off: u64,
+    priv ofs_neg: u64,
+    priv ref_base: ObjectId,
+}
+
+@derive(Copy)
+priv struct DeltaStep {
+    priv pack_idx: u64,
+    priv offset: u64,
+    priv size: u64,
+    priv body_off: u64,
+}
+
+priv fn DirectReader.close(move r: DirectReader) needs { std.sys.Fs } {
+    let DirectReader { packs, .. } = move r
+    for p in move packs {
+        let PackFile { idx_fd, pack_fd, .. } = move p
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+    }
+}
+
+/// Opens a direct reader when the repository layout is plain (no quarantine, beside, or alternates)
+/// and its configured object format matches `hash`.
+priv fn DirectReader.open(repo: Repository, hash: HashKind) -> Option<DirectReader> needs { std.sys.Fs } {
+    if repo.incoming is .Some(_) || repo.beside is .Some(_) { return .None }
+    let objects_dir = "${repo.dir}/objects"
+    let has_alt = (try std.sys.Fs.exists("$objects_dir/info/alternates")).ok()?
+    if has_alt { return .None }
+    let repo_hash = direct_config_hash(repo.dir)?
+    if repo_hash != hash { return .None }
+    let hash_len: u64 = if hash is .Sha256 { 32 } else { 20 }
+    let packs_dir = "$objects_dir/pack"
+    let idx_names = list_idx_names(packs_dir)?
+    let packs = Vec.new_linear<PackFile>()
+    let ok = true
+    for i in 0..idx_names.len() {
+        let name = idx_names[i].clone()
+        // slice: ends with ".idx" (4 ASCII bytes).
+        let stem = name[0..name.len() - 4].clone()
+        if !try_add_pack(mut packs, "$packs_dir/$name", "$packs_dir/$stem.pack", hash_len) { ok = false; break }
+    }
+    if !ok {
+        close_packs(move packs)
+        return .None
+    }
+    let bases: Vec<BaseSlot> = [BaseSlot {} for _ in 0..DIRECT_BASE_SLOTS]
+    .Some(DirectReader { objects_dir, hash, packs, scratch: std.compress.deflate.InflateScratch.new(), bases })
+}
+
+priv fn list_idx_names(packs_dir: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = match try std.sys.Fs.list(packs_dir) {
+        .Ok(all) => all,
+        .Err(e) if e.kind is .NotFound => return .Some([]),
+        .Err(_) => return .None,
+    }
+    let out: Vec<str> = []
+    for e in entries {
+        if !(e.kind is .File) { continue }
+        if !e.name.ends_with(".idx") { continue }
+        if out.len() >= MAX_DIRECT_PACKS { return .None }
+        out.push(e.name.clone())
+    }
+    .Some(out)
+}
+
+priv fn try_add_pack(mut packs: Vec<PackFile>, idx_path: str, pack_path: str, hash_len: u64) -> bool needs { std.sys.Fs } {
+    match move open_pack(idx_path, pack_path, hash_len) {
+        .Some(pf) => { packs.push_linear(move pf); true },
+        .None => false,
+    }
+}
+
+priv fn close_packs(move packs: Vec<PackFile>) needs { std.sys.Fs } {
+    for p in move packs {
+        let PackFile { idx_fd, pack_fd, .. } = move p
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+    }
+}
+
+/// Checks `<repo>/config` for object format and declines repositories with unknown extensions or includes.
+priv fn direct_config_hash(repo_dir: str) -> Option<HashKind> needs { std.sys.Fs } {
+    let raw = read_small_file("$repo_dir/config", 65_536) ?? return .None
+    let text = (try std.text.from_utf8_slice(raw)).ok() ?? return .None
+    let section = ""
+    let format_ver: u64 = 0
+    let fmt: HashKind = .Sha1
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") {
+            let close = line.find("]") ?? return .None
+            // slice: ASCII brackets within `line`.
+            let head = line[1..close].trim().lower()
+            if head.starts_with("include") { return .None }
+            section = head
+            continue
+        }
+        let eq = line.find("=") ?? continue
+        // slice: ASCII '=' within `line`.
+        let key = line[0..eq].trim().lower()
+        let val = line[eq + 1..line.len()].trim().lower()
+        if section == "core" && key == "repositoryformatversion" {
+            format_ver = std.num.parse_u64(val) ?? return .None
+            if format_ver > 1 { return .None }
+        } else if section == "extensions" {
+            if key == "objectformat" {
+                if val == "sha1" { fmt = .Sha1 } else if val == "sha256" { fmt = .Sha256 } else { return .None }
+            } else if key != "noop" && key != "relativeworktrees" {
+                return .None
+            }
+        }
+    }
+    .Some(if format_ver == 1 { fmt } else { .Sha1 })
+}
+
+priv fn read_small_file(path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = (try std.sys.Fs.stat_fd(fd)).ok()?
+    if !(st.kind is .File) || st.len > limit { return .None }
+    let out = std.bytes.Bytes.new()
+    while out.len() < st.len {
+        let n = (try std.sys.Fs.read_at(fd, out.len(), st.len - out.len(), mut out)).ok()?
+        if n == 0 { return .None }
+    }
+    .Some(out.into_vec())
+}
+
+priv fn read_exact_at(fd: std.os.Fd, off: u64, count: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < count {
+        let n = (try std.sys.Fs.read_at(fd, off + out.len(), count - out.len(), mut out)).ok()?
+        if n == 0 { return .None }
+    }
+    .Some(out.into_vec())
+}
+
+priv fn read_some_at(fd: std.os.Fd, off: u64, count: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < count {
+        let n = (try std.sys.Fs.read_at(fd, off + out.len(), count - out.len(), mut out)).ok()?
+        if n == 0 { break }
+    }
+    .Some(out.into_vec())
+}
+
+priv fn open_pack(idx_path: str, pack_path: str, hash_len: u64) -> Option<PackFile> needs { std.sys.Fs } {
+    let idx_fd = (try std.sys.Fs.open(idx_path, .ReadNonBlockNoFollow)).ok()?
+    let pack_fd = match try std.sys.Fs.open(pack_path, .ReadNonBlockNoFollow) {
+        .Ok(f) => move f,
+        .Err(_) => { std.sys.Fs.close_quiet(move idx_fd); return .None },
+    }
+    let idx_st = match try std.sys.Fs.stat_fd(idx_fd) {
+        .Ok(s) => s,
+        .Err(_) => { std.sys.Fs.close_quiet(move idx_fd); std.sys.Fs.close_quiet(move pack_fd); return .None },
+    }
+    let pack_st = match try std.sys.Fs.stat_fd(pack_fd) {
+        .Ok(s) => s,
+        .Err(_) => { std.sys.Fs.close_quiet(move idx_fd); std.sys.Fs.close_quiet(move pack_fd); return .None },
+    }
+    let min_idx = 1032 + hash_len * 2
+    if !(idx_st.kind is .File) || !(pack_st.kind is .File) || idx_st.len < min_idx || pack_st.len < 12 + hash_len {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let head_len = if idx_st.len <= SMALL_IDX_BYTES { idx_st.len } else { 1032 }
+    let .Some(head) = read_exact_at(idx_fd, 0, head_len) else {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let .Some(phead) = read_exact_at(pack_fd, 0, 12) else {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let idx_magic = be32(head, 0)
+    let idx_ver = be32(head, 4)
+    let pack_magic = be32(phead, 0)
+    let pack_ver = be32(phead, 4)
+    if idx_magic != 0xFF74_4F63 || idx_ver != 2 || pack_magic != 0x5041_434B || (pack_ver != 2 && pack_ver != 3) {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let fanout: Vec<u32> = []
+    let prev: u32 = 0
+    for i in 0..256 {
+        let cur = be32(head, 8 + i * 4)
+        if cur < prev {
+            std.sys.Fs.close_quiet(move idx_fd)
+            std.sys.Fs.close_quiet(move pack_fd)
+            return .None
+        }
+        fanout.push(cur)
+        prev = cur
+    }
+    let count = prev.to_u64()
+    let oid_off: u64 = 1032
+    let oid_bytes = count * hash_len
+    let crc_bytes = count * 4
+    let off32_bytes = count * 4
+    let trailer = hash_len * 2
+    let fixed_total = oid_off + oid_bytes + crc_bytes + off32_bytes + trailer
+    if (count > 0 && oid_bytes / count != hash_len) || fixed_total > idx_st.len {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let off32_off = oid_off + oid_bytes + crc_bytes
+    let off64_off = off32_off + off32_bytes
+    let rem64 = idx_st.len - trailer - off64_off
+    if (rem64 & 7) != 0 {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let small_idx: Option<Vec<u8>> = if idx_st.len <= SMALL_IDX_BYTES { .Some(head) } else { .None }
+    .Some(PackFile {
+        idx_fd, pack_fd, idx_len: idx_st.len, pack_len: pack_st.len, hash_len, count, fanout,
+        oid_off, off32_off, off64_off, off64_count: rem64 >> 3, small_idx,
+    })
+}
+
+priv fn be32(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+priv fn be64(b: [u8], at: u64) -> u64 {
+    (be32(b, at).to_u64() << 32) | be32(b, at + 4).to_u64()
+}
+
+priv fn cmp_oid_slice(a: [u8], off: u64, id: ObjectId, hash_len: u64) -> Ordering {
+    for i in 0..hash_len {
+        let l = a[off + i]
+        let r = id.bytes[i]
+        if l < r { return .Less }
+        if l > r { return .Greater }
+    }
+    .Equal
+}
+
+/// Binary-searches one pack index for `id`, returning its byte offset inside the `.pack` file.
+priv fn PackFile.locate(p: PackFile, id: ObjectId) -> Option<u64> needs { std.sys.Fs } {
+    if p.count == 0 { return .None }
+    let fb = id.bytes[0].to_u64()
+    let lo: u64 = if fb == 0 { 0 } else { p.fanout[fb - 1].to_u64() }
+    let hi: u64 = p.fanout[fb].to_u64()
+    if lo >= hi || hi > p.count { return .None }
+    let found: Option<u64> = .None
+    if p.small_idx is .Some(raw) {
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            match cmp_oid_slice(raw, p.oid_off + mid * p.hash_len, id, p.hash_len) {
+                .Less => { lo = mid + 1 },
+                .Greater => { hi = mid },
+                .Equal => { found = .Some(mid); break },
+            }
+        }
+    } else {
+        // Narrow via `pread`, then fetch the final <= 128-entry window in a single read.
+        while hi - lo > 128 {
+            let mid = lo + (hi - lo) / 2
+            let cur = read_exact_at(p.idx_fd, p.oid_off + mid * p.hash_len, p.hash_len)?
+            match cmp_oid_slice(cur, 0, id, p.hash_len) {
+                .Less => { lo = mid + 1 },
+                .Greater => { hi = mid },
+                .Equal => { found = .Some(mid); break },
+            }
+        }
+        if found is .None && lo < hi {
+            let base = lo
+            let span = hi - lo
+            let win = read_exact_at(p.idx_fd, p.oid_off + base * p.hash_len, span * p.hash_len)?
+            let wlo: u64 = 0
+            let whi = span
+            while wlo < whi {
+                let mid = wlo + (whi - wlo) / 2
+                match cmp_oid_slice(win, mid * p.hash_len, id, p.hash_len) {
+                    .Less => { wlo = mid + 1 },
+                    .Greater => { whi = mid },
+                    .Equal => { found = .Some(base + mid); break },
+                }
+            }
+        }
+    }
+    let idx = found?
+    let off32 = if p.small_idx is .Some(raw) {
+        be32(raw, p.off32_off + idx * 4)
+    } else {
+        be32(read_exact_at(p.idx_fd, p.off32_off + idx * 4, 4)?, 0)
+    }
+    let offset: u64 = if (off32 & 0x8000_0000) == 0 {
+        off32.to_u64()
+    } else {
+        let slot = (off32 & 0x7fff_ffff).to_u64()
+        if slot >= p.off64_count { return .None }
+        if p.small_idx is .Some(raw) {
+            be64(raw, p.off64_off + slot * 8)
+        } else {
+            be64(read_exact_at(p.idx_fd, p.off64_off + slot * 8, 8)?, 0)
+        }
+    }
+    if offset < 12 || offset + p.hash_len >= p.pack_len { return .None }
+    .Some(offset)
+}
+
+priv fn DirectReader.locate(r: DirectReader, id: ObjectId) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    for i in 0..r.packs.len_linear() {
+        if r.packs[i].locate(id) is .Some(off) { return .Some((i, off)) }
+    }
+    .None
+}
+
+priv fn DirectReader.pack_header(r: DirectReader, pack_idx: u64, offset: u64) -> Option<PackHeader> needs { std.sys.Fs } {
+    let p = r.packs[pack_idx]
+    let max_off = p.pack_len - p.hash_len
+    if offset < 12 || offset >= max_off { return .None }
+    let buf = read_some_at(p.pack_fd, offset, std.num.min<u64>(64, max_off - offset))?
+    if buf.is_empty() { return .None }
+    let b = buf[0]
+    let kind_code = (b >> 4) & 7
+    let size = (b & 0x0f).to_u64()
+    let shift: u64 = 4
+    let pos: u64 = 1
+    while (b & 0x80) != 0 {
+        if pos >= buf.len() || shift >= 60 { return .None }
+        b = buf[pos]
+        pos += 1
+        size = size | ((b & 0x7f).to_u64() << shift)
+        shift += 7
+    }
+    let ofs_neg: u64 = 0
+    let ref_base = zero_id(r.hash)
+    if kind_code == PACK_OFS_DELTA {
+        if pos >= buf.len() { return .None }
+        let d = buf[pos]
+        pos += 1
+        ofs_neg = (d & 0x7f).to_u64()
+        while (d & 0x80) != 0 {
+            if pos >= buf.len() || ofs_neg > (std.u64.MAX >> 7) { return .None }
+            d = buf[pos]
+            pos += 1
+            ofs_neg = ((ofs_neg + 1) << 7) | (d & 0x7f).to_u64()
+        }
+        if ofs_neg == 0 || ofs_neg > offset - 12 { return .None }
+    } else if kind_code == PACK_REF_DELTA {
+        if pos + p.hash_len > buf.len() { return .None }
+        // slice: bounded by `pos + p.hash_len <= buf.len()`.
+        ref_base = id_of_bytes(buf[pos..pos + p.hash_len])?
+        pos += p.hash_len
+    } else if kind_code < PACK_COMMIT || kind_code > PACK_TAG {
+        return .None
+    }
+    if offset + pos >= max_off { return .None }
+    .Some(PackHeader { kind_code, size, body_off: offset + pos, ofs_neg, ref_base })
+}
+
+priv fn pack_kind(code: u8) -> Option<ObjectKind> {
+    match code {
+        PACK_COMMIT => .Some(.Commit),
+        PACK_TREE => .Some(.Tree),
+        PACK_BLOB => .Some(.Blob),
+        PACK_TAG => .Some(.Tag),
+        _ => .None,
+    }
+}
+
+/// Inflates a prefix of a zlib stream starting at `body_off` in `pack_idx`, stopping at `max_out`.
+priv fn DirectReader.inflate_pack_prefix(mut r: DirectReader, pack_idx: u64, body_off: u64, max_out: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let pack_len = r.packs[pack_idx].pack_len
+    let hash_len = r.packs[pack_idx].hash_len
+    let avail = pack_len - hash_len - body_off
+    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(max_out * 2, 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, std.num.min<u64>(max_out + 1024, 16_384)))
+    let out: Vec<u8> = []
+    loop {
+        let compressed = read_exact_at(r.packs[pack_idx].pack_fd, body_off, chunk_size)?
+        out.clear()
+        let opts = std.compress.deflate.Options { max_out }
+        let res = (try std.compress.deflate.inflate_zlib_prefix_with_scratch_into(compressed, opts, mut r.scratch, mut out)).ok()?
+        match res {
+            .Complete { .. } | .PrefixReached { .. } => return .Some(out),
+            .NeedInput { .. } => {
+                if chunk_size >= cap { return .None }
+                chunk_size = std.num.min(cap, chunk_size * 4)
+            },
+        }
+    }
+}
+
+/// Inflates a full zlib stream of declared `expected_size` bytes from `pack_idx` at `body_off`.
+priv fn DirectReader.inflate_pack_full(mut r: DirectReader, pack_idx: u64, body_off: u64, expected_size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if expected_size > MAX_DIRECT_OBJECT { return .None }
+    let pack_len = r.packs[pack_idx].pack_len
+    let hash_len = r.packs[pack_idx].hash_len
+    let avail = pack_len - hash_len - body_off
+    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(expected_size + expected_size / 4, 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, expected_size + 128))
+    let out: Vec<u8> = []
+    loop {
+        let compressed = read_exact_at(r.packs[pack_idx].pack_fd, body_off, chunk_size)?
+        out.clear()
+        let opts = std.compress.deflate.Options { max_out: expected_size }
+        match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(compressed, opts, mut r.scratch, mut out) {
+            .Ok(info) => return if info.written == expected_size { .Some(out) } else { .None },
+            .Err(.Truncated) => {
+                if chunk_size >= cap { return .None }
+                chunk_size = std.num.min(cap, chunk_size * 4)
+            },
+            .Err(_) => return .None,
+        }
+    }
+}
+
+/// Reads a loose object's header and at most `max_payload` payload bytes.
+priv fn DirectReader.read_loose_prefix(mut r: DirectReader, id: ObjectId, max_payload: u64) -> Option<(ObjectKind, u64, Vec<u8>)> needs { std.sys.Fs } {
+    let hex = id.hex()
+    // slice: 40 or 64 ASCII hex digits.
+    let path = "${r.objects_dir}/${hex[0..2]}/${hex[2..hex.len()]}"
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = (try std.sys.Fs.stat_fd(fd)).ok()?
+    if !(st.kind is .File) || st.len < 6 { return .None }
+    let max_out = std.u64.saturating_add(max_payload, 64)
+    let cap = std.num.min(st.len, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(max_out * 2, 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(512, std.num.min<u64>(max_out + 1024, 16_384)))
+    let out: Vec<u8> = []
+    loop {
+        let compressed = read_exact_at(fd, 0, chunk_size)?
+        out.clear()
+        let opts = std.compress.deflate.Options { max_out }
+        let res = (try std.compress.deflate.inflate_zlib_prefix_with_scratch_into(compressed, opts, mut r.scratch, mut out)).ok()?
+        let nul = std.bytes.find_byte(out, 0, std.num.min<u64>(out.len(), 64), 0)
+        if nul < out.len() {
+            // slice: header ends at NUL byte `nul`.
+            let (kind, size) = parse_loose_header(out[0..nul])?
+            let want = std.num.min(size, max_payload)
+            let have = out.len() - (nul + 1)
+            if have >= want {
+                // slice: `nul + 1 + want <= out.len()`.
+                return .Some((kind, size, out[nul + 1..nul + 1 + want].to_vec()))
+            }
+            if res is .Complete { .. } { return .None }
+        }
+        if chunk_size >= cap { return .None }
+        chunk_size = std.num.min(cap, chunk_size * 4)
+    }
+}
+
+priv fn parse_loose_header(hdr: [u8]) -> Option<(ObjectKind, u64)> {
+    let sp = std.bytes.find_byte(hdr, 0, hdr.len(), ' ')
+    if sp == 0 || sp >= hdr.len() { return .None }
+    // slice: ASCII space separates kind and decimal byte size.
+    let kind = kind_of(hdr[0..sp])?
+    let size = number_in(hdr[sp + 1..hdr.len()])?
+    .Some((kind, size))
+}
+
+priv fn decode_varint(buf: [u8], mut at: u64) -> Option<u64> {
+    let out: u64 = 0
+    let shift: u64 = 0
+    loop {
+        if at >= buf.len() || shift >= 64 { return .None }
+        let b = buf[at]
+        at += 1
+        out = out | ((b & 0x7f).to_u64() << shift)
+        if (b & 0x80) == 0 { return .Some(out) }
+        shift += 7
+    }
+}
+
+/// Applies a Git packfile delta buffer to `base`, enforcing exact base/result lengths and bounds.
+priv fn apply_pack_delta(base: [u8], delta: [u8], max_out: u64) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let base_len = decode_varint(delta, mut at)?
+    if base_len != base.len() { return .None }
+    let res_len = decode_varint(delta, mut at)?
+    if res_len > max_out { return .None }
+    let out: Vec<u8> = Vec.with_capacity_u8(std.num.min<u64>(res_len, 65_536))
+    while at < delta.len() {
+        let cmd = delta[at]
+        at += 1
+        if (cmd & 0x80) != 0 {
+            let cp_off: u64 = 0
+            let cp_size: u64 = 0
+            if (cmd & 0x01) != 0 { if at >= delta.len() { return .None }; cp_off = cp_off | delta[at].to_u64(); at += 1 }
+            if (cmd & 0x02) != 0 { if at >= delta.len() { return .None }; cp_off = cp_off | (delta[at].to_u64() << 8); at += 1 }
+            if (cmd & 0x04) != 0 { if at >= delta.len() { return .None }; cp_off = cp_off | (delta[at].to_u64() << 16); at += 1 }
+            if (cmd & 0x08) != 0 { if at >= delta.len() { return .None }; cp_off = cp_off | (delta[at].to_u64() << 24); at += 1 }
+            if (cmd & 0x10) != 0 { if at >= delta.len() { return .None }; cp_size = cp_size | delta[at].to_u64(); at += 1 }
+            if (cmd & 0x20) != 0 { if at >= delta.len() { return .None }; cp_size = cp_size | (delta[at].to_u64() << 8); at += 1 }
+            if (cmd & 0x40) != 0 { if at >= delta.len() { return .None }; cp_size = cp_size | (delta[at].to_u64() << 16); at += 1 }
+            if cp_size == 0 { cp_size = 0x1_0000 }
+            if cp_off > base.len() || cp_size > base.len() - cp_off || out.len() + cp_size > res_len { return .None }
+            // slice: checked `cp_off + cp_size <= base.len()`.
+            out.push_bytes(base[cp_off..cp_off + cp_size])
+        } else if cmd != 0 {
+            let n = cmd.to_u64()
+            if n > delta.len() - at || out.len() + n > res_len { return .None }
+            // slice: checked `at + n <= delta.len()`.
+            out.push_bytes(delta[at..at + n])
+            at += n
+        } else {
+            return .None
+        }
+    }
+    if out.len() != res_len { return .None }
+    .Some(out)
+}
+
+priv fn base_slot_of(pack_idx: u64, offset: u64) -> u64 { ((offset >> 4) ^ (pack_idx * 131)) & (DIRECT_BASE_SLOTS - 1) }
+
+priv fn DirectReader.base_put(mut r: DirectReader, pack_idx: u64, offset: u64, kind: ObjectKind, data: [u8]) {
+    if data.len() > DIRECT_BASE_MAX { return }
+    let slot = base_slot_of(pack_idx, offset)
+    r.bases[slot] = BaseSlot { valid: true, pack_idx, offset, kind, data: data.to_vec() }
+}
+
+/// Reads an object's `(kind, size)` without inflating full non-delta or delta payloads.
+priv fn DirectReader.read_header(mut r: DirectReader, id: ObjectId) -> Option<(ObjectKind, u64)> needs { std.sys.Fs } {
+    if id.hash() != r.hash { return .None }
+    if r.locate(id) is .Some((pack_idx, offset)) {
+        let hdr = r.pack_header(pack_idx, offset)?
+        if pack_kind(hdr.kind_code) is .Some(kind) { return .Some((kind, hdr.size)) }
+        // Delta object: read the target size from the first two delta varints and walk headers for kind.
+        let prefix = r.inflate_pack_prefix(pack_idx, hdr.body_off, 32)?
+        let at: u64 = 0
+        let _ = decode_varint(prefix, mut at)?
+        let res_size = decode_varint(prefix, mut at)?
+        let cur_pack = pack_idx
+        let cur_off = offset
+        let cur_hdr = hdr
+        for _ in 0..MAX_DELTA_DEPTH {
+            if cur_hdr.kind_code == PACK_OFS_DELTA {
+                cur_off = cur_off - cur_hdr.ofs_neg
+            } else if cur_hdr.kind_code == PACK_REF_DELTA {
+                let .Some((bp, bo)) = r.locate(cur_hdr.ref_base) else {
+                    let (kind, _, _) = r.read_loose_prefix(cur_hdr.ref_base, 0)?
+                    return .Some((kind, res_size))
+                }
+                cur_pack = bp
+                cur_off = bo
+            } else {
+                return .Some((pack_kind(cur_hdr.kind_code)?, res_size))
+            }
+            cur_hdr = r.pack_header(cur_pack, cur_off)?
+        }
+        return .None
+    }
+    let (kind, size, _) = r.read_loose_prefix(id, 0)?
+    .Some((kind, size))
+}
+
+/// Reads a whole object (up to `max_bytes`, capped at `MAX_DIRECT_OBJECT`), resolving pack deltas iteratively.
+priv fn DirectReader.read_object(mut r: DirectReader, id: ObjectId, max_bytes: u64) -> Option<RawDirect> needs { std.sys.Fs } {
+    if id.hash() != r.hash { return .None }
+    let cap = std.num.min(max_bytes, MAX_DIRECT_OBJECT)
+    if r.locate(id) is .Some((pack_idx, offset)) {
+        return r.read_pack_at(pack_idx, offset, cap)
+    }
+    let (kind, size, bytes) = r.read_loose_prefix(id, cap)?
+    if size > cap || bytes.len() != size { return .None }
+    .Some(RawDirect { kind, data: bytes })
+}
+
+priv fn DirectReader.read_pack_at(mut r: DirectReader, start_pack: u64, start_offset: u64, max_bytes: u64) -> Option<RawDirect> needs { std.sys.Fs } {
+    let chain: Vec<DeltaStep> = []
+    let cur_pack = start_pack
+    let cur_off = start_offset
+    let base: Option<RawDirect> = .None
+    loop {
+        if chain.len() > MAX_DELTA_DEPTH { return .None }
+        for step in chain { if step.pack_idx == cur_pack && step.offset == cur_off { return .None } }
+        let slot = base_slot_of(cur_pack, cur_off)
+        if r.bases[slot].valid && r.bases[slot].pack_idx == cur_pack && r.bases[slot].offset == cur_off {
+            base = .Some(RawDirect { kind: r.bases[slot].kind, data: r.bases[slot].data.clone() })
+            break
+        }
+        let hdr = r.pack_header(cur_pack, cur_off)?
+        if hdr.kind_code == PACK_OFS_DELTA {
+            if hdr.size > MAX_DIRECT_OBJECT { return .None }
+            chain.push(DeltaStep { pack_idx: cur_pack, offset: cur_off, size: hdr.size, body_off: hdr.body_off })
+            cur_off = cur_off - hdr.ofs_neg
+        } else if hdr.kind_code == PACK_REF_DELTA {
+            if hdr.size > MAX_DIRECT_OBJECT { return .None }
+            chain.push(DeltaStep { pack_idx: cur_pack, offset: cur_off, size: hdr.size, body_off: hdr.body_off })
+            if r.locate(hdr.ref_base) is .Some((bp, bo)) {
+                cur_pack = bp
+                cur_off = bo
+            } else {
+                let (kind, size, data) = r.read_loose_prefix(hdr.ref_base, MAX_DIRECT_OBJECT)?
+                if size > MAX_DIRECT_OBJECT || data.len() != size { return .None }
+                base = .Some(RawDirect { kind, data })
+                break
+            }
+        } else {
+            let kind = pack_kind(hdr.kind_code)?
+            let limit = if chain.is_empty() { max_bytes } else { MAX_DIRECT_OBJECT }
+            if hdr.size > limit { return .None }
+            let body = r.inflate_pack_full(cur_pack, hdr.body_off, hdr.size)?
+            r.base_put(cur_pack, cur_off, kind, body)
+            base = .Some(RawDirect { kind, data: body })
+            break
+        }
+    }
+    let resolved = base?
+    let idx = chain.len()
+    while idx > 0 {
+        idx -= 1
+        let step = chain[idx]
+        let delta = r.inflate_pack_full(step.pack_idx, step.body_off, step.size)?
+        let limit = if idx == 0 { max_bytes } else { MAX_DIRECT_OBJECT }
+        let applied = apply_pack_delta(resolved.data, delta, limit)?
+        r.base_put(step.pack_idx, step.offset, resolved.kind, applied)
+        resolved = RawDirect { kind: resolved.kind, data: applied }
+    }
+    if resolved.data.len() > max_bytes { return .None }
+    .Some(resolved)
+}
+
+/// Reads at most `most` bytes from the start of blob `id` (plus `LOOK_BYTES` when `check_binary` is true).
+priv fn DirectReader.read_blob_prefix(mut r: DirectReader, id: ObjectId, most: u64, check_binary: bool) -> Option<FilePart> needs { std.sys.Fs } {
+    if id.hash() != r.hash { return .None }
+    let need = if check_binary { std.num.max<u64>(most, LOOK_BYTES) } else { most }
+    if r.locate(id) is .Some((pack_idx, offset)) {
+        let hdr = r.pack_header(pack_idx, offset)?
+        if hdr.kind_code == PACK_BLOB {
+            let want = std.num.min(hdr.size, need)
+            let bytes = if want == 0 { [] } else { r.inflate_pack_prefix(pack_idx, hdr.body_off, want)? }
+            if bytes.len() < want { return .None }
+            let bin = if check_binary { is_binary(bytes) } else { false }
+            if bytes.len() > most { bytes.truncate(most) }
+            return .Some(FilePart { size: hdr.size, is_binary: bin, bytes })
+        }
+        if hdr.kind_code == PACK_OFS_DELTA || hdr.kind_code == PACK_REF_DELTA {
+            let obj = r.read_pack_at(pack_idx, offset, MAX_DIRECT_OBJECT)?
+            if !(obj.kind is .Blob) { return .None }
+            let bin = if check_binary { is_binary(obj.data) } else { false }
+            let keep = std.num.min(obj.data.len(), most)
+            // slice: `keep <= obj.data.len()`.
+            return .Some(FilePart { size: obj.data.len(), is_binary: bin, bytes: obj.data[0..keep].to_vec() })
+        }
+        return .None
+    }
+    let (kind, size, bytes) = r.read_loose_prefix(id, need)?
+    if !(kind is .Blob) { return .None }
+    let bin = if check_binary { is_binary(bytes) } else { false }
+    if bytes.len() > most { bytes.truncate(most) }
+    .Some(FilePart { size, is_binary: bin, bytes })
+}
+
+/// Peels a commit or annotated tag chain to a commit ID (matching `peel_id`).
+priv fn DirectReader.peel_commit(mut r: DirectReader, id: ObjectId) -> Option<ObjectId> needs { std.sys.Fs } {
+    let cur = id
+    for _ in 0..16 {
+        let (kind, _) = r.read_header(cur)?
+        if kind is .Commit { return .Some(cur) }
+        if !(kind is .Tag) { return .None }
+        let obj = r.read_object(cur, MAX_MESSAGE)?
+        let (fields, _) = fields_of(obj.data)
+        let target: Option<ObjectId> = .None
+        for f in fields { if f.name == b"object" { target = id_of_digits(f.value); break } }
+        cur = target?
+    }
+    .None
+}
+
+/// Peels a tree, commit, or annotated tag to its root tree OID.
+priv fn DirectReader.peel_tree(mut r: DirectReader, id: ObjectId) -> Option<ObjectId> needs { std.sys.Fs } {
+    let cur = id
+    for _ in 0..16 {
+        let (kind, _) = r.read_header(cur)?
+        if kind is .Tree { return .Some(cur) }
+        let obj = r.read_object(cur, MAX_MESSAGE)?
+        let (fields, _) = fields_of(obj.data)
+        if kind is .Commit {
+            for f in fields { if f.name == b"tree" { return id_of_digits(f.value) } }
+            return .None
+        }
+        if kind is .Tag {
+            let target: Option<ObjectId> = .None
+            for f in fields { if f.name == b"object" { target = id_of_digits(f.value); break } }
+            cur = target?
+            continue
+        }
+        return .None
+    }
+    .None
+}
+
+/// Walks a tree path from `root`, returning the tree OID and its raw bytes.
+priv fn DirectReader.tree_at(mut r: DirectReader, root: ObjectId, path: TreePath) -> Option<(ObjectId, Vec<u8>)> needs { std.sys.Fs } {
+    let cur = r.peel_tree(root)?
+    let obj = r.read_object(cur, MAX_DIRECT_OBJECT)?
+    if !(obj.kind is .Tree) { return .None }
+    if path.is_top() { return .Some((cur, obj.data)) }
+    let raw_path = path.bytes()
+    let start: u64 = 0
+    while start < raw_path.len() {
+        let slash = std.bytes.find_byte(raw_path, start, raw_path.len(), '/')
+        // slice: bounded by `slash <= raw_path.len()`.
+        let seg = raw_path[start..slash]
+        let found = find_in_tree_raw(obj.data, r.hash, seg)?
+        if !(found.kind is .Directory) { return .None }
+        cur = found.id
+        obj = r.read_object(cur, MAX_DIRECT_OBJECT)?
+        if !(obj.kind is .Tree) { return .None }
+        start = if slash < raw_path.len() { slash + 1 } else { raw_path.len() }
+    }
+    .Some((cur, obj.data))
+}
+
+/// Scans raw Git tree bytes for an immediate child named `name`.
+priv fn find_in_tree_raw(raw: [u8], hash: HashKind, name: [u8]) -> Option<Entry> {
+    let width: u64 = if hash is .Sha256 { 32 } else { 20 }
+    let at: u64 = 0
+    while at < raw.len() {
+        let blank = std.bytes.find_byte(raw, at, raw.len(), ' ')
+        let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
+        if end >= raw.len() || raw.len() - end - 1 < width { return .None }
+        // slice: verified `blank < end` and `end + 1 + width <= raw.len()`.
+        if raw[blank + 1..end] == name {
+            let id = id_of_bytes(raw[end + 1..end + 1 + width])?
+            return .Some(Entry { name: Text.of_bytes(name), kind: entry_kind(raw[at..blank]), id })
+        }
+        at = end + 1 + width
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// High-level fast paths called by `objects.blood`, `commits.blood`, `walking.blood`, etc.
+// ---------------------------------------------------------------------------------------------
+
+priv fn direct_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Option<Directory> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, root.hash())?
+    defer DirectReader.close(move r)
+    let (tree_id, raw) = r.tree_at(root, path)?
+    let all = (try entries_of(raw, r.hash)).ok()?
+    let total = all.len()
+    let kept = std.num.min(total, most)
+    // slice: `kept <= all.len()`.
+    let entries = all[0..kept].to_vec()
+    for i in 0..entries.len() {
+        if entries[i].kind is .Directory | .Submodule { continue }
+        let (_, size) = r.read_header(entries[i].id)?
+        entries[i].size = .Some(size)
+    }
+    .Some(Directory { id: tree_id, entries, total })
+}
+
+priv fn direct_find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<Option<Entry>> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, root.hash())?
+    defer DirectReader.close(move r)
+    let .Some((dir, name)) = path.split() else {
+        let (tree_id, _) = r.tree_at(root, path)?
+        return .Some(.Some(Entry { name: Text.of(""), kind: .Directory, id: tree_id }))
+    }
+    let (_, raw) = r.tree_at(root, dir)?
+    let .Some(found) = find_in_tree_raw(raw, r.hash, name.bytes()) else { return .Some(.None) }
+    if !(found.kind is .Directory | .Submodule) {
+        let (_, size) = r.read_header(found.id)?
+        found.size = .Some(size)
+    }
+    .Some(.Some(found))
+}
+
+priv fn direct_file_part(repo: Repository, id: ObjectId, most: u64) -> Option<FilePart> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, id.hash())?
+    defer DirectReader.close(move r)
+    r.read_blob_prefix(id, most, true)
+}
+
+priv fn direct_read_commits(repo: Repository, ids: [ObjectId]) -> Option<Vec<Commit>> needs { std.sys.Fs } {
+    if ids.is_empty() { return .Some([]) }
+    let r = DirectReader.open(repo, ids[0].hash())?
+    defer DirectReader.close(move r)
+    let out: Vec<Commit> = []
+    let left = MAX_TOGETHER
+    for i in 0..ids.len() {
+        let id = ids[i]
+        let (kind, size) = r.read_header(id)?
+        if !(kind is .Commit) || size > MAX_DIRECT_OBJECT { return .None }
+        let obj = r.read_object(id, MAX_DIRECT_OBJECT)?
+        let after = (ids.len() - i - 1) * LEAST_MESSAGE
+        let limit = std.num.clamp<u64>(std.u64.saturating_sub(left, after), LEAST_MESSAGE, MAX_MESSAGE)
+        let rec = record_from_bytes(id, .Commit, obj.data, limit)
+        left = std.u64.saturating_sub(left, rec.message.len() + rec.kept)
+        out.push(commit_of(id, rec) ?? unreadable_commit(id))
+    }
+    .Some(out)
+}
+
+priv fn direct_read_proofs(repo: Repository, ids: [ObjectId], required: Option<u64>) -> Option<(Vec<Proof>, u64)> needs { std.sys.Fs, Engine } {
+    let left = required ?? MOST_CHECKED
+    if ids.is_empty() { return .Some(([], left)) }
+    let r = DirectReader.open(repo, ids[0].hash())?
+    defer DirectReader.close(move r)
+    let out: Vec<Proof> = []
+    for id in ids {
+        let (kind, size) = r.read_header(id)?
+        if !(kind is .Commit) { return .None }
+        if size > MAX_MESSAGE || size > left {
+            if required is .Some(_) { return .None }
+            out.push(Proof { kind: "unknown", state: .Unchecked, key: "", email: "" })
+            continue
+        }
+        let obj = r.read_object(id, MAX_MESSAGE)?
+        left -= size
+        out.push(proof_of(obj.data, id.hash()))
+    }
+    .Some((out, left))
+}
+
+priv fn direct_read_sizes(repo: Repository, ids: [ObjectId]) -> Option<Vec<Option<u64>>> needs { std.sys.Fs } {
+    if ids.is_empty() { return .Some([]) }
+    let r = DirectReader.open(repo, ids[0].hash())?
+    defer DirectReader.close(move r)
+    let out: Vec<Option<u64>> = []
+    for id in ids {
+        let .Some((kind, size)) = r.read_header(id) else { return .None }
+        out.push(if kind is .Blob { .Some(size) } else { .None })
+    }
+    .Some(out)
+}
+
+priv fn direct_read_blobs(repo: Repository, ids: [ObjectId], each: u64, total: u64) -> Option<Vec<Option<Vec<u8>>>> needs { std.sys.Fs } {
+    let out: Vec<Option<Vec<u8>>> = [.None for _ in ids]
+    if ids.is_empty() { return .Some(out) }
+    let r = DirectReader.open(repo, ids[0].hash())?
+    defer DirectReader.close(move r)
+    let left = total
+    for i in 0..ids.len() {
+        let (kind, size) = r.read_header(ids[i])?
+        if !(kind is .Blob) || size > each || size > left { continue }
+        let obj = r.read_object(ids[i], each)?
+        left -= size
+        out[i] = .Some(obj.data)
+    }
+    .Some(out)
+}
+
+/// Reads up to `each` prefix bytes for every blob in `ids` directly when possible.
+/// Entries that could not be read directly remain `None` so the caller can fall back in one batch.
+priv fn direct_read_starts(repo: Repository, ids: [ObjectId], each: u64) -> Vec<Option<FilePart>> needs { std.sys.Fs } {
+    let out: Vec<Option<FilePart>> = [.None for _ in ids]
+    if ids.is_empty() { return out }
+    let .Some(r) = move DirectReader.open(repo, ids[0].hash()) else { return out }
+    defer DirectReader.close(move r)
+    for i in 0..ids.len() {
+        out[i] = r.read_blob_prefix(ids[i], each, false)
+    }
+    out
+}
+
+priv fn direct_peel_commit(repo: Repository, id: ObjectId) -> Option<ObjectId> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, id.hash())?
+    defer DirectReader.close(move r)
+    r.peel_commit(id)
+}
+
+/// Fast path for `check_extent` using `DirectReader`, returning `None` to fall back to Git.
+priv fn direct_check_extent(repo: Repository, old: Option<ObjectId>, new: ObjectId, paths: Vec<TreePath>, most: u64) -> Option<Result<(), Error>> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, new.hash())?
+    defer DirectReader.close(move r)
+    let c = Counting { trees: std.Map.new(), most }
+    let starts: Vec<TreePath> = if paths.is_empty() { [TreePath.top()] } else { paths.clone() }
+    let level: std.Map<TreePair, u64> = std.Map.new()
+    for path in starts {
+        let before: Option<ObjectId> = if old is .Some(id) {
+            if r.tree_at(id, path) is .Some((tid, _)) { .Some(tid) } else { return .None }
+        } else { .None }
+        let (after, _) = r.tree_at(new, path)?
+        let pair = TreePair { old: before, new: .Some(after) }
+        if pair.old != pair.new { level.insert(pair, 1) }
+    }
+    let depth: u64 = 0
+    while level.len() > 0 {
+        if depth >= DEEPEST { return .Some(.Err(.TooLarge { max: c.most })) }
+        depth += 1
+        c.trees = std.Map.new()
+        c.kept = 0
+        for pair in level.keys() {
+            for side in [pair.old, pair.new] {
+                let .Some(id) = side else { continue }
+                if c.trees.contains(id) { continue }
+                let (kind, size) = r.read_header(id)?
+                if !(kind is .Tree) { return .None }
+                c.kept += size
+                if c.kept > MOST_TREES { return .Some(.Err(.TooLarge { max: c.most })) }
+                let obj = r.read_object(id, MAX_DIRECT_OBJECT)?
+                c.trees.insert(id, obj.data)
+            }
+        }
+        match try count_level(level, mut c) {
+            .Ok(next) => { level = next },
+            .Err(e) => return .Some(.Err(e)),
+        }
+    }
+    .Some(.Ok(()))
+}

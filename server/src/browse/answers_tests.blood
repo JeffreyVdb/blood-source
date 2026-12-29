@@ -130,6 +130,60 @@ test "searches are handed on to those who wait, and to nobody else" {
     }
 }
 
+test "singleflight coalesces concurrent work and wakes waiters immediately" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("flight")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide { Answers.On(l, AnswerLimits {}) } {
+            let later = std.perf.now_ns() + 10_000_000_000
+            assert Answers.join_work("k", later) is .Work
+            assert Answers.join_work("k", std.perf.now_ns()) is .Over
+            Answers.finish_work("k", .Some(b"result".to_vec()))
+            // Next caller starts fresh (nothing cached after flight completes).
+            assert Answers.join_work("k", later) is .Work
+            Answers.finish_work("k", .None)
+        }
+        let tbl = FlightTable {
+            places: std.Map.new(), keys: [], waiting: [], over: [], answers: [],
+            flags: Vec.new_linear<Option<std.sync.Shared<std.sync.WaitFlag>>>(), empty: [],
+        }
+        assert expect_done(move flight_look(mut tbl, "k", false, false)) is .Work
+        let s1 = flight_look(mut tbl, "k", false, false)
+        let s2 = flight_look(mut tbl, "k", false, false)
+        match (move s1, move s2) {
+            (.Wait(f1), .Wait(f2)) => {
+                let woke = scope {
+                    let w1 = fork { f1.with { fl => fl.wait_timeout(5_000_000_000) } }
+                    let w2 = fork { f2.with { fl => fl.wait_timeout(5_000_000_000) } }
+                    flight_finish(mut tbl, "k", .Some(b"shared".to_vec()))
+                    (std.tasks.Task.join_ok(move w1), std.tasks.Task.join_ok(move w2))
+                }
+                std.sync.Shared.release(move f1)
+                std.sync.Shared.release(move f2)
+                assert woke.0 && woke.1
+            },
+            (other1, other2) => {
+                let _ = expect_done(move other1)
+                let _ = expect_done(move other2)
+                assert false
+            },
+        }
+        assert expect_done(move flight_look(mut tbl, "k", true, false)) is .Got { bytes } && bytes == b"shared".to_vec()
+        assert expect_done(move flight_look(mut tbl, "k", true, false)) is .Got { bytes } && bytes == b"shared".to_vec()
+        assert tbl.places.len() == 0
+        let FlightTable { flags, .. } = move tbl
+        for item in move flags { if move item is .Some(fl) { std.sync.Shared.release(move fl) } }
+    }
+}
+
+priv fn expect_done(move step: FlightStep) -> WorkTurn {
+    match move step {
+        .Done(turn) => turn,
+        .Wait(fl) => { std.sync.Shared.release(move fl); .Over },
+    }
+}
+
 test "whoever reads while others write gets a whole answer" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("answers")?

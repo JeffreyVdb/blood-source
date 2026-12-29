@@ -168,7 +168,7 @@ priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fail
     let places: Vec<TreePath> = []
     for p in [q.path.clone(), q.other_path.clone()] { if p is .Some(one) { places.push(one.clone()) } }
     check_extent(repo, base, q.head, places, MOST_CHANGED)?
-    let t = talk_about(repo, Command { args: diff_args(base, q.head, more), paths, limit_ms: q.limit_ms, settings: [compares_little()] }, [])?
+    let t = talk_about(repo, Command { args: diff_args(base, q.head, more), paths, limit_ms: q.limit_ms, settings: [compares_little(), SMALL_BASES] }, [])?
     let out = Diff { base, files: [], total_files: 0, additions: 0, deletions: 0 }
     let whole = try read_diff(mut t, q, mut out)
     if whole is .Ok(true) { Talk.end(move t)? } else { Talk.stop(move t) }

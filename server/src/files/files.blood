@@ -42,6 +42,18 @@ pub fn read_all(repo: bs.vcs.Repository, files: Vec<bs.vcs.ObjectId>, each: u64,
     out
 }
 
+/// Up to `each` bytes from the start of each file at once. `None` for what is no file, or for
+/// fallback reads beyond `total` bytes together.
+pub fn read_starts(repo: bs.vcs.Repository, files: Vec<bs.vcs.ObjectId>, each: u64, total: u64) -> Vec<Option<Content>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let out: Vec<Option<Content>> = []
+    for one in bs.vcs.VersionControl.read_starts(repo, files, each, total)? {
+        let .Some(part) = one else { out.push(.None); continue }
+        let pointer: Option<Pointer> = if part.bytes.len() >= std.num.min(part.size, POINTER_READS) { pointer_in(part.bytes) } else { .None }
+        out.push(.Some(Content { size: part.size, is_binary: part.is_binary, bytes: part.bytes.clone(), pointer }))
+    }
+    out
+}
+
 /// The pointers among these files, and `None` for all others. `sizes` are theirs. A longer file is looked at up to
 /// [[LONGEST_LOOKED_AT]]: Git has to read all of one, and this is for pages, where many files are asked about at once.
 pub fn pointers_of(repo: bs.vcs.Repository, files: [bs.vcs.ObjectId], sizes: [Option<u64>]) -> Vec<Option<Pointer>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {

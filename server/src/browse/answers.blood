@@ -21,6 +21,10 @@ pub shareable service Answers {
     /// moment. Whoever gets `Search` has to tell with `found`, also if nothing came of it.
     fn join(search: str, until: u64) -> Turn;
     fn found(search: str, answer: Option<bs.vcs.LastCommits>);
+    /// Coalesces concurrent identical work (e.g. blame, file history, diffs) across callers.
+    /// Whoever gets `Work` must call `finish_work` once done, even on error or timeout.
+    fn join_work(key: str, until: u64) -> WorkTurn;
+    fn finish_work(key: str, answer: Option<Vec<u8>>);
 }
 
 /// What [[Answers.join]] says.
@@ -28,6 +32,13 @@ pub enum Turn {
     Search,
     Found { answer: bs.vcs.LastCommits },
     /// Somebody else is at it, and it took longer than this one can wait.
+    Over,
+}
+
+/// What [[Answers.join_work]] says.
+pub enum WorkTurn {
+    Work,
+    Got { bytes: Vec<u8> },
     Over,
 }
 
@@ -46,9 +57,11 @@ pub struct AnswerLimits {
 pub layer Answers.On(layout: bs.store.Layout, limits: AnswerLimits): Answers needs { std.sys.Fs, std.os.Libc, std.sys.Clock } {
     // One writer at a time. Readers do not wait for it: they see the old file or the new one.
     let writing: std.sync.Shared<std.sync.Mutex<Total>> = new_total()
+    let searches: std.sync.Shared<std.sync.Mutex<SearchTable>> = new_search_table()
+    let flights: std.sync.Shared<std.sync.Mutex<FlightTable>> = new_flights()
+    defer drop_flights(move flights)
+    defer drop_search_table(move searches)
     defer drop_total(move writing)
-    let searches: std.sync.Shared<std.sync.Mutex<Vec<Search>>> = new_searches()
-    defer drop_searches(move searches)
 
     fn read(key: str, name: str) -> Option<Vec<u8>> { read_answer(layout, limits, key, name) }
     fn write(key: str, name: str, bytes: Vec<u8>) {
@@ -65,14 +78,44 @@ pub layer Answers.On(layout: bs.store.Layout, limits: AnswerLimits): Answers nee
     fn join(search: str, until: u64) -> Turn {
         let has_joined = false
         loop {
-            let is_over = std.perf.now_ns() >= until
-            let turn = searches.with_mutex({ mut all => look_for(mut all, search, has_joined, is_over) })
-            if turn is .Some(t) { return t }
-            has_joined = true
-            std.time.sleep(std.time.millis(JOIN_LOOK_MS))
+            let now = std.perf.now_ns()
+            let is_over = now >= until
+            let step = searches.with_mutex({ mut tbl => tbl.look(search, has_joined, is_over) })
+            match move step {
+                .Done(t) => return t,
+                .Wait(flag) => {
+                    has_joined = true
+                    let _ = flag.with { fl => fl.wait_timeout(std.u64.saturating_sub(until, std.perf.now_ns())) }
+                    std.sync.Shared.release(move flag)
+                },
+            }
         }
     }
-    fn found(search: str, answer: Option<bs.vcs.LastCommits>) { searches.with_mutex({ mut all => end_search(mut all, search, answer) }) }
+    fn found(search: str, answer: Option<bs.vcs.LastCommits>) {
+        searches.with_mutex({ mut tbl =>
+            end_search(mut tbl.searches, search, answer)
+            tbl.wakes.notify(search)
+        })
+    }
+    fn join_work(key: str, until: u64) -> WorkTurn {
+        let has_joined = false
+        loop {
+            let now = std.perf.now_ns()
+            let is_over = now >= until
+            let step = flights.with_mutex({ mut tbl => flight_look(mut tbl, key, has_joined, is_over) })
+            match move step {
+                .Done(turn) => return turn,
+                .Wait(flag) => {
+                    has_joined = true
+                    let _ = flag.with { fl => fl.wait_timeout(std.u64.saturating_sub(until, std.perf.now_ns())) }
+                    std.sync.Shared.release(move flag)
+                },
+            }
+        }
+    }
+    fn finish_work(key: str, answer: Option<Vec<u8>>) {
+        flights.with_mutex({ mut tbl => flight_finish(mut tbl, key, answer) })
+    }
 }
 
 /// Keeps nothing.
@@ -85,6 +128,8 @@ pub layer Answers.Nowhere: Answers {
     fn slow_ms() -> u64 { std.u64.MAX }
     fn join(_search: str, _until: u64) -> Turn { .Search }
     fn found(_search: str, _answer: Option<bs.vcs.LastCommits>) {}
+    fn join_work(_key: str, _until: u64) -> WorkTurn { .Work }
+    fn finish_work(_key: str, _answer: Option<Vec<u8>>) {}
 }
 
 /// What all files take, or `None` if they have to be counted again.
@@ -104,10 +149,174 @@ priv struct Search {
     answer: Option<bs.vcs.LastCommits>,
 }
 
-priv const JOIN_LOOK_MS: i64 = 2
+priv linear enum SearchStep {
+    Done(Turn),
+    Wait(std.sync.Shared<std.sync.WaitFlag>),
+}
 
-priv fn new_searches() -> std.sync.Shared<std.sync.Mutex<Vec<Search>>> { std.sync.Shared.new_mutex<Vec<Search>>([]) }
-priv fn drop_searches(move s: std.sync.Shared<std.sync.Mutex<Vec<Search>>>) { std.sync.Shared.release_mutex(move s) }
+priv linear struct SearchTable {
+    priv searches: Vec<Search>,
+    priv wakes: WakeMap,
+}
+
+priv fn new_search_table() -> std.sync.Shared<std.sync.Mutex<SearchTable>> {
+    std.sync.Shared.new_mutex<SearchTable>(SearchTable {
+        searches: [],
+        wakes: WakeMap { keys: [], flags: Vec.new_linear<Option<std.sync.Shared<std.sync.WaitFlag>>>(), empty: [] },
+    })
+}
+
+priv fn drop_search_table(move s: std.sync.Shared<std.sync.Mutex<SearchTable>>) {
+    std.sync.Shared.release_mutex_with(move s) { move tbl =>
+        let SearchTable { wakes, .. } = move tbl
+        let WakeMap { flags, .. } = move wakes
+        for item in move flags { if move item is .Some(fl) { std.sync.Shared.release(move fl) } }
+    }
+}
+
+priv fn SearchTable.look(mut tbl: SearchTable, search: str, has_joined: bool, is_over: bool) -> SearchStep {
+    if look_for(mut tbl.searches, search, has_joined, is_over) is .Some(t) { return .Done(t) }
+    .Wait(tbl.wakes.flag_for(search))
+}
+
+/// Per-key futex wake flags for `Answers.join`.
+priv linear struct WakeMap {
+    priv keys: Vec<str>,
+    priv flags: Vec<Option<std.sync.Shared<std.sync.WaitFlag>>>,
+    priv empty: Vec<u64>,
+}
+
+priv fn WakeMap.flag_for(mut w: WakeMap, key: str) -> std.sync.Shared<std.sync.WaitFlag> {
+    for i in 0..w.keys.len() {
+        if w.keys[i] == key && w.flags[i] is .Some(fl) { return fl.share() }
+    }
+    let fresh = std.sync.Shared.new<std.sync.WaitFlag>(std.sync.WaitFlag.new())
+    let out = fresh.share()
+    if (try w.empty.pop()) is .Ok(at) {
+        w.keys[at] = key.clone()
+        if std.mem.replace(mut w.flags[at], Option<std.sync.Shared<std.sync.WaitFlag>>.Some(move fresh)) is .Some(old) {
+            std.sync.Shared.release(move old)
+        }
+    } else {
+        w.keys.push(key.clone())
+        w.flags.push_linear(Option<std.sync.Shared<std.sync.WaitFlag>>.Some(move fresh))
+    }
+    out
+}
+
+priv fn WakeMap.notify(mut w: WakeMap, key: str) {
+    for i in 0..w.keys.len() {
+        if w.keys[i] != key { continue }
+        w.keys[i] = ""
+        if std.mem.replace(mut w.flags[i], Option<std.sync.Shared<std.sync.WaitFlag>>.None) is .Some(fl) {
+            fl.with { f => f.notify_all() }
+            std.sync.Shared.release(move fl)
+        }
+        w.empty.push(i)
+        return
+    }
+}
+
+/// Result of one `FlightTable.look` step.
+priv linear enum FlightStep {
+    Done(WorkTurn),
+    Wait(std.sync.Shared<std.sync.WaitFlag>),
+}
+
+/// Singleflight table for byte-encoded answers with futex-backed wakeups.
+priv linear struct FlightTable {
+    priv places: std.Map<str, u64>,
+    priv keys: Vec<str>,
+    priv waiting: Vec<u64>,
+    priv over: Vec<bool>,
+    priv answers: Vec<Option<Vec<u8>>>,
+    priv flags: Vec<Option<std.sync.Shared<std.sync.WaitFlag>>>,
+    priv empty: Vec<u64>,
+}
+
+priv fn new_flights() -> std.sync.Shared<std.sync.Mutex<FlightTable>> {
+    std.sync.Shared.new_mutex<FlightTable>(FlightTable {
+        places: std.Map.new(), keys: [], waiting: [], over: [], answers: [],
+        flags: Vec.new_linear<Option<std.sync.Shared<std.sync.WaitFlag>>>(), empty: [],
+    })
+}
+
+priv fn drop_flights(move f: std.sync.Shared<std.sync.Mutex<FlightTable>>) {
+    std.sync.Shared.release_mutex_with(move f) { move tbl =>
+        let FlightTable { flags, .. } = move tbl
+        for item in move flags { if move item is .Some(fl) { std.sync.Shared.release(move fl) } }
+    }
+}
+
+priv fn flight_look(mut tbl: FlightTable, key: str, has_joined: bool, is_out_of_time: bool) -> FlightStep {
+    if tbl.places.lookup_str(key) is .Some(at) {
+        if !tbl.over[at] && !is_out_of_time {
+            if !has_joined { tbl.waiting[at] += 1 }
+            if tbl.flags[at] is .Some(fl) { return .Wait(fl.share()) }
+            return .Done(.Over)
+        }
+        if has_joined { tbl.waiting[at] -= 1 }
+        if !tbl.over[at] { return .Done(.Over) }
+        let answer = tbl.answers[at].clone()
+        if answer is .None && !is_out_of_time {
+            // Leader timed out or failed; promote this waiter and replace the flag for remaining waiters.
+            tbl.over[at] = false
+            let fresh = std.sync.Shared.new<std.sync.WaitFlag>(std.sync.WaitFlag.new())
+            if std.mem.replace(mut tbl.flags[at], Option<std.sync.Shared<std.sync.WaitFlag>>.Some(move fresh)) is .Some(old) {
+                std.sync.Shared.release(move old)
+            }
+            return .Done(.Work)
+        }
+        if tbl.waiting[at] == 0 { tbl.drop_slot(at) }
+        return .Done(match answer { .Some(bytes) => .Got { bytes }, .None => .Over })
+    }
+    let fresh = std.sync.Shared.new<std.sync.WaitFlag>(std.sync.WaitFlag.new())
+    let at = if (try tbl.empty.pop()) is .Ok(free) {
+        tbl.keys[free] = key.clone()
+        tbl.waiting[free] = 0
+        tbl.over[free] = false
+        tbl.answers[free] = .None
+        if std.mem.replace(mut tbl.flags[free], Option<std.sync.Shared<std.sync.WaitFlag>>.Some(move fresh)) is .Some(old) {
+            std.sync.Shared.release(move old)
+        }
+        free
+    } else {
+        let idx = tbl.keys.len()
+        tbl.keys.push(key.clone())
+        tbl.waiting.push(0)
+        tbl.over.push(false)
+        tbl.answers.push(.None)
+        tbl.flags.push_linear(Option<std.sync.Shared<std.sync.WaitFlag>>.Some(move fresh))
+        idx
+    }
+    tbl.places.insert(key.clone(), at)
+    .Done(.Work)
+}
+
+priv fn flight_finish(mut tbl: FlightTable, key: str, answer: Option<Vec<u8>>) {
+    let .Some(at) = tbl.places.lookup_str(key) else { return }
+    if tbl.waiting[at] == 0 {
+        tbl.drop_slot(at)
+        return
+    }
+    tbl.over[at] = true
+    tbl.answers[at] = answer.clone()
+    if tbl.flags[at] is .Some(fl) { fl.with { f => f.notify_all() } }
+}
+
+priv fn FlightTable.drop_slot(mut tbl: FlightTable, at: u64) {
+    let key = tbl.keys[at].clone()
+    tbl.places.remove(key)
+    tbl.keys[at] = ""
+    tbl.waiting[at] = 0
+    tbl.over[at] = false
+    tbl.answers[at] = .None
+    if std.mem.replace(mut tbl.flags[at], Option<std.sync.Shared<std.sync.WaitFlag>>.None) is .Some(fl) {
+        fl.with { f => f.notify_all() }
+        std.sync.Shared.release(move fl)
+    }
+    tbl.empty.push(at)
+}
 
 /// `None` for whoever has to wait. `has_joined` if it is counted among them already.
 priv fn look_for(mut all: Vec<Search>, key: str, has_joined: bool, is_out_of_time: bool) -> Option<Turn> {

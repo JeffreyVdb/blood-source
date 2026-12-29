@@ -135,8 +135,10 @@ pub struct Image {
 
 /// So many images of one page are looked at. The others come without a size.
 priv const MOST_IMAGES: u64 = 500
-/// Total bytes read in one batch for images in a README; larger ones fall back to a prefix read.
-priv const IMAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024
+/// First-pass prefix length: enough for PNG, GIF, WebP, AVIF, most JPEGs, and LFS pointers.
+pub const IMAGE_FAST_BYTES: u64 = 4096
+/// Total bytes streamed in one fallback batch for images in a README; larger ones fall back to a prefix read.
+priv const IMAGE_BATCH_BYTES: u64 = 32 * 1024 * 1024
 
 priv struct WantedImage { src: str, key: str, id: bs.vcs.ObjectId }
 
@@ -224,12 +226,29 @@ pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_ti
         items.push(WantedImage { src: src.clone(), key, id })
     }
     if !batch_ids.is_empty() && is_time_left() {
-        let blobs = bs.files.read_all(p.git, batch_ids, PICTURE_BYTES, IMAGE_BATCH_BYTES)?
+        let blobs = bs.files.read_starts(p.git, batch_ids, IMAGE_FAST_BYTES, IMAGE_BATCH_BYTES)?
+        let deeper_keys: Vec<str> = []
+        let deeper_ids: Vec<bs.vcs.ObjectId> = []
         for i in 0..batch_keys.len() {
-            if blobs[i] is .Some(start) {
-                let image = image_of(start)
-                Cache.put(batch_keys[i], std.bytes.of_str(std.json.encode(image)))
-                found.insert(batch_keys[i].clone(), .Some(image))
+            let .Some(start) = blobs[i] else { continue }
+            let image = image_of(start)
+            // A JPEG or AVIF whose dimensions lie past `IMAGE_FAST_BYTES` gets a full `PICTURE_BYTES` pass.
+            if start.pointer is .None && start.size > IMAGE_FAST_BYTES && image.width is .None && picture_of(start.bytes) is .Some(_) {
+                deeper_keys.push(batch_keys[i].clone())
+                deeper_ids.push(batch_ids[i])
+                continue
+            }
+            Cache.put(batch_keys[i], std.bytes.of_str(std.json.encode(image)))
+            found.insert(batch_keys[i].clone(), .Some(image))
+        }
+        if !deeper_ids.is_empty() && is_time_left() {
+            let deeper = bs.files.read_starts(p.git, deeper_ids, PICTURE_BYTES, IMAGE_BATCH_BYTES)?
+            for i in 0..deeper_keys.len() {
+                if deeper[i] is .Some(start) {
+                    let image = image_of(start)
+                    Cache.put(deeper_keys[i], std.bytes.of_str(std.json.encode(image)))
+                    found.insert(deeper_keys[i].clone(), .Some(image))
+                }
             }
         }
     }

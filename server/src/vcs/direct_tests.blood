@@ -1,0 +1,59 @@
+/// Differential checks for `DirectReader`: loose, packed, delta chains, SHA-1, SHA-256 and large prefixes.
+namespace bs.vcs
+
+test "direct reader matches git on loose, packed, delta and sha256 repositories" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("direct")?
+            defer { tmp.close()? }
+            for kind in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("${kind.name()}.git")?, branch("main"), kind)?
+                // Build a 120 KiB blob and a slightly modified version so `repack -ad` creates a delta chain.
+                let base_blob = "0123456789abcdef".repeat(7680)
+                // slice: ASCII test string of length 122880.
+                let delta_blob = "PREFIX-UPDATED!!${base_blob[16..base_blob.len()]}"
+                let c1 = commit_on(repo, .None, 1, "first", [
+                    write_file(path("big.bin"), base_blob),
+                    write_file(path("dir/note.txt"), "hello\n"),
+                    .Create { path: path("dir/run.sh"), content: b"#!/bin/sh\n".to_vec(), kind: .Program },
+                ])?
+                let c2 = commit_on(repo, .Some(c1), 2, "second", [
+                    .Update { path: path("big.bin"), content: std.bytes.of_str(delta_blob), kind: .None, before: .None },
+                    .Update { path: path("dir/note.txt"), content: b"hello world\n".to_vec(), kind: .None, before: .None },
+                ])?
+                let who = Person { name: Text.of("Ada"), email: Text.of("ada@example.org"), seconds: 3, zone: 0 }
+                let tag_name = RefName.tag("v1") ?? fail invalid("bad tag")
+                VersionControl.hold(repo)
+                let tag = VersionControl.write_tag(repo, NewTag { target: c2, kind: .Commit, name: tag_name, tagger: who, message: "release" })?
+                VersionControl.release(repo)
+                // Check loose objects first, then repack into a single pack with deltas and check again.
+                for packed in [false, true] {
+                    if packed {
+                        let _ = ask(repo, Command { args: ["update-ref", "refs/heads/main", c2.hex()] }, [])?
+                        let _ = ask(repo, Command { args: ["update-ref", "refs/tags/v1", tag.hex()] }, [])?
+                        let _ = ask(repo, Command { args: ["repack", "-a", "-d", "-q"] }, [])?
+                    }
+                    assert direct_peel_commit(repo, c2) == .Some(c2)
+                    assert direct_peel_commit(repo, tag) == .Some(c2)
+                    let dir = direct_directory(repo, c2, TreePath.top(), 100) ?? fail invalid("direct_directory missed")
+                    assert dir.total == 2
+                    let big = (direct_find_entry(repo, c2, path("big.bin")) ?? fail invalid("direct_find_entry missed")) ?? fail invalid("missing big.bin")
+                    assert big.size == .Some(delta_blob.len())
+                    let part = direct_file_part(repo, big.id, 64) ?? fail invalid("direct_file_part missed")
+                    assert part.size == delta_blob.len() && part.bytes.len() == 64 && !part.is_binary
+                    assert part.bytes == std.bytes.of_str(delta_blob[0..64])
+                    let starts = VersionControl.read_starts(repo, [big.id], 4096, 1_048_576)?
+                    assert starts.len() == 1
+                    let .Some(first) = starts[0] else { fail invalid("read_starts missed") }
+                    assert first.size == delta_blob.len() && first.bytes.len() == 4096
+                    assert first.bytes[0..16] == b"PREFIX-UPDATED!!"
+                    let commits = direct_read_commits(repo, [c2, c1]) ?? fail invalid("direct_read_commits missed")
+                    assert commits.len() == 2 && commits[0].id == c2 && commits[1].id == c1
+                    assert commits[0].parents == [c1] && commits[0].message.lossy() == "second\n"
+                    let sizes = direct_read_sizes(repo, [big.id]) ?? fail invalid("direct_read_sizes missed")
+                    assert sizes == [.Some(delta_blob.len())]
+                }
+            }
+        }
+    }
+}

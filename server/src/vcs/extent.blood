@@ -47,6 +47,7 @@ priv struct Place {
 /// Fails with `TooLarge` if `old` and `new` differ in more than `most` files, at `paths` or at all.
 /// `None` stands for an empty directory. Both can be commits or directories.
 priv fn check_extent(repo: Repository, old: Option<ObjectId>, new: ObjectId, paths: Vec<TreePath>, most: u64) needs { Machine } fails { Error } {
+    if direct_check_extent(repo, old, new, paths, most) is .Some(done) { return done? }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     let c = Counting { trees: std.Map.new(), most }

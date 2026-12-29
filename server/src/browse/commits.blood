@@ -241,8 +241,24 @@ pub fn last_change(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, lim
     if path.is_top() { return .Some(commit) }
     let key = key_of(p, "change", commit.hex(), path.bytes())
     if Cache.get(key) is .Some(bytes) && (!bytes.is_empty() || limit_ms <= PAGE_MS) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
-    let found = bs.vcs.VersionControl.last_change(p.git, commit, path, limit_ms)?
-    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) } else { took_too_long(key) }
+    match Answers.join_work(key, deadline_ns(limit_ms)) {
+        .Got { bytes } => return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)),
+        .Over => return .None,
+        .Work => (),
+    }
+    let queried = try bs.vcs.VersionControl.last_change(p.git, commit, path, limit_ms)
+    let found = match queried {
+        .Ok(v) => v,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
+    }
+    if found is .Some(id) {
+        let raw = std.bytes.of_str(id.hex())
+        Cache.put(key, raw)
+        Answers.finish_work(key, .Some(raw))
+    } else {
+        Answers.finish_work(key, .None)
+        took_too_long(key)
+    }
     found
 }
 
@@ -250,7 +266,23 @@ pub fn last_change(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, lim
 pub fn count_commits(p: Place, commit: bs.vcs.ObjectId, limit_ms: u64) -> Option<u64> needs { Reading } fails { bs.vcs.Error } {
     let key = key_of(p, "count", commit.hex(), [])
     if Cache.get(key) is .Some(bytes) && (!bytes.is_empty() || limit_ms <= PAGE_MS) { return (try std.num.parse_u64(std.text.from_utf8_lossy(bytes))).ok() }
-    let found = bs.vcs.VersionControl.count_all(p.git, commit, limit_ms)?
-    if found is .Some(n) { Cache.put(key, std.bytes.of_str("$n")) } else { took_too_long(key) }
+    match Answers.join_work(key, deadline_ns(limit_ms)) {
+        .Got { bytes } => return (try std.num.parse_u64(std.text.from_utf8_lossy(bytes))).ok(),
+        .Over => return .None,
+        .Work => (),
+    }
+    let queried = try bs.vcs.VersionControl.count_all(p.git, commit, limit_ms)
+    let found = match queried {
+        .Ok(v) => v,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
+    }
+    if found is .Some(n) {
+        let raw = std.bytes.of_str("$n")
+        Cache.put(key, raw)
+        Answers.finish_work(key, .Some(raw))
+    } else {
+        Answers.finish_work(key, .None)
+        took_too_long(key)
+    }
     found
 }

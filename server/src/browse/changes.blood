@@ -115,31 +115,44 @@ pub fn changes(p: Place, q: ChangeQuery, from: u64, limit_ms: u64) -> Option<str
         if !bytes.is_empty() { return .Some(std.text.from_utf8_lossy(bytes)) }
         if limit_ms <= DIFF_FIRST_MS { return .None }
     }
+    match Answers.join_work(key, deadline_ns(limit_ms)) {
+        .Got { bytes } => return .Some(std.text.from_utf8_lossy(bytes)),
+        .Over => return .None,
+        .Work => (),
+    }
     let limits = bs.vcs.DiffLimits {
         files: std.num.min<u64>(from, 1_000_000) + MOST_FILES, file_lines: 4 * LARGE, lines: if from == 0 { FIRST_LINES } else { 0 }, bytes: FIRST_BYTES,
         line_bytes: LONGEST_LINE, file_changes: LARGE,
     }
     let d = match try bs.vcs.VersionControl.diff(p.git, bs.vcs.DiffQuery { head: q.head, base: base_for(q), ignore_space: q.ignore_space, limits, limit_ms }) {
         .Ok(d) => d,
-        .Err(.TooSlow) => { took_too_long(key); return .None },
+        .Err(.TooSlow) => { Answers.finish_work(key, .None); took_too_long(key); return .None },
         .Err(.TooLarge { .. }) => {
             // It always will be, so nobody has to ask Git again.
             let none = std.json.encode(DiffShape {
                 base: if q.base is .Some(id) { .Some(id.hex()) } else { .None }, head: q.head.hex(), total: 0, additions: 0, deletions: 0, files: [], too_large: .Some(true),
             })
-            Cache.put(key, std.bytes.of_str(none))
+            let raw = std.bytes.of_str(none)
+            Cache.put(key, raw)
+            Answers.finish_work(key, .Some(raw))
             return .Some(none)
         },
-        .Err(e) => fail e,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
     }
     let files = d.files[std.num.min(from, d.files.len())..d.files.len()].to_vec()
     // A file is there as a whole or not at all.
     for i in 0..files.len() { if files[i].is_cut { files[i].hunks = [] } }
+    let rendered_files = match try drawn(p, files, false) {
+        .Ok(v) => v,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
+    }
     let out = std.json.encode(DiffShape {
         base: if d.base is .Some(id) { .Some(id.hex()) } else { .None }, head: q.head.hex(), total: d.total_files, additions: d.additions, deletions: d.deletions,
-        files: drawn(p, files, false)?, left_out: if d.left_out > 0 { .Some(d.left_out) } else { .None },
+        files: rendered_files, left_out: if d.left_out > 0 { .Some(d.left_out) } else { .None },
     })
-    Cache.put(key, std.bytes.of_str(out))
+    let raw = std.bytes.of_str(out)
+    Cache.put(key, raw)
+    Answers.finish_work(key, .Some(raw))
     .Some(out)
 }
 

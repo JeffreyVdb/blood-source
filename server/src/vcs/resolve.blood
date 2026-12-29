@@ -31,6 +31,7 @@ priv fn find_commit(repo: Repository, rev: Revision) -> ObjectId needs { Machine
 /// The commit that a whole id leads to. In a repository with SHA-256, 40 digits are only the start of an
 /// id, and Git would first look for a branch of that name. So it also says which format the repository has.
 priv fn peel_id(repo: Repository, id: ObjectId) -> ObjectId needs { Machine } fails { Error } {
+    if direct_peel_commit(repo, id) is .Some(found) { return found }
     let cmd = Command { args: ["rev-parse", "--show-object-format", "--verify", "--end-of-options", "${id.hex()}^{commit}"] }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
     let lines = split_bytes(done.output, '\n')

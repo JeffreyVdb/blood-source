@@ -37,8 +37,18 @@ pub fn blame(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms:
     if searched<Blame>(key, limit_ms, PATIENT_BLAME_MS) is .Some(one) {
         return if one.is_cut && limit_ms <= BLAME_MS { .None } else { .Some(one) }
     }
-    let found = bs.vcs.VersionControl.blame(p.git, bs.vcs.BlameQuery { at: commit, path: path.clone(), first: 1, lines: MOST_LINES, limit_ms })?
+    match Answers.join_work(key, deadline_ns(limit_ms)) {
+        .Got { bytes } => if (try std.json.decode_bytes<Blame>(bytes)) is .Ok(one) { return .Some(one) },
+        .Over => return .None,
+        .Work => (),
+    }
+    let queried = try bs.vcs.VersionControl.blame(p.git, bs.vcs.BlameQuery { at: commit, path: path.clone(), first: 1, lines: MOST_LINES, limit_ms })
+    let found = match queried {
+        .Ok(v) => v,
+        .Err(e) => { Answers.finish_work(key, .None); fail e },
+    }
     if found.is_cut && limit_ms <= BLAME_MS {
+        Answers.finish_work(key, .None)
         keep_search(key, limit_ms, true, Blame { ranges: [], is_cut: true })
         return .None
     }
@@ -48,6 +58,7 @@ pub fn blame(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms:
         ranges.push(BlameRange { first: r.first, lines: r.lines, commit: r.commit.hex(), original: r.original_first, before })
     }
     let out = Blame { ranges, is_cut: found.is_cut }
+    Answers.finish_work(key, if out.is_cut { .None } else { .Some(std.bytes.of_str(std.json.encode(out))) })
     keep_search(key, limit_ms, out.is_cut, out)
     .Some(out)
 }
