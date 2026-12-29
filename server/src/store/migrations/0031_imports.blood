@@ -1,7 +1,7 @@
 /// Durable import identities, reservations and publication checkpoints.
 namespace bs.store
 
-priv const M0060: str = r#"
+priv const M0031: str = r#"
 CREATE TABLE import_sources (
     id TEXT PRIMARY KEY CHECK(length(id)=32),
     marks TEXT NOT NULL UNIQUE,
