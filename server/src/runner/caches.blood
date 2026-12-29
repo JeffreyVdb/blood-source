@@ -28,7 +28,7 @@ priv const MOST_CACHES_IN_ALL: u64 = 10_000
 
 /// What the process gets through its input.
 @derive(std.Json)
-priv struct Task { secret: str, repository: str, write: str, read: Vec<str> }
+priv struct Task { secret: str, repository: str, write: str, read: Vec<str>, level: str = "" }
 
 @derive(Eq, Show, std.Json)
 pub struct Entry { pub id: u64, pub scope: str, pub key: str, pub version: str, pub size: u64, pub made_at: i64 }
@@ -37,7 +37,7 @@ pub struct Entry { pub id: u64, pub scope: str, pub key: str, pub version: str, 
 pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } {
     let .Some(scope) = j.given.cache.clone() else { return }
     let secret = j.cache_secret.clone()
-    let task = Task { secret: secret.clone(), repository: scope.repository.clone(), write: scope.write.clone(), read: scope.read.clone() }
+    let task = Task { secret: secret.clone(), repository: scope.repository.clone(), write: scope.write.clone(), read: scope.read.clone(), level: j.level.clone() }
     j.cache_pid = start_apart(own_words("cache", j.place, j.config_path), j.podman.env, std.json.encode<Task>(task))?
     let until = now_ms() + 20_000
     while !(std.sys.Fs.exists("${j.room}/box/room/$SOCKET") ?? false) {
@@ -296,6 +296,17 @@ priv struct Size { size: u64 }
 @derive(std.Json)
 priv struct Word { message: str }
 
+/// Label just the listening socket for the relay in this job. No job should be allowed
+/// to connect to arbitrary sockets of the service. This process serves only this cache.
+priv fn cache_socket(level: str, path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    if level == "" { return std.sys.Unix.listen_with_mode(path, 128, OPEN_FILE)? }
+    let label = std.sys.Fs.open("/proc/thread-self/attr/sockcreate", .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move label)
+    std.sys.Fs.write_all(label, std.bytes.of_str("system_u:system_r:container_t:$level"))?
+    defer std.sys.Fs.write_all(label, [0u8]) ?? ()
+    std.sys.Unix.listen_with_mode(path, 128, OPEN_FILE)?
+}
+
 /// Answers the requests of one job, until that is over.
 pub fn serve_cache(c: Config, directory: str, input: str) needs {
     Host, httpd.Sys, httpd.Io, std.sys.Net, std.sys.Unix, std.sys.Signals, std.sys.Process, std.tasks.Tasks,
@@ -307,7 +318,7 @@ pub fn serve_cache(c: Config, directory: str, input: str) needs {
     make_dir(place, PRIVATE_DIRECTORY)?
     // The whole path can be longer than a socket may have.
     let room = std.sys.Fs.open("${home.rooms()}/${std.path.file_name(directory) ?? ""}/box/room", .ReadNonBlock) catch { e => fail trouble_of("The directory of the job cannot be opened", e) }
-    let made = try std.sys.Unix.listen_with_mode("/proc/self/fd/${room.borrow().raw_fd()}/$SOCKET", 128, OPEN_FILE)
+    let made = try cache_socket(task.level, "/proc/self/fd/${room.borrow().raw_fd()}/$SOCKET")
     std.sys.Fs.close_quiet(move room)
     let socket = match move made { .Ok(fd) => fd, .Err(e) => fail trouble_of("The socket cannot be made", e) }
     std.sys.Net.set_nonblocking(socket, true) ?? ()

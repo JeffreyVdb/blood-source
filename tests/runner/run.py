@@ -377,8 +377,17 @@ class Crashes(Case):
         wait = f"touch /cache/kept; echo now; {self.WAIT}"
         jobs = [self.running([step(wait), step("test -f /cache/kept"), step(self.COUNT), step("echo to the end")],
                              body={"container": container}) for _ in range(2)]
-        self.runner.stop(signal.SIGKILL)
         owner = self.runner.identity()
+        if Path("/sys/fs/selinux/enforce").exists():
+            labels = set()
+            for job in jobs:
+                prefix = f"bs-{owner}-{job.id}"
+                label = podman("inspect", "--type=container", "--format={{.MountLabel}}", f"{prefix}-job")
+                path = podman("volume", "inspect", "--format={{.Mountpoint}}", f"{prefix}-nkept")
+                self.assertEqual(os.getxattr(path, "security.selinux").rstrip(b"\0").decode(), label)
+                labels.add(label)
+            self.assertEqual(len(labels), 2)
+        self.runner.stop(signal.SIGKILL)
         left = f"bs-{owner}-12-old"
         podman("volume", "create", f"--label=org.blood-source.runner={owner}", "--label=org.blood-source.job=12", left)
         self.runner.start()

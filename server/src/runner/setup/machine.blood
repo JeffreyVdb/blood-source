@@ -35,11 +35,6 @@ pub fn is_root() -> bool needs { std.sys.Fs } {
     ids.len() == 4 && ids[1] == "0"
 }
 
-/// An existing runner must still be able to upgrade.
-pub fn refuse_new_runner(enforce: str, old: Option<Wanted>) -> bool {
-    enforce.trim() == "1" && !(old is .Some(w) && w.is_done)
-}
-
 /// The number of an account and of its group, from the file: ours is always made on this machine.
 @derive(Copy, Eq, Show)
 pub struct Account { pub uid: u64, pub gid: u64 }

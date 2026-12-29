@@ -198,6 +198,12 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     let _ = call("The disks cannot be enabled", ["systemctl", "--quiet", "enable", mounts[0].unit.clone(), mounts[1].unit.clone()])?
     for m in n.mounts() { mount_disk(n, m)? }
     make_places(n, account)?
+    if bs.runner.selinux() {
+        w.selinux = true
+        write_mark(n, w)?
+        let _ = label_files(n, w.storage_id, false)?
+        Progress.reached("SELinux labels")
+    }
     let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
     Progress.reached("enabled")
 }
@@ -384,12 +390,14 @@ priv fn reserve(path: str) -> bool needs { Host } {
     path.ends_with(".new") && does(["fallocate", "--posix", "--length=${st.len}", path.clone()], 1_800_000)
 }
 
+priv const ROOT_LINKS: [str; 5] = ["bin", "sbin", "lib", "lib32", "lib64"]
+
 /// The empty directories that the service sees as its root.
 priv fn make_root(n: Names) needs { Host } fails { Trouble } {
     for d in ["usr", "etc", "proc", "sys", "dev", "run", "run/${n.name}", "srv", "srv/${n.name}", "tmp", "var", "var/tmp", "var/lib", "var/lib/${n.name}", "var/lib/${n.name}/home", "var/lib/${n.name}/state", "var/lib/${n.name}/program"] {
         make_directory("${n.root()}/$d", 493)?
     }
-    for l in ["bin", "sbin", "lib", "lib32", "lib64"] {
+    for l in ROOT_LINKS {
         let target = std.sys.Fs.read_link("/$l") ?? ""
         if target == "" || is_there("${n.root()}/$l") { continue }
         std.sys.Fs.symlink(if target.starts_with("/") { target[1..target.len()].clone() } else { target }, "${n.root()}/$l") catch { e => fail trouble_of("A link cannot be made", e) }
@@ -470,9 +478,9 @@ priv fn make_places(n: Names, a: Account) needs { Change } fails { Trouble } {
 priv fn copy_program(n: Names, exe: str) needs { Host } fails { Trouble } {
     let staged = "${n.program()}.new"
     let _ = call("The program cannot be copied", ["install", "--mode=755", "--owner=0", "--group=0", exe.clone(), staged.clone()])?
+    // A restart during an upgrade must still be able to execute the replacement.
+    if bs.runner.selinux() { let _ = call("Cannot label the program", ["chcon", "--type=bin_t", staged.clone()])? }
     std.sys.Fs.rename(staged, n.program()) catch { e => fail trouble_of("The program cannot be copied", e) }
-    // With SELinux, services may only start programs that are marked as such.
-    if std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false { let _ = does(["chcon", "--type=bin_t", n.program()]) }
 }
 
 /// The hash of a file that is there, and the one of what replaces it. With both written down, it is known whose the file is
@@ -696,6 +704,7 @@ priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, 
 pub fn require_removable(n: Names) needs { Host, copenssl.Sys, std.os.Libc } fails { Trouble } {
     if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
     let w = known_parts(n)
+    if w.selinux { let _ = local_labels(n, w.storage_id)? }
     check_data(n, w)?
     for path in permanent_data(n) { if is_mounted(path) { fail foreign(path) } }
     for path in beside_parts(n, w, true) { fail foreign(path) }
@@ -810,7 +819,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     }
     Progress.reached("rules removed")
 
-    let left: Vec<str> = []
+    let left: Vec<str> = if w.selinux { label_files(n, w.storage_id, true)? } else { [] }
     if !n.forget_data && w.part("directory", n.base()) is .Some(p) {
         if waiting_for_sign(w, n) {
             let staged = staged_for("${n.base()}/$SIGN_FILE")

@@ -88,7 +88,7 @@ priv fn place_helpers(n: Names, a: Account) needs { Host } fails { Trouble } {
         let _ = call("$name cannot be copied", ["install", "--mode=750", "--owner=0", "--group=${a.gid}", from.clone(), "$to.new"])?
         let code = 0 - Sys.allow(c_text("$to.new"), capability)
         if code != 0 { fail trouble_of("$name cannot get the right to give ids", std.sys.io_of(code, to)) }
-        if std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false { let _ = does(["chcon", "--reference=$from", "$to.new"]) }
+        if bs.runner.selinux() { let _ = call("Cannot label $name", ["chcon", "--reference=$from", "$to.new"])? }
         std.sys.Fs.rename("$to.new", to) catch { e => fail trouble_of("$name cannot be copied", e) }
     }
 }
@@ -98,6 +98,7 @@ priv fn place_helpers(n: Names, a: Account) needs { Host } fails { Trouble } {
 /// move nothing to a place outside of the group of the jobs, because those files are not open to it.
 priv fn open_way(n: Names, a: Account) needs { Host } fails { Trouble } {
     let jobs = "${n.group()}/${n.jobs()}"
+    // At a cold start the fence comes first. The runner orders a reload after the holder starts.
     if !is_there(jobs) { return }
     // The holder of the jobs has just been started.
     for _ in 0..100u64 { if is_there(n.launch()) { break } else { std.sys.Clock.sleep(std.time.millis(100)) } }

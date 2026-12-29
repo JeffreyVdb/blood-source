@@ -698,6 +698,21 @@ class Installed(Machine):
         job = self.server.add(given([{"run": "echo begins; read line < /dev/null || tail -f /dev/null"}]))
         self.begun(job)
         self.assertEqual(runner("remove").returncode, 2, "it did not ask")
+        if not Path("/sys/fs/selinux/enforce").exists():
+            # The machine booted without SELinux after setup installed file contexts.
+            mark = f"{ETC}/setup.json"
+            original = sudo("cat", mark, check=True).stdout
+            recorded = json.dumps(dict(json.loads(original), selinux=True), separators=(",", ":"))
+            try:
+                command(["sudo", "-n", "tee", mark], input=recorded, text=True, check=True, stdout=subprocess.DEVNULL)
+                refused = runner("remove", "--yes")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Enable SELinux", refused.stderr)
+                self.assertEqual(sudo("cat", mark, check=True).stdout, recorded)
+                self.assertTrue(self.server.runners)
+                self.assertIsNone(job.end)
+            finally:
+                command(["sudo", "-n", "tee", mark], input=original, text=True, check=True, stdout=subprocess.DEVNULL)
         path = f"{ETC}/containers.conf"
         command(["sudo", "-n", "tee", path], input="# administrator's file\n", text=True, check=True, stdout=subprocess.DEVNULL)
         def file():
@@ -786,6 +801,16 @@ class Installed(Machine):
 
 
 class DataDirectory(Machine):
+    @unittest.skipUnless(Path("/sys/fs/selinux/enforce").exists(), "needs SELinux")
+    def test_interrupted_labels(self):
+        contexts = ("semanage", "fcontext", "-l", "-C", "-n")
+        before = sudo(*contexts, check=True).stdout
+        self.addCleanup(self.clear)
+        self.cut_setup(["setup", "--server", self.server.url, *self.options, "--no-wait"], "SELinux labels")
+        self.assertIn(f"{BASE}/state/run(?#blood-source-", sudo(*contexts, check=True).stdout)
+        runner("remove", "--yes", check=True)
+        self.assertEqual(sudo(*contexts, check=True).stdout, before)
+
     def test_refused_parents(self):
         parent = Path(sudo("mktemp", "-d", "/mnt/ci-XXXXXX", check=True).stdout.strip())
         self.addCleanup(sudo, "rmdir", parent, check=True)
@@ -923,6 +948,8 @@ class DataDirectory(Machine):
         # A block copy retains the runner's files even when the device and UUID change.
         copy = self.directory / "copy.ext4"
         command(["cp", "--sparse=always", disk, copy], check=True)
+        # Without a check since the last mount, tune2fs refuses to change the UUID.
+        command(["e2fsck", "-f", "-p", copy], check=True, stdout=subprocess.DEVNULL)
         command(["tune2fs", "-U", "random", copy], check=True, stdout=subprocess.DEVNULL)
         sudo("mount", "-o", "loop", copy, drive, check=True)
         sign = data / "made-by-blood-source-runner-setup"
@@ -938,11 +965,10 @@ class DataDirectory(Machine):
         extra = data / "other"
         sudo("touch", extra, check=True)
         self.addCleanup(sudo, "unlink", extra, check=True)
-        # Failed starts can leave the holder running. Stop it, then apply the fence's
-        # stop action to an empty slice so the next start has to create launch while frozen.
-        sudo("systemctl", "stop", f"{NAME}-jobs", check=True)
-        sudo("systemctl", "start", f"{TABLE}.slice", check=True)
-        runner("fence", "--hold", check=True)
+        # Stopping all three leaves an empty, frozen slice. The fence has to
+        # thaw it before systemd starts a new holder there.
+        sudo("systemctl", "start", NAME, check=True)
+        sudo("systemctl", "stop", NAME, f"{NAME}-jobs", f"{NAME}-fence", check=True)
         sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch", check=True)
         self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "1")
         sudo("systemctl", "start", NAME, check=True)

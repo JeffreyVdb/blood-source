@@ -39,12 +39,36 @@ pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble }
     }
 }
 
+/// Permissive machines need the same labels in case enforcement is switched on later.
+pub fn selinux() -> bool needs { std.sys.Fs } { std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false }
+
+/// Only accept a private MCS pair allocated by Podman. Never take a level from the workflow.
+pub fn container_level(context: str) -> Option<str> {
+    let parts = context.split(":")
+    // The cache socket uses this same user, role and domain.
+    if parts.len() != 5 || parts[0] != "system_u" || parts[1] != "system_r" || parts[2] != "container_t" || parts[3] != "s0" { return .None }
+    let pair = parts[4].split(",")
+    if pair.len() != 2 { return .None }
+    for c in pair {
+        if !c.starts_with("c") { return .None }
+        // slice: the ASCII prefix c.
+        let number = std.num.parse_u64(c[1..c.len()].clone()) ?? return .None
+        if number > 1023 || c != "c$number" { return .None }
+    }
+    if pair[0] == pair[1] { return .None }
+    .Some("s0:${parts[4]}")
+}
+
 /// What every container of the job sees of the machine. The first one, which steps run in, gives the workspace to the
 /// user of its image: Git does not touch a repository whose directory belongs to somebody else.
 pub fn Job.mounts(j: Job, is_first: bool) -> Vec<str> {
     let box = "${j.room}/box"
     let owner = if is_first { ",U" } else { "" }
-    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.room}/work:$IN_WORK:rw,z$owner"]
+    // Only the first mount needs to label files. Actions reuse them without walking a live workspace.
+    let label = if j.level == "" { ",z" } else if is_first { ",Z" } else { "" }
+    let words: Vec<str> = ["--volume=$box:$IN_RUNNER:ro$label", "--volume=$box/files:$IN_FILES:rw$label", "--volume=$box/temp:$IN_TEMP:rw$label", "--volume=$box/actions:$IN_ACTIONS:rw$label", "--volume=${j.room}/work:$IN_WORK:rw$label$owner"]
+    if j.level != "" { words.push("--security-opt=label=level:${j.level}") }
+    words
 }
 
 /// Makes the volumes that containers name, and answers the arguments that mount them. The same name is the same volume in
@@ -59,13 +83,18 @@ priv fn Job.volumes(mut j: Job, volumes: Vec<str>) -> Words needs { Host } fails
         } else { "n${v.name}" }
         let full = j.podman.name(j.given.id, name)
         j.keep_open("the name or the path of a volume", text)?
-        if j.podman.ask(["volume", "exists", full.clone()], START_MS)?.code != 0 {
+        let fresh = j.podman.ask(["volume", "exists", full.clone()], START_MS)?.code != 0
+        if fresh {
             let words: Vec<str> = ["volume", "create"]
             for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
             words.push(full.clone())
             let _ = j.podman.call("A volume could not be made", words, START_MS)?
         }
-        out.theirs("the path of a volume", "--volume=$full:", "${v.path}${if v.read_only { ":ro" } else { "" }}")
+        // Services start one at a time before the step container. Only the first mount
+        // may walk the volume to give it this job's private categories.
+        let private = fresh && j.level != ""
+        let mode = if v.read_only { if private { ":ro,Z" } else { ":ro" } } else if private { ":Z" } else { "" }
+        out.theirs("the path of a volume", "--volume=$full:", "${v.path}$mode")
     }
     out
 }
@@ -97,10 +126,17 @@ pub fn Job.make_network(mut j: Job) needs { Host } fails { Trouble } {
     let root = "${j.room}/network"
     make_dir(root, PRIVATE_DIRECTORY)?
     let name = j.podman.name(j.given.id, "router")
-    let start: Vec<str> = ["run", "--detach", "--name=$name", "--network=${j.network}", "--log-driver=none", "--volume=${j.room}/box/helper:/helper:ro,z"]
+    let label = if selinux() { "Z" } else { "z" }
+    let start: Vec<str> = ["run", "--detach", "--name=$name", "--network=${j.network}", "--log-driver=none", "--volume=${j.room}/box/helper:/helper:ro,$label"]
     start.append_cloned(j.podman.labels(j.given.id))
     start.append_cloned(["--rootfs", root, "/helper", "init"])
     let _ = j.podman.call("The network of the job could not be started", start, START_MS)?
+
+    // The router lives for the whole job. Only this job's containers may share its workspace and volumes.
+    if selinux() {
+        let label = j.podman.call("Cannot read the SELinux label", ["inspect", "--type=container", "--format={{.ProcessLabel}}", name.clone()], START_MS)?
+        j.level = container_level(label) ?? fail Trouble { what: "Podman did not give the job a private SELinux label." }
+    }
 
     // Netavark may change its rules as other jobs come and go. The id belongs to just this network, even when
     // the next one has the same bridge name. iif and oif require the bridge to exist here.
@@ -258,6 +294,7 @@ priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: work
     let name = j.podman.name(j.given.id, "s$place")
     let words = Words.of(["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=k8s-file", "--log-opt=max-size=10mb", "--log-opt=path=${j.room}/$name.log"])
     words.own(j.podman.labels(j.given.id))
+    if j.level != "" { words.own(["--security-opt=label=level:${j.level}"]) }
     words.and(options)
     words.theirs("the name of a service", "--network-alias=", std.text.ascii_lower_str(id))
     if id != std.text.ascii_lower_str(id) { words.theirs("the name of a service", "--network-alias=", id) }

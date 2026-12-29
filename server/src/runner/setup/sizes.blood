@@ -28,6 +28,8 @@ pub struct Wanted {
     pub data_dir: str = "",
     /// Identifies the contents across device changes and restored snapshots.
     pub storage_id: str = "",
+    /// Setup may have installed local file contexts under this storage ID.
+    pub selinux: bool = false,
     /// Written before the sign, promoted to storage_id after its durable rename.
     pub pending_id: str = "",
     /// Removal finished with the disks and can now give up the sign.

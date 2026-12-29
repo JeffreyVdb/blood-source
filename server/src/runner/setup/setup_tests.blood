@@ -322,8 +322,20 @@ test "all leaves memory for the system and keeps the limit on processes" {
     assert !old.memory_all && !old.processors_all && !old.keep_base && old.data_dir == ""
 }
 
-test "SELinux enforcing stops new installations but allows upgrades" {
-    assert refuse_new_runner("1", .None) && refuse_new_runner("1\n", .Some(Wanted {}))
-    assert !refuse_new_runner("1", .Some(Wanted { is_done: true }))
-    assert !refuse_new_runner("0", .None) && !refuse_new_runner("", .None)
+test "the self-test requires a container domain with two distinct SELinux categories" {
+    assert bs.runner.container_level("system_u:system_r:container_t:s0:c1,c1023") == .Some("s0:c1,c1023")
+    assert bs.runner.container_level("user_u:system_r:container_t:s0:c1,c2") is .None
+    assert bs.runner.container_level("system_u:user_r:container_t:s0:c1,c2") is .None
+    for bad in ["", "system_u:system_r:unconfined_service_t:s0:c1,c2", "system_u:system_r:container_t:s0", "system_u:system_r:container_t:s0:c1,c1", "system_u:system_r:container_t:s0:c1,c2.c5"] {
+        assert bs.runner.container_level(bad) is .None
+    }
+}
+
+test "removal recognizes only this installation's unchanged file context" {
+    let key = label_key("/mnt/jobs.1/state/run", "first")
+    assert key == "/mnt/jobs[.]1/state/run(?#blood-source-first)"
+    let local: Vec<str> = ["$key   directory   system_u:object_r:user_tmp_t:s0 "]
+    assert has_label(local, key, "d", "user_tmp_t") == .Some(true)
+    assert has_label(local, label_key("/mnt/jobs.1/state/run", "second"), "d", "user_tmp_t") == .Some(false)
+    assert has_label(local, key, "d", "tmp_t") is .None
 }

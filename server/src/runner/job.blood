@@ -92,6 +92,7 @@ pub linear struct Job {
     pub container: str,
     pub address: str,
     pub network: str,
+    pub level: str = "",
     pub companions: Vec<Companion>,
     pub has_bash: bool,
     /// How to start Node.js, and which version it is. Empty if there is none.

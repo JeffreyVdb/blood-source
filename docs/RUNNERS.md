@@ -75,7 +75,13 @@ Before disconnecting a drive by hand, stop the runner, jobs, fence and both moun
 
 It needs systemd 254, Podman 4.9 and control groups version 2, or newer. Setup was tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2.1, systemd 263, Linux 7.3.11-arch1-2). The Arch guest used Netavark and aardvark-dns 2.1.0, passt 2026_12_23.4f22a85, crun 1.32 and nftables 1.1.7.
 
-**New installations with SELinux enforcing are not supported yet.** Setup stops before changing the machine. You can still upgrade or remove an existing runner. On Fedora 45 Cloud (Podman 6.1.3, systemd 262), SELinux denied `pasta` permission to enter the `run` directory on the state disk. Both network checks failed before the containers started.
+**SELinux.** On Fedora, install `policycoreutils-python-utils`, `policycoreutils` and `coreutils` for `semanage`, `restorecon` and `chcon`. Keep the usual container policy (`container-selinux`). Setup checks for the three commands before it changes the machine. The data disk must support SELinux labels.
+
+Setup records file contexts for the program, the directories and links used by systemd and `pasta`, and the two roots of the network test. Only inside those two roots does it relabel existing contents. It applies the same labels in permissive mode. It installs no policy module.
+
+Both network tests read the process label inside the container. On a machine with SELinux, the test requires `system_u:system_r:container_t:s0` with two private categories. Podman picks a pair for each job. Its steps, services and container actions use that pair, as do the workspace, named volumes and cache socket. A volume gets its categories on the first mount, even when a service uses it first.
+
+Removal deletes only unchanged rules marked with this installation's ID. If setup recorded SELinux rules, removal checks that `semanage` can read them before it tells the server or stops any jobs. If SELinux was disabled after setup, enable it again with the original policy before removing the runner.
 
 What is there afterwards with the usual name and data directory:
 
@@ -309,6 +315,15 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 | `Job 7 is over and keeps its place, because not everything of it could be removed` in the log | What follows is the reason, mostly from Podman. The runner tries again by itself, at the latest after 5 minutes |
 | `There is no reserve for cleaning up a full disk why=…` in the log | The disk for jobs is nearly full, or its file system cannot reserve room. The runner looks again every 3 seconds. Without the reserve a full disk is still cleaned up, but Podman can fail until other jobs leave room |
 | A job ends with `The runner was interrupted while this job ran` | Its process was killed, or the machine went down. The job is not begun again by itself, because nobody can know what it did already. Run it again |
+
+### Checking Fedora by hand
+
+Use a disposable KVM guest. We used Fedora Cloud Base Generic 45-1.4 x86-64, Podman 6.1.3 and systemd 262. Download the image and signed CHECKSUM from [Fedora Cloud](https://fedoraproject.org/cloud/download). Check the signing key against [Fedora's fingerprints](https://fedoraproject.org/security/), verify the signature with `gpgv` and check the image with `sha256sum --check --ignore-missing` on the verified text.
+
+1. Follow the QEMU command in [check_vm.py](../scripts/lib/check_vm.py) with a fresh overlay, a cloud-init SSH key and a second empty disk. Omit `-no-reboot`. Inside the guest install the packages above and `podman git nftables passt audit tar`. Check that `getenforce` says `Enforcing` and save `sudo semanage fcontext -l -C`.
+2. With the binaries, test files and Alpine archive from the runner setup suite in the guest, run `TMPDIR=/var/tmp BLOOD_SOURCE_TEST_ROOT=1 python3 tests/runner_setup/run.py build/blood-source DataDirectory.test_interrupted_labels DataDirectory.test_custom_directory`. This covers a kill after labelling and an ordinary start after stopping the runner, jobs and fence.
+3. Join a test server with the usual directory. Repeat setup, run `sudo blood-source runner check` and run two jobs together with the same volume name. Have a service write a file that its job reads. Check the service reply and restore a saved cache. Compare `cat /proc/self/attr/current` in each job with `ls -Zd` on its volume's `_data` directory. Each volume should have its job's pair. In the guest, bind one volume read-only without relabelling it to a test container with the other pair. Check that SELinux refuses the read. Remove the runner.
+4. Mount the second disk through `/etc/fstab`. Set up with `--data-dir` there, reboot, run a job and remove the runner. Compare the local file contexts with the saved list. Check `getenforce` again and inspect `sudo ausearch -m avc`. On Fedora 45, `pasta_t` was denied `getattr` on the state file system (`fs_t`) when it called `fstatfs`. Both networks worked without granting that permission. Discard the guest and its disks.
 
 ## Safety
 
