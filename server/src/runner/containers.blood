@@ -45,7 +45,8 @@ pub fn selinux() -> bool needs { std.sys.Fs } { std.sys.Fs.exists("/sys/fs/selin
 /// Only accept a private MCS pair allocated by Podman. Never take a level from the workflow.
 pub fn container_level(context: str) -> Option<str> {
     let parts = context.split(":")
-    if parts.len() != 5 || parts[2] != "container_t" || parts[3] != "s0" { return .None }
+    // The cache socket uses this same user, role and domain.
+    if parts.len() != 5 || parts[0] != "system_u" || parts[1] != "system_r" || parts[2] != "container_t" || parts[3] != "s0" { return .None }
     let pair = parts[4].split(",")
     if pair.len() != 2 { return .None }
     for c in pair {
@@ -82,13 +83,18 @@ priv fn Job.volumes(mut j: Job, volumes: Vec<str>) -> Words needs { Host } fails
         } else { "n${v.name}" }
         let full = j.podman.name(j.given.id, name)
         j.keep_open("the name or the path of a volume", text)?
-        if j.podman.ask(["volume", "exists", full.clone()], START_MS)?.code != 0 {
+        let fresh = j.podman.ask(["volume", "exists", full.clone()], START_MS)?.code != 0
+        if fresh {
             let words: Vec<str> = ["volume", "create"]
             for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
             words.push(full.clone())
             let _ = j.podman.call("A volume could not be made", words, START_MS)?
         }
-        out.theirs("the path of a volume", "--volume=$full:", "${v.path}${if v.read_only { ":ro" } else { "" }}")
+        // Services start one at a time before the step container. Only the first mount
+        // may walk the volume to give it this job's private categories.
+        let private = fresh && j.level != ""
+        let mode = if v.read_only { if private { ":ro,Z" } else { ":ro" } } else if private { ":Z" } else { "" }
+        out.theirs("the path of a volume", "--volume=$full:", "${v.path}$mode")
     }
     out
 }

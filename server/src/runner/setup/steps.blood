@@ -704,6 +704,7 @@ priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, 
 pub fn require_removable(n: Names) needs { Host, copenssl.Sys, std.os.Libc } fails { Trouble } {
     if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
     let w = known_parts(n)
+    if w.selinux { let _ = local_labels(n, w.storage_id)? }
     check_data(n, w)?
     for path in permanent_data(n) { if is_mounted(path) { fail foreign(path) } }
     for path in beside_parts(n, w, true) { fail foreign(path) }

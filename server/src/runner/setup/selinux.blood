@@ -1,15 +1,32 @@
-/// The service sees these files at different paths. Label only the names setup
-/// owns, never a parent chosen by the operator or the contents of a job.
+/// The service sees these files at different paths. Only the two roots of the
+/// self-test need recursion. Never walk the operator's directory or a job.
 namespace bs.runner.setup
 
 /// Before taking the installation lock, which itself creates a file.
 pub fn require_label_tools() needs { std.sys.Fs } fails { Trouble } {
     if !bs.runner.selinux() { return }
-    for (program, package) in [("semanage", "policycoreutils-python-utils"), ("restorecon", "policycoreutils"), ("chcon", "coreutils")] {
-        if !has_program(program) {
-            fail Trouble { what: "SELinux needs $program to label the runner's files", next: "Nothing was changed. Run ${install_line(family(), [package.clone()])}" }
-        }
+    require_semanage()?
+    for (program, package) in [("restorecon", "policycoreutils"), ("chcon", "coreutils")] {
+        if !has_program(program) { fail missing_tool(program, package) }
     }
+}
+
+priv fn missing_tool(program: str, package: str) -> Trouble needs { std.sys.Fs } {
+    Trouble { what: "SELinux needs $program to manage the runner's file labels", next: "Nothing was changed. Run ${install_line(family(), [package.clone()])}" }
+}
+
+priv fn require_semanage() needs { std.sys.Fs } fails { Trouble } {
+    if !has_program("semanage") { fail missing_tool("semanage", "policycoreutils-python-utils") }
+}
+
+/// Removal only deletes local rules. It never needs restorecon or chcon.
+priv fn local_labels(n: Names, id: str) -> Vec<str> needs { Host } fails { Trouble } {
+    if id.len() != 32 || !bs.runner.is_hex(id) { fail foreign(n.mark()) }
+    if !bs.runner.selinux() {
+        fail Trouble { what: "SELinux is disabled but setup recorded file contexts for ${n.name}", next: "Enable SELinux again with the policy used at setup, then run runner remove." }
+    }
+    require_semanage()?
+    call("Cannot read the local SELinux file contexts", ["semanage", "fcontext", "-l", "-C", "-n"])?.split("\n")
 }
 
 priv fn file_labels(n: Names) -> Vec<(str, str, str)> {
@@ -18,9 +35,13 @@ priv fn file_labels(n: Names) -> Vec<(str, str, str)> {
         (n.program(), "f", "bin_t"), ("${n.root()}/dev", "d", "device_t"), ("${n.root()}/run", "d", "var_run_t"),
         // pasta enters the runtime directory and mounts over / and /tmp in its private namespace.
         ("${n.state()}/run", "d", "user_tmp_t"), (n.root(), "d", "root_t"), ("${n.home()}/tmp", "d", "tmp_t"),
-        // Only the two roots of the self-test, never the state disk as a whole.
-        ("${n.state()}/probe", "d", "container_file_t"), ("${n.state()}/probe-bridge", "d", "container_file_t"),
     ]
+    // Keep the original directory rules. Children made before setup managed
+    // these labels can still have the type of the state disk.
+    for name in ["probe", "probe-bridge"] {
+        labels.push(("${n.state()}/$name", "d", "container_file_t"))
+        labels.push(("${n.state()}/$name", "a", "container_file_t"))
+    }
     // Confined programs such as nft and pasta follow the same links as on the host.
     for l in ROOT_LINKS { labels.push(("${n.root()}/$l", "l", if l.starts_with("lib") { "lib_t" } else { "bin_t" })) }
     labels
@@ -28,11 +49,13 @@ priv fn file_labels(n: Names) -> Vec<(str, str, str)> {
 
 /// The PCRE comment makes the exact key unique to the installation, even after a kill
 /// between committing the transaction and applying it. Only dots in clean_data_dir are special.
-priv fn label_key(path: str, id: str) -> str { "${path.replace(".", "[.]")}(?#blood-source-$id)" }
+priv fn label_key(path: str, id: str, children: bool = false) -> str {
+    "${path.replace(".", "[.]")}${if children { "/.*" } else { "" }}(?#blood-source-$id)"
+}
 
 /// Missing, present, or changed by the administrator. semanage runs with only PATH in its environment.
 priv fn has_label(local: Vec<str>, key: str, file: str, kind: str) -> Option<bool> {
-    let description = match file { "f" => "regular file", "l" => "symbolic link", _ => "directory" }
+    let description = match file { "f" => "regular file", "l" => "symbolic link", "a" => "all files", _ => "directory" }
     for line in local {
         if !line.starts_with(key) { continue }
         let words = std.text.split_whitespace(line)
@@ -44,15 +67,15 @@ priv fn has_label(local: Vec<str>, key: str, file: str, kind: str) -> Option<boo
 }
 
 priv fn label_files(n: Names, id: str, remove: bool) -> Vec<str> needs { Host } fails { Trouble } {
-    if id.len() != 32 || !bs.runner.is_hex(id) { fail foreign(n.mark()) }
     let why = "Cannot update the SELinux file labels for ${n.name}"
-    let local = call(why, ["semanage", "fcontext", "-l", "-C", "-n"])?.split("\n")
+    let local = local_labels(n, id)?
     let changes = ""
     let left: Vec<str> = []
     let apply: Vec<str> = ["restorecon", "-F"]
+    let probes: Vec<str> = ["restorecon", "-RFx"]
     for (path, file, kind) in file_labels(n) {
         if !remove && file == "l" && !is_there(path) { continue }
-        let key = label_key(path, id)
+        let key = label_key(path, id, file == "a")
         let .Some(present) = has_label(local, key, file, kind) else {
             if !remove { fail foreign("SELinux file context $key") }
             left.push("SELinux file context $key")
@@ -60,7 +83,7 @@ priv fn label_files(n: Names, id: str, remove: bool) -> Vec<str> needs { Host } 
         }
         if remove && present { changes.push("fcontext -d -f $file '$key'\n") }
         if !remove && !present { changes.push("fcontext -a -f $file -t $kind '$key'\n") }
-        apply.push(path.clone())
+        if file == "a" { probes.push(path.clone()) } else { apply.push(path.clone()) }
     }
     // One transaction. The usual staging file belongs to root and is cleared on recovery.
     if changes != "" {
@@ -69,6 +92,9 @@ priv fn label_files(n: Names, id: str, remove: bool) -> Vec<str> needs { Host } 
         defer std.sys.Fs.remove(scratch) ?? ()
         let _ = call(why, ["semanage", "import", "-f", scratch.clone()])?
     }
-    if !remove { let _ = call(why, apply)? }
+    if !remove {
+        let _ = call(why, apply)?
+        let _ = call(why, probes)?
+    }
     left
 }

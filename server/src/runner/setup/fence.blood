@@ -98,6 +98,7 @@ priv fn place_helpers(n: Names, a: Account) needs { Host } fails { Trouble } {
 /// move nothing to a place outside of the group of the jobs, because those files are not open to it.
 priv fn open_way(n: Names, a: Account) needs { Host } fails { Trouble } {
     let jobs = "${n.group()}/${n.jobs()}"
+    // At a cold start the fence comes first. The runner orders a reload after the holder starts.
     if !is_there(jobs) { return }
     // The holder of the jobs has just been started.
     for _ in 0..100u64 { if is_there(n.launch()) { break } else { std.sys.Clock.sleep(std.time.millis(100)) } }

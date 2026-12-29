@@ -152,7 +152,10 @@ Description=Rules that keep jobs of Blood Source away from this machine (NAME)
 Documentation=https://github.com/JeffreyVdb/blood-source/blob/main/docs/RUNNERS.md
 Wants=network-online.target
 # The firewall first: loading it often removes the rules of everybody else.
-After=network-online.target nftables.service firewalld.service ufw.service JOBS
+After=network-online.target nftables.service firewalld.service ufw.service
+# The slice may be frozen. Verify the rules and thaw it before systemd starts the holder.
+# The runner reloads the fence in ExecStartPre once the holder can create launch.
+Before=JOBS
 ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
 RequiresMountsFor=BASE/state
 AssertPathExists=BASE/home.disk
