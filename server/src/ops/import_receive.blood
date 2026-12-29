@@ -83,7 +83,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         for f in r.files {
             if !receive_large(s, l, key, f, valid)? { valid = false }
         }
-        receive_discussion(s, key, r)?
+        receive_discussion(s, source, key, r, valid)?
         for upload in r.discussion.uploads {
             if !receive_large(s, l, key, upload.file, valid)? { valid = false }
         }

@@ -133,7 +133,7 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
     if target < 0 { fail cannot_send() }
     defer Disk.import_close(target)
     let uid = std.os.current_euid() ?? fail cannot_send()
-    let temp = Disk.import_work(old, target, work ?? "/tmp/blood-source-import-$uid", data)
+    let temp = Disk.import_work(old, target, work ?? "/tmp/blood-source-import-$uid", data, 0)
     if temp < 0 { fail cannot_send() }
     defer leave_import(temp)
     let dir = "/proc/self/fd/$temp"
@@ -200,7 +200,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
         if done == "copied" || done.starts_with("copied ") {
             result.copied += 1
             for oid in done.split(" ") {
-                if oid != "copied" { result.losses.push("${r.name}: recorded commit $oid was absent.") }
+                if oid != "copied" { result.losses.push("${r.name}: recorded commit $oid was already missing on the old server.") }
             }
         } else { result.problems.push("${r.name}: $done") }
     }

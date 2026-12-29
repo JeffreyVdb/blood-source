@@ -98,7 +98,21 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         let code = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=1 AND ${rights}".scalar<i64>()?
         let wiki = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5 AND ${rights}".scalar<i64>()?
         let visible = sql"SELECT count(DISTINCT type) FROM repo_unit WHERE repo_id=$id AND type IN (2,3) AND ${rights}".scalar<i64>()?
+        // Missing and duplicate units cannot establish public access either.
+        let parts = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (1,2,3,5)".scalar<i64>()?
+        let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
+        if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
+        let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
+        if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
+            plan.repositories[i].board_off = true
+            plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
+        }
         if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
+        if sql"SELECT count(*) FROM pull_request WHERE base_repo_id=$id".scalar<i64>()? > 10000 {
+            plan.repositories[i].decision = "More than 10,000 merge requests"
+            import_problem(mut plan, "${plan.repositories[i].name}: more than 10,000 merge requests.")
+            continue
+        }
         let tips = sql"SELECT CASE WHEN typeof(v.commit_id)='text' THEN substr(v.commit_id,1,65) ELSE '' END AS oid
                 FROM review v JOIN issue i ON v.issue_id=i.id WHERE i.repo_id=$id AND v.commit_id!=''
             UNION SELECT CASE WHEN typeof(p.merge_base)='text' THEN substr(p.merge_base,1,65) ELSE '' END

@@ -8,7 +8,7 @@ pub shareable extern service Disk {
     priv fn import_root(path: [u8]) -> i32 = "bs_system_import_root";
     priv fn import_close(fd: i32) = "bs_system_import_close";
     priv fn import_read(root: i32, path: [u8], mut buf: [u8]) -> i64 = "bs_system_import_read";
-    priv fn import_work(source: i32, target: i32, path: [u8], data: [u8]) -> i32 = "bs_system_import_work";
+    priv fn import_work(source: i32, target: i32, path: [u8], data: [u8], planning: i32) -> i32 = "bs_system_import_work";
     priv fn import_clean(dir: i32) -> i32 = "bs_system_import_clean";
     priv fn import_stage(root: i32, dir: i32, path: [u8], mut stamps: [u64], check: i32) -> i32 = "bs_system_import_stage";
     priv fn import_tree(root: i32, path: [u8]) -> i64 = "bs_system_import_tree";

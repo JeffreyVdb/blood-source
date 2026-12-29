@@ -6,18 +6,21 @@ priv fn sequence(table: str) -> i64 needs { sql.Db } fails { bs.accounts.Problem
     bs.db.number(sql"SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name=$table")?
 }
 
+@derive(sql.Row)
+priv struct OldAuthor { id: i64, original: str }
+
 /// One historical identity across all tables. A later explicit join changes
 /// the display through import_accounts, never the authority of existing rows.
 priv fn historical_people(source: str, key: str, now: i64) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
-    let absent = bs.db.all<Number>(sql"SELECT id FROM (
-        SELECT actor AS id FROM import_rows WHERE storage_key=$key
-        UNION SELECT detail->>'resolver' FROM import_rows WHERE storage_key=$key AND kind='comment' AND code=21)
+    let absent = bs.db.all<OldAuthor>(sql"SELECT id,original FROM (
+        SELECT actor AS id,CASE WHEN actor<0 THEN detail->>'original' ELSE '' END AS original FROM import_rows WHERE storage_key=$key
+        UNION SELECT detail->>'resolver','' FROM import_rows WHERE storage_key=$key AND kind='comment' AND code IN (9,21,27))
         WHERE id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM import_accounts p WHERE p.source=$source AND p.old_id=id
             AND coalesce(p.account_id,p.history_id) IS NOT NULL) LIMIT 10001")?
     if absent.len() > 10000 { fail bad_input() }
     for n in absent {
         let old = n.id
-        let label = if old == 0 { "Unknown author" } else { "Deleted author $old" }
+        let label = if old < 0 { n.original.clone() } else if old == 0 { "Unknown author" } else { "Deleted author $old" }
         let id = bs.db.insert(sql"INSERT INTO accounts(kind,name,name_key,is_private,disabled_at,deleted_at,created_at,updated_at)
             VALUES('person','(history)','',1,$now,$now,$now,$now) RETURNING id", .NameTaken)?
         let _ = bs.db.run(sql"INSERT INTO import_accounts(source,old_id,kind,name,history_id,digest)
@@ -78,13 +81,14 @@ priv fn publish_discussion(source: str, r: OldRepository, key: str, id: i64) nee
     let _ = bs.db.run(sql"INSERT INTO timeline(id,issue_id,kind,actor_id,body,detail,created_at,updated_at)
         SELECT $entry+d.ordinal,$issue+i.ordinal,
             CASE d.code WHEN 1 THEN 'reopened' WHEN 2 THEN 'closed' WHEN 4 THEN 'imported-reference' WHEN 7 THEN 'labelled' WHEN 8 THEN 'milestone'
-                WHEN 9 THEN 'assigned' WHEN 14 THEN 'time-added' WHEN 19 THEN 'dependency' WHEN 22 THEN 'review' WHEN 27 THEN 'review-requested'
+                WHEN 9 THEN 'assigned' WHEN 10 THEN 'renamed' WHEN 14 THEN 'time-added' WHEN 19 THEN 'dependency' WHEN 22 THEN 'review' WHEN 27 THEN 'review-requested'
                 WHEN 28 THEN 'merged' WHEN 29 THEN 'imported-push' WHEN 36 THEN 'pinned' END,
             $by,'',
             CASE d.code WHEN 22 THEN json_object('review',$review+v.ordinal)
                 WHEN 4 THEN json_object('commit',d.detail->>'commit')
                 WHEN 7 THEN json_object('label',l.id,'name',l.name,'color',l.color)
                 WHEN 8 THEN json_object('milestone',$mile+m.ordinal,'title',m.title)
+                WHEN 10 THEN json_object('from',d.title,'to',d.body)
                 WHEN 9 THEN json_object('account',coalesce(u.account_id,u.history_id))
                 WHEN 27 THEN json_object('account',coalesce(u.account_id,u.history_id))
                 WHEN 19 THEN json_object('issue',$issue+b.ordinal)
@@ -95,13 +99,16 @@ priv fn publish_discussion(source: str, r: OldRepository, key: str, id: i64) nee
         LEFT JOIN import_rows m ON m.storage_key=$key AND m.kind='milestone' AND m.old_id=d.detail->>'pin'
         LEFT JOIN import_rows b ON b.storage_key=$key AND b.kind='issue' AND b.old_id=d.detail->>'estimate'
         LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=d.detail->>'resolver'
-        WHERE d.storage_key=$key AND d.kind='comment' AND d.code NOT IN (0,21)")?
+        WHERE d.storage_key=$key AND d.kind='comment' AND d.code NOT IN (0,3,5,6,21)")?
     let _ = bs.db.run(sql"WITH totals AS (SELECT issue,count(*) AS n FROM import_rows WHERE storage_key=$key AND kind='comment' AND code IN (0,21) GROUP BY issue)
         UPDATE issues SET comments=t.n FROM totals t JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=t.issue WHERE issues.id=$issue+i.ordinal")?
-    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original)
-        SELECT id,0,title||char(10,10)||body FROM issues WHERE repository_id=$id AND (instr(title||body,'#') OR instr(title||body,'/'))
-        UNION ALL SELECT t.issue_id,t.id,t.body FROM timeline t JOIN issues i ON i.id=t.issue_id
-            WHERE i.repository_id=$id AND t.kind='comment' AND (instr(t.body,'#') OR instr(t.body,'/'))")?
+    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original,source,old_issue,old_entry)
+        SELECT $issue+ordinal,0,title||char(10,10)||body,$source,old_id,0 FROM import_rows WHERE storage_key=$key AND kind='issue'
+        UNION ALL SELECT $issue+i.ordinal,$entry+d.ordinal,d.body,$source,d.issue,d.old_id
+            FROM import_rows d $on_issue WHERE d.storage_key=$key AND d.kind='comment' AND d.code=0")?
+    let _ = bs.db.run(sql"INSERT INTO import_references(source,old_id,target,old_repository,old_issue,old_entry,closes,actor,created_at)
+        SELECT $source,d.old_id,$issue+i.ordinal,d.number,d.peer,d.detail->>'pin',d.detail->>'edit',$by,d.created
+        FROM import_rows d $on_issue $actor WHERE d.storage_key=$key AND d.kind='comment' AND d.code IN (3,5,6)")?
     publish_reviews(source, key, id, issue, entry, review, line)?
     publish_links(source, key, id, issue, entry, line)?
     publish_uploads(source, r, key, id, issue, entry, review, line)?
@@ -135,6 +142,11 @@ priv fn publish_reviews(source: str, key: str, id: i64, issue: i64, entry: i64, 
         JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=d.peer
         LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=nullif(d.detail->>'resolver',0)
         WHERE d.storage_key=$key AND d.kind='comment' AND d.code=21 ORDER BY d.ordinal")?
+    // Same text, order and separators as bs.reviews.refer.
+    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original)
+        SELECT v.issue_id,v.timeline_id,v.body||coalesce((SELECT char(10,10)||group_concat(c.body,char(10,10) ORDER BY c.id)
+            FROM line_comments c WHERE c.review_id=v.id AND c.deleted_at IS NULL),'')
+        FROM reviews v JOIN issues i ON i.id=v.issue_id WHERE i.repository_id=$id AND v.timeline_id IS NOT NULL")?
     let _ = bs.db.run(sql"INSERT INTO commit_statuses(repository_id,commit_id,context,state,description,creator_id,created_at,historical)
         SELECT $id,d.detail->>'commit',d.title,d.detail->>'color',d.body,$by,d.created,1 FROM import_rows d $actor
         WHERE d.storage_key=$key AND d.kind='commit_status' ORDER BY d.created,d.old_id")?
@@ -195,4 +207,17 @@ priv fn publish_uploads(source: str, r: OldRepository, key: str, id: i64, issue:
         LEFT JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=c.peer AND c.code IN (21,22)
         WHERE d.storage_key=$key AND d.kind='attachment'")?
     if linked != r.discussion.uploads.len().to_i64() { fail mismatch() }
+}
+
+/// The ordinary timeline checks the reader's access to both endpoints.
+/// Historical links are never inputs to mention processing or closing.
+priv fn publish_references(source: str, old: i64, id: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let ready = sql"FROM import_references f JOIN import_repositories m ON m.source=f.source AND m.old_id=f.old_repository
+        JOIN import_texts t ON t.source=f.source AND t.old_issue=f.old_issue AND t.old_entry=f.old_entry
+        JOIN issues i ON i.id=t.issue_id AND i.repository_id=m.repository_id
+        WHERE f.source=$source AND (f.old_repository=$old OR f.target IN (SELECT id FROM issues WHERE repository_id=$id))
+            AND (t.entry=0 OR EXISTS(SELECT 1 FROM timeline e WHERE e.id=t.entry AND e.issue_id=i.id))"
+    let _ = bs.db.run(sql"INSERT INTO issue_references(target_id,from_repository_id,from_issue_id,from_timeline_id,closes,actor_id,created_at,historical)
+        SELECT f.target,m.repository_id,t.issue_id,nullif(t.entry,0),f.closes,f.actor,f.created_at,1 $ready")?
+    let _ = bs.db.run(sql"DELETE FROM import_references WHERE source=$source AND old_id IN (SELECT f.old_id $ready)")?
 }

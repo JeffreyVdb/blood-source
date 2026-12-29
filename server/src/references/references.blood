@@ -81,7 +81,7 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
     let old = baseline.scalar_opt<str>() catch { e => fail bs.work.Failure.Database(e) }
     if old is .Some(original) {
         let earlier = wanted_in(markdown.candidates(original, from.site), from.site)
-        wanted.retain({ w => !earlier.any({ was => was.text == w.text && was.closes == w.closes }) })
+        wanted.retain({ w => !earlier.any({ was => was.text == w.text }) })
     }
     // What each text means, whether `who` may know or not. Nobody is told.
     let closes: std.Map<i64, bool> = std.Map.new()
@@ -95,7 +95,7 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
     let known: std.Set<i64> = std.Set.new()
     for m in visible { let _ = known.insert(m.id) }
     let there: std.Set<i64> = std.Set.new()
-    for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
+    for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE historical=0 AND from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
         let id = old.id
         if closes.lookup(old.target_id) is .Some(now) {
             let _ = there.insert(old.target_id)
@@ -119,7 +119,7 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
 /// close nothing.
 pub fn to_close(who: bs.access.Subject, merge: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     let named = bs.work.all<Target>(sql"SELECT DISTINCT i.id, i.repository_id, i.author_id FROM issue_references f JOIN issues i ON i.id = f.target_id
-        WHERE f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
+        WHERE f.historical=0 AND f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
         AND i.is_merge = 0 AND i.closed_at IS NULL AND ${is_there()} ORDER BY i.id")?
     let out: Vec<i64> = []
     for t in named { if may_close(who, t)? { out.push(t.id) } }
@@ -151,9 +151,9 @@ priv fn list_mentions(who: bs.access.Subject, repository: i64, number: i64, page
             SELECT MIN(f.id) AS id, MAX(f.closes) AS closes $from GROUP BY COALESCE(f.commit_id || ' ' || f.from_repository_id, f.from_issue_id)
         )
         SELECT o.name AS owner, r.name, i.number, i.title, COALESCE(i.is_merge, 0) AS is_merge, i.closed_at IS NOT NULL AS is_closed,
-            m.merged_at IS NOT NULL AS is_merged, f.commit_id AS \"commit\", said.closes, a.name AS \"by\", f.created_at AS at
+            m.merged_at IS NOT NULL AS is_merged, f.commit_id AS \"commit\", said.closes, ${bs.accounts.author_name(sql"f.actor_id")} AS \"by\", f.created_at AS at
         FROM said JOIN issue_references f ON f.id = said.id JOIN repositories r ON r.id = f.from_repository_id JOIN accounts o ON o.id = r.owner_id
-        LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN merge_requests m ON m.issue_id = i.id LEFT JOIN accounts a ON a.id = f.actor_id
+        LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN merge_requests m ON m.issue_id = i.id
         ORDER BY f.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }

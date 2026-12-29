@@ -68,6 +68,7 @@ pub struct OldRepository {
     pub fork: i64,
     pub selected: bool = false,
     pub allowed_public: bool = false,
+    pub board_off: bool = false,
     pub git: str = "",
     pub wiki_git: str = "",
     pub wiki_branch: str = "",
@@ -107,7 +108,7 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     defer Disk.import_close(target)
     let uid = std.os.current_euid() ?? fail import_error("Cannot determine the owner of the snapshot.")
     let path = scratch ?? "/tmp/blood-source-import-$uid"
-    let work = Disk.import_work(old, target, path, data)
+    let work = Disk.import_work(old, target, path, data, if inspect_target { 1 } else { 0 })
     if work == -5 { fail memory_limit() }
     if work < 0 {
         fail Error { what: "Cannot reserve the snapshot directory. Another plan may be running.",
@@ -143,13 +144,24 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
         }
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+    for item in plan.counts {
+        match item.kind {
+            "Notifications" | "Watches" | "Issue watches" | "Read markers" | "Mention markers" | "Stars"
+            | "Email addresses" | "Administrators" | "Account pictures" | "Repository pictures" | "Webhooks" | "Deploy keys"
+            | "Topic links" | "Pull mirrors" | "Push mirrors" => plan.losses.push("${item.kind}: ${item.count} left out."),
+            _ => (),
+        }
+    }
+    let joins = [a.id for a in plan.accounts if a.join != ""]
+    plan.losses.push("Joined people: ${joins.len()}. Local profiles, email, administrator status and account dates stay unchanged.")
+    plan.losses.push("Local settings apply, including merge methods, maintainer editing, time tracking and issue dependencies.")
     plan.limits = [
         "Only a plan. Apply verifies Git and large files before publication. Pictures and release assets are left for later.",
         "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",
         "Check access to code, issues, merge requests, wikis and other repository parts separately (repo_unit).",
         "Confirm the sign-in policy. Environment overrides are invisible to this command.",
         "Join accounts only by explicit choice. Keep unmatched authors as names. Never copy credentials.",
-        "Leave Actions, schedules, mirrors, deploy keys and webhooks off. Secrets need new values.",
+        "Leave Actions and schedules off. Secrets need new values. Review missing protections before allowing writes.",
         "Topics, stars, watches, notifications, mirror settings, old runs and packages must wait for later import stages.",
     ]
     if plan.source_may_be_live {
@@ -314,6 +326,10 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
             if plan.repositories[i].decision != "Copy" { continue }
             let r = plan.repositories[i].clone()
             let discussion = read_discussion(old, found, r, plan.source.starts_with("Forgejo"), { _ => () })?
+            if discussion.refusal != "" {
+                plan.repositories[i].decision = discussion.refusal.clone()
+                import_problem(mut plan, "${r.name}: ${discussion.refusal}.")
+            }
             total += discussion.losses.len() + discussion.notes.len() + discussion.uploads.len()
             if total > 50000 { fail import_error("Too many attachments or losses for one reviewed plan.") }
             for note in discussion.notes { plan.losses.push("${r.name}: $note") }

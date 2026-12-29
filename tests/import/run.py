@@ -109,12 +109,20 @@ def main(top):
     db = example(old)
     cmd = [BINARY, "import", "plan", "--from", old, "--config", old / "app.ini", "--data", new, "--json"]
     try:
+        for number in (4, 5, 6):
+            head = old / f"git/repositories/ada/red.cell.git/refs/pull/{number}/head"
+            head.parent.mkdir(parents=True)
+            head.write_text("a" * 40 + "\n")
         before = contents(old)
         interruptions(top, cmd)
         answer = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
-        assert answer.returncode == 0 and not answer.stderr, answer
+        assert answer.returncode == 3 and not answer.stderr, answer
         assert b"example-never-show" not in answer.stdout
         plan = json.loads(answer.stdout)
+        omitted = plan["repositories"][3]["discussion"]["losses"]
+        assert any("Branch rule" in s and "main" in s for s in omitted)
+        assert any("Tag rule" in s and "v*" in s for s in omitted)
+        assert any("Release" in s and "v1" in s for s in omitted)
         counts = {c["kind"]: c["count"] for c in plan["counts"]}
         assert counts["Issues"] == 2 and counts["Merge requests"] == 3 and counts["Wikis"] == 1
         assert counts["LFS objects"] == 1 and counts["Releases"] == 2 and counts["Missing posters"] == 1
@@ -193,6 +201,25 @@ def publication(top):
     db = example(old)
     try:
         hidden = history(old, db)
+        db.execute("INSERT INTO project VALUES (1,4,'','',0)")
+        db.execute("INSERT INTO project_board VALUES (1,1,'Ideas','',0,1600000000)")
+        db.execute("UPDATE repo_unit SET default_permissions=1 WHERE repo_id=4 AND type=8")
+        db.execute("UPDATE issue SET content='Closes #3 and !5' WHERE id=4")
+        db.execute("UPDATE issue SET original_author='alice',poster_id=1 WHERE id=3")
+        db.execute("UPDATE issue_assignees SET assignee_id=3")
+        db.execute("UPDATE comment SET assignee_id=45 WHERE type=9")
+        db.execute("UPDATE comment SET content='See !5' WHERE type=21 AND issue_id=4")
+        db.execute("UPDATE commit_status SET creator_id=3")
+        db.execute("UPDATE tracked_time SET user_id=3")
+        for ident, kind in ((90, 10), (91, 6)):
+            db.execute("INSERT INTO comment SELECT * FROM comment WHERE id=2")
+            db.execute("""UPDATE comment SET id=?,type=?,issue_id=3,old_title='Before',new_title='Second',
+                          ref_repo_id=4,ref_issue_id=4,ref_comment_id=0,ref_action=1 WHERE rowid=last_insert_rowid()""",
+                       (ident, kind))
+        db.execute("UPDATE attachment SET uploader_id=3 WHERE id=2")
+        db.execute("INSERT INTO issue SELECT * FROM issue WHERE id=2")
+        db.execute('UPDATE issue SET id=700,"index"=2147483646,name="" WHERE rowid=last_insert_rowid()')
+        db.commit()
     finally:
         db.close()
     (old / "app.ini").write_text(CONFIG + "[service]\nREQUIRE_SIGNIN_VIEW=false\n")
@@ -206,10 +233,15 @@ def publication(top):
     call("admin", "person", "create", "alice", "--admin")
     call("admin", "person", "create", "bob")
     make = ["import", "plan", "--work", top / "work", "--from", old, "--config", old / "app.ini",
-            "--join", "Ada=alice", "--join", "Bo=bob", "--with-rights", "--json"]
+            "--join", "Ada=alice", "--join", "Bo=bob", "--with-rights", "--accept-losses", "--json"]
     apply = ["import", "apply", "--work", top / "work", "--plan", plan, "--json"]
     plan.write_bytes(call(*make, "--only", "Ada/Red.Cell"))
     fixture = json.loads(plan.read_bytes())
+    red = fixture["repositories"][3]
+    assert red["board_off"] and red["allowed_public"]
+    assert red["discussion"]["last"] == 6 and any("issue 700" in loss for loss in red["discussion"]["losses"])
+    assert any("earlier migration" in loss for loss in fixture["losses"])
+    assert not any("comment 90" in loss for loss in red["discussion"]["losses"])
     fixture["repositories"][3]["private"] = False
     plan.write_text(json.dumps(fixture))
     call(*apply, status=1)
@@ -252,7 +284,11 @@ def publication(top):
                        FROM teams t JOIN team_repositories tr ON tr.team_id=t.id JOIN team_members m ON m.team_id=t.id
                        JOIN accounts a ON a.id=m.account_id JOIN repositories r ON r.id=tr.repository_id""") == [
                            ("Archive", "bob", 1, 1, 0, 0, 0, 0, 0, 0)]
+        assert rows("SELECT has_board FROM repository_settings JOIN board_columns USING(repository_id)") == [(0,)]
         assert rows("SELECT count(*) FROM reviews WHERE historical=1") == [(3,)]
+        assert rows("""SELECT original FROM import_texts t JOIN reviews r ON r.timeline_id=t.entry
+                       JOIN issues i ON i.id=t.issue_id WHERE i.number=4""") == [("Yes\n\nSee !5",)]
+        assert rows("SELECT name FROM import_accounts WHERE old_id=45 AND history_id IS NOT NULL") == [("Deleted author 45",)]
         assert rows("SELECT count(*) FROM commit_statuses WHERE historical=1") == [(3,)]
         assert rows("SELECT count(*) FROM line_comments") == [(3,)]
         assert rows("SELECT sum(maintainers_may_edit) FROM merge_requests") == [(0,)]
@@ -300,6 +336,17 @@ def publication(top):
         base = "/api/v1/repos/alice/Red.Cell/"
         reply, comments, _ = server.ask("GET", base + "issues/3/comments", **auth)
         assert reply == 200 and comments[0]["user"]["login"] == "" and comments[0]["user"]["full_name"] == "Cy", comments
+        code, issue, _ = server.ask("GET", base + "issues/3", **auth)
+        assert code == 200 and issue["user"]["login"] == "" and issue["user"]["full_name"] == "alice", issue
+        code, statuses, _ = server.ask("GET", base + "commits/main/statuses", **auth)
+        assert code == 200 and all(s["creator"]["full_name"] == "Cy" for s in statuses) and len(statuses) == 3, statuses
+        code, times, _ = server.ask("GET", base + "issues/2/times", **auth)
+        assert code == 200 and times[0]["user_name"] == "Cy", times
+        code, uploads, _ = server.ask("GET", base + "issues/2/assets", **auth)
+        assert code == 200 and uploads[0]["uploader"] == "Cy", uploads
+        call("import", "resolve", "--source", result["source"], "--old-id", "3", "--join", "cy")
+        code, assigned, _ = server.ask("GET", base + "issues?assigned_by=cy", **auth)
+        assert code == 200 and [i["number"] for i in assigned] == [2], assigned
         link = rows("SELECT body FROM issues WHERE number=2")[0][0]
         assert link.startswith("[notes](/attachments/")
         for headers, expected in (({}, 404), (auth, 200)):
@@ -313,10 +360,11 @@ def publication(top):
         assert server.ask("POST", base + "branch_protections", rule, **auth)[0] == 201
         status, result, _ = server.ask("POST", base + "pulls/4/merge", {"Do": "merge"}, **auth)
         assert status == 405 and result["code"] == "approvals-missing", (status, result)
-        change = {"body": "Closes #3 and mentions @bob again"}
+        change = {"body": "See #3 and !5 again"}
         status, reply, _ = server.ask("PATCH", base + "pulls/4", change, **auth)
         assert status == 201, (status, reply)
-        assert not rows("SELECT 1 FROM issue_references")
+        assert rows("SELECT historical,closes FROM issue_references") == [(1, 1)]
+        assert rows("SELECT detail->>'from',detail->>'to' FROM timeline WHERE kind='renamed'") == [("Before", "Second")]
         assert rows("SELECT changed FROM import_repositories WHERE old_id=4") == [(1,)]
         assert contents(old) == before
         assert json.loads(call("doctor", "--json"))["ok"]
@@ -324,7 +372,7 @@ def publication(top):
         server.stop()
     server = accounts.Server(new, **os.environ)
     try:
-        for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes", "issue_references"):
+        for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes"):
             assert not rows(f"SELECT 1 FROM {table}"), table
         assert rows("SELECT closed_at FROM issues WHERE number=3") == [(None,)]
         assert not rows("SELECT 1 FROM tasks WHERE kind IN ('merge.hold','merge.follow','merge.auto') AND subject!=''")

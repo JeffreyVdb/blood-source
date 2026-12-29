@@ -7,6 +7,7 @@ pub struct Discussion {
     pub digest: str = "",
     pub count: u64 = 0,
     pub last: i64 = 0,
+    pub refusal: str = "",
     pub uploads: Vec<OldUpload> = [],
     pub losses: Vec<str> = [],
     pub notes: Vec<str> = [],
@@ -42,11 +43,13 @@ priv fn old_lines(table: str, fields: str, scope: sql.Query) -> sql.Query {
         let pair = field.split("=")
         let key = pair[0]
         let column = if pair.len() == 2 { pair[1].clone() } else { key.clone() }
-        let value = sql"x.${sql.ident(column)}"
+        let value = if table == "comment" && column == "content" {
+            sql"CASE WHEN x.type IN (4,29) THEN '' ELSE x.content END"
+        } else { sql"x.${sql.ident(column)}" }
         values.push(sql"$key,$value")
         let texts: Vec<str> = ["title", "body", "original", "color", "branch", "commit", "base", "merged", "patch", "uuid"]
         if texts.contains(key) {
-            let maximum: i64 = if key == "body" || key == "patch" { 65536 } else { 1024 }
+            let maximum: i64 = if key == "body" || key == "patch" { 65536 } else if column == "tree_path" { 4096 } else { 1024 }
             guards.push(sql"typeof($value)='text' AND length(cast($value AS blob))<=$maximum AND instr($value,char(0))=0")
         } else { guards.push(sql"typeof($value)='integer'") }
     }
@@ -79,7 +82,11 @@ priv fn discussion_queries(r: OldRepository, forgejo: bool) -> Vec<(str, sql.Que
             sql"x.base_repo_id=$id AND $on_issue"),
         ("issue", "$issue $times due=deadline_unix closed=closed_unix locked=is_locked $extras", here.clone()),
         ("review", "id issue=issue_id actor=reviewer_id peer=reviewer_team_id code=type original=original_author body=content commit=commit_id stale dismissed $times", on_issue.clone()),
-        ("comment", "$note $times $events", sql"$on_issue AND x.type IS NOT 21"),
+        ("comment", "$note $times $events", sql"$on_issue AND (x.type IS NULL OR x.type NOT IN (3,5,6,10,21))"),
+        ("comment", "id issue=issue_id actor=poster_id code=type original=original_author title=old_title body=new_title $times",
+            sql"$on_issue AND x.type=10"),
+        ("comment", "id issue=issue_id actor=poster_id code=type original=original_author number=ref_repo_id peer=ref_issue_id pin=ref_comment_id edit=ref_action $times",
+            sql"$on_issue AND x.type IN (3,5,6)"),
         ("comment", "$note $times $lines", sql"$on_issue AND x.type IS 21"),
         ("issue_label", "id issue=issue_id peer=label_id", on_issue.clone()),
         ("issue_assignees", "id issue=issue_id actor=assignee_id", on_issue.clone()),
@@ -114,10 +121,12 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: b
 } fails { Error, E } {
     let result = Discussion {}
     let valid = history()
+    let heads: Vec<i64> = []
     let hash = std.crypto.Sha256.new()
     let limit = import_error("Discussion too large to import safely. Check the per-repository limits.")
     let scanned: u64 = 0
     let activity: u64 = 0
+    let foreign_rows: u64 = 0
     let size: u64 = 0
     for (kind, query) in discussion_queries(r, forgejo) {
         let cursor: i64 = 0
@@ -136,13 +145,18 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: b
                 cursor = line.cursor
                 let reason = "invalid fields"
                 if (try std.json.decode<OldEntry>(line.entry)) is .Ok(row) {
-                    if (kind == "issue" || kind == "issue_index") && row.number > result.last && row.number < 2147483647 {
-                        result.last = row.number
-                    }
                     reason = check_entry(mut valid, row, r)
+                    if reason == "" && (kind == "issue" || kind == "issue_index") && row.number > result.last { result.last = row.number }
+                    if reason == "" && row.original != "" { foreign_rows += 1 }
+                    if reason == "" && kind == "issue" && row.code == 1 {
+                        heads.push(row.number)
+                    }
                     if reason == "" && kind == "comment" && (row.code == 4 || row.code == 29) { activity += 1 }
-                    if reason == "" && kind == "project" {
-                        result.notes.push("Board ${row.id}: no separate project name or description here.")
+                    if reason == "" && kind == "comment" && (row.code == 3 || row.code == 5 || row.code == 6) && row.number != r.id {
+                        result.notes.push("Reference ${row.id} will appear only after importing its source in repository ${row.number}.")
+                    }
+                    if reason == "" && kind == "project" && (row.title != "" || row.body != "") {
+                        result.losses.push("Board ${row.id}: no separate project name or description here.")
                     }
                     if reason == "" && kind == "pull_request" && row.peer != r.id {
                         result.notes.push("Merge request for issue ${row.issue}: detached head from repository ${row.peer}.")
@@ -160,7 +174,15 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: b
                     result.losses.push("$kind ${line.old_id} (row $cursor): $reason")
                     continue
                 }
-                if batch.len() + line.entry.len() >= IMPORT_MESSAGE - 4 { fail limit }
+                if line.entry.len() > IMPORT_MESSAGE - 4 { fail limit }
+                if batch.len() + line.entry.len() > IMPORT_MESSAGE - 4 {
+                    batch = "[$batch]"
+                    size += batch.len()
+                    if size > DISCUSSION_BYTES { fail limit }
+                    hash.update(std.bytes.of_str(batch))
+                    send(batch)?
+                    batch = ""
+                }
                 if batch != "" { batch.push(",") }
                 batch.push(line.entry)
                 result.count += 1
@@ -175,10 +197,64 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: b
             if rows.len() < 128 { break }
         }
     }
+    result.refusal = missing_heads(root, paths, r, heads)?
     let id = r.id
     let links = sql"SELECT count(*) FROM commit_status WHERE repo_id=$id AND target_url!=''".scalar<i64>() catch { _ => fail cannot_send() }
+    if foreign_rows > 0 { result.notes.push("$foreign_rows records from an earlier migration retain author names only.") }
     if activity > 0 { result.notes.push("$activity commit or push entries kept without old HTML or push payloads.") }
-    if links != 0 { result.notes.push("$links historical status links left out.") }
+    if links != 0 { result.losses.push("$links historical status links left out.") }
+    deferred_features(id, mut result) catch { _ => fail import_error("Cannot report rules or releases in ${r.name}.") }
     result.digest = std.enc.hex_str(hash.finish())
     result
+}
+
+/// Loose refs take precedence. A packed head is enough too. The receiver
+/// checks the objects and their types in the new bare repository.
+priv fn missing_heads(root: i32, paths: OldPaths, r: OldRepository, heads: Vec<i64>) -> str needs { Disk } fails { Error } {
+    if heads.is_empty() { return "" }
+    if heads.len() > 10000 { return "More than 10,000 merge requests" }
+    let dir = "${paths.repositories}/${bs.names.key(r.name)}.git"
+    let hash = bs.vcs.hash_named(r.format) ?? fail cannot_send()
+    let missing: std.Set<str> = std.Set.new()
+    let buf = std.bytes.Bytes.zeroed(1100)
+    for n in heads {
+        let name = "refs/pull/$n/head"
+        let size = Disk.import_read(root, "$dir/$name", mut buf.slice_mut(0, buf.len()))
+        if size == -2 { missing.insert(name); continue }
+        if size <= 0 { return "Cannot read $name" }
+        let text = std.bytes.to_str(buf.view_range(0, size.to_u64())) catch { _ => fail cannot_send() }
+        if !oid_for(text.trim(), hash) { return "Invalid $name" }
+    }
+    if missing.is_empty() { return "" }
+    let packed = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
+    let size = Disk.import_read(root, "$dir/packed-refs", mut packed.slice_mut(0, packed.len()))
+    if size > 0 {
+        let text = std.bytes.to_str(packed.view_range(0, size.to_u64())) catch { _ => fail cannot_send() }
+        for line in text.lines() {
+            if !line.contains(" refs/pull/") { continue }
+            let pair = line.split(" ")
+            if pair.len()==2 && oid_for(pair[0], hash) { missing.remove(pair[1]) }
+        }
+    }
+    for name in missing.items_view() { return "Missing merge request head $name" }
+    ""
+}
+
+@derive(sql.Row)
+priv struct LeftOut { id: i64, name: str }
+
+/// These records must never disappear behind an apparently successful copy.
+priv fn deferred_features(id: i64, mut result: Discussion) needs { sql.Db } fails { sql.Error } {
+    for (kind, query) in [
+        ("Branch rule", sql"SELECT id,substr(branch_name,1,1024) AS name FROM protected_branch WHERE repo_id=$id"),
+        ("Tag rule", sql"SELECT id,substr(name_pattern,1,1024) AS name FROM protected_tag WHERE repo_id=$id"),
+        ("Release", sql"SELECT id,substr(tag_name,1,1024) AS name FROM release WHERE repo_id=$id AND is_tag=0"),
+    ] {
+        for row in sql"$query ORDER BY id LIMIT 10001".query_as<LeftOut>()? {
+            if result.losses.len() >= 10000 { fail sql.Error.Internal }
+            result.losses.push("$kind ${row.id} (${bs.system.visible_line(row.name)}): left out.")
+        }
+    }
+    let files = sql"SELECT count(*) FROM attachment WHERE repo_id=$id AND release_id!=0".scalar<i64>()?
+    if files > 0 { result.losses.push("$files release files left out.") }
 }
