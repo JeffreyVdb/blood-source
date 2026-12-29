@@ -318,11 +318,14 @@ def publication(top):
             if at == "2":
                 keys = rows("SELECT storage_key FROM import_staging ORDER BY storage_key")
                 assert len(keys) == 2
-                staged = contents(new / "repositories")
+                # Listing the parent directories can update their access times.
+                trees = [new / "repositories" / key[:2] / (key + ".git") for key, in keys]
+                staged = [contents(tree) for tree in trees]
                 report = call("doctor", "--json", status=3).decode()
                 assert "unfinished import" in report and all(key in report for key, in keys), report
                 assert "No repository in the database uses" not in report
-                assert contents(new / "repositories") == staged and rows("SELECT storage_key FROM import_staging ORDER BY storage_key") == keys
+                assert [contents(tree) for tree in trees] == staged
+                assert rows("SELECT storage_key FROM import_staging ORDER BY storage_key") == keys
         finally:
             server.stop()
     server = accounts.Server(new, **os.environ)
