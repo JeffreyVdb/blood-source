@@ -1,0 +1,102 @@
+/// Signed proxy route for external images and badges in Markdown.
+namespace bs.web.images
+
+/// Route pattern served by this module (used by access logging to redact secrets/targets).
+pub const ROUTE: str = "/api/blood-source/v1/image/{signature}/{target}"
+
+priv const IMAGE: u32 = 1
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [bs.web.Route { method: .Get, path: ROUTE, id: IMAGE }]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    if id != IMAGE { return }
+    let signature = call.param(0) ?? ""
+    let target = call.param(1) ?? ""
+    let cached = bs.images.ImageProxy.lookup_cached(signature, target) catch {
+        p => {
+            reply_problem(mut call, p)?
+            return
+        },
+    }
+    let img = match move cached {
+        .Some(hit) => move hit,
+        .None => {
+            // Move upstream fetches to the dedicated Image lane so slow hosts never stall Short or Download.
+            call.move_to(.Image)?
+            bs.images.ImageProxy.fetch(signature, target) catch {
+                p => {
+                    reply_problem(mut call, p)?
+                    return
+                },
+            }
+        },
+    }
+    let quoted = "\"${img.etag}\""
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("ETag", quoted)
+    let _ = headers.set("Cache-Control", if img.max_age == 0 { "private, no-store" } else { "private, max-age=${img.max_age}" })
+    let _ = headers.set("X-Content-Type-Options", "nosniff")
+    let _ = headers.set("Referrer-Policy", "no-referrer")
+    let _ = headers.set("Cross-Origin-Resource-Policy", "same-origin")
+    let _ = headers.set("Content-Disposition", "inline")
+    let _ = headers.set("Content-Security-Policy", if img.is_svg { bs.web.NOTHING_RUNS_IN_SVG } else { bs.web.NOTHING_RUNS })
+    if matches_etag(call.header_list("If-None-Match"), img.etag) {
+        bs.images.Fetched.release(move img)
+        call.start_sized(304, headers, 0)?
+        call.finish()?
+        return
+    }
+    let _ = headers.set("Content-Type", img.content_type)
+    if call.method() is .Head {
+        let len = img.body_len
+        bs.images.Fetched.release(move img)
+        call.start_sized(200, headers, len)?
+        call.finish()?
+        return
+    }
+    let start = img.body_from
+    let len = img.body_len
+    let res = img.body.with { bytes =>
+        let from = std.num.min(start, bytes.len())
+        let end = std.num.min(std.u64.saturating_add(from, len), bytes.len())
+        // slice: byte slice bounded by from <= end <= bytes.len().
+        try call.reply_with_headers(200, headers, bytes[from..end])
+    }
+    bs.images.Fetched.release(move img)
+    res?
+}
+
+priv fn reply_problem(mut call: httpd.Call, p: bs.images.Problem) needs { httpd.Io } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Cache-Control", "no-store")
+    let _ = headers.set("X-Content-Type-Options", "nosniff")
+    let _ = headers.set("Referrer-Policy", "no-referrer")
+    if p is .TooBusy {
+        let _ = headers.set("Retry-After", "${bs.images.RETRY_AFTER_SECONDS}")
+    }
+    call.start_sized(status_of(p), headers, 0)?
+    call.finish()?
+}
+
+priv fn status_of(p: bs.images.Problem) -> u16 {
+    match p {
+        .Disabled | .Blocked | .UpstreamFailed => 404,
+        .InvalidSignature => 403,
+        .TooLarge => 413,
+        .UnsupportedType => 415,
+        .TooBusy => 503,
+    }
+}
+
+priv fn matches_etag(header: Option<str>, tag: str) -> bool {
+    let .Some(raw) = header else { return false }
+    let quoted = "\"$tag\""
+    let weak = "W/\"$tag\""
+    for part in raw.split(",") {
+        let item = part.trim()
+        if item == "*" || item == quoted || item == weak { return true }
+    }
+    false
+}

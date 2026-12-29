@@ -1,0 +1,279 @@
+/// Dedicated bounded LRU cache for proxied external images, isolated from [[bs.browse.Cache]].
+namespace bs.images
+
+/// No slot in the LRU chain.
+priv const CACHE_NONE: u64 = 0xffff_ffff
+/// Overhead accounted per cached entry besides its key and shared value bytes.
+priv const CACHE_OVERHEAD: u64 = 160
+
+/// Compact binary cache entry format:
+///   [version: u8 = 1][expires_at_ns: u64 BE][kind: u8]
+/// Negative entries stop here (kind: 1 = Blocked, 2 = TooLarge, 3 = UnsupportedType, 4 = UpstreamFailed).
+/// Positive entries (kind = 0) continue with:
+///   [is_svg: u8][max_age: u64 BE][ct_len: u16 BE][content_type][etag: 32 bytes][body]
+priv const CACHE_VERSION: u8 = 1
+priv const CACHE_HEAD: u64 = 10
+priv const CACHE_OK_HEAD: u64 = 21
+priv const CACHE_OK: u8 = 0
+priv const CACHE_BLOCKED: u8 = 1
+priv const CACHE_TOO_LARGE: u8 = 2
+priv const CACHE_UNSUPPORTED: u8 = 3
+priv const CACHE_UPSTREAM: u8 = 4
+
+priv linear struct ImageShelf {
+    priv places: std.Map<str, u64>,
+    priv keys: Vec<str>,
+    priv values: Vec<Option<std.sync.Shared<Vec<u8>>>>,
+    priv lens: Vec<u64>,
+    priv newer: Vec<u64>,
+    priv older: Vec<u64>,
+    priv empty: Vec<u64>,
+    priv newest: u64,
+    priv oldest: u64,
+    priv bytes: u64,
+    priv limit: u64,
+    priv entries: u64,
+}
+
+priv fn new_image_cache(limit: u64) -> std.sync.Shared<std.sync.Mutex<ImageShelf>> {
+    std.sync.Shared.new_mutex<ImageShelf>(ImageShelf {
+        places: std.Map.new(),
+        keys: [],
+        values: Vec.new_linear<Option<std.sync.Shared<Vec<u8>>>>(),
+        lens: [],
+        newer: [],
+        older: [],
+        empty: [],
+        newest: CACHE_NONE,
+        oldest: CACHE_NONE,
+        bytes: 0,
+        limit,
+        entries: 0,
+    })
+}
+
+priv fn drop_image_cache(move cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>) {
+    std.sync.Shared.release_mutex_with(move cache) { move s => clear_image_shelf(move s) }
+}
+
+priv fn clear_image_shelf(move s: ImageShelf) {
+    let ImageShelf { values, .. } = move s
+    for val in move values {
+        if move val is .Some(v) { std.sync.Shared.release(move v) }
+    }
+}
+
+priv fn cache_weight(key_len: u64, value_len: u64) -> u64 {
+    std.u64.saturating_add(std.u64.saturating_add(key_len * 2, value_len), CACHE_OVERHEAD)
+}
+
+priv fn ImageShelf.get_shared(mut s: ImageShelf, key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+    let .Some(at) = s.places.lookup_str(key) else { return .None }
+    if s.newest != at {
+        s.unlink(at)
+        s.link(at)
+    }
+    if s.values[at] is .Some(val) { .Some(val.share()) } else { .None }
+}
+
+priv fn ImageShelf.put_shared(mut s: ImageShelf, key: str, move value: std.sync.Shared<Vec<u8>>, max_entry: u64) {
+    let value_len = value.with { b => b.len() }
+    let need = cache_weight(key.len(), value_len)
+    if s.limit == 0 || need > s.limit || value_len > max_entry {
+        std.sync.Shared.release(move value)
+        return
+    }
+    if s.places.lookup_str(key) is .Some(before) { s.drop(before) }
+    while s.bytes + need > s.limit && s.oldest != CACHE_NONE {
+        s.drop(s.oldest)
+    }
+    if s.bytes + need > s.limit {
+        std.sync.Shared.release(move value)
+        return
+    }
+    let at = if (try s.empty.pop()) is .Ok(free) {
+        s.keys[free] = key.clone()
+        s.lens[free] = value_len
+        s.newer[free] = CACHE_NONE
+        s.older[free] = CACHE_NONE
+        if std.mem.replace(mut s.values[free], Option<std.sync.Shared<Vec<u8>>>.Some(move value)) is .Some(old) {
+            std.sync.Shared.release(move old)
+        }
+        free
+    } else {
+        s.keys.push(key.clone())
+        s.lens.push(value_len)
+        s.newer.push(CACHE_NONE)
+        s.older.push(CACHE_NONE)
+        s.values.push_linear(Option<std.sync.Shared<Vec<u8>>>.Some(move value))
+        s.values.len_linear() - 1
+    }
+    s.places.insert(key.clone(), at)
+    s.link(at)
+    s.bytes += need
+    s.entries += 1
+}
+
+priv fn ImageShelf.drop(mut s: ImageShelf, at: u64) {
+    s.unlink(at)
+    let key = s.keys[at].clone()
+    let len = s.lens[at]
+    s.bytes = std.u64.saturating_sub(s.bytes, cache_weight(key.len(), len))
+    s.entries -= 1
+    s.places.remove(key)
+    s.keys[at] = ""
+    s.lens[at] = 0
+    s.newer[at] = CACHE_NONE
+    s.older[at] = CACHE_NONE
+    if std.mem.replace(mut s.values[at], Option<std.sync.Shared<Vec<u8>>>.None) is .Some(val) {
+        std.sync.Shared.release(move val)
+    }
+    s.empty.push(at)
+}
+
+priv fn ImageShelf.unlink(mut s: ImageShelf, at: u64) {
+    let (newer, older) = (s.newer[at], s.older[at])
+    if newer == CACHE_NONE { s.newest = older } else { s.older[newer] = older }
+    if older == CACHE_NONE { s.oldest = newer } else { s.newer[older] = newer }
+}
+
+priv fn ImageShelf.link(mut s: ImageShelf, at: u64) {
+    s.newer[at] = CACHE_NONE
+    s.older[at] = s.newest
+    if s.newest != CACHE_NONE { s.newer[s.newest] = at }
+    s.newest = at
+    if s.oldest == CACHE_NONE { s.oldest = at }
+}
+
+priv fn push_u64_be(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte(((v >> 56) & 0xff).to_u8())
+    buf.push_byte(((v >> 48) & 0xff).to_u8())
+    buf.push_byte(((v >> 40) & 0xff).to_u8())
+    buf.push_byte(((v >> 32) & 0xff).to_u8())
+    buf.push_byte(((v >> 24) & 0xff).to_u8())
+    buf.push_byte(((v >> 16) & 0xff).to_u8())
+    buf.push_byte(((v >> 8) & 0xff).to_u8())
+    buf.push_byte((v & 0xff).to_u8())
+}
+
+priv fn push_u16_be(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte(((v >> 8) & 0xff).to_u8())
+    buf.push_byte((v & 0xff).to_u8())
+}
+
+priv fn read_u64_be(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 56) | (b[at + 1].to_u64() << 48) | (b[at + 2].to_u64() << 40) | (b[at + 3].to_u64() << 32)
+        | (b[at + 4].to_u64() << 24) | (b[at + 5].to_u64() << 16) | (b[at + 6].to_u64() << 8) | b[at + 7].to_u64()
+}
+
+priv fn read_u16_be(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 8) | b[at + 1].to_u64()
+}
+
+priv fn put_negative(cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>, key: str, p: Problem, now: u64) {
+    let kind: u8 = match p {
+        .Blocked => CACHE_BLOCKED,
+        .TooLarge => CACHE_TOO_LARGE,
+        .UnsupportedType => CACHE_UNSUPPORTED,
+        .UpstreamFailed => CACHE_UPSTREAM,
+        .Disabled | .InvalidSignature | .TooBusy => return,
+    }
+    let expires = std.u64.saturating_add(now, NEGATIVE_CACHE_SECONDS * 1_000_000_000)
+    let buf = std.bytes.Bytes.with_capacity(CACHE_HEAD)
+    buf.push_byte(CACHE_VERSION)
+    push_u64_be(mut buf, expires)
+    buf.push_byte(kind)
+    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
+    cache.with_mutex({ mut s => s.put_shared(key, move shared, CACHE_HEAD) })
+}
+
+/// Packs a cacheable response into one shared buffer, inserts a share into `cache`, and returns a
+/// zero-copy [[Fetched]] pointing directly at the body slice.
+priv fn store_positive(
+    cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>,
+    key: str,
+    content_type: str,
+    is_svg: bool,
+    etag: str,
+    max_age: u64,
+    may_cache: bool,
+    move body: std.bytes.Bytes,
+    now: u64,
+) -> Fetched {
+    let body_len = body.len()
+    let fits_cache = may_cache && max_age > 0 && body_len <= MAX_CACHED_BODY
+        && content_type.len() <= 65_535 && etag.len() == 32
+    if fits_cache {
+        let expires = std.u64.saturating_add(now, max_age * 1_000_000_000)
+        let header_len = CACHE_OK_HEAD + content_type.len() + 32
+        let buf = std.bytes.Bytes.with_capacity(header_len + body_len)
+        buf.push_byte(CACHE_VERSION)
+        push_u64_be(mut buf, expires)
+        buf.push_byte(CACHE_OK)
+        buf.push_byte(if is_svg { 1u8 } else { 0u8 })
+        push_u64_be(mut buf, max_age)
+        push_u16_be(mut buf, content_type.len())
+        buf.push_str(content_type)
+        buf.push_str(etag)
+        buf.push_bytes(body.view_of())
+        let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
+        let max_entry = header_len + MAX_CACHED_BODY
+        let keep = shared.share()
+        cache.with_mutex({ mut s => s.put_shared(key, move keep, max_entry) })
+        return Fetched { content_type: content_type.clone(), is_svg, etag: etag.clone(), max_age, body: move shared, body_from: header_len, body_len }
+    }
+    let raw = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move body))
+    Fetched { content_type: content_type.clone(), is_svg, etag: etag.clone(), max_age: if may_cache { max_age } else { 0 }, body: move raw, body_from: 0, body_len }
+}
+
+priv enum DecodedMeta {
+    Ok { content_type: str, is_svg: bool, etag: str, max_age: u64, body_from: u64, body_len: u64 },
+    Err(Problem),
+    Expired,
+}
+
+priv fn get_cached(cache: std.sync.Shared<std.sync.Mutex<ImageShelf>>, key: str, now: u64) -> Option<Result<Fetched, Problem>> {
+    let got = cache.with_mutex({ mut s => s.get_shared(key) })
+    let .Some(shared) = move got else { return .None }
+    let meta = shared.with { bytes => decode_meta(bytes, now) }
+    match meta {
+        .Ok { content_type, is_svg, etag, max_age, body_from, body_len } =>
+            .Some(.Ok(Fetched { content_type, is_svg, etag, max_age, body: move shared, body_from, body_len })),
+        .Err(p) => {
+            std.sync.Shared.release(move shared)
+            .Some(.Err(p))
+        },
+        .Expired => {
+            std.sync.Shared.release(move shared)
+            .None
+        },
+    }
+}
+
+priv fn decode_meta(b: [u8], now: u64) -> DecodedMeta {
+    if b.len < CACHE_HEAD || b[0] != CACHE_VERSION { return .Expired }
+    let expires = read_u64_be(b, 1)
+    if now >= expires { return .Expired }
+    match b[9] {
+        CACHE_OK => {
+            if b.len < CACHE_OK_HEAD { return .Expired }
+            let is_svg = b[10] != 0
+            let stored_max_age = read_u64_be(b, 11)
+            let ct_len = read_u16_be(b, 19)
+            if CACHE_OK_HEAD + ct_len + 32 > b.len { return .Expired }
+            let ct_end = CACHE_OK_HEAD + ct_len
+            let etag_end = ct_end + 32
+            // slice: bounded by CACHE_OK_HEAD <= ct_end <= etag_end <= b.len.
+            let content_type = (try std.text.from_utf8_slice(b[CACHE_OK_HEAD..ct_end])).ok() ?? return .Expired
+            // slice: bounded by ct_end <= etag_end <= b.len.
+            let etag = (try std.text.from_utf8_slice(b[ct_end..etag_end])).ok() ?? return .Expired
+            let max_age = if stored_max_age == 0 { DEFAULT_CACHE_SECONDS } else { stored_max_age }
+            .Ok { content_type, is_svg, etag, max_age, body_from: etag_end, body_len: b.len - etag_end }
+        },
+        CACHE_BLOCKED => .Err(.Blocked),
+        CACHE_TOO_LARGE => .Err(.TooLarge),
+        CACHE_UNSUPPORTED => .Err(.UnsupportedType),
+        CACHE_UPSTREAM => .Err(.UpstreamFailed),
+        _ => .Expired,
+    }
+}
