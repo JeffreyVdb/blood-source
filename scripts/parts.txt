@@ -116,3 +116,7 @@ required file scripts/check-storage
 required file tests/ops/interruptions.py
 required file tests/web/daily.mjs
 required file scripts/pull-test-image
+required file tools/compare-import
+required file tests/compare_import/run.py
+required file tests/compare_import/observations.json
+required file tests/compare_import/new.sql
