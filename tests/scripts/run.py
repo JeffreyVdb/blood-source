@@ -183,6 +183,105 @@ signal.pause()
         r = self.run_it("scripts/check", "test", "asan", "tsan")
         self.fails(r, "FAILED: scripts/check test asan tsan")
 
+    def test_local_check_routing_and_vm_gating(self):
+        sys.path.insert(0, str(ROOT / "scripts/lib"))
+        import check_local
+        saved = {k: os.environ.pop(k) for k in ("CHECK_DATE", "CHECK_VM", "EXTERNAL_SUITES") if k in os.environ}
+        try:
+            # Only clearly non-VM paths may skip the disposable guest; clean main and code/script/test edits run it.
+            self.assertFalse(check_local.needs_vm(["docs/CI.md", "web/src/App.tsx", "ui/blood.css", "locales/en-GB.po", "bench/README.md", "design/colors.json", "README.md"]))
+            self.assertTrue(check_local.needs_vm([]))
+            self.assertTrue(check_local.needs_vm(None))
+            for path in (
+                "install.sh", "server/src/worker/jobs.blood", "server/src/web/issues.blood",
+                "pkg/csqlite/src/csqlite.blood", "scripts/build-helpers", "tests/accounts/run.py", "web/package-lock.json",
+            ):
+                self.assertTrue(check_local.needs_vm([path]), path)
+
+            # Combined slot + VM memory budget never oversubscribes host RAM.
+            self.assertEqual(check_local.memory_budget(16, 8), (1, 7, 1))
+            self.assertEqual(check_local.memory_budget(24, 16), (1, 7, 1))
+            self.assertEqual(check_local.memory_budget(31, 32), (2, 7, 1))
+            self.assertEqual(check_local.memory_budget(36, 32), (2, 7, 2))
+            self.assertEqual(check_local.memory_budget(48, 32), (3, 7, 2))
+
+            need_web, targets, suites, need_blood = check_local.fast_targets(["server/src/worker/jobs.blood", "tests/lfs/full_disk.py"])
+            self.assertFalse(need_web)
+            self.assertTrue(need_blood)
+            self.assertEqual(targets, ["server/src/worker"])
+            self.assertEqual(suites, ["lfs", "worker"])
+
+            # server/src/web maps to repos (not browser web), keeping need_web False.
+            need_web, targets, suites, need_blood = check_local.fast_targets(["server/src/web/signin.blood", "pkg/http/src/http.blood"])
+            self.assertFalse(need_web)
+            self.assertTrue(need_blood)
+            self.assertEqual(targets, ["pkg/http", "server/src/web"])
+            self.assertEqual(suites, ["httpd", "repos"])
+
+            self.assertEqual(check_local.parse_args(["--fast"]), (False, "fast", "auto"))
+            self.assertEqual(check_local.parse_args(["--inside", "--vm"]), (True, "full", "on"))
+            self.assertEqual(check_local.parse_args(["--no-vm"]), (False, "full", "off"))
+        finally:
+            os.environ.update(saved)
+            sys.path.remove(str(ROOT / "scripts/lib"))
+
+    def test_pack_web_preserves_mtime_and_packed_web_checks_content(self):
+        self.write("THIRD-PARTY-NOTICES.md", "MIT\n")
+        self.write("web/dist/index.html", "<!doctype html><title>x</title>\n")
+        self.write("web/dist/assets/app.js", "console.log(1);\n")
+        r1 = self.run_it("scripts/pack-web")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        inc = self.dir / "server/generated/web.inc"
+        stamp = self.dir / "build/web.packed"
+        self.assertTrue(inc.is_file() and stamp.is_file())
+        self.assertTrue(stamp.read_text(encoding="utf-8").startswith("packed "))
+        os.utime(inc, (1_700_000_000, 1_700_000_000))
+        r2 = self.run_it("scripts/pack-web")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("(unchanged)", r2.stdout)
+        self.assertEqual(int(inc.stat().st_mtime), 1_700_000_000)
+
+        # Fake blood + installer/helper scripts so scripts/build --packed-web stops right after the guard.
+        version = re.search(r'toolchain:\s*"([^"]+)"', (self.dir / "workspace.blood").read_text())[1]
+        home = self.dir / "home"
+        blood = home / ".blood" / "toolchains" / f"v{version}" / "blood"
+        blood.parent.mkdir(parents=True)
+        blood.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        blood.chmod(0o755)
+        for name in ("scripts/pack-helper", "scripts/pack-installer", "scripts/sysroot"):
+            p = self.dir / name
+            p.write_text("#!/bin/sh\necho /tmp\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        def build_packed():
+            return self.run_it("scripts/build", "--packed-web", HOME=str(home), BLOOD_SOURCE_CACHE=str(home / "cache"))
+
+        # Valid packed content succeeds.
+        self.assertEqual(build_packed().returncode, 0)
+
+        # Stale asset edit (even with older mtime) is refused.
+        asset = self.dir / "web/dist/assets/app.js"
+        asset.write_text("console.log(2);\n", encoding="utf-8")
+        os.utime(asset, (1_600_000_000, 1_600_000_000))
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Re-packing makes it valid again; editing THIRD-PARTY-NOTICES.md is refused.
+        self.assertEqual(self.run_it("scripts/pack-web").returncode, 0)
+        self.assertEqual(build_packed().returncode, 0)
+        self.write("THIRD-PARTY-NOTICES.md", "MIT + Apache\n")
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Direct tampering with web.inc is refused.
+        self.assertEqual(self.run_it("scripts/pack-web").returncode, 0)
+        inc.write_text(inc.read_text(encoding="utf-8") + "\n/* tampered */\n", encoding="utf-8")
+        self.fails(build_packed(), "not packed or is out of date")
+
+        # Placeholder from --empty is always refused even when web/dist/index.html exists.
+        self.assertEqual(self.run_it("scripts/pack-web", "--empty").returncode, 0)
+        self.assertEqual(stamp.read_text(encoding="utf-8").strip(), "empty")
+        self.fails(build_packed(), "not packed or is out of date")
+        self.assertGreater(stamp.stat().st_mtime, 1_700_000_000)
+
 
 CACHE = """      - uses: actions/cache{which}@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -378,6 +477,46 @@ class Release(Case):
             # As GitHub calls it for "shell: bash".
             r = self.run_it("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step, PATH=f"{self.dir}/tools:{os.environ['PATH']}", TARGET="linux-x64")
             self.assertEqual(r.returncode == 0, answers, r.stdout + r.stderr)
+
+
+class TrimObjects(Case):
+    def test_caps_k2_objects_and_keeps_receipts(self):
+        version = re.search(r'toolchain:\s*"([^"]+)"', (self.dir / "workspace.blood").read_text())[1]
+        home = self.dir / "home"
+        blood = home / ".blood" / "toolchains" / f"v{version}" / "blood"
+        blood.parent.mkdir(parents=True)
+        blood.write_text('#!/bin/sh\necho "$@" >> "$HOME/blood.log"\n', encoding="utf-8")
+        blood.chmod(0o755)
+
+        k2 = self.dir / "build" / "db" / "asan" / "k2-objects"
+        rcpt = k2 / "object_receipt" / "keep.k2r"
+        rcpt.parent.mkdir(parents=True)
+        rcpt.write_bytes(b"receipt")
+        import time
+
+        now = time.time()
+        expired = k2 / "expired.v5"
+        old_big = k2 / "old.v5"
+        new_big = k2 / "new.v5"
+        for p, size, mtime in (
+            (expired, 1024, now - 8 * 86400),
+            (old_big, 90 * 1024 * 1024, now - 100),
+            (new_big, 90 * 1024 * 1024, now - 10),
+        ):
+            with p.open("wb") as f:
+                f.truncate(size)
+            os.utime(p, (mtime, mtime))
+
+        # Refuses to run outside CI.
+        self.fails(self.run_it("scripts/trim-objects", HOME=str(home)), "only for CI")
+
+        r = self.run_it("scripts/trim-objects", CI="true", HOME=str(home), BLOOD_TRIM_MAX_GB="2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cache prune --max-gb 2", (home / "blood.log").read_text())
+        self.assertFalse(expired.exists())
+        self.assertFalse(old_big.exists())
+        self.assertTrue(new_big.exists())
+        self.assertTrue(rcpt.exists())
 
 
 if __name__ == "__main__":

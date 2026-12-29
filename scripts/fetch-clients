@@ -14,21 +14,30 @@ have xz || die "xz is missing. Ubuntu: apt install xz-utils. Arch: pacman -S xz.
 
 out=$build_dir/clients
 [ "$machine" = "$(uname -m)" ] || out=$build_dir/clients-$machine
-mkdir -p "$out"
+mkdir -p "$out" "$cache_dir/clients/$machine"
 found=no
 while read -r name its_machine sum url; do
     [ "$its_machine" = "$machine" ] || continue
     found=yes
-    archive=$build_dir/downloads/$(basename "$url")
-    fetch "$sum" "$archive" "$url"
-    case $url in
-        # git-lfs is in a directory with its version.
-        */git-lfs/*.tar.gz) tar --extract --gzip --to-stdout --file "$archive" --wildcards "git-lfs-*/$name" > "$out/$name.$$" ;;
-        *.tar.gz) tar --extract --gzip --to-stdout --file "$archive" "$name" > "$out/$name.$$" ;;
-        *.xz) xz --decompress --stdout "$archive" > "$out/$name.$$" ;;
-        *) die "do not know how to unpack $url" ;;
-    esac
-    chmod +x "$out/$name.$$"
-    mv "$out/$name.$$" "$out/$name"
+    cached=$cache_dir/clients/$machine/$name-$sum
+    if [ ! -x "$cached" ]; then
+        (
+            flock 9
+            if [ ! -x "$cached" ]; then
+                archive=$downloads_dir/$(basename "$url")
+                fetch "$sum" "$archive" "$url"
+                case $url in
+                    # git-lfs is in a directory with its version.
+                    */git-lfs/*.tar.gz) tar --extract --gzip --to-stdout --file "$archive" --wildcards "git-lfs-*/$name" > "$cached.$$" ;;
+                    *.tar.gz) tar --extract --gzip --to-stdout --file "$archive" "$name" > "$cached.$$" ;;
+                    *.xz) xz --decompress --stdout "$archive" > "$cached.$$" ;;
+                    *) die "do not know how to unpack $url" ;;
+                esac
+                chmod +x "$cached.$$"
+                mv "$cached.$$" "$cached"
+            fi
+        ) 9>"$cache_dir/clients/$machine/.lock"
+    fi
+    ln -sfn "$cached" "$out/$name"
 done < <(grep -v '^#' "$root/scripts/clients.lock")
 [ "$found" = yes ] || die "scripts/clients.lock has nothing for $machine"
