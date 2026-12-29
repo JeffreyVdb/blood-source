@@ -105,7 +105,8 @@
   padding-inline-end: var(--s1);
   border: 1px solid var(--line);
   border-radius: var(--r-control);
-  background: var(--paper);
+  background: var(--sheet);
+  color: var(--ink);
 }
 .runner-command > pre {
   flex: 1;

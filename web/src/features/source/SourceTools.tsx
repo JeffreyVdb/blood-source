@@ -38,7 +38,7 @@ export function SourceTools(props: {
       )}
       <div class="source-tools-end">
         <button class="button quiet" type="button" title={t.goToFile} onClick={findFile}>
-          <Icon name="search" />
+          <Icon name="find-file" />
           <span class="wide-words">{t.goToFile}</span>
           <span class="sr narrow-words">{t.goToFile}</span>
         </button>

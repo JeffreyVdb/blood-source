@@ -1,5 +1,5 @@
 import * as t from '#texts/repository-clone';
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import { remember, remembered } from '../../app/actions';
 import { CopyButton } from '../../design/CopyButton';
@@ -34,17 +34,48 @@ export function CloneAddress(props: { repo: Repo }) {
           </For>
         </div>
       </Show>
+      <CloneLine label={t.address} copy={t.copyAddress} text={cloneAddress(props.repo)} />
+    </div>
+  );
+}
+
+function CloneLine(props: { label: string; copy: string; text: string }) {
+  const id = createUniqueId();
+  const [failed, setFailed] = createSignal<string>();
+  let field!: HTMLTextAreaElement;
+  return (
+    <>
+      <label for={id} class="small">
+        <strong>{props.label}</strong>
+      </label>
       <div class="clone-line">
-        <input
+        <textarea
+          id={id}
+          ref={(element) => (field = element)}
           class="input mono"
           readonly
-          aria-label={t.address}
-          value={cloneAddress(props.repo)}
-          onFocus={(event) => event.currentTarget.select()}
+          rows={3}
+          value={props.text}
+          onFocus={() => field.select()}
         />
-        <CopyButton label={t.copyAddress} text={cloneAddress(props.repo)} />
+        <CopyButton
+          label={props.copy}
+          text={props.text}
+          onResult={(copied) => {
+            setFailed(copied ? undefined : props.text);
+            if (!copied) {
+              field.focus();
+              field.select();
+            }
+          }}
+        />
       </div>
-    </div>
+      <Show when={failed() === props.text}>
+        <p role="alert" class="hint">
+          {t.manual}
+        </p>
+      </Show>
+    </>
   );
 }
 
@@ -53,19 +84,7 @@ function PartialClone(props: { repo: Repo }) {
   const command = () => `${COMMAND} --filter=blob:none ${cloneAddress(props.repo)}`;
   return (
     <div class="clone">
-      <p>
-        <strong>{t.faster}</strong>
-      </p>
-      <div class="clone-line">
-        <input
-          class="input mono"
-          readonly
-          aria-label={t.fasterCommand}
-          value={command()}
-          onFocus={(event) => event.currentTarget.select()}
-        />
-        <CopyButton label={t.copyCommand} text={command()} />
-      </div>
+      <CloneLine label={t.fasterCommand} copy={t.copyCommand} text={command()} />
       <p class="hint">{t.fasterHint}</p>
     </div>
   );

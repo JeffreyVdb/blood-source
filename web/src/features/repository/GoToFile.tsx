@@ -48,17 +48,19 @@ export default function GoToFile(props: { repo: Repo; point?: Point; onClose: ()
   const [point, setPoint] = createSignal<Point>();
   const [error, setError] = createSignal('');
 
-  onSettled(() => {
-    const load = async () => {
-      // Pages such as the list of branches are not about a commit. Then it is the default branch.
-      const at =
-        props.point ?? (await fetchPage<{ point?: Point }>(repoAddress(props.repo))).data?.point;
-      if (!at) throw new ApiError('status', t.noFiles);
-      setPoint(at);
-      setFiles(await filesOf(props.repo, at.commit));
-    };
+  const load = async () => {
+    // Pages such as the list of branches are not about a commit. Then it is the default branch.
+    const at =
+      props.point ?? (await fetchPage<{ point?: Point }>(repoAddress(props.repo))).data?.point;
+    if (!at) throw new ApiError('status', t.noFiles);
+    setPoint(at);
+    setFiles(await filesOf(props.repo, at.commit));
+  };
+  const again = () => {
+    setError('');
     load().catch((error) => setError(inWords(error)));
-  });
+  };
+  onSettled(again);
 
   const matches = createMemo(() => {
     const all = files();
@@ -93,7 +95,8 @@ export default function GoToFile(props: { repo: Repo; point?: Point; onClose: ()
           },
         ]}
         busy={!files() && !error()}
-        none={<p>{error() || t.none}</p>}
+        failed={{ wrong: error, again }}
+        none={<p>{t.none}</p>}
         onPick={(picked) => {
           props.onClose();
           if (picked.to) navigate(picked.to);

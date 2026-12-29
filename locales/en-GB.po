@@ -3315,7 +3315,7 @@ msgctxt "repository-clone.cloneWith"
 msgid "Clone with"
 msgstr ""
 
-#. The name of the field with the address of the repository. For screen readers.
+#. The label of the field with the address of the repository.
 msgctxt "repository-clone.address"
 msgid "Address to clone"
 msgstr ""
@@ -3330,12 +3330,7 @@ msgctxt "repository-clone.inTerminal"
 msgid "In a terminal: <command/> and this address."
 msgstr ""
 
-#. A heading above a command. “Clone” is a verb.
-msgctxt "repository-clone.faster"
-msgid "Clone faster"
-msgstr ""
-
-#. The name of the field with the command. For screen readers.
+#. The label of the field with the partial clone command.
 msgctxt "repository-clone.fasterCommand"
 msgid "Command for a faster clone"
 msgstr ""
@@ -19728,4 +19723,94 @@ msgstr ""
 #. Jump to reviewers, labels and other details of a merge request.
 msgctxt "one-merge.details"
 msgid "Details"
+msgstr ""
+
+#. Account settings section and command palette action.
+msgctxt "common.appearance"
+msgid "Appearance"
+msgstr ""
+
+#. Above the theme and width choices.
+msgctxt "appearance.about"
+msgid "Changes apply immediately in this browser."
+msgstr ""
+
+#. A choice between light and dark colours.
+msgctxt "appearance.theme"
+msgid "Theme"
+msgstr ""
+
+#. Follow the device’s light or dark theme.
+msgctxt "appearance.system"
+msgid "System"
+msgstr ""
+
+#. A theme.
+msgctxt "appearance.light"
+msgid "Light"
+msgstr ""
+
+#. A theme.
+msgctxt "appearance.dark"
+msgid "Dark"
+msgstr ""
+
+#. Explains the System theme.
+msgctxt "appearance.follows"
+msgid "System follows your device’s light or dark setting."
+msgstr ""
+
+#. How much space the page uses on a large screen.
+msgctxt "appearance.width"
+msgid "Page width"
+msgstr ""
+
+#. The narrower, default page width.
+msgctxt "appearance.standard"
+msgid "Standard"
+msgstr ""
+
+#. More space for files and code on large screens.
+msgctxt "appearance.wide"
+msgid "Wide"
+msgstr ""
+
+#. Explains why changing the page width has no effect on a phone.
+msgctxt "appearance.widthHint"
+msgid "Wide gives files and code more room on large screens."
+msgstr ""
+
+#. For screen readers, before a directory name.
+msgctxt "common.folder"
+msgid "Folder"
+msgstr ""
+
+#. For screen readers, before a regular file name.
+msgctxt "common.file"
+msgid "File"
+msgstr ""
+
+#. Above the list of files when commit information is still on its way.
+msgctxt "source.loadingCommits"
+msgid "Loading commit details…"
+msgstr ""
+
+#. Above the list of files when fetching commit information failed.
+msgctxt "source.missingCommits"
+msgid "Some commit details are missing."
+msgstr ""
+
+#. Opens a list of the pages of the repository, including those off screen.
+msgctxt "repository.allTabs"
+msgid "More repository tabs"
+msgstr ""
+
+#. Button at the end of the repository tabs when they do not all fit.
+msgctxt "repository.moreTabs"
+msgid "More"
+msgstr ""
+
+#. When the browser refuses to copy an address or command.
+msgctxt "repository-clone.manual"
+msgid "Couldn’t copy automatically. Copy the selected text manually."
 msgstr ""
