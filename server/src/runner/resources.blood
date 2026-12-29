@@ -1,0 +1,79 @@
+namespace bs.runner
+
+/// Sizes in MiB, processors in logical CPUs, quota in thousandths of a CPU. Absent readings are unknown.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Resources {
+    pub slots: u64,
+    pub cpus: Option<u64> = .None,
+    pub busy_percent: Option<u64> = .None,
+    pub memory: Option<u64> = .None,
+    pub available: Option<u64> = .None,
+    pub disk: Option<u64> = .None,
+    pub disk_used: Option<u64> = .None,
+    pub quota: Option<u64> = .None,
+    pub memory_limit: Option<u64> = .None,
+    pub memory_current: Option<u64> = .None,
+}
+
+priv struct Ticks { total: u64, idle: u64 }
+
+/// The first eight counters include guest time already. IO wait is idle time.
+priv fn ticks(text: str) -> Option<Ticks> {
+    let words = std.text.split_whitespace(text.split("\n")[0])
+    if words.len() < 9 || words[0] != "cpu" { return .None }
+    let out = Ticks { total: 0, idle: 0 }
+    for i in 1u64..9 {
+        let n = std.num.parse_u64(words[i]) ?? return .None
+        out.total = out.total.checked_add(n) ?? return .None
+        if i == 4 || i == 5 { out.idle += n }
+    }
+    .Some(out)
+}
+
+priv fn cpu_busy(before: Option<Ticks>, after: Option<Ticks>) -> Option<u64> {
+    let a = before?
+    let b = after?
+    if b.total <= a.total || b.idle < a.idle { return .None }
+    let total = b.total - a.total
+    let idle = b.idle - a.idle
+    if idle > total { return .None }
+    .Some(((total - idle).checked_mul(100) ?? return .None) / total)
+}
+
+priv fn reading(slots: u64, room: str, launch: str, mut previous: Option<Ticks>) -> Resources needs { Host } {
+    let info = Resources { slots }
+    let cpus = Sys.cpus()
+    if cpus > 0 { info.cpus = .Some(cpus) }
+    let current = ticks(std.sys.Fs.read_text("/proc/stat") ?? "")
+    info.busy_percent = cpu_busy(previous, current)
+    previous = current
+    for line in (std.sys.Fs.read_text("/proc/meminfo") ?? "").split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() != 3 || words[2] != "kB" { continue }
+        let mib = (std.num.parse_u64(words[1]) ?? continue) / 1024
+        if words[0] == "MemTotal:" { info.memory = .Some(mib) }
+        if words[0] == "MemAvailable:" { info.available = .Some(mib) }
+    }
+    let path = std.bytes.of_str(room)
+    path.push_byte(0)
+    let disk: [u64; 2] = [0; 2]
+    if Sys.disk(path.view_of(), mut disk) == 0 {
+        info.disk = .Some(disk[0] / 1_048_576)
+        info.disk_used = .Some(disk[1] / 1_048_576)
+    }
+    // setup places launch below the jobs unit, beside the runner unit in a common slice.
+    if launch.starts_with("/sys/fs/cgroup/") && launch.ends_with("/launch") {
+        let slice = bs.runner.setup.parent_dir(bs.runner.setup.parent_dir(launch))
+        info.quota = limit_in(std.sys.Fs.read_text("$slice/cpu.max") ?? "")
+        if limit_in(std.sys.Fs.read_text("$slice/memory.max") ?? "") is .Some(n) { info.memory_limit = .Some(n / 1_048_576) }
+        if limit_in(std.sys.Fs.read_text("$slice/memory.current") ?? "") is .Some(n) { info.memory_current = .Some(n / 1_048_576) }
+    }
+    info
+}
+
+test "CPU usage is an interval, never the average since boot or a made-up first reading" {
+    let old = ticks("cpu  10 0 10 100 0 0 0 0 0 0")
+    let next = ticks("cpu  20 0 20 150 10 0 0 0 1 0\ncpu0 123")
+    assert cpu_busy(old, next) == .Some(25)
+    assert cpu_busy(.None, next) is .None && cpu_busy(next, old) is .None && cpu_busy(next, next) is .None
+}

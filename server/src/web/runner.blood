@@ -117,7 +117,7 @@ priv struct BinariesShape { version: str, commit: str, targets: Vec<BinaryTarget
 priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let _ = runner_or_code(call)?
     let targets: Vec<BinaryTargetShape> = []
-    if bs.web.Front.self_binary() is .Some(b) {
+    for b in bs.web.Front.binaries() {
         targets.push(BinaryTargetShape { target: b.target.clone(), sha256: b.sha256.clone(), size: b.size })
     }
     bs.web.reply_json(mut call, 200, BinariesShape {
@@ -177,8 +177,8 @@ priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     let who = runner_or_code(call)?
     let target = call.param_named("target") ?? ""
     if !is_known_target(target) { fail bs.web.missing() }
-    let .Some(b) = bs.web.Front.self_binary() else { fail bs.web.missing() }
-    if b.target != target { fail bs.web.missing() }
+    let all = bs.web.Front.binaries()
+    let b = all.find({ item => item.target == target }) ?? fail bs.web.missing()
     let headers = http.HeaderBuf.new()
     let _ = headers.set("Content-Type", "application/octet-stream")
     let _ = headers.set("Content-Disposition", "attachment; filename=\"blood-source\"")
@@ -192,7 +192,7 @@ priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     call.move_to(.Download)?
     if !Downloads.enter(who) { fail busy }
     defer Downloads.leave(who)
-    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
+    let fd = std.sys.Fs.open(b.path, .Read) catch { _ => fail bs.web.missing() }
     defer std.sys.Fs.close_quiet(move fd)
     call.start_sized(200, headers, b.size)?
     let piece = std.bytes.Bytes.new()
@@ -287,7 +287,7 @@ priv fn bytes_of(hex: str) -> Vec<u8> {
 
 /// `wait` is how long the runner would wait for a job, in seconds.
 @derive(std.Json)
-priv struct ClaimBody { claim: Option<str>, free: Option<i64>, wait: Option<i64> }
+priv struct ClaimBody { claim: Option<str>, free: Option<i64>, wait: Option<i64>, resources: Option<bs.runner.Resources> }
 
 priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let r = runner_of(call)?
@@ -303,6 +303,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     bs.runners.Runners.note_seen(r)
     // It may hold secrets.
     let _ = call.set_header("Cache-Control", "no-store")
+    if b.resources is .Some(info) { bs.runners.Readings.record(r.id, info, bs.db.now()) }
     if (b.free ?? 1) >= 1 {
         let question = bs.runs.Waiting.ask(r.id)
         let given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))?

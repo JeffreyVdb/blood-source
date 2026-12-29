@@ -342,6 +342,9 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.o
                 }
             }
             let commit = verify_binary(staged, p.target, p.available_version)?
+            if p.available_commit != "" && commit != p.available_commit {
+                fail Trouble { what: "The downloaded program reports a different commit than the server.", next: "Check the runner binaries on the server. Nothing was changed." }
+            }
             (staged, commit)
         },
     }

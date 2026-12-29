@@ -182,7 +182,7 @@ pub layer TestImageProxy: bs.images.ImageProxy {
 bundle TestShared = {
     NoProvider, TestEngine, bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
     NoCache, bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-    bs.setup.Door.Live, TestWaiting, Quiet, bs.logs.Memory.Live,
+    bs.setup.Door.Live, TestWaiting, Quiet, bs.logs.Memory.Live, bs.runners.Readings.Live,
     bs.artifacts.Turns.Live, Polls.Live, TestWatching, TestDownloads, TestTraffic, TestImageProxy,
     NoVault, NoWire, NoPayloads, WebRouter.Live,
 }

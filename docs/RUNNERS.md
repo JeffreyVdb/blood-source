@@ -4,6 +4,10 @@ A runner is a machine that does the jobs of Actions. This page is for whoever se
 
 ## Setting up
 
+Open **Runners** in the settings of the repository, organisation or account that should use the machine, or in **Administration** for the whole server. Check the listed Linux architectures. Select **Get setup command and code**, run the command on the new machine and wait for **Runner code**. Paste the code and press Enter. The terminal hides what you type. Check the proposed limits and confirm. The machine appears on the same page. A code works once for an hour and approves the runner for the selected scope.
+
+If you already have the matching executable, put it in a directory you trust, select **Use a local ./blood-source binary instead** and run the command there. Both paths use the same options. The command contains no registration code.
+
 Only use a server you trust with root access. The server supplies the script and, for a direct download, both the program and its checksum. HTTPS authenticates the server. An unencrypted connection lets others read the code and replace the program and checksum.
 
 In a directory only you can write to, download the installer and read it. Run it with `--runner` and paste the code at the prompt so it stays out of the shell history and process list.
@@ -18,7 +22,7 @@ sudo bash install.sh --runner --from-server --server https://git.example.com --c
 
 - from a signed release matching the server's version, once releases are published (there is no published signed release yet),
 - from `--from DIR` on a machine without internet, checking `SHA256SUMS` and `SHA256SUMS.sig`, or
-- directly from the Blood Source server only with `--from-server`, over HTTPS (or loopback HTTP for local testing) with SHA-256 verification when the server has the same architecture.
+- directly from the Blood Source server only with `--from-server`, over HTTPS (or loopback HTTP for local testing) with SHA-256 verification for any [architecture it offers](#serving-both-architectures).
 
 Until a release key is included, use `--from-server` as shown above. Once there is a release key, omit that option to verify a signed release. The command on the runners page follows this rule.
 
@@ -29,21 +33,23 @@ Downloading directly from the server requires `--code`, `--code-file FILE`, `--c
 If you already have the binary of Blood Source of the same version as the server:
 
 ```sh
-sudo ./blood-source runner setup --server https://git.example.com
+sudo ./blood-source runner setup --server https://git.example.com --code-file -
 ```
 
 It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It also changes nothing if anything with one of its names is there already: an account, a group, a line in `/etc/subuid` or `/etc/subgid`, a unit or changes to one, a directory, or a table of nftables. It names what it found, and a person decides. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If the first setup fails, its changes are undone. Once setup has finished, a later failure leaves the installation in place. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
 
 Setup keeps a copy of the program in `program/` under the data directory, usually `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
 
-An administrator then lets the machine in. On the server:
+On a terminal, `--code-file -` reads one hidden line. For automation, pass a private file with `--code-file FILE`, or pipe the code on standard input with `--code-file - --yes`.
+
+If you omit the code, a server administrator must approve the request at `/admin/runners` or run these commands on the server:
 
 ```sh
 blood-source admin runner list
 blood-source admin runner approve NUMBER
 ```
 
-Or make a code there first with `blood-source admin runner code`, and give it to setup with `--code CODE`, `--code-file FILE` or `--code-file -`. Then nobody has to wait. An argument can be seen by everybody on the machine while the command runs, a file cannot.
+An administrator can also generate a code in advance with `blood-source admin runner code`. Avoid `--code CODE` on a shared machine because other people can read command arguments.
 
 | Option | Usually | What |
 |---|---|---|
@@ -107,6 +113,28 @@ It then listens on port 3417 of its own address in the tailnet, or on another ad
 
 Being in the tailnet gives no rights. Setup shows what it found and asks before it uses it, and with `--yes` it only lists it. The machine still has to be approved, and after joining it speaks to the public address like every other runner. Blood Source runs `tailscale status` and `tailscale whois` and changes nothing in Tailscale.
 
+## Serving both architectures
+
+By default the server offers its running executable. An administrator can also publish the other native build from the **same commit**. For example, on an ARM64 server, use the verified `blood-source-linux-x64` artifact from [the same green CI run](CI.md#main). Set `runners.binaries` to an absolute directory such as `/usr/local/lib/blood-source/runners`. Keep that directory, its parents and files writable only by trusted administrators. Anyone who can replace both files can supply code that runs as root.
+
+Place these files under that directory, replacing `COMMIT` with the exact short commit printed by the server’s `blood-source version --json`:
+
+```text
+COMMIT/linux-x64          the extracted blood-source executable
+COMMIT/linux-x64.sha256   its SHA-256, 64 lowercase hexadecimal digits alone
+```
+
+On an x86-64 server use `linux-arm64` instead. Stage the files before starting the new server. Use atomic replacement, never edit a published file in place. At startup the server checks the ELF architecture, file size and checksum, then holds the file open until shutdown. An unavailable or invalid companion leaves the native download working. A build with no commit cannot publish a companion. The directory selects the commit, so the deployment must verify provenance. A checksum alone cannot do that.
+
+## Reading the overview
+
+The page checks for updates every 30 seconds while visible. A runner reports at most once every 30 seconds with its normal requests for work, including when all slots are occupied. An idle request can wait up to 50 seconds. The server keeps only the last sample in memory and stops showing it after three minutes. Older runners still work without reporting usage. Only people who can manage that runner see the readings.
+
+- **Host CPU** counts logical CPUs. Its busy percentage covers the whole machine between two samples. The first sample has no percentage.
+- **Host memory** shows Linux’s estimate of available memory and the total. The limits and current memory of the runner’s systemd slice cover the runner and its jobs together.
+- **Job storage** measures the filesystem holding workspaces, excluding space reserved for root. Setup uses a dedicated disk. Images, caches and the cleanup reserve can remain after a job. On a manual installation other files on the same filesystem count too.
+- **Job slots** compare running jobs with configured concurrency. A paused or offline runner cannot take work even if it has free slots.
+
 ## What protects the machine
 
 Jobs run in containers without rights, of an account without rights. These are the walls around that account, for the day when a job gets out of its container.
@@ -148,7 +176,7 @@ If you chose `--data-dir`, substitute that directory for `/var/lib/blood-source-
 sudo /var/lib/blood-source-runner/program/blood-source update --from-server https://git.example.com
 ```
 
-Until the program includes a release key, choose a trusted server explicitly with `--from-server URL`. The server supplies both the program and its checksum. For the server recorded at setup, the runner uses its saved secret. The server and runner must have the same architecture.
+Until the program includes a release key, choose a trusted server explicitly with `--from-server URL`. The server supplies both the program and its checksum. For the server recorded at setup, the runner uses its saved secret. The server must [offer a binary for the runner’s architecture](#serving-both-architectures).
 
 Use `--check` to see whether another version is available without changing anything. Once a release key is included, `update` uses signed releases by default and `--from DIR` reads one from disk.
 

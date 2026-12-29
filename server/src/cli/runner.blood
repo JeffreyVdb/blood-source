@@ -68,7 +68,7 @@ pub struct RunnerSetup {
     pub server: Option<str>,
     @cli.Command(value_name: "CODE", help: "A code from an administrator. Without one, an administrator has to approve this machine")
     pub code: Option<str>,
-    @cli.Command(value_name: "FILE", help: "Read the code from FILE, or from standard input with -")
+    @cli.Command(value_name: "FILE", help: "Read the code from FILE or use - for standard input (hidden prompt on a terminal)")
     pub code_file: Option<str>,
     @cli.Command(value_name: "NAME", help: "What this machine is called on the server [default: its host name]")
     pub name: Option<str>,
@@ -244,7 +244,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         std.sys.Stdio.eprintln("This machine is a runner of ${w.server} now. Look at it: systemctl status ${n.unit()}")
         return .Fine
     }
-    std.sys.Stdio.eprintln("This runner is set up, and waits for approval by an administrator of ${w.server}. On the server, run:\n  blood-source admin runner list\n  blood-source admin runner approve NUMBER\nLook for \"${safe(w.title)}\" with the ID ${safe(joined.uuid)}.")
+    std.sys.Stdio.eprintln("This runner is set up, and waits for approval by an administrator of ${w.server}. Open ${w.server}/admin/runners or run on the server:\n  blood-source admin runner list\n  blood-source admin runner approve NUMBER\nLook for \"${safe(w.title)}\" with the ID ${safe(joined.uuid)}.")
     if a.no_wait { return .Waiting }
     std.sys.Stdio.eprintln("Waiting for that. You may stop this with Ctrl+C: nothing else is left to do here.")
     for _ in 0..APPROVAL_S / 3 {
@@ -375,7 +375,13 @@ priv fn has_control(text: str) -> bool {
 priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem } {
     if a.code is .Some(_) && a.code_file is .Some(_) { fail Problem { what: "--code and --code-file cannot go together.", next: "Choose one of them.", exit: .Misused } }
     let text: str = if a.code is .Some(c) { c.clone() } else if a.code_file is .Some(path) {
-        if path == "-" {
+        if path == "/dev/tty" || (path == "-" && std.sys.Stdio.is_tty(0)) {
+            let bytes = std.bytes.Bytes.zeroed(256)
+            let n = bs.runner.setup.Sys.code(if path == "-" { 1 } else { 0 }, mut bytes.slice_mut(0, 256))
+            if n < 0 { fail Problem { what: "Could not read the runner code from the terminal.", next: "Use --code-file FILE with a private file, or run setup in a terminal.", exit: .Misused } }
+            bytes.truncate(n.to_u64())
+            small_text(bytes.view_of(), "code")?
+        } else if path == "-" {
             if !a.yes { fail Problem { what: "With the code on standard input, nobody can answer the question.", next: "Add --yes.", exit: .Misused } }
             let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL) catch { _ => fail Problem { what: "The code could not be read from standard input.", next: "Write one line to it.", exit: .Misused } }
             small_text(bytes.view_of(), "code")?

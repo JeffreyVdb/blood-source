@@ -18,6 +18,8 @@ pub shareable extern service Sys {
     fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
     fn close(fd: i32) -> i32 = "bs_runner_close"
     fn write_at(fd: i32, text: [u8], at: u64) -> i64 = "bs_runner_write_at"
+    fn cpus() -> u64 = "bs_runner_cpus"
+    fn disk(path: [u8], mut out: [u64]) -> i32 = "bs_runner_disk"
     fn free(path: [u8]) -> u64 = "bs_runner_free"
     fn allocated(path: [u8]) -> u64 = "bs_runner_allocated"
 }

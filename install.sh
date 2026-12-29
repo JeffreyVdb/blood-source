@@ -102,7 +102,7 @@ Binary options (with --binary):
   --server URL          the Blood Source server (used with --from-server, or to match its version)
   --from-server         download the binary directly from --server instead of GitHub Releases
   --code CODE           visible in the process list. Prefer --code-file -
-  --code-file FILE      read the runner code from FILE, or from standard input with -
+  --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
   --allow-http          allow plain http:// for --from-server on non-loopback hosts
 
@@ -110,7 +110,7 @@ Runner options (with --runner):
   --server URL          the address of the Blood Source server
   --from-server         download the binary directly from --server instead of GitHub Releases
   --code CODE           visible in the process list. Prefer --code-file -
-  --code-file FILE      read the code from FILE, or from standard input with -
+  --code-file FILE      read the code from FILE or use - for standard input (hidden prompt on a terminal)
   --name NAME           what this machine is called on the server [default: its host name]
   --data-dir DIR        directory for the runner program and disks
   --disk SIZE           the disk for jobs, such as 60g
@@ -367,7 +367,12 @@ read_token_file() { # file
 save_code() {
     local size
     if [ "$CODE_FILE" = /dev/tty ] || { [ "$CODE_FILE" = - ] && [ -t 0 ]; }; then
-        IFS= read -rs -p "Runner code: " CODE < /dev/tty || die "Could not read the runner code."
+        local prompt="Runner code (paste, then press Enter, input hidden): "
+        if [ "$CODE_FILE" = - ]; then
+            IFS= read -rs -t 180 -p "$prompt" CODE || die "Could not read the runner code. Run again in a terminal or use --code-file FILE."
+        else
+            IFS= read -rs -t 180 -p "$prompt" CODE < /dev/tty || die "Could not read the runner code. Run again in a terminal or use --code-file FILE."
+        fi
         printf '\n' >&2
         [ -n "$CODE" ] || die "The code is empty. Nothing was changed."
     fi
@@ -562,6 +567,7 @@ fetch_from_server() { # allow_runner_secret: yes|no
     fi
 
     VERSION=$server_version
+    SERVER_COMMIT=$(json_text commit "$compact" || true)
     check_installed_version "$installed"
     targets_json=$(sed -nE 's/.*"targets":\[([^]]*)\].*/\1/p' <<< "$compact" | head -n 1)
     while IFS= read -r entry; do
@@ -580,12 +586,12 @@ fetch_from_server() { # allow_runner_secret: yes|no
     if [ -z "$expected_sha" ]; then
         if [ "${#offered[@]}" -eq 0 ]; then
             die "$SERVER_URL has no runner binaries available (this machine is $TARGET). Nothing was changed." \
-                "You need a matching release (--from DIR) or binary for $TARGET."
+                "Ask the administrator to publish $TARGET under runners.binaries. With a matching binary, use the direct setup command on the runners page."
         fi
         offered_list=$(printf '%s, ' "${offered[@]}")
         offered_list=${offered_list%, }
         die "$SERVER_URL only offers runner binaries for $offered_list, not $TARGET. Nothing was changed." \
-            "You need a matching release (--from DIR) or binary for $TARGET."
+            "Ask the administrator to publish $TARGET under runners.binaries. With a matching binary, use the direct setup command on the runners page."
     fi
 
     http_code=$(curl -q --globoff "${direct[@]}" --silent --show-error --proto "$proto" --max-filesize 536870912 \
@@ -610,7 +616,7 @@ fetch_from_server() { # allow_runner_secret: yes|no
 }
 
 acquire_binary() { # allow_runner_secret: yes|no, installed program
-    local allow_secret=$1 installed=$2 actual
+    local allow_secret=$1 installed=$2 actual info SERVER_COMMIT=""
     case $FETCH_MODE in
         from) fetch_release "$installed" ;;
         release)
@@ -621,7 +627,12 @@ acquire_binary() { # allow_runner_secret: yes|no, installed program
         none) no_release_binary ;;
     esac
     chmod 0755 -- "$BIN" || die "Could not make the downloaded program executable. Nothing was changed."
-    actual=$(version_of "$BIN") || die "The program of this release does not run on this machine. Nothing was changed."
+    info=$(cd / && env -i "$BIN" version --json < /dev/null 2> /dev/null) ||
+        die "The program of this release does not run on this machine. Nothing was changed."
+    if [ -n "$SERVER_COMMIT" ] && [ "$(json_text commit "$info")" != "$SERVER_COMMIT" ]; then
+        die "The program reports a different commit than the server. Check the runner binaries on the server. Nothing was changed."
+    fi
+    actual=$(json_text version "$info") || die "The program did not report its version. Nothing was changed."
     [ "$actual" = "$VERSION" ] || die "The program of this release reports version $actual, not $VERSION. Nothing was changed."
 }
 
@@ -1707,7 +1718,7 @@ uninstall_binary() {
 
 run_interactive() {
     local status=0
-    if [ "$CODE_FILE" != - ] && [ "$STDIN_WAS_TTY" = yes ]; then
+    if [ "$STDIN_WAS_TTY" = yes ]; then
         "$@" || status=$?
     elif [ "$RUNNER_YES" = no ] && ( : < /dev/tty ) 2> /dev/null; then
         "$@" < /dev/tty || status=$?

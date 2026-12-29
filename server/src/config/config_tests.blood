@@ -273,7 +273,7 @@ test "the provider is reached over https only" {
     for bad in ["http://id.example.com", "HTTPS://id.example.com", "id.example.com", "https://", "https://u:p@a", "https://a?b", "https://a/#b", "https://a b", "https://a\n", "https:\\\\a", "https://é.example"] {
         assert read_issuer(bad).is_err()
     }
-    assert read_ca_file("ca.pem").is_err() && read_ca_file("") == Result<Option<str>, str>.Ok(.None)
+    assert read_optional_path("ca.pem").is_err() && read_optional_path("") == Result<Option<str>, str>.Ok(.None)
     assert read_words("a\nb", 9).is_err() && read_words(" a", 9).is_err() && read_words("abc", 2).is_err()
 }
 

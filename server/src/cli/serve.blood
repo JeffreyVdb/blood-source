@@ -41,7 +41,6 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 /// OpenSSL, the port, the threads and Git come before the store, so that a server that cannot run does
 /// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
 priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
-    let self_binary = measure_self_binary()
     // Before there are secrets in the memory of this process. A worker that the server starts is the same user.
     bs.worker.hide()
     std.Log.log(.Info, "serve", "starting", [
@@ -51,6 +50,12 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     ])
     let version = copenssl.load() catch { e => fail no_openssl(e) }
     std.Log.log(.Info, "serve", "loaded OpenSSL", [.Str("version", version)])
+    let binaries: Vec<bs.web.RunnerBinary> = []
+    let target = bs.system.target()
+    if measure_binary("/proc/self/exe", target) is .Some(b) { binaries.push(b.clone()) }
+    let other = if target == "linux-arm64" { "linux-x64" } else { "linux-arm64" }
+    let held = companion(config.runners.binaries, other, mut binaries)
+    defer if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
     let limits = http_limits(config)
     let asked = limits.workers + limits.exchanges + limits.downloads + limits.uploads + limits.costly + limits.waiting + limits.images
     let most = httpd.most_workers()
@@ -155,7 +160,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.vcs.Engine.Of(git), bs.vcs.Engine.Signing(signing), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
         bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live,
-        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.Watching.Live(limits.waiting / 4),
+        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.runners.Readings.Live, bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.web.runner.Downloads.Live(limits.downloads),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
         bs.worker.Builder.ByWorker(starter), bs.mirrors.Turns.Live(mirror_limits(config)),
@@ -170,7 +175,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
                 cache_bytes: bs.images.cache_limit_for(config.cache.memory_mb * 1_048_576),
             })
         } {
-            try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, waiting, self_binary)
+            try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, waiting, binaries)
         }
     }
     stopper.release()
@@ -390,11 +395,47 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
     }
 }
 
-/// Linux keeps the running executable open even when its old name now refers to another file.
-/// Read that same executable here and on every download. A failure only disables downloads.
-priv fn measure_self_binary() -> Option<bs.web.SelfBinary> needs { Machine } {
+/// Only the administrator chooses this directory. Never run the other program. Hold the measured file open
+/// so replacing it for a later deployment cannot change an advertised download.
+priv fn companion(directory: Option<str>, target: str, mut all: Vec<bs.web.RunnerBinary>) -> Option<std.os.Fd> needs { Machine } {
+    let root = directory ?? return .None
+    let commit = bs.build_info.COMMIT
+    if commit == "" {
+        std.Log.log(.Warn, "serve", "runner downloads for the other architecture need a build with a known commit", [])
+        return .None
+    }
+    let path = "$root/$commit/$target"
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        _ => {
+            std.Log.log(.Warn, "serve", "cannot open runner download", [.Str("path", path)])
+            return .None
+        },
+    }
+    if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) && st.kind == .File && st.len <= 536_870_912 && bs.update.matches_target(fd, target) {
+        let pinned = "/proc/self/fd/${fd.borrow().raw_fd()}"
+        if measure_binary(pinned, target) is .Some(b) && matches_checksum("$path.sha256", b.sha256) {
+            all.push(b.clone())
+            return .Some(move fd)
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    std.Log.log(.Warn, "serve", "runner download failed its architecture, size or checksum check", [.Str("path", path)])
+    .None
+}
+
+priv fn matches_checksum(path: str, expected: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return false
+    if st.kind != .File || st.len < 64 || st.len > 66 { return false }
+    let bytes = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 0, st.len, mut bytes) ?? return false
+    n == st.len && (bytes.to_str() ?? "").trim() == expected
+}
+
+priv fn measure_binary(path: str, target: str) -> Option<bs.web.RunnerBinary> needs { Machine } {
     let measured = try {
-        let fd = std.sys.Fs.open("/proc/self/exe", .Read)?
+        let fd = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let size = std.sys.Fs.stat_fd(fd)?.len
         let hash = copenssl.Sha256.open()?
@@ -406,10 +447,10 @@ priv fn measure_self_binary() -> Option<bs.web.SelfBinary> needs { Machine } {
             hash.update(piece.view_of())?
         }
         let digest = hash.finish()?
-        bs.web.SelfBinary { target: bs.system.target(), sha256: std.enc.hex_str(digest.view_of()), size }
+        bs.web.RunnerBinary { path: path.clone(), target: target.clone(), sha256: std.enc.hex_str(digest.view_of()), size }
     } catch {
         _ => {
-            std.Log.log(.Warn, "serve", "could not measure the server program for runner downloads", [])
+            std.Log.log(.Warn, "serve", "could not measure a program for runner downloads", [])
             return .None
         },
     }
@@ -428,7 +469,7 @@ priv fn serve_all(
     config: bs.config.Config,
     worker_settings: bs.worker.Settings,
     waiting: Option<str>,
-    self_binary: Option<bs.web.SelfBinary>,
+    binaries: Vec<bs.web.RunnerBinary>,
 ) needs {
     Machine, bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared,
     bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire,
@@ -463,7 +504,7 @@ priv fn serve_all(
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
         rules: rules_of(config), mirrors: mirror_limits(config),
         lfs: lfs_limits(config), attachments: attachment_limits(config), releases: release_limits(config),
-        self_binary: self_binary.clone(),
+        binaries: binaries.clone(),
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone(), url: config.public_url.clone() }
     let stop = std.tasks.CancelSource.new()

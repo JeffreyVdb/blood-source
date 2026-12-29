@@ -293,7 +293,7 @@ The installer downloads directly only with `--from-server`. The `--server URL` o
 
 It installs into `~/.local/bin`, or `/usr/local/bin` when run as root, or `--dir DIR`.
 
-- `--from-server` (with `--server URL` and `--code CODE` or `--code-file FILE`) downloads the program from a Blood Source server over HTTPS (or loopback HTTP; `--allow-http` allows other plain HTTP hosts) and checks its SHA-256 when the server has the same architecture.
+- `--from-server` (with `--server URL` and `--code CODE` or `--code-file FILE`) downloads the program from a Blood Source server over HTTPS (or loopback HTTP; `--allow-http` allows other plain HTTP hosts) and checks its SHA-256. The server can [offer both architectures](RUNNERS.md#serving-both-architectures).
 - `--from DIR` installs from release files on disk (`SHA256SUMS`, `SHA256SUMS.sig` and the archive), checking the signature and SHA-256.
 - `--version VERSION` chooses a release version once releases are published (there is no published signed release yet).
 - `--binary --uninstall` removes the program from that directory. Both `--binary` and `--binary --uninstall` refuse to modify `/usr/bin/blood-source` when `blood-source.service` is installed.

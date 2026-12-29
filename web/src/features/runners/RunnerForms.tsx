@@ -38,22 +38,25 @@ function TakesOutside(props: { of: Machine }) {
 export function LetIn(props: { of: Machine; place: Place; onClose: () => void }) {
   const back = keepPlace();
   const isServer = untrack(() => props.place.kind === 'admin');
+  let scoped = false;
   const { busy, at, submit } = createForm<'takes-outside' | 'only-for'>({
     send: async (values) => {
       const { of: one, place, onClose } = untrack(() => ({ ...props }));
       const path = `${place.runners}/${one.id}`;
+      scoped = false;
       const whose = (values['only-for'] ?? '').trim();
       const takes_outside = values['takes-outside'] === 'on';
       // Before it is let in: then there is no moment in which it takes what it should not.
       if (takes_outside !== one.takes_outside) await changeRunner('PATCH', path, { takes_outside });
       const body = whose && { [whose.includes('/') ? 'repository' : 'account']: whose };
+      scoped = isServer && Boolean(whose);
       await changeRunner('POST', `${path}/approve`, body || {});
       onClose();
       toast(t.isIn({ name: inText(one.name) }));
       setTimeout(back);
     },
     explain: (error) =>
-      error.status === 404 ? { at: 'only-for', text: t.nobodyLikeThat } : undefined,
+      scoped && error.status === 404 ? { at: 'only-for', text: t.nobodyLikeThat } : undefined,
   });
   return (
     <Dialog title={t.letInTitle({ name: inText(props.of.name) })} onClose={() => props.onClose()}>

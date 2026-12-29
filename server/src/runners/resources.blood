@@ -1,0 +1,60 @@
+/// A snapshot for the people who manage a machine. Never used for scheduling, billing or access decisions.
+namespace bs.runners
+
+@derive(Copy)
+pub struct Reading { pub at: i64, pub resources: bs.runner.Resources }
+
+/// Bound both the number of machines and what one machine can tell the page.
+priv const MOST_READINGS: u64 = 4096
+priv const MOST_MIB: u64 = 1_099_511_627_776
+
+priv fn plausible(r: bs.runner.Resources) -> bool {
+    if r.slots == 0 || r.slots > 64 || (r.cpus ?? 1) == 0 || (r.cpus ?? 0) > 1_048_576 || (r.busy_percent ?? 0) > 100 || (r.quota ?? 0) > 1_048_576_000 { return false }
+    if (r.available ?? 0) > (r.memory ?? 0) || (r.disk_used ?? 0) > (r.disk ?? 0) { return false }
+    (r.memory ?? 0) <= MOST_MIB && (r.disk ?? 0) <= MOST_MIB && (r.memory_limit ?? 0) <= MOST_MIB && (r.memory_current ?? 0) <= MOST_MIB
+}
+
+/// One reading per runner, lost on restart. The server supplies the time.
+pub shareable service Readings {
+    fn record(id: i64, resources: bs.runner.Resources, now: i64);
+    fn latest(id: i64, now: i64) -> Option<Reading>;
+}
+
+pub layer Readings.Live: Readings {
+    let table: std.sync.Shared<std.sync.Mutex<Map<i64, Reading>>> = new_readings()
+    defer drop_readings(move table)
+
+    fn record(id: i64, resources: bs.runner.Resources, now: i64) {
+        if !plausible(resources) { return }
+        table.with_mutex({ mut m =>
+            if m.len() >= MOST_READINGS && (try m.get(id)).is_err() {
+                let oldest = id
+                let time = now
+                for (key, value) in m.entries() {
+                    if value.at <= time { oldest = key; time = value.at }
+                }
+                if oldest == id { return }
+                let _ = m.remove(oldest)
+            }
+            m.insert(id, Reading { at: now, resources })
+        })
+    }
+
+    fn latest(id: i64, now: i64) -> Option<Reading> {
+        let item = table.with_mutex({ mut m => (try m.get(id)).ok() })
+        if item is .Some(r) && r.at <= now && std.i64.saturating_sub(now, r.at) < ONLINE_MS { return item }
+        .None
+    }
+}
+
+priv fn new_readings() -> std.sync.Shared<std.sync.Mutex<Map<i64, Reading>>> { std.sync.Shared.new_mutex<Map<i64, Reading>>(Map.new()) }
+priv fn drop_readings(move all: std.sync.Shared<std.sync.Mutex<Map<i64, Reading>>>) { std.sync.Shared.release_mutex(move all) }
+
+test "a broken or stale reading never becomes live capacity" {
+    provide { Readings.Live } {
+        Readings.record(7, bs.runner.Resources { slots: 3 }, 10)
+        Readings.record(7, bs.runner.Resources { slots: 4, disk: .Some(8), disk_used: .Some(9) }, 11)
+        assert Readings.latest(7, 12) is .Some(r) && r.resources.slots == 3
+        assert Readings.latest(7, 10 + ONLINE_MS) is .None
+    }
+}
