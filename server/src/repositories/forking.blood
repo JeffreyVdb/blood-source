@@ -256,7 +256,9 @@ priv fn finish_making(key: str, effort: bs.vcs.Effort, late: Failure) needs { sq
 
 priv fn abandon_copy(key: str) needs { sql.Db, Storage, std.sys.Clock } {
     let changed = try run(sql"UPDATE purges SET created_at = ${now()} WHERE storage_key = $key AND created_at = $COPYING")
-    if changed is .Ok(1) { let _ = (try purge_one(key)).is_ok() }
+    // If the write failed, the original mark remains for recovery. Try to free the room now all the same.
+    if changed is .Ok(0) { return }
+    let _ = (try purge_one(key)).is_ok()
 }
 
 /// Before taking requests. A backup may still hold the lock. Then maintenance finishes the work.
