@@ -387,7 +387,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 ### The switches for the parts of a repository
 
-The page for `/{owner}/{repo}/settings/issues` gets `switches` alongside `repo`. The seven booleans are `has_code`, `has_issues`, `has_pull_requests`, `has_projects` (the board), `has_releases`, `has_wiki` and `has_actions`. Packages are still to come. For the switches together in `IssuesSection.tsx`, use these saved values. For tabs and links keep using `repo.has`, which says what is available to this reader now. An outside tracker counts as issues in `switches` and has its own link in `repo.has.tracker`.
+The page for `/{owner}/{repo}/settings/issues` gets `switches` alongside `repo`. The seven booleans are `has_code`, `has_issues`, `has_pull_requests`, `has_projects` (the board), `has_releases`, `has_wiki` and `has_actions`. Packages are still to come. For the switches together in `IssuesSection.tsx`, use these saved values. For tabs and links keep using `repo.has`, which says what is available to this reader now. An active outside tracker counts as issues in `switches` and has its own link in `repo.has.tracker`. The settings page gets the saved `tracker` even while issues are off, so it can say whether the board will have cards when they come back.
 
 The section is called "Parts", and its address stays `/settings/issues`. It is the only place that switches a part: the wiki and Actions sections say whether theirs is on and link there. Below the switches, where the issues are and dependencies with time tracking are forms of their own. So `internal_tracker`, which together with `has_issues` means the issues on this server and forgets the address of another tracker, never goes along with a switch.
 

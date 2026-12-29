@@ -135,6 +135,7 @@ pub struct Offered { pub sender_id: i64, pub sender: str, pub receiver_id: i64, 
 pub service Settings {
     /// For whoever may read the repository.
     fn get(who: bs.access.Subject, repository: i64) -> Kept fails { bs.work.Failure };
+    /// The saved tracker, even while issues are off. Only for the administrator's settings page.
     fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure };
     /// Asks for no rights: only for repositories that somebody was allowed to see a moment ago.
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure };
@@ -148,8 +149,11 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
         of(repository)?
     }
     fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadIssues)?
-        tracker_of(repository)?
+        let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
+            bs.work.Failure.Refused(.Archived) => bs.work.allowed(who, repository, .SeeRepository)?,
+            e => fail e,
+        }
+        saved_tracker(repository, true)?
     }
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure } {
         let out: Vec<Summary> = []

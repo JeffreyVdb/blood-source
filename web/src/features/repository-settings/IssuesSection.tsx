@@ -70,13 +70,10 @@ function OnOrOff(props: { data: PartsData }) {
   let isSure = false;
   let form: HTMLFormElement | undefined;
 
+  const changes = () => PARTS.flatMap(({ name }) => left(name, picked(), saved()));
   const { busy, at, submit, keep } = createSettingsForm<Switch>({
-    // Only what differs: a wiki elsewhere, for example, loses its address when it is switched on twice.
-    send: async (values) => {
-      const wanted = PARTS.map(({ name }) => [name, values[name] === 'on'] as const);
-      const changed = wanted.filter(([name, on]) => on !== untrack(saved)[name]);
-      if (changed.length === 0) return;
-      await changeRepo(repo(), Object.fromEntries(changed));
+    send: async () => {
+      await changeRepo(repo(), Object.fromEntries(changes()));
       // What is saved now is no longer a choice of this form: later it can change elsewhere.
       setPicked((picked) =>
         Object.fromEntries(PARTS.flatMap(({ name }) => left(name, picked, saved()))),
@@ -103,6 +100,10 @@ function OnOrOff(props: { data: PartsData }) {
           keep(element);
         }}
         onSubmit={(event) => {
+          if (!changes().length) {
+            event.preventDefault();
+            return;
+          }
           if (runs(saved()) && !runs(now()) && !isSure) {
             event.preventDefault();
             if (!busy()) setAsked(true);
@@ -131,7 +132,9 @@ function OnOrOff(props: { data: PartsData }) {
         {/* Beside the button and not above the switches, which are higher than a phone. */}
         <FormError text={at('form')} />
         <Show when={!repo().archived}>
-          <SendButton busy={busy()}>{settings.save}</SendButton>
+          <SendButton busy={busy()} disabled={!changes().length}>
+            {settings.save}
+          </SendButton>
         </Show>
       </form>
       <Show when={isAsked()}>

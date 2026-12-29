@@ -56,7 +56,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
     let head = Head { section: section.clone(), sections, repo: shown.repo }
     match section {
         "general" => general(mut call, move head, r)?,
-        "issues" => issues(mut call, move head, r)?,
+        "issues" => issues(mut call, move head, me, r)?,
         "merging" => merging(mut call, move head, me, r)?,
         "branches" => branches(mut call, move head, me, r)?,
         "tags" => {
@@ -163,13 +163,15 @@ priv fn saved(r: bs.repositories.Repository) -> bs.settings.Summary needs { bs.s
 @derive(std.Json)
 priv struct TrackerShape { url: str, format: str, style: str, pattern: str }
 
-priv fn issues(mut call: httpd.Call, move h: Head, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+priv fn issues(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let s = saved(r)?
-    let (k, t) = (s.settings.clone(), s.tracker.clone())
+    let k = s.settings.clone()
     let switches = Switches {
-        has_code: s.has_code, has_issues: k.has_issues || t is .Some(_), has_pull_requests: k.has_merge_requests, has_projects: k.has_board,
+        has_code: s.has_code, has_issues: k.has_issues || s.tracker is .Some(_), has_pull_requests: k.has_merge_requests, has_projects: k.has_board,
         has_releases: k.has_releases, has_wiki: k.has_wiki, has_actions: s.has_actions,
     }
+    // When issues come back, the board will still have no cards from a tracker elsewhere.
+    let t = if switches.has_issues { s.tracker.clone() } else { bs.web.from_work(try bs.settings.Settings.tracker(me.subject, r.id))? }
     bs.web.page.reply(mut call, Parts {
         page: PAGE, section: h.section, sections: h.sections, repo: h.repo, switches, dependencies: k.has_dependencies, time: k.tracks_time, time_by_writers: k.only_writers_track,
         tracker: if t is .Some(there) { .Some(TrackerShape { url: there.url.clone(), format: there.format.clone(), style: there.style.word(), pattern: there.pattern.clone() }) } else { .None },
