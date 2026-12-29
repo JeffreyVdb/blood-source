@@ -88,10 +88,10 @@ Both sides go through our writer before they are compared. So this tests how Mar
 
 ### Different from GitHub on purpose
 
-- Images of other hosts are not loaded. They become links that say "Image: ...", and inside a link just their description, so that a row of badges reads as a row of links.
+- External images and badges are fetched through the server's signed image proxy by default, falling back to links when `markdown.image_proxy` is disabled (or the image cannot be reached): links that say "Image: ...", or inside a link just their description, so that a row of badges reads as a row of links.
 - `#part` in a link to another Markdown file leads to the heading with our prefix.
 - Emoji such as `:tada:`, mentions, issue numbers, formulas and Mermaid diagrams stay as they were written.
-- `<picture>` shows its `<img>`, whatever its sources say. `<ruby>` shows its text only.
+- `<picture>` selects its light-mode `<source>` when present (and `#gh-dark-mode-only` / `#gh-light-mode-only` fragments match Blood Source's light Paper surface); otherwise it shows its `<img>`. `<ruby>` shows its text only.
 - A footnote can only be defined at the top level, not in a quote or a list.
 
 ### Speed and limits
