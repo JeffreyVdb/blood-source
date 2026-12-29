@@ -1,0 +1,301 @@
+/// The first cursor takes events in order. Each event then has its own cursor among the recipients.
+namespace bs.following
+
+priv const CONSUMER: str = "following"
+priv const BATCH: u64 = 256
+priv const DIRECT: u64 = 32
+priv const MENTIONS: u64 = 20
+
+pub bundle Background = { sql.Db, std.sys.Clock, std.Log, bs.store.Bell, bs.vcs.Engine }
+
+pub fn follow() needs { Background } {
+    let old = bs.events.newest() ?? std.i64.MAX
+    let broken = false
+    let waiting: i64 = 0
+    while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
+        let wait = try {
+            waiting = admit(waiting)?
+            let more = take_event(old)?
+            let sent = deliver()?
+            broken = false
+            if more || sent || (waiting != 0 && bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE active = 1 AND attempts < 4)")? == 0) { continue }
+            if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
+        } catch {
+            e => {
+                if !broken { std.Log.log(.Error, CONSUMER, "could not update notifications, will retry", [.Str("reason", bs.system.without_hazards("$e"))]) }
+                broken = true
+                1000
+            },
+        }
+        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+    }
+}
+
+@derive(std.Json)
+priv struct Detail {
+    issue: Option<i64>, release: Option<i64>, entry: Option<i64>, review: Option<i64>, line: Option<i64>,
+    added: Option<Vec<i64>>, account: Option<i64>, asked: Option<bool>,
+}
+
+priv fn wanted(kind: str) -> bool {
+    if kind == "release.published" || kind == "release.edited" { return true }
+    let parts = kind.split(".")
+    parts.len() == 2 && (parts[0] == "merge" || parts[0] == "issue") &&
+        ["opened", "edited", "closed", "reopened", "labels", "assignees", "milestone", "commented", "comment-edited", "pushed",
+            "merged", "review-requested", "reviewed", "review-dismissed", "conversation", "draft", "ready"].any({ p => p == parts[1] })
+}
+
+priv fn details(e: bs.events.Event) -> Option<Detail> {
+    let d = std.json.decode<Detail>(e.detail) ?? return .None
+    if e.kind.starts_with("release.") {
+        if d.issue is .Some(_) || (d.release ?? 0) <= 0 { return .None }
+    } else if d.release is .Some(_) || (d.issue ?? 0) <= 0 { return .None }
+    .Some(d)
+}
+
+priv fn advance(id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failure } {
+    let events = bs.events.unread(CONSUMER, 32) catch { e => fail bs.work.Failure.Database(e) }
+    let last: i64 = 0
+    for e in events {
+        last = e.id
+        if !wanted(e.kind) { continue }
+        let .Some(repository) = e.repository_id else { continue }
+        let .Some(by) = e.account_id else { continue }
+        if by <= 0 && by != bs.access.ACTIONS { continue }
+        if e.id <= old {
+            match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
+                .Go => (),
+                .LeftOut => continue,
+                .Stopping => return false,
+            }
+        }
+        let .Some(d) = details(e) else {
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                advance(e.id)?
+                if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
+            } })?
+            std.Log.log(.Error, CONSUMER, "could not read notification details", [.Int("event", e.id)])
+            return true
+        }
+        let historical = if d.review is .Some(review) {
+            bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0
+        } else if d.line is .Some(line) {
+            bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM line_comments c JOIN reviews v ON v.id = c.review_id WHERE c.id = $line AND v.historical = 1)")? != 0
+        } else { false }
+        // A job shares its repository's allowance. Agents share their person's.
+        let sender = if by == bs.access.ACTIONS { -repository } else {
+            bs.work.number(sql"SELECT coalesce((SELECT owner_id FROM accounts WHERE id = $by), $by)")?
+        }
+        let names: Vec<str> = if historical { [] } else { mentioned(e, d, by, sender)? }
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            if !historical { enqueue(e, d, repository, by, sender, names)? }
+            advance(e.id)?
+            if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
+        } })?
+        return true
+    }
+    if last > 0 { advance(last)? }
+    last > 0
+}
+
+@derive(sql.Row)
+priv struct Text { body: str }
+
+priv fn spent(sender: i64, hour: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let source = if sender < 0 { sql"job_mention_budget WHERE repository_id = ${-sender}" } else { sql"mention_budget WHERE actor = $sender" }
+    bs.work.number(sql"SELECT coalesce((SELECT used FROM $source AND hour = $hour), 0)")?
+}
+
+/// Only published words. No parsing under the writer lock. Bound the text of a review with many lines too.
+priv fn mentioned(e: bs.events.Event, d: Detail, by: i64, sender: i64) -> Vec<str> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(id) = d.issue else { return [] }
+    if !e.kind.ends_with(".opened") && !e.kind.ends_with(".edited") && !e.kind.ends_with(".commented")
+        && !e.kind.ends_with(".comment-edited") && !e.kind.ends_with(".reviewed") { return [] }
+    if spent(sender, bs.db.now() / 3600000)? >= 200 { return [] }
+    let q = if d.entry is .Some(entry) {
+        sql"SELECT body FROM timeline WHERE id = $entry AND issue_id = $id AND actor_id = $by AND deleted_at IS NULL AND kind = 'comment'"
+    } else if d.line is .Some(line) {
+        sql"SELECT c.body FROM line_comments c JOIN reviews v ON v.id = c.review_id
+            WHERE c.id = $line AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL AND v.historical = 0"
+    } else if d.review is .Some(review) {
+        sql"SELECT body FROM reviews WHERE id = $review AND issue_id = $id AND author_id = $by AND submitted_at IS NOT NULL AND historical = 0
+            UNION ALL SELECT substr(c.body, 1, 4096) AS body FROM line_comments c JOIN reviews v ON v.id = c.review_id
+            WHERE c.review_id = $review AND c.issue_id = $id AND c.author_id = $by AND c.deleted_at IS NULL AND v.submitted_at IS NOT NULL AND v.historical = 0 LIMIT 21"
+    } else { sql"SELECT title || char(10) || body AS body FROM issues WHERE id = $id AND deleted_at IS NULL" }
+    let names: Vec<str> = []
+    for t in bs.work.all<Text>(q)? {
+        for c in markdown.candidates(bs.system.beginning(t.body, 65536), "") {
+            if c.kind != .Name { continue }
+            let name = bs.names.key(c.text[1..c.text.len()].clone()) // slice: a mention starts with @
+            if !names.contains(name) { names.push(name) }
+            if names.len() == MENTIONS { return names }
+        }
+    }
+    names
+}
+
+/// Also checked between batches, in case the part went away and came back while the event waited.
+priv fn recent(event: i64, release: bool) -> sql.Query {
+    let parts = if release { sql"b.part IN ('code', 'release')" }
+        else { sql"CASE i.is_merge WHEN 1 THEN b.part IN ('code', 'merge') ELSE b.part = 'issue' END" }
+    sql"NOT EXISTS (SELECT 1 FROM notice_resumes b WHERE b.repository_id = r.id AND $parts AND b.since_event >= $event)"
+}
+
+priv fn enqueue(e: bs.events.Event, d: Detail, repository: i64, by: i64, sender: i64, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if by != bs.access.ACTIONS && bs.work.in_person(by)? is .None { return }
+    let live = if d.issue is .Some(id) {
+        sql"SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id
+            WHERE i.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND i.deleted_at IS NULL AND ${bs.access.conversation_enabled()} AND ${recent(e.id, false)}"
+    } else if d.release is .Some(id) {
+        sql"SELECT 1 FROM releases l JOIN repositories r ON r.id = l.repository_id
+            WHERE l.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND ${bs.access.releases_on()} AND ${recent(e.id, true)}"
+    } else { return }
+    if bs.work.number(sql"SELECT EXISTS ($live)")? == 0 { return }
+    if d.issue is .Some(issue) {
+        if e.kind.ends_with(".opened") || e.kind.ends_with(".commented") || e.kind == "merge.reviewed" || e.kind.ends_with(".edited") {
+            participate(e, issue, by, if e.kind.ends_with(".opened") { "author" } else { "comment" })?
+        }
+        if d.added is .Some(added) && e.kind.ends_with(".assignees") {
+            for n in 0..std.num.min(added.len(), DIRECT) { participate(e, issue, added[n], "assign")? }
+        }
+        if d.account is .Some(id) && d.asked == .Some(true) { participate(e, issue, id, "review_requested")? }
+        if !names.is_empty() {
+            let hour = bs.db.now() / 3600000
+            let used = spent(sender, hour)?
+            let room = std.num.max<i64>(0, 200 - used)
+            let budget = if sender < 0 { sql"job_mention_budget (repository_id, hour, used)" } else { sql"mention_budget (actor, hour, used)" }
+            let key = if sender < 0 { -sender } else { sender }
+            let _ = bs.work.run(sql"INSERT INTO $budget VALUES ($key, $hour, ${used + names.len().to_i64()})
+                ON CONFLICT DO UPDATE SET hour = excluded.hour, used = excluded.used")?
+            let ids = bs.work.ids(sql"SELECT a.id FROM json_each(${std.json.encode(names)}) j JOIN accounts a ON a.name_key = j.value
+                WHERE j.key < $room AND a.is_private = 0 AND ${bs.accounts.acting()}")?
+            for id in ids { participate(e, issue, id, "mention")? }
+        }
+    }
+    let active = room_for(repository, sender)?
+    let _ = bs.work.run(sql"INSERT INTO notice_work (event_id, repository_id, issue_id, release_id, actor, happened_at, sender, active)
+        VALUES (${e.id}, $repository, ${d.issue}, ${d.release}, $by, ${e.happened_at}, $sender, $active)")?
+}
+
+priv fn room_for(repository: i64, sender: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let active = sql"FROM notice_work WHERE active = 1 AND attempts < 4"
+    bs.work.number(sql"SELECT (SELECT count(*) $active AND repository_id = $repository) < 4 AND (SELECT count(*) $active AND sender = $sender) < 4
+        AND (SELECT count(*) $active) < 256")? != 0
+}
+
+@derive(sql.Row)
+priv struct Waiting { event_id: i64, repository_id: i64, sender: i64 }
+
+/// The durable queue can grow while a repository has its four places. Look a little further each turn.
+/// Only this follower admits work. On restart it begins again at the oldest waiting event.
+priv fn admit(after: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<Waiting>(sql"SELECT event_id, repository_id, sender FROM notice_work WHERE active = 0 AND event_id > $after ORDER BY event_id LIMIT 1")?
+    let .Some(w) = row else { return 0 }
+    if room_for(w.repository_id, w.sender)? {
+        let _ = bs.work.run(sql"UPDATE notice_work SET active = 1, id = (SELECT max(id) + 1 FROM notice_work) WHERE event_id = ${w.event_id}")?
+    }
+    w.event_id
+}
+
+priv fn participate(e: bs.events.Event, issue: i64, id: i64, reason: str) needs { sql.Db } fails { bs.work.Failure } {
+    if id <= 0 { return }
+    let _ = bs.work.run(sql"INSERT INTO subscriptions (repository_id, issue_id, account_id, reason, since_event, created_at)
+        SELECT r.id, $issue, a.id, $reason, ${e.id - 1}, ${e.happened_at} FROM accounts a JOIN issues i ON i.id = $issue JOIN repositories r ON r.id = i.repository_id
+        WHERE a.id = $id AND ${bs.accounts.acting()} AND ${bs.access.may_notify(false)}
+            AND NOT EXISTS (SELECT 1 FROM watches w WHERE w.account_id = a.id AND w.repository_id = r.id AND (w.mode = 'none' OR w.since_event >= ${e.id}))
+            AND (SELECT subscriptions FROM following_size WHERE id = 1) < 10000000
+            AND coalesce((SELECT subscriptions FROM following_totals WHERE account_id = a.id), 0) < 10000
+        ON CONFLICT DO NOTHING")?
+}
+
+@derive(sql.Row)
+priv struct Turn {
+    id: i64, event_id: i64, repository_id: i64, issue_id: Option<i64>, release_id: Option<i64>, actor: i64, happened_at: i64, after_account: i64, attempts: i64,
+}
+
+priv const DELIVERY: str = "notification-delivery"
+
+priv fn deliver() -> bool needs { Background } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let .Some(t) = bs.work.first<Turn>(sql"SELECT id, event_id, repository_id, issue_id, release_id, actor, happened_at, after_account, attempts
+        FROM notice_work WHERE active = 1 AND attempts < 4 AND retry_at <= $now ORDER BY id LIMIT 1")? else { return false }
+    match bs.tasks.enter(DELIVERY, t.event_id) catch { d => fail bs.work.Failure.Database(d) } {
+        .Wait(ms) => {
+            let _ = bs.work.run(sql"UPDATE notice_work SET retry_at = ${now + std.num.min<i64>(ms, bs.store.LONGEST_MS)} WHERE id = ${t.id}")?
+            return true
+        },
+        .Over | .Out => {
+            let _ = bs.work.run(sql"UPDATE notice_work SET attempts = 4 WHERE id = ${t.id}")?
+            bs.tasks.log_left_out(DELIVERY, "event", t.event_id)
+            return true
+        },
+        .Go => (),
+    }
+    send_batch(t) catch {
+        e => {
+            // If the database cannot commit, the position and the failure count both stay where they were.
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                bs.tasks.leave(DELIVERY, t.event_id) catch { err => fail bs.work.Failure.Database(err) }
+                let _ = bs.work.run(sql"UPDATE notice_work SET attempts = attempts + 1, retry_at = ${now + 1000}
+                    WHERE id = ${t.id}")?
+            } })?
+            if t.attempts == 3 {
+                std.Log.log(.Error, DELIVERY, "left a notification aside after four failures", [.Int("event", t.event_id), .Str("reason", bs.system.without_hazards("$e"))])
+            }
+        },
+    }
+    true
+}
+
+priv fn send_batch(t: Turn) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        bs.tasks.leave(DELIVERY, t.event_id) catch { err => fail bs.work.Failure.Database(err) }
+        if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE id = ${t.id})")? == 0 { return }
+        let ids = bs.work.ids(sql"SELECT account_id AS id FROM watches WHERE repository_id = ${t.repository_id} AND mode = 'all' AND account_id > ${t.after_account}
+            UNION SELECT account_id AS id FROM subscriptions WHERE issue_id = ${t.issue_id} AND account_id > ${t.after_account} ORDER BY id LIMIT $BATCH")?
+        if !ids.is_empty() { notify(t, ids)? }
+        if ids.len() == BATCH {
+            let _ = bs.work.run(sql"UPDATE notice_work SET id = (SELECT max(id) + 1 FROM notice_work), after_account = ${ids[BATCH - 1]},
+                attempts = 0, retry_at = 0 WHERE id = ${t.id}")?
+        } else { let _ = bs.work.run(sql"DELETE FROM notice_work WHERE id = ${t.id}")? }
+    } })?
+}
+
+priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let release = t.release_id is .Some(_)
+    let available = if release { sql"l.id IS NOT NULL AND l.is_draft = 0 AND l.deleted_at IS NULL" }
+        else { sql"i.id IS NOT NULL AND i.deleted_at IS NULL" }
+    let _ = bs.work.run(sql"INSERT INTO notifications (account_id, repository_id, issue_id, release_id, event_id, updated_at, reason, delivered_at, generation)
+        SELECT a.id, r.id, i.id, l.id, ${t.event_id}, ${t.happened_at}, coalesce(u.reason, 'watching'), ${bs.db.now()}, (SELECT generation + 1 FROM following_size WHERE id = 1)
+        FROM json_each(${std.json.encode(ids)}) j CROSS JOIN accounts a ON a.id = j.value JOIN repositories r ON r.id = ${t.repository_id}
+        LEFT JOIN issues i ON i.id = ${t.issue_id} AND i.repository_id = r.id LEFT JOIN releases l ON l.id = ${t.release_id} AND l.repository_id = r.id
+
+        LEFT JOIN watches w ON w.repository_id = r.id AND w.account_id = a.id LEFT JOIN subscriptions u ON u.issue_id = i.id AND u.account_id = a.id
+        WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND $available AND ${recent(t.event_id, release)} AND ${bs.access.may_notify(release)}
+            AND (w.mode IS NULL OR (w.mode <> 'none' AND w.since_event < ${t.event_id}))
+            AND (u.reason IS NULL OR (u.reason <> 'ignored' AND u.since_event < ${t.event_id}))
+        ON CONFLICT DO UPDATE SET event_id = excluded.event_id, delivered_at = excluded.delivered_at, generation = excluded.generation,
+            updated_at = max(notifications.updated_at, excluded.updated_at), reason = excluded.reason, unread = 1
+        WHERE notifications.event_id < excluded.event_id")?
+}
+
+/// Old notices are disposable. Neither removal nor a change of state makes another event.
+pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let gone: i64 = 0
+    gone += bs.db.run(sql"DELETE FROM watches WHERE rowid IN (SELECT rowid FROM watches WHERE ${spent_reset()} LIMIT 1000)")?
+    let periods: Vec<(i64, i64)> = [(0, 30 * bs.db.DAY), (1, 180 * bs.db.DAY)]
+    for (unread, grace) in periods {
+        let before = bs.db.aged(grace)? - grace
+        loop {
+            let removed = bs.db.run(sql"DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE pinned = 0 AND unread = $unread AND updated_at <= $before LIMIT 1000)")?
+            gone += removed
+            if removed < 1000 { break }
+        }
+    }
+    gone
+}

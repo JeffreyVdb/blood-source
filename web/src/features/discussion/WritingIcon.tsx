@@ -13,6 +13,7 @@ export type WritingIconName =
   | 'pencil'
   | 'face'
   | 'pin'
+  | 'unread'
   | 'unlock'
   | 'bring-back'
   | 'eye'

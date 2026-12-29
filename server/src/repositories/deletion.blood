@@ -25,7 +25,7 @@ priv fn delete_if_unused(who: bs.access.Subject, id: i64) -> bool needs { sql.Db
 priv fn list_deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> needs { sql.Db } fails { Failure } {
     let key = bs.names.key(owner)
     let known = select(who) catch { e => fail Failure.Database(e) }
-    let rows = sql"$known WHERE o.name_key = $key AND o.deleted_at IS NULL AND r.deleted_at IS NOT NULL AND r.wiki_of IS NULL ORDER BY r.deleted_at DESC, r.id DESC"
+    let rows = sql"$known WHERE o.name_key = $key AND o.deleted_at IS NULL AND r.deleted_at IS NOT NULL AND r.purge_after <> 0 AND r.wiki_of IS NULL ORDER BY r.deleted_at DESC, r.id DESC"
         .query_as<Row>() catch { e => fail Failure.Database(e) }
     let out: Vec<Repository> = []
     for row in move rows {
@@ -39,7 +39,7 @@ priv fn list_deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> need
 priv fn list_all_deleted(who: bs.access.Subject, text: str, page: u64, most: u64) -> Listing needs { sql.Db } fails { Failure } {
     require(bs.access.decide(who, .AdminSite, .Site))?
     let pattern = pattern_for(text)
-    let wanted = sql"r.deleted_at IS NOT NULL AND r.wiki_of IS NULL AND (r.name_key LIKE $pattern ESCAPE '!' OR o.name_key LIKE $pattern ESCAPE '!')"
+    let wanted = sql"r.deleted_at IS NOT NULL AND r.purge_after <> 0 AND r.wiki_of IS NULL AND (r.name_key LIKE $pattern ESCAPE '!' OR o.name_key LIKE $pattern ESCAPE '!')"
     let total = sql"SELECT count(*) FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE $wanted".scalar<i64>() catch {
         e => fail Failure.Database(e),
     }
@@ -56,6 +56,7 @@ priv fn list_all_deleted(who: bs.access.Subject, text: str, page: u64, most: u64
 
 priv fn bring_back(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
     let r = allowed(who, id, .UndeleteRepository)?
+    if r.purge_after == .Some(0) { fail Failure.NotFound }
     let name = wanted ?? r.name.clone()
     bs.names.check_repository(name) catch { e => fail Failure.BadName(e) }
     let (key, at) = (bs.names.key(name), now())
@@ -82,6 +83,17 @@ priv fn purge_all() -> Purged needs { sql.Db, Storage, Locks, std.sys.Clock } fa
     for d in due {
         Locks.enter(d.id)
         defer Locks.leave(d.id)
+        // Zero marks a purge in progress, also after a crash. Never restore half of a repository.
+        let claimed = run(sql"UPDATE repositories SET purge_after = 0 WHERE id = ${d.id} AND deleted_at IS NOT NULL AND purge_after <= $over
+            AND NOT EXISTS (SELECT 1 FROM repositories w WHERE w.wiki_of = ${d.id})")?
+        if claimed == 0 { continue }
+        for table in ["stars", "watches", "subscriptions", "notifications", "notice_work"] {
+            let name = sql.ident(table)
+            loop {
+                let gone = run(sql"DELETE FROM $name WHERE rowid IN (SELECT rowid FROM $name WHERE repository_id = ${d.id} LIMIT 500)")?
+                if gone < 500 { break }
+            }
+        }
         write({ tx => provide { sql.InTx(tx) } { drop_row(d, at, over)? } })?
     }
     let keys = sql"SELECT storage_key AS key FROM purges WHERE created_at != $COPYING ORDER BY created_at, storage_key".query_as<Key>() catch { e => fail Failure.Database(e) }

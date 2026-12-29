@@ -42,6 +42,7 @@ New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only
 | `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all     |
 | `inWords(error)`                                  | What went wrong, for people                                                                                                                    |
 | `forgetOnLeaving()`                               | Before a `navigate` away from something that is gone or has another name. The page on the screen is not asked for again                        |
+| `<Extra failed>`                                  | Something small that loads by itself on many pages, such as the number on the bell. If it cannot be loaded, the page goes on without it        |
 | `withQuery(location, { q })`                      | The same address with other words in its query                                                                                                 |
 | `createNameCheck(kind)`                           | Whether a name can be had, while somebody types it                                                                                             |
 | `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                       |

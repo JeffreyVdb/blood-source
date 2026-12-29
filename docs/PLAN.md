@@ -170,10 +170,15 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Merging as soon as the checks pass** waits for the checks of the newest commit, also while there are none yet, if an earlier commit had some.
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
-- **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
+- **Waiting** lists work that needs you. [Notifications](WEB.md#following) say what changed.
 - **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
+
+*Following*, see [Background work](BACKGROUND-WORK.md#notifications) and [the page contract](WEB.md#following)
+
+- Stars are public bookmarks. Watching everything, participating and hearing nothing are separate choices. Without a choice you hear about conversations you join.
+- One notification per person and subject. New activity makes it unread again. The server checks rights when listing, counting and marking. A switch hides the part and its notifications together.
 
 *Planning a move.* [IMPORT.md](IMPORT.md) describes the command and the design for copying later.
 
@@ -534,7 +539,7 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Stars, watchers and languages are always empty. `editorconfig` has no address.
+- Languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -621,6 +626,10 @@ From phase 4:
 
 From phase 4b:
 
+*Following*
+- No mail or webhooks for stars and watching.
+- No blocking people yet. A full inbox keeps what is there and stops taking new subjects until there is room.
+
 *Import*
 - [`import plan` and `import apply`](IMPORT.md) cover local SQLite layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). Apply copies accounts, organisations, teams, repositories with Git history and wikis, and LFS. A retry skips published repositories.
 - Discussions, attachments, releases, most settings, pictures, catching up and independent verification remain.
@@ -645,7 +654,7 @@ From phase 4b:
 - Topics and an avatar will be copied when repositories have them.
 
 *Transfers*
-- Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
+- Nobody is told of an offer. It waits at `/user/waiting`.
 
 *Packing and the worker*
 - A packing that was not finished when the server ends begins again from the start.

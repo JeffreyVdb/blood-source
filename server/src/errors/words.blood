@@ -58,6 +58,7 @@ pub fn HookPart.term(p: HookPart) -> Term {
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things {
+    Following, PinnedNotifications,
     PushMirrors, Mirrors,
     Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys, DeployKeys, TagRules,
     Attachments, LooseAttachments, Names, Assets, Topics, Secrets, Variables, Runners, WaitingRunners, Offers, TemplatePatterns, TemplateFiles, TemplatePointers, TemplateSteps,
@@ -65,6 +66,8 @@ pub enum Things {
 
 pub fn Things.term(t: Things) -> Term {
     match t {
+        .Following => term("following", "choices of this kind per account"),
+        .PinnedNotifications => term("pinned-notifications", "pinned notifications"),
         .Agents => term("agents", "agents"),
         .EmailAddresses => term("email-addresses", "email addresses"),
         .ReviewComments => term("review-comments", "comments in one request"),

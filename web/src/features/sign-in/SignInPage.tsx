@@ -10,7 +10,7 @@ import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
-import { SignOutButton } from '../../app/AccountMenu';
+import { SignOutButton } from '../../app/OwnItems';
 import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Front } from './Front';
