@@ -426,7 +426,7 @@ priv fn push_some(place: str, r: Remote, changes: Vec<Sending>, claim: i32) -> V
     }
     let done = converse(.Some(inner(place)), place, r, ["push", "--porcelain", "--no-verify", "--no-follow-tags"], specs, false, claim)?
     // What the other server says to people is about this ref only if there is no other.
-    let words_there = if changes.len() == 1 { said_there(std.text.from_utf8_lossy(done.errors)) } else { "" }
+    let words_there = if changes.len() == 1 { said_there(hide_sign_in(std.text.from_utf8_lossy(done.errors), r.login, r.secret, r.private_key)) } else { "" }
     let refused: Vec<(str, str)> = []
     for line in split_bytes(done.output, '\n') {
         let words = std.text.from_utf8_lossy(line).split("\t")
@@ -465,10 +465,23 @@ priv fn offered_there(place: str, r: Remote, claim: i32) -> Option<str> needs { 
     host_key_in(place, OFFERED_HOSTS)
 }
 
+/// Remove whole header and key lines, and replace credentials before shortening or joining any lines.
+pub fn hide_sign_in(text: str, login: str, secret: str, key: str) -> str {
+    let parts = key.lines()
+    let kept: Vec<str> = []
+    for line in text.lines() {
+        if std.text.ascii_lower_str(line).contains("authorization:") || parts.any({ p => p != "" && line.contains(p) }) { continue }
+        kept.push(line.clone())
+    }
+    let out = std.text.join(kept, "\n")
+    if secret == "" { return out }
+    let encoded = std.enc.base64_str(std.bytes.of_str("$login:$secret"), .Standard)
+    out.replace(encoded, "***").replace(secret, "***")
+}
+
 /// What somebody on the other side said, for people: one line, not too long, and without our secrets, which it knows.
 priv fn told(r: Remote, text: str) -> str {
-    let out = text.clone()
-    if r.secret != "" { out = out.replace(basic_of(r), "***").replace(r.secret, "***") }
+    let out = hide_sign_in(text, r.login, r.secret, r.private_key)
     // A terminal, a log and a page each do something of their own with characters that control them.
     let line = ""
     for c in bs.system.without_hazards(out).chars() { line.push(if c < 32 || (c >= 127 && c < 160) { " " } else { std.text.from_scalar(c) }) }
@@ -501,9 +514,8 @@ priv const NO_ANSWER: str = "The other server cannot be reached."
 
 /// Why a conversation failed. Fails itself if the fault is on this side.
 priv fn why_not(place: str, r: Remote, done: Done) -> Error needs { Machine } fails { Error } {
-    let said = told(r, detail_of(done.errors))
-    // Not in the short form, where the end can be missing.
-    let all = std.text.from_utf8_lossy(done.errors)
+    let all = hide_sign_in(std.text.from_utf8_lossy(done.errors), r.login, r.secret, r.private_key)
+    let said = told(r, detail_of(std.bytes.of_str(all)))
     if is_out_of_memory(said) { fail Error.NoRoom }
     // The dumb way: it goes for objects one by one, or finds nothing that it knows.
     if (try arrived(place)) is .Err(.Mirror { .. }) || all.contains("Unable to find") || all.contains("Cannot obtain needed object") || all.contains("not valid: is this a git repository") {

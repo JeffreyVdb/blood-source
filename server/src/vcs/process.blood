@@ -40,6 +40,7 @@ pub linear struct Child {
     priv until_ns: Option<u64>,
     /// What it wrote to its errors: the beginning is dropped if it is too much.
     priv said: std.bytes.Bytes,
+    priv partial_line: bool = false,
     /// Keeps a write to a process that has gone from ending the server. Held until the input is closed.
     priv quiet: Option<std.sys.SigpipeGuard>,
     /// To be given back to the engine.
@@ -297,7 +298,16 @@ pub fn Child.hear(mut c: Child) needs { Machine } {
     // The reason is mostly at the end.
     if c.said.len() > 2 * MOST_SAID {
         if c.is_fsck { c.said = without_blemishes(c.said) }
-        if c.said.len() > 2 * MOST_SAID { c.said.consume(c.said.len() - MOST_SAID) }
+        if c.said.len() > 2 * MOST_SAID {
+            c.said.consume(c.said.len() - MOST_SAID)
+            c.partial_line = true
+        }
+    }
+    // A clipped line could hold part of a sign-in. Drop it even if the newline comes in a later read.
+    if c.partial_line {
+        let at = std.bytes.find_byte(c.said.view_of(), 0, c.said.len(), '\n')
+        c.partial_line = at == c.said.len()
+        c.said.consume(if c.partial_line { at } else { at + 1 })
     }
 }
 

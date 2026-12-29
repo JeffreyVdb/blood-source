@@ -228,17 +228,9 @@ priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.wor
 /// The worker can give back the words of the remote, including the sign-in.
 priv fn clean(o: Order, words: str) -> str needs { bs.secrets.Vault } fails { Stop } {
     let secret = open(o.secret, secret_of(o.id)) catch { _ => fail Stop.Ours("could not check a message") }
-    let line = bs.system.plain_line(words)
-    if secret != "" {
-        let login = if o.login == "" { bs.vcs.TOKEN_LOGIN } else { o.login }
-        let basic = std.enc.base64_str(std.bytes.of_str("$login:$secret"), .Standard)
-        line = line.replace(basic, "***").replace(secret, "***")
-    }
-    if o.private_key is .Some(text) && text != "" {
-        let key = open(o.private_key, key_of(o.id)) catch { _ => fail Stop.Ours("could not check a message") }
-        for part in key.lines() { if part != "" { line = line.replace(part, "***") } }
-    }
-    bs.system.shortened(line, 500)
+    let key = open(o.private_key, key_of(o.id)) catch { _ => fail Stop.Ours("could not check a message") }
+    let login = if o.login == "" { bs.vcs.TOKEN_LOGIN } else { o.login }
+    bs.system.shortened(bs.system.plain_line(bs.vcs.hide_sign_in(words, login, secret, key)), 500)
 }
 
 /// Whether the mirror is still what the job was made for.

@@ -402,6 +402,16 @@ class OddHandler(http.server.BaseHTTPRequestHandler):
         s.got.append((self.command, self.path, self.headers.get("Authorization")))
         if self.path.startswith("/never/"):
             s.shut.wait(120)
+        elif self.path.startswith("/echo/"):
+            secret = base64.b64decode(self.headers["Authorization"].split()[-1]).split(b":", 1)[1]
+            # Make Git echo the sign-in across both cuts in its diagnostics.
+            text = b"x" * 1980 + secret + b"\nAuthorization: Basic header-only\n" + secret + b"\n"
+            text += (secret + b"\n") * 1800 + b"end of reply\n"
+            self.send_response(400)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
         elif s.elsewhere:
             self.send_response(302)
             self.send_header("Location", s.elsewhere)
@@ -542,6 +552,10 @@ def secrets_stay_secret():
         here.ask("bob", "DELETE", "repos/bob/copy", want=204)
         wait(lambda: not here.jobs() and not here.is_busy(), why=here.state)
         look()
+        echoed = here.pull(bad.url("echo/x"), "echo", auth_username="ada", auth_password=secret)["id"]
+        failure = here.settled(echoed)[3]
+        assert "s3cret" not in failure and "Mirror" not in failure and "header-only" not in failure, failure
+        assert "***" in failure, failure
         # A new address does not get the password of the old one.
         here.pull(bad.url("status/401/x"), "second", auth_username="ada", auth_password=secret)
         second = here.query("SELECT id FROM repositories WHERE name = 'second'")[0][0]
