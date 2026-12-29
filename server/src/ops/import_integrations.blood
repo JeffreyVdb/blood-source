@@ -1,0 +1,106 @@
+/// No old secret, authorization header, callback URL or service options
+/// enter the plan. Callback paths themselves can be bearer credentials.
+namespace bs.ops
+
+@derive(std.Json, sql.Row)
+pub struct OldKey { pub id: i64, pub title: str, pub mode: i64, pub line: str, pub created: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct OldHook {
+    pub id: i64, pub kind: str, pub method: str, pub format: i64, pub created: i64, pub updated: i64,
+    pub filter: str, pub events: str, pub everything: bool,
+}
+
+priv fn valid_key(k: OldKey) -> bool {
+    k.id > 0 && (k.mode == 1 || k.mode == 2) && k.title.trim() != "" && (try bs.accounts.check_text(.KeyTitle, k.title, 100)).is_ok()
+        && (try creation(k.created)).is_ok() && (try bs.keys.parse(k.line)).is_ok()
+}
+
+priv fn valid_hook(h: OldHook) -> bool {
+    h.id > 0 && (h.kind == "forgejo" || h.kind == "gitea" || h.kind == "gogs" || bs.hooks.is_service(h.kind))
+        && (h.method == "POST" || (h.method == "GET" && h.kind != "gogs")) && (h.format == 1 || h.format == 2)
+        && bs.hooks.read_filter(h.filter) is .Some && (try creation(h.created)).is_ok() && (try creation(h.updated)).is_ok()
+}
+
+priv fn old_integrations(id: i64, mut o: Options) needs { sql.Db } fails { sql.Error } {
+    let keys = sql"SELECT d.id,substr(d.name,1,101) AS title,d.mode,coalesce(substr(p.content,1,16385),'') AS line,d.created_unix AS created
+        FROM deploy_key d LEFT JOIN public_key p ON p.id=d.key_id AND p.type=2 WHERE d.repo_id=$id ORDER BY d.id LIMIT 51".query_as<OldKey>()?
+    if keys.len() > bs.deploykeys.MOST_KEYS { fail sql.Error.Internal }
+    let seen: std.Set<str> = std.Set.new()
+    for k in keys {
+        let public = k.clone()
+        let words = std.text.splitn(k.line.trim(), " ", 3)
+        public.line = if words.len() >= 2 { "${words[0]} ${words[1]}" } else { "" }
+        if valid_key(public) && seen.insert(public.line.clone()) {
+            o.keys.push(public)
+        } else { o.losses.push("Deploy key ${k.id}: invalid or repeated public key or title.") }
+    }
+    if sql"SELECT count(*) FROM webhook WHERE is_system_webhook=0 AND repo_id=$id AND length(cast(events AS blob))>65536".scalar<i64>()? > 0 { fail sql.Error.Internal }
+    let hooks = sql"SELECT id,substr(type,1,64) AS kind,substr(http_method,1,5) AS method,content_type AS format,
+        created_unix AS created,updated_unix AS updated,coalesce(nullif(events->>'branch_filter',''),'*') AS filter,
+        CASE WHEN events->>'push_only' THEN json_array('push') ELSE
+            (SELECT json_group_array(key ORDER BY key) FROM json_each(webhook.events->'events') WHERE value=1) END AS events,
+        coalesce(events->>'send_everything',0) AS everything FROM webhook WHERE is_system_webhook=0 AND repo_id=$id ORDER BY id LIMIT 51".query_as<OldHook>()?
+    if hooks.len() > bs.hooks.MOST_HOOKS { fail sql.Error.Internal }
+    for h in hooks {
+        if !valid_hook(h) {
+            o.losses.push("Webhook ${h.id}: unsupported service, format or filter.")
+            continue
+        }
+        let names = std.json.decode<Vec<str>>(h.events) catch { _ => fail sql.Error.Internal }
+        let kept = h.clone()
+        let events = [name.clone() for name in names if bs.hooks.is_event(name)]
+        if h.everything || events.len() != names.len() {
+            o.notes.push("Webhook ${h.id}: only explicitly selected supported events kept.")
+        }
+        kept.events = std.json.encode(events)
+        o.hooks.push(kept)
+        o.notes.push("Webhook ${h.id}: disabled. Set a new address, options and credentials before enabling.")
+    }
+}
+
+priv fn publish_integrations(id: i64, o: Options, omitted: Vec<i64>) needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if o.keys.len() > bs.deploykeys.MOST_KEYS || o.hooks.len() > bs.hooks.MOST_HOOKS { fail bad_input() }
+    for k in o.keys {
+        if omitted.contains(k.id) { continue }
+        if !valid_key(k) { fail bad_input() }
+        let key = bs.keys.parse(k.line) catch { _ => fail bad_input() }
+        let mark = bs.keys.fingerprint(key)
+        if bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE fingerprint=$mark")? != 0 { fail decline("Deploy key ${k.id} now belongs to a local account. Make a new plan.") }
+        let _ = bs.db.run(sql"INSERT INTO deploy_keys(repository_id,title,kind,content,fingerprint,can_write,is_active,created_at)
+            VALUES($id,${k.title},${key.kind},${key.content},$mark,${k.mode==2},0,${creation(k.created)?})")?
+    }
+    for h in o.hooks {
+        if !valid_hook(h) { fail bad_input() }
+        let names = std.json.decode<Vec<str>>(h.events) catch { _ => fail bad_input() }
+        for name in names { if !bs.hooks.is_event(name) { fail bad_input() } }
+        let service: Option<str> = if bs.hooks.is_service(h.kind) { .Some(h.kind.clone()) } else { .None }
+        let kind = if service is .Some { "gitea" } else { h.kind.clone() }
+        let format = if h.format == 1 { "json" } else { "form" }
+        let _ = bs.db.run(sql"INSERT INTO webhooks(repository_id,name,kind,service,url,method,content_type,events,branch_filter,
+            is_active,since_event,created_at,updated_at)
+            VALUES($id,${"Imported webhook ${h.id}"},$kind,$service,'',${h.method},$format,${std.json.encode(names)},${h.filter},
+                0,(SELECT coalesce(max(id),0) FROM events),${creation(h.created)?},${creation(h.updated)?})")?
+    }
+}
+
+/// A missing value is a real, visible state. Neither an empty secret nor
+/// an inherited value may stand in for it. Never overwrite local values.
+priv fn missing_values(source: str, old: i64, owner: Option<i64>, repository: Option<i64>, now: i64) needs {
+    sql.Db,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    let rows = bs.db.all<StateLine>(sql"SELECT name AS entry FROM import_secret_names WHERE source=$source
+        AND old_owner=CASE WHEN $owner IS NULL THEN 0 ELSE $old END
+        AND old_repository=CASE WHEN $repository IS NULL THEN 0 ELSE $old END ORDER BY name LIMIT 101")?
+    if rows.is_empty() { return }
+    if rows.len() > bs.values.MOST_VALUES { fail bad_input() }
+    for row in rows {
+        if !bs.values.is_name(row.entry) { fail bad_input() }
+        let name = std.text.ascii_upper_str(row.entry)
+        let _ = bs.db.run(sql"INSERT INTO action_values(account_id,repository_id,kind,name,created_at,updated_at)
+            VALUES($owner,$repository,'secret',$name,$now,$now) ON CONFLICT DO NOTHING")?
+    }
+    let count = bs.db.number(sql"SELECT count(*) FROM action_values
+        WHERE account_id IS $owner AND repository_id IS $repository AND kind='secret'")?
+    if count > bs.values.MOST_VALUES.to_i64() { fail decline("Too many Actions secret names. Check existing values.") }
+}

@@ -3,8 +3,8 @@
 `import plan` reads a local installation or a mounted backup.
 It does not contact a server, change either installation or reserve a name.
 [`import apply`](#reviewing-and-applying) copies people, organisations,
-teams, repositories, Git history, wikis, LFS, discussions and their files
-to a running Blood Source. Releases and most settings are counted only.
+teams, repositories, Git history, wikis, LFS, discussions, releases, their
+files and selected settings to a running Blood Source.
 
 ```sh
 blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new --work /srv/plan
@@ -70,7 +70,9 @@ The report itself lists private names. Keep it private.
   and 1 means no plan could be made. Exit 2 is a usage error. With `--json`,
   `accounts` and `repositories` have the old id and a decision each.
   `checked_destination` says whether names were compared. `counts` pairs each
-  kind with a number. `limits` and `problems` are sentences. The report lists
+  kind with a number. Review `changes` for renamed files, private
+  organisations and other adjustments. Both commands report them separately
+  from losses. `limits` and `problems` are sentences. The report lists
   the first 200 problems and counts the rest in `omitted_problems`.
 
 ## Reading without changing anything
@@ -129,7 +131,7 @@ file plus its WAL **plus** the backup at the same time. An offline destination
 check reuses this space. `temporary_bytes` is the larger of those two sums.
 Allow more for SQLite's WAL index and filesystem blocks. `file_bytes` counts
 the logical sizes of the repository and wiki trees (including local metadata)
-and valid uploads, once per LFS id or attachment UUID. A broken tree is left
+and valid pictures and uploads, once per LFS id or attachment UUID. A broken tree is left
 out. This is an estimate of payload, not the space for a completed move.
 
 | Limit in plan | Value |
@@ -188,7 +190,7 @@ Options that name people or repositories can be repeated.
   roster, including organisations for which you supplied an owner.
 * Private is the default even when anonymous readers had access. Each
   `--public OWNER/NAME` requires eligible anonymous access, including the
-  code, issues, merge requests and any wiki, a public unrestricted owner
+  code, issues, merge requests, releases and any wiki, a public unrestricted owner
   and a non-fork. When access to projects was restricted or uncertain,
   imported board data stays behind a disabled board. A disabled board
   or built-in wiki stays off, even if its data is still present. Check
@@ -211,11 +213,9 @@ Options that name people or repositories can be repeated.
 * Review `losses` before using `--accept-losses`. An unsupported title or
   description leaves the affected organisation or repository out by
   default. With consent, the text is left empty and the rest is copied.
-  This version leaves out branch and tag protections, releases and their
-  files. It names each rule and release in the plan. It skips affected
-  repositories unless you accept those losses. Recreate protections before
-  granting write access. Other repository settings use local defaults,
-  including whether maintainers may edit a contributor's branch by default.
+  Unsupported topics, integrations and external wiki or tracker links
+  also appear in the per-repository losses. Picture failures are reported
+  separately and never require consent.
 * A reported loss of existing discussion data also requires consent.
   Review the per-repository `discussion.losses` separately from the notes.
   A recorded commit already missing on the old server has no bytes to copy.
@@ -223,7 +223,102 @@ Options that name people or repositories can be repeated.
   generated HTML and push summaries, detached heads, personal read and
   mention markers, notifications, stars, watches and joined account details
   are notes. They never authorize a grant or replacement of local settings.
-  The plan also counts pictures, topics, hooks, keys and mirrors left out.
+
+### Releases and settings
+
+Published releases and drafts keep their tag, target, title, notes, author,
+prerelease flag and files. Only Gitea 28 supplied a separate publication
+time. Otherwise the release date serves for both dates. A row for a tag
+alone adds no release. Git supplies the tags. No publishing event runs.
+**Imported release files may exceed the limits for new uploads.** If files
+of one release have the same name, the first keeps it. The next gets
+`-2` before the last extension, then `-3` and so on, skipping all names
+already used by that release. A long stem is shortened at a character
+boundary to fit 255 bytes. Review the old and new names in `changes`.
+
+Organisations start private, including those that were public. After all
+repositories are in place, an owner can send `{"visibility":"public"}` to
+`PATCH /api/v1/orgs/{org}` using the new organisation name. Public
+repositories have their own visibility.
+
+The importer saves the switches for code, issues, merge requests, the
+board, releases and the built-in wiki independently. Turning a part off
+does not discard its contents. Turning it on restores access subject to
+[the other switches and permissions](SETTINGS.md#what-a-switch-does).
+The plan names parts that stay hidden because code is off or the board
+has neither local issues nor visible merge requests. Packages have no
+switch here. The plan records the source Actions switch for review only.
+
+Review topics, website, enabled parts, time tracking, dependencies, merge
+methods and defaults. Automatic detection of manual merges stays off.
+Imported templates in Git remain files. Check inherited rights and any
+setting absent from the plan against local defaults before opening access.
+
+The report checks the default branch and, if different and present,
+`main`. It distinguishes a missing rule, direct pushes and forced pushes.
+Repeated tag rules with different lists allow nobody. Missing or invalid
+rule dates use the repository creation time.
+A push forbidden on the old branch remains forbidden. Writers keep the
+rights given to all writers. For lists of pushers, mergers, reviewers,
+tag exceptions and Gitea force pushes or bypasses, only people joined
+with `--with-rights` can appear. A team becomes its joined members at the
+time of the move. Later team changes do not edit the list. Losing write
+access still prevents use of the exception. An unreadable list or one
+over 1,000 people gives nobody an exception. Deploy key exceptions
+require the same option and the keys arrive disabled.
+
+Forgejo gives exact names precedence. For Gitea an earlier pattern can
+already decide an exact name. The importer keeps that order by omitting
+the shadowed rule. A single trailing star in branch or file patterns
+stops at a slash. In check names it becomes two stars to include slashes.
+For an uncertain pattern the report names a stricter rule on the literal
+prefix where possible, otherwise on all names. Unknown protected file
+patterns prevent pushes and merges, unknown file exceptions are dropped.
+Untranslatable required checks or code owners prevent merges. Review the
+administrator override and the reported changes before granting access.
+
+The command checks pictures for selected repositories and newly mapped
+accounts with the same isolated decoder the server uses for uploads.
+Pictures become square JPEG images. Existing account pictures win.
+Unmatched people get no profile. Account pictures together can use at
+most 256 MiB in transfer and 32 MiB after decoding. Each input must fit
+10,000,000 bytes. Planning stops starting account decodes after 30 seconds
+and all decodes after 60 seconds. The server also stops starting account
+decodes after 30 seconds. A single check may still finish, with up to two
+seconds to get a slot and 15 seconds for the decoder. Missing, changed,
+undecodable and over-limit pictures are reported and omitted. They do
+not block a repository.
+Each repository may have up to 100 branch rules, 50 tag rules, 50 hooks
+and 50 deploy keys. Settings must fit in the 8 MiB plan.
+
+Repository webhooks and deploy keys arrive disabled. A webhook needs a
+new address, options and credentials. Only supported events survive.
+Nameless hooks get a name. Site and account webhooks and mirrors stay out.
+Only public deploy keys arrive. A fingerprint already held by a local
+account is a reported loss. Supply fresh secrets before turning on Actions.
+The plan lists valid, distinct secret names in capitals, at most 100 per
+scope. Existing values on a joined account stay unchanged.
+
+**Check Actions variables for misplaced secrets.** Site and account
+variables stay out. Repository variables go only to a repository whose
+owners and administrators, including site administrators, explicitly join
+to people with access on the source. The command checks these readers
+against the [observed permissions](OLD-LAYOUT.md#actions-variables).
+It accepts active, unrestricted site administrators and owners. A
+repository administrator alone does not qualify. Some Gitea versions
+with the same database version disagree about access for that role.
+The server checks again in the publication transaction. Otherwise values
+stay out or, if readers changed during the transfer, publication stops for
+that repository. Variables are plain text. Administrators can read them
+immediately. Jobs, including approved outside runs, can receive them once
+Actions is enabled. No job starts on import.
+
+The plan contains names and a digest, never the values. Protect the plan.
+The limit is 10,000 source variables. For each repository the importer
+keeps up to 100 valid distinct names, 64 KiB per value and 1 MiB together.
+When present, variable descriptions go through the same single-line,
+255-character check as a new variable. The plan reports refused names,
+values and descriptions by variable name only.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -328,12 +423,12 @@ Only the command reads the old installation. It takes no lock there. Only
 `serve` writes to Blood Source. One operator at a time can send an import
 on the control socket. HTTP, the SSH socket and workers have no such
 operation. The server receives selected fields and file contents. No old
-database, settings, credentials, hooks, remote addresses, pack indexes
+database, configuration file, credentials, hook programs, remote addresses, pack indexes
 or Git configuration cross the socket. Git history itself can contain
 personal or confidential data. Review it before granting access.
 
 Use an atomic read-only snapshot of SQLite with its WAL, Git, wikis, LFS
-and attachments together. The old server can keep running. For a live trial,
+attachments and pictures together. The old server can keep running. For a live trial,
 the inventory and transfer each hash the Git file names, lengths and bytes
 in a stable order. Before requesting publication the command reads the Git
 manifest again and checks database and WAL identity, lengths and times and
@@ -379,6 +474,12 @@ push. A wiki follows the same checks as its repository.
 
 ### Publication, interruption and replay
 
+Plans and imports here use protocol 3. If this source has already been
+registered with protocol 2, the importer refuses to extend it. Existing
+imports stay in place. Renaming a repository cannot change the source
+registration. Use a fresh destination and a new plan for the complete
+import, then verify the result before changing over.
+
 A source id is bound to the product and the numbers and creation seconds
 of the first two available accounts. These layouts supplied no reliable
 non-secret installation UUID. These marks can coincide or change after a
@@ -406,19 +507,21 @@ Restart with the same plan. At most the interrupted repository, including
 its wiki and LFS objects, needs to be transferred again. The command still
 rechecks the source. The server compares the source digest and local
 metadata, ordinary and retained refs and LFS links against the publication
-record. The digest includes the validated discussion batches, grants and
-file hashes. Local changes to the corresponding rows invalidate the
+record. The digest includes the validated discussion batches, grants,
+file hashes and settings. Release and protection lists are read in pages
+of 128 through the last row. For credentials only presence is recorded. Local changes to the corresponding rows invalidate the
 receipt in the same transaction. Team membership, grants and permissions
 are also checked against the last published team digest. A match needs no write. A changed or deleted repository is reported
 and left alone. There is no update or deletion from a later source yet.
 Repacking on the old side can change the file digest even with equal refs.
 
-Import does not append ordinary events or create jobs, schedules,
-webhooks, mirrors or deploy keys. Secret names have no values. Actions are
-off and code is on. A durable hold is checked by the common Actions gate,
-including followers and schedules. Only explicitly enabling Actions lifts
-the hold. Switching code off and back on leaves it in place. Runs start at
-the current event boundary once both switches are on. Maintenance, packing and file cleanup continue with their
+Import does not append ordinary events or create jobs, schedules or
+mirrors. Imported webhooks and deploy keys are inactive. Actions are
+off even if enabled on the source. A durable hold is checked by the
+common Actions gate, including followers and schedules. Only explicitly
+enabling Actions lifts the hold. Switching code or releases on leaves
+it in place. Runs start at the current event boundary once code and
+Actions are both on. Maintenance, packing and file cleanup continue with their
 usual checks. Later integrations need their own explicit switch and a fresh
 event boundary. They must never replay history.
 
@@ -440,8 +543,6 @@ Git children and filesystem cache are separate.
 ## Work still to do
 
 * Keep historical files with each revision.
-* Releases, settings, pictures, inherited rights and integration details
-  need separate validation. Existing avatars and credentials stay local.
 * Catch-up needs generation history and detection of rollback and reused
   ids. Recheck the local state under the repository lock before publishing
   any source change. Preserve local changes. Keep displaced commits before

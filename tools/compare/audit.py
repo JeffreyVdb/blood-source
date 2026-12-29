@@ -17,22 +17,24 @@ def encode(value):
 
 class Audit:
     def __init__(self, stack, tmp, choices):
-        if not isinstance(choices, dict) or choices.keys() - {"accounts", "owners", "public", "with_rights", "omit"}:
+        if not isinstance(choices, dict) or choices.keys() - {"accounts", "owners", "public", "with_rights", "omit", "skip"}:
             raise Unavailable("unknown choices")
         self.accounts = choices.get("accounts", {})
         self.owners = choices.get("owners", {})
         self.public = choices.get("public")
         self.with_rights = choices.get("with_rights", True)
         omit = choices.get("omit", [])
-        if (not isinstance(self.accounts, dict) or not isinstance(omit, list)
+        skip = choices.get("skip", [])
+        if (not isinstance(self.accounts, dict) or not isinstance(omit, list) or not isinstance(skip, list)
                 or not isinstance(self.owners, dict) or not isinstance(self.with_rights, bool)
                 or (self.public is not None and not isinstance(self.public, list))
                 or not all(isinstance(s, str) and s for s in [*self.accounts.values(), *self.owners.values(),
-                                                               *(self.public or []), *omit])
+                                                               *(self.public or []), *omit, *skip])
                 or len(set(self.accounts.values())) != len(self.accounts)):
             raise Unavailable("invalid choices")
         self.joined = set(self.accounts.values())
         self.omit = set(omit)
+        self.skip = set(skip)
         self.tmp = tmp
         self.db = stack.enter_context(closing(sqlite3.connect(tmp / "comparison")))
         self.db.executescript("""
@@ -42,6 +44,8 @@ class Audit:
             create table records(kind, repo, identity, fields, balance integer,
                                   primary key(kind,repo,identity,fields)) without rowid;
             create table roots(repo, oid, primary key(repo,oid)) without rowid;
+            create table rule_order(repo, pattern, side, priority, id,
+                                    primary key(repo,pattern,side)) without rowid;
         """)
         self.results = {}
         self.features = defaultdict(dict)
@@ -53,6 +57,8 @@ class Audit:
                                                   examples=[], reasons=[]))
 
     def record(self, old, kind, repo, key, fields):
+        if not old and repo in self.skip:
+            self.problem(kind, key, "present despite skip choice", repo)
         self.kind(kind, repo)["old" if old else "new"] += 1
         # The temporary index need not contain bodies, hook URLs or personal details.
         value = {k: hashlib.sha256(encode(v).encode()).hexdigest() for k, v in fields.items()}
@@ -97,9 +103,12 @@ class Audit:
             self.unknown(kind, f"{where} could not be read ({reason}).", repo)
 
     def report(self, as_json):
+        unexpected_loss = set()
         for kind, repo, key, fields, n in self.db.execute("select * from records where balance != 0"):
             item = self.results[kind]
             item["missing" if n > 0 else "extra"] += abs(n)
+            if n > 0 and kind not in self.omit and repo not in self.skip:
+                unexpected_loss.add(kind)
             if repo:
                 status = self.features[repo][kind]
                 if status == "same" or status == "not brought over" and n < 0:
@@ -126,10 +135,22 @@ class Audit:
             else:
                 status = "same"
             item["status"] = status
-            item["accepted"] = status == "same" or (status == "not brought over" and kind in self.omit)
+            item["accepted"] = status == "same" or (status == "not brought over" and kind not in unexpected_loss)
             ok &= item["accepted"]
+        verdicts = {}
+        for repo, kinds in self.features.items():
+            if "not compared" in kinds.values():
+                verdicts[repo] = "not compared"
+            elif "differs" in kinds.values():
+                verdicts[repo] = "differs"
+            elif repo in self.skip:
+                verdicts[repo] = "left out by choice"
+            elif any(v == "not brought over" and k not in self.omit for k, v in kinds.items()):
+                verdicts[repo] = "differs"
+            else:
+                verdicts[repo] = "same"
         if as_json:
-            print(json.dumps(dict(ok=ok, kinds=self.results, repositories=self.features), sort_keys=True))
+            print(json.dumps(dict(ok=ok, kinds=self.results, repositories=self.features, verdicts=verdicts), sort_keys=True))
         else:
             for kind, item in sorted(self.results.items()):
                 chosen = " (by choice)" if item["accepted"] and item["missing"] else ""
@@ -142,7 +163,7 @@ class Audit:
                 for detail in item["reasons"] + item["examples"]:
                     print("  " + encode(detail))
             for repo, kinds in sorted(self.features.items()):
-                print(encode(repo))
+                print(f"{encode(repo)}: {verdicts[repo]}")
                 for status in sorted(set(kinds.values())):
                     print(f"  {status}: " + ", ".join(sorted(k for k, v in kinds.items() if v == status)))
         return 0 if ok else 1
@@ -263,7 +284,7 @@ def check_work(s):
                  "webhooks where is_active", "workflows where is_on",
                  "tasks where subject!='' or kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')",
                  "schedules where is_on and kind not in ('cleanup','attachments','large-files','merge.sweep','actions.deadlines')"],
-        "credentials": ["passwords", "tokens", "sessions", "identities", "ssh_keys", "deploy_keys",
+        "credentials": ["passwords", "tokens", "sessions", "identities", "ssh_keys",
                         "webhooks where secret is not null or authorization is not null",
                         "action_values where kind='secret' and (sealed is not null or value is not null)"],
         "access": ["action_trust", "invitations", "transfers", "accounts where kind='agent'"],
@@ -299,7 +320,11 @@ def stored_forms(s):
         columns = {r[1] for r in s.rows(f"pragma table_info({table})")}
         for column in names.split():
             if column in columns:
-                for value, in s.rows(f'select "{column}" from {table}'):
+                # Disabled repository keys may retain their public material. Compare it per repository.
+                where = ""
+                if table == "public_key" and "type" in columns:
+                    where = " where type!=2 or id not in (select key_id from deploy_key)"
+                for value, in s.rows(f'select "{column}" from {table}' + where):
                     if value:
                         raw = value if isinstance(value, bytes) else value.encode()
                         yield raw

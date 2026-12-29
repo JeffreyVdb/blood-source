@@ -13,7 +13,7 @@ priv struct Introduction {
 }
 
 @derive(std.Json)
-priv struct Registered { source: str, skipped: Vec<u64> }
+priv struct Registered { source: str, skipped: Vec<u64>, omitted: Vec<i64> }
 
 @derive(std.Json)
 priv struct Piece { name: str, size: u64 }
@@ -87,19 +87,25 @@ priv fn send_note(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { Error 
     send_bytes(fd, std.bytes.of_str("$text\n"))?
 }
 
-priv fn reply(fd: std.os.Fd, last: bool) -> str needs { bs.link.Caller } fails { Error } {
-    bs.link.import_reply(fd, last) catch { e => fail import_error(e.message()) }
+priv fn reply(fd: std.os.Fd, mut decoder: bs.link.Decoder, last: bool) -> str needs { bs.link.Caller } fails { Error } {
+    bs.link.import_reply(fd, mut decoder, last) catch { e => fail import_error(e.message()) }
 }
+
+@derive(Copy, std.Json)
+priv struct Protocol { protocol: i64 }
 
 priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
     let buf = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
     let n = Disk.import_read(-1, file, mut buf.slice_mut(0, buf.len()))
     if n <= 0 { fail import_error("Cannot read the reviewed plan. Use a regular file of at most 8 MiB.") }
     if !small_message(buf.view_range(0, n.to_u64())) { fail import_error("The reviewed file exceeds the plan limits.") }
+    if (try std.json.decode_bytes<Protocol>(buf.view_range(0, n.to_u64()))) is .Ok(v) && v.protocol == 2 {
+        fail import_error("This plan uses protocol 2. Create a new plan. Existing imports stay unchanged.")
+    }
     let plan = std.json.decode_bytes<ImportPlan>(buf.view_range(0, n.to_u64())) catch { _ => fail import_error("Cannot read this version of the plan.") }
     let seal = plan.seal.clone()
     plan.seal = ""
-    if plan.protocol != 2 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
+    if plan.protocol != 3 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
         fail import_error("Use an unchanged plan made for this Blood Source installation.")
     }
     plan
@@ -107,6 +113,7 @@ priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
 
 pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { Machine, bs.link.Caller } fails { Error } {
     let plan = read_review(file)?
+    if plan.problems.contains(EARLIER_IMPORT) { fail import_error(EARLIER_IMPORT) }
     let state: [u64; 15] = [0; 15]
     let fresh = make_plan(plan.directory, plan.config, data, work, plan.choices, false, mut state)?
     if fresh.evidence != plan.evidence || plan.roster.marks == "" || fresh.accounts.len() != plan.accounts.len()
@@ -117,11 +124,19 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
         let expected = fresh.accounts[i].clone()
         expected.joined_id = plan.accounts[i].joined_id
         expected.owner_id = plan.accounts[i].owner_id
+        if !same_picture(expected.picture, plan.accounts[i].picture) { fail cannot_send() }
+        expected.picture = plan.accounts[i].picture.clone()
+        expected.missing_picture = plan.accounts[i].missing_picture
         if std.json.encode(expected) != std.json.encode(plan.accounts[i]) {
             fail import_error("Resolve account names in a new plan before applying it.")
         }
     }
     for i in 0..plan.repositories.len() {
+        if !same_picture(fresh.repositories[i].picture, plan.repositories[i].picture) { fail cannot_send() }
+        if plan.repositories[i].selected && !plan.repositories[i].omitted_keys.is_empty() && !plan.choices.accept_losses { fail cannot_send() }
+        fresh.repositories[i].copy_variables = plan.repositories[i].copy_variables
+        fresh.repositories[i].omitted_keys = plan.repositories[i].omitted_keys.clone()
+        fresh.repositories[i].picture = plan.repositories[i].picture.clone()
         if plan.repositories[i].selected && std.json.encode(fresh.repositories[i]) != std.json.encode(plan.repositories[i]) { fail cannot_send() }
     }
     let old = Disk.import_root(plan.directory)
@@ -150,11 +165,21 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
 } fails { Error } {
     let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
     defer std.sys.Net.close_quiet(move fd)
+    let replies = bs.link.Decoder.new(bs.link.MOST)
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
         roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
     send_note(fd, std.json.encode(begin))?
-    let saved = std.json.decode<Registered>(reply(fd, false)?) catch { _ => fail cannot_send() }
-    let result = Applied { source: saved.source.clone(), losses: plan.losses.clone() }
+    let response = reply(fd, mut replies, false)?
+    let wanted = std.json.decode<Vec<i64>>(response) catch { _ => fail cannot_send() }
+    let needed: std.Set<i64> = std.Set.new()
+    for id in wanted { needed.insert(id) }
+    for a in begin.accounts {
+        if a.picture is .Some(p) && needed.contains(a.id) { send_picture(fd, old, paths.accounts, p)? }
+    }
+    let accepted = reply(fd, mut replies, false)?
+    let saved = std.json.decode<Registered>(accepted) catch { _ => fail cannot_send() }
+    let result = Applied { source: saved.source.clone(), losses: plan.losses.clone(), changes: plan.changes.clone() }
+    for id in saved.omitted { result.losses.push("Account $id: could not read or decode the picture. Left out.") }
     for i in saved.skipped {
         let alias = plan.roster.redirects.get_view(i) ?? fail cannot_send()
         let loss = alias_loss(alias)
@@ -168,9 +193,10 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             continue
         }
         send_note(fd, std.json.encode(r))?
-        let status = reply(fd, false)?
+        let status = reply(fd, mut replies, false)?
         if status == "unchanged" { result.unchanged += 1; continue }
         if status != "send" { result.problems.push("${r.name}: $status"); continue }
+        if r.copy_variables { send_note(fd, variable_message(r)?)? }
         let sent = git_files(old, paths, r.name, r.format, { bytes => send_bytes(fd, bytes)? })?
         if sent != r.git { fail cannot_send() }
         send_note(fd, "")?
@@ -184,7 +210,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             let size = read_old(old, "${paths.lfs}/$below", f.oid, { bytes => send_bytes(fd, bytes)? })?
             if f.size < 0 || size != f.size.to_u64() { fail cannot_send() }
         }
-        let rows = read_discussion(old, paths, r, plan.source.starts_with("Forgejo"), { batch => send_note(fd, batch)? })?
+        let rows = read_discussion(old, paths, r, plan.source, { batch => send_note(fd, batch)? })?
         if std.json.encode(rows) != std.json.encode(r.discussion) { fail cannot_send() }
         send_note(fd, "")?
         for upload in rows.uploads {
@@ -192,20 +218,24 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             let size = read_old(old, "${paths.attachments}/$below", upload.file.oid, { bytes => send_bytes(fd, bytes)? })?
             if size != upload.file.size.to_u64() { fail cannot_send() }
         }
+        if r.picture is .Some(p) {
+            send_picture(fd, old, paths.pictures, p)?
+        }
         if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source) != paths
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git
             || (r.wiki && git_files(old, paths, "${r.name}.wiki", r.format, { _ => () })? != r.wiki_git) { fail cannot_send() }
         send_note(fd, "publish")?
-        let done = reply(fd, false)?
+        let done = reply(fd, mut replies, false)?
         if done == "copied" || done.starts_with("copied ") {
             result.copied += 1
             for oid in done.split(" ") {
+                if oid == "picture" { result.losses.push("${r.name}: could not read or decode the picture. Left out."); continue }
                 if oid != "copied" { result.losses.push("${r.name}: recorded commit $oid was already missing on the old server.") }
             }
         } else { result.problems.push("${r.name}: $done") }
     }
     std.sys.Net.send(fd, bs.link.encode(.InputEnd, [])) catch { _ => fail cannot_send() }
-    let _ = reply(fd, true)?
+    let _ = reply(fd, mut replies, true)?
     result
 }
 

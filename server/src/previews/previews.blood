@@ -106,6 +106,13 @@ pub enum Made {
 
 priv fn usual_limits() -> bs.vcs.OwnLimits { bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE } }
 
+/// A bulk import may wait briefly for room. Acquire before consuming
+/// the input so that a busy decoder needs no second copy for a retry.
+pub fn import_square(edge: u32, move bytes: Vec<u8>) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
+    if !bs.vcs.Engine.take(.Picture, 2000) { return .NotNow }
+    square_apart(edge, move bytes)?
+}
+
 /// The same for a square of what this process has already, because it came within JSON.
 priv fn square_apart(edge: u32, move bytes: Vec<u8>) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
     match try bs.vcs.run_own(["preview", "--edge", "$edge", "--square"], .Bytes(move bytes), usual_limits()) {
