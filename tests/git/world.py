@@ -216,7 +216,7 @@ class World:
             except subprocess.TimeoutExpired:
                 # Take the snapshot while Git, its filters and the server are still alive.
                 try:
-                    client = waiting.state(None, job)
+                    client = waiting.state(None, job, git_timeout=True)
                     server = self.server.state() if self.server else ""
                     raise waiting.Expired(f"git timed out after {timeout} s\n{client}\n{server}") from None
                 finally:
