@@ -216,6 +216,7 @@ Below `/api/blood-source/v1`:
 | `/explore/{repos,users,organizations}` | `explore` | `section`, a list, and `q`, `sort`, `show` as the address has them |
 | `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
+| `/repo/migrate?owner=` | `import-repository` | `owners` and `owner` as at `/repo/create`, and `on`: whether this server fetches from others at all |
 | `/org/create` | `new-organisation` | |
 | `/org/{org}/settings[/{members,teams,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. `teams/new` and `teams/{id}` are below `teams`, with the number of the API. For owners. Others get 404 or 403 as the rules say |
 
@@ -367,7 +368,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `mirrors` ([below](#mirrors)), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `secrets`, `runners`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `runners` (`machines`, and `queue`, the jobs that wait for one), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
@@ -384,6 +385,22 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 | `PUT accounts/{name}/emails/{id}/main` | Another main address |
 | `PUT accounts/{name}/emails/{id}/confirmed` | Administrators vouch for an address |
 | `POST identities` with `password`, `DELETE identities` with `issuer`, `subject`, `password` | Connecting and disconnecting the identity provider: [SIGN-IN.md](SIGN-IN.md) |
+
+### Mirrors
+
+[MIRRORS.md](MIRRORS.md) says what a mirror does. `server/src/web/page/repository_settings.blood` answers for its pages, and `web/src/features/mirrors` shows them. Each has the field `mirrors` with `on` (whether this server has mirrors), `most` (how many a repository can be pushed to), `list` and `mirror`, which look as at [our own address](MIRRORS.md#for-the-pages).
+
+| Address, after that of the settings | `section` | In `mirrors` |
+|---|---|---|
+| `/mirrors` | `mirrors` | `list`: the one that the repository follows, then those that it is pushed to |
+| `/mirrors/new` | `mirror-new` | `list`, to know whether there is room for one more |
+| `/mirrors/{id}` | `mirror` | `mirror` |
+| `/mirrors/pull` | `mirror` | `mirror`: the one that the repository follows, or `null`, for example after a copy is complete |
+
+- Every page of a repository that follows another one has `repo.mirror` with `synced_at`. Only its administrators get `source` too, with the address and how the last sync went.
+- The address decides how a mirror signs in: a password or token for `https://`, a generated key for SSH. The form sends only what was changed, because the server syncs at once after a change of the sign-in.
+- While a sync waits or runs, the pages ask again every 3 seconds, as long as they can be seen.
+- What git and the other server say about a failed sync comes from the server as it is, in English.
 
 ### Webhooks
 
