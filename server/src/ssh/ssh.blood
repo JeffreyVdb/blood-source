@@ -282,7 +282,7 @@ priv struct Talking {
     priv lost: Option<bs.link.Lost> = .None,
 }
 
-priv const PIECE: u64 = 65_536
+priv const PIECE: u64 = 262_144
 
 pub fn Talking.act(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.Turn, mut bytes: std.bytes.Bytes) -> bs.vcs.PeerRead needs { bs.link.Wire } {
     let done = try t.take_turn(stream, turn, mut bytes)

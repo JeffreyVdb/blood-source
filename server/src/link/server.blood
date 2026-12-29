@@ -40,9 +40,10 @@ priv const SHORT_IDLE_MS: u64 = 30_000
 /// How long sessions have to notice that the server ends, before the process does.
 priv const LAST_NS: u64 = 2_000_000_000
 
-/// How many threads [[serve]] needs. A session needs a second one, for the other direction.
+/// How many threads [[serve]] needs at peak. Workers spawn lazily on demand, so an idle server
+/// holds only the accepting thread and the spawner thread.
 pub fn threads(sessions: u64, with_ssh: bool) -> u64 {
-    1 + CONTROL_THREADS + WORKER_THREADS + if with_ssh { KEY_THREADS + 2 * sessions } else { 0 }
+    2 + CONTROL_THREADS + WORKER_THREADS + if with_ssh { KEY_THREADS + 2 * sessions } else { 0 }
 }
 
 /// Tells [[serve]] that nothing else runs any more that could need a hook, and says when it is done.
@@ -84,6 +85,7 @@ priv struct Hub {
     priv keys: std.sync.Channel<Job>,
     priv control: std.sync.Channel<Job>,
     priv worker: std.sync.Channel<Job>,
+    priv spawn_req: std.sync.Channel<u8>,
 }
 
 /// What [[serve]] needs besides [[Desk]].
@@ -137,39 +139,51 @@ pub fn serve(entry: std.sync.Channel<Start>) needs { Desk, Host } {
         keys: std.sync.Channel.unbounded<Job>(),
         control: std.sync.Channel.unbounded<Job>(),
         worker: std.sync.Channel.new<Job>(WORKER_QUEUE),
+        spawn_req: std.sync.Channel.unbounded<u8>(),
     }
     let with_ssh = has_ssh(doors)
     scope {
-        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        // One `fork` for all kinds of work: with several of them here, Blood 0.0.24 refuses to build layers as
-        // large as those of `serve` ("reading from an already-moved slot").
-        let count = CONTROL_THREADS + WORKER_THREADS + if with_ssh { KEY_THREADS + limits.sessions } else { 0 }
-        for i in 0..count { workers.push_linear(fork { work_as(i, hub, ssh_user, state, limits) }) }
-        attend(move doors, hub, state, stopper, finish, limits)
+        let spawner = fork { run_spawner(hub, ssh_user, state, limits) }
+        attend(move doors, hub, state, stopper, finish, limits, with_ssh)
         hub.sessions.close()
         hub.keys.close()
         hub.control.close()
         hub.worker.close()
-        for t in move workers { std.tasks.Task.join_ok(move t) }
+        hub.spawn_req.close()
+        std.tasks.Task.join_ok(move spawner)
     }
-    let Hub { sessions, keys, control, worker } = move hub
+    let Hub { sessions, keys, control, worker, spawn_req } = move hub
     std.sync.Channel.close_drain(move worker) { move j => drop_job(move j) }
     std.sync.Channel.close_drain(move sessions) { move j => drop_job(move j) }
     std.sync.Channel.close_drain(move keys) { move j => drop_job(move j) }
     std.sync.Channel.close_drain(move control) { move j => drop_job(move j) }
+    std.sync.Channel.close_drain(move spawn_req) { move _ => () }
     finish.flag.with { a => a.store(2, .SeqCst) }
 }
 
-/// What the thread with this number does.
-priv fn work_as(thread: u64, hub: Hub, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
-    if thread < CONTROL_THREADS {
-        work(hub.control, ssh_user, state, limits)
-    } else if thread < CONTROL_THREADS + WORKER_THREADS {
-        work(hub.worker, ssh_user, state, limits)
-    } else if thread < CONTROL_THREADS + WORKER_THREADS + KEY_THREADS {
-        work(hub.keys, ssh_user, state, limits)
-    } else {
-        work(hub.sessions, ssh_user, state, limits)
+/// Spawns link workers lazily on demand up to each pool's cap until shutdown.
+priv fn run_spawner(hub: Hub, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let pools: Vec<u8> = []
+        loop {
+            let to = try { hub.spawn_req.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let idx = pools.len()
+            pools.push(to)
+            let pool = pools[idx]
+            workers.push_linear(fork { work_pool(pool, hub, ssh_user, state, limits) })
+        }
+        for t in move workers { std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// What a worker thread for pool `pool` (0=sessions, 1=keys, 2=control, 3=worker) does.
+priv fn work_pool(pool: u8, hub: Hub, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+    match pool {
+        0 => work(0, hub.sessions, ssh_user, state, limits),
+        1 => work(1, hub.keys, ssh_user, state, limits),
+        2 => work(2, hub.control, ssh_user, state, limits),
+        _ => work(3, hub.worker, ssh_user, state, limits),
     }
 }
 
@@ -197,7 +211,7 @@ priv const ACCEPT_TURN: u64 = 64
 /// The number under which a door is watched. Its place in the list changes when another door closes.
 priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1, .Worker => 2 } } }
 
-priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Workers, Host } {
+priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits, with_ssh: bool) needs { Keys, Workers, Host } {
     let poll = std.sys.Poll.open() catch {
         e => {
             std.Log.log(.Error, "link", "the local sockets cannot be watched, so Git over SSH and hooks do not work", [.Str("reason", e.kind.message())])
@@ -206,6 +220,8 @@ priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, s
         },
     }
     let slots = Vec.new_linear<Option<Waiting>>()
+    let spawned: [u64; 4] = [0, 0, 0, 0]
+    let caps: [u64; 4] = [if with_ssh { limits.sessions } else { 0 }, if with_ssh { KEY_THREADS } else { 0 }, CONTROL_THREADS, WORKER_THREADS]
     for i in 0..doors.len_linear() {
         std.sys.Poll.register_fd(mut poll, doors[i].fd.borrow(), doors[i].purpose.token(), std.sys.Interest.of(.Readable)) ?? ()
     }
@@ -228,7 +244,7 @@ priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, s
         let now = std.sys.Clock.now()
         for ev in events {
             if ev.token.raw >= FIRST_SLOT && ev.token.raw != std.sys.WAKE_TOKEN.raw {
-                listen_to(mut poll, mut slots, ev.token.raw - FIRST_SLOT, hub, state, limits)
+                listen_to(mut poll, mut slots, ev.token.raw - FIRST_SLOT, hub, state, limits, mut spawned, caps)
                 continue
             }
             for i in 0..doors.len_linear() {
@@ -352,7 +368,10 @@ priv fn take(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u6
 }
 
 /// A connection has something to say, or has ended.
-priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Keys, Host } {
+priv fn listen_to(
+    mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64, hub: Hub,
+    state: std.sync.Shared<State>, limits: Limits, mut spawned: [u64; 4], caps: [u64; 4],
+) needs { Keys, Host } {
     let .Some(w) = take(mut poll, mut slots, slot) else { return }
     let bytes = std.bytes.Bytes.new()
     let got = receive(w.fd, mut bytes)
@@ -367,7 +386,7 @@ priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slo
         .Ok(.None) => keep(mut poll, mut slots, move w),
         .Ok(.Some(frame)) => {
             let asked = if frame.kind is .Request { read_request(w.purpose, frame.content) } else { Option<Asked>.None }
-            if move asked is .Some(a) { hand_over(move w, move a, hub, state, limits) } else { refuse_waiting(move w, NOT_UNDERSTOOD) }
+            if move asked is .Some(a) { hand_over(move w, move a, hub, state, limits, mut spawned, caps) } else { refuse_waiting(move w, NOT_UNDERSTOOD) }
         },
     }
 }
@@ -375,7 +394,7 @@ priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slo
 priv const NOT_UNDERSTOOD: str = "The server did not understand the request. If Blood Source was just updated, restart the server."
 
 /// Gives a request to the threads that answer its kind.
-priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Keys, Host } {
+priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.Shared<State>, limits: Limits, mut spawned: [u64; 4], caps: [u64; 4]) needs { Keys, Host } {
     let place: Option<u64> = .None
     if asked is .Session(s) {
         let owner = owner_of(s.key)
@@ -394,6 +413,12 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
     }
     let Waiting { fd, decoder, .. } = move w
     let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } | .Import => 2, .Worker(_) | .Ticket(_) => 3 }
+    let idx = to.to_u64()
+    let need = state.with { st => st.active[idx].fetch_add(1, .SeqCst) + 1 }
+    if need > spawned[idx] && spawned[idx] < caps[idx] {
+        spawned[idx] += 1
+        let _ = hub.spawn_req.send(to)
+    }
     let job = Job { fd, decoder, asked, place }
     let sent = match to {
         0 => hub.sessions.send(move job),
@@ -405,6 +430,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
     match move sent {
         .Ok(_) => (),
         .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let _ = state.with { st => st.active[idx].fetch_sub(1, .SeqCst) }
             let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) }
             let Job { fd, decoder, .. } = move item
             refuse_waiting(Waiting { fd, decoder, purpose: .Worker, until_ns: 0 }, BUSY)
@@ -441,7 +467,7 @@ priv fn refuse_waiting(move w: Waiting, sentence: str) needs { Wire } {
 
 // The other threads
 
-priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+priv fn work(pool: u64, jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         let Job { fd, decoder, asked, place } = move job
@@ -461,6 +487,7 @@ priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<
             if done is .Ok(.Some(code)) { let _ = try send_frame(stream, .Exit, [code]) }
         }
         close_stream(move stream)
+        let _ = state.with { st => st.active[pool].fetch_sub(1, .SeqCst) }
         let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) }
     }
 }

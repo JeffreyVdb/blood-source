@@ -12,30 +12,53 @@ priv const STUCK_MS: i64 = 300_000
 pub bundle Reading = { sql.Db, std.sys.Clock, std.Log, bs.hooks.Payloads, Language, Sources, Site }
 pub bundle Following = { Reading, bs.vcs.Engine, bs.store.Bell }
 
+@derive(Copy)
+pub struct FollowState {
+    pub old: i64,
+    pub is_broken: bool = false,
+    pub stuck_event: i64 = 0,
+    pub stuck_since: i64 = 0,
+}
+
 /// Turns events into runs until [[bs.vcs.Engine.halt]].
 ///
 /// The runs and the place in the events are written in one transaction. So after a crash no event is left out, and none
 /// starts anything twice.
 pub fn follow_events() needs { Following } {
-    let is_broken = false
-    let stuck = Stuck { event: 0, since: 0 }
-    let old = bs.events.newest() ?? std.i64.MAX
+    let st = FollowState { old: bs.events.newest() ?? std.i64.MAX }
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-        let wait = try {
-            while !bs.vcs.Engine.is_halted() && follow(old, mut stuck)? { }
-            is_broken = false
-            bs.store.LONGEST_MS
-        } catch {
-            bs.work.Failure.Busy => 1000,
-            e => {
-                if !is_broken { std.Log.log(.Error, "actions", "could not start what happened asks for, and tries again", [.Str("reason", bs.system.without_hazards("$e"))]) }
-                is_broken = true
-                BROKEN_MS
-            },
+        let (skipped, wait) = step_events(mut st)
+        if skipped is .Some(last) {
+            let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
         bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
     }
+}
+
+/// Runs one turn of Actions event following, deferring a trailing no-op cursor advance for batching.
+pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following } {
+    let skipped: Option<i64> = .None
+    let stuck = Stuck { event: st.stuck_event, since: st.stuck_since }
+    let wait = try {
+        while !bs.vcs.Engine.is_halted() {
+            let (more, skip) = follow_step(st.old, mut stuck)?
+            skipped = skip
+            if !more { break }
+        }
+        st.is_broken = false
+        bs.store.LONGEST_MS
+    } catch {
+        bs.work.Failure.Busy => 1000,
+        e => {
+            if !st.is_broken { std.Log.log(.Error, "actions", "could not start what happened asks for, and tries again", [.Str("reason", bs.system.without_hazards("$e"))]) }
+            st.is_broken = true
+            BROKEN_MS
+        },
+    }
+    st.stuck_event = stuck.event
+    st.stuck_since = stuck.since
+    (skipped, wait)
 }
 
 /// The event that fails, and since when.
@@ -64,20 +87,26 @@ priv fn is_heard(e: bs.events.Event) -> bool needs { sql.Db } fails { bs.work.Fa
     may_matter(e.kind) && has_actions(id)? && bs.hooks.still_shown(e)? && bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND actions_since < ${e.id}")? > 0
 }
 
-/// Goes through the next events. Answers whether there may be more. Those up to `old` are done with care: one of them may be what
-/// ended the server. See [[bs.tasks.enter]].
+/// Goes through the next events and advances any skipped trailing cursor.
 priv fn follow(old: i64, mut stuck: Stuck) -> bool needs { Following } fails { bs.work.Failure } {
+    let (more, skipped) = follow_step(old, mut stuck)?
+    if skipped is .Some(last) { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
+    more
+}
+
+/// Goes through the next events. Answers whether there may be more and any trailing skipped id.
+priv fn follow_step(old: i64, mut stuck: Stuck) -> (bool, Option<i64>) needs { Following } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
     let open: i64 = 0
     for e in events {
-        if bs.vcs.Engine.is_halted() { return false }
+        if bs.vcs.Engine.is_halted() { return (false, .None) }
         open = e.id
         if !is_heard(e)? { continue }
         if e.id <= old {
             match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
                 .Go => (),
                 .LeftOut => continue,
-                .Stopping => return false,
+                .Stopping => return (false, .None),
             }
         }
         let done = try take_event(e)
@@ -87,8 +116,12 @@ priv fn follow(old: i64, mut stuck: Stuck) -> bool needs { Following } fails { b
             .Err(why) => { if !gives_up(e, why, mut stuck) { fail why } },
         }
     }
-    if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
-    events.len() == MOST_EVENTS
+    let more = events.len() == MOST_EVENTS
+    if open > 0 && more {
+        bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) }
+        return (true, .None)
+    }
+    (more, if open > 0 { .Some(open) } else { .None })
 }
 
 /// Starts what one event asks for, and notes that it is done with.

@@ -75,32 +75,72 @@ pub fn encode(kind: Kind, content: [u8]) -> std.bytes.Bytes requires content.len
     out
 }
 
+/// Encodes a frame into a caller-supplied reusable buffer to avoid per-chunk allocations.
+pub fn encode_into(mut out: std.bytes.Bytes, kind: Kind, content: [u8]) requires content.len() <= MOST {
+    out.clear()
+    out.push_byte(number(kind))
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(content)
+}
+
 /// Turns bytes, however they are cut, into frames.
 pub struct Decoder {
     priv most: u64,
     priv waiting: std.bytes.Bytes,
+    priv pos: u64 = 0,
 }
 
 /// A decoder that refuses contents longer than `most`.
-pub fn Decoder.new(most: u64) -> Decoder { Decoder { most, waiting: std.bytes.Bytes.new() } }
+pub fn Decoder.new(most: u64) -> Decoder { Decoder { most, waiting: std.bytes.Bytes.new(), pos: 0 } }
 
 /// Changes the longest content for the frames that follow.
 pub fn Decoder.allow(mut d: Decoder, most: u64) { d.most = most }
 
-pub fn Decoder.push(mut d: Decoder, bytes: [u8]) { d.waiting.push_bytes(bytes) }
+pub fn Decoder.push(mut d: Decoder, bytes: [u8]) {
+    if d.pos > 0 {
+        if d.pos >= d.waiting.len() {
+            d.waiting.clear()
+            d.pos = 0
+        } else if d.pos >= 65_536 {
+            d.waiting.consume(d.pos)
+            d.pos = 0
+        }
+    }
+    d.waiting.push_bytes(bytes)
+}
 
-/// The next frame, or `None` until more bytes are there.
-pub fn Decoder.next(mut d: Decoder) -> Option<Frame> fails { BadFrame } {
-    if d.waiting.len() == 0 { return .None }
-    let first = d.waiting.view_of()[0]
+/// Decodes the next frame without copying its payload, returning `(kind, start, end)` into `d`.
+pub fn Decoder.next_span(mut d: Decoder) -> Option<(Kind, u64, u64)> fails { BadFrame } {
+    let avail = d.waiting.len() - d.pos
+    if avail == 0 { return .None }
+    let view = d.waiting.view_of()
+    let first = view[d.pos]
     let found: Option<Kind> = .None
     for k in KINDS { if number(k) == first { found = .Some(k) } }
     let .Some(kind) = found else { fail BadFrame.Unknown { kind: first } }
-    if d.waiting.len() < HEAD { return .None }
-    let len = std.bytes.load_u32_be(d.waiting.view_of(), 1).to_u64()
+    if avail < HEAD { return .None }
+    let len = std.bytes.load_u32_be(view, d.pos + 1).to_u64()
     if len > d.most { fail BadFrame.TooLong { bytes: len, most: d.most } }
-    if d.waiting.len() < HEAD + len { return .None }
-    let content = d.waiting.view_range(HEAD, HEAD + len).to_vec()
-    d.waiting.consume(HEAD + len)
+    if avail < HEAD + len { return .None }
+    let start = d.pos + HEAD
+    let end = start + len
+    d.pos = end
+    .Some((kind, start, end))
+}
+
+/// Borrows the underlying frame buffer to slice the span returned by [[Decoder.next_span]].
+pub fn Decoder.bytes(d: Decoder) -> view std.bytes.Bytes from { d } { d.waiting }
+
+/// The next frame, or `None` until more bytes are there.
+pub fn Decoder.next(mut d: Decoder) -> Option<Frame> fails { BadFrame } {
+    let .Some((kind, start, end)) = d.next_span()? else { return .None }
+    let content = d.waiting.view_range(start, end).to_vec()
+    if d.pos >= d.waiting.len() {
+        d.waiting.clear()
+        d.pos = 0
+    } else if d.pos >= 65_536 {
+        d.waiting.consume(d.pos)
+        d.pos = 0
+    }
     .Some(Frame { kind, content })
 }

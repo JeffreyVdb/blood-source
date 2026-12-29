@@ -482,13 +482,8 @@ priv fn serve_all(
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
-        let inbox = fork { provide { bs.store.Database(db) } { bs.following.follow() } }
-        let hooks = fork { follow_until_halted(db, bs.store.Layout.new(config.data), setup) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
-        // Reads which commits speak of which issues.
-        let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
-        let merging = fork { merge_until_halted(db) }
-        let starting = fork { start_until_halted(db, bs.store.Layout.new(config.data), setup) }
+        let events = fork { follow_events_until_halted(db, bs.store.Layout.new(config.data), setup, config.public_url ?? "") }
         let searches = httpd.Stopper.new()
         defer searches.release()
         let desk = bs.tailnet.hand_over(searches)
@@ -517,11 +512,7 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move link)
         std.tasks.Task.join_ok(move house)
         std.tasks.Task.join_ok(move counter)
-        std.tasks.Task.join_ok(move reader)
-        std.tasks.Task.join_ok(move merging)
-        std.tasks.Task.join_ok(move inbox)
-        std.tasks.Task.join_ok(move hooks)
-        std.tasks.Task.join_ok(move starting)
+        std.tasks.Task.join_ok(move events)
         std.tasks.Task.join_ok(move finding)
         bs.tailnet.drop_desk(move desk)
         for t in move keepers { std.tasks.Task.join_ok(move t) }
@@ -640,37 +631,49 @@ priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
     provide { bs.store.Database(db) } { bs.activity.follow_repositories(l) }
 }
 
-priv fn refer_until_halted(db: bs.store.Handle, l: bs.store.Layout, site: str) needs {
-    csqlite.Sys, std.sys.Clock, std.Log, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
-} {
-    provide { bs.store.Database(db) } { bs.references.follow_pushes(l, site) }
-}
-
-/// The thread that asks for tasks when something happens to merge requests.
-priv fn merge_until_halted(db: bs.store.Handle) needs { csqlite.Sys, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell } {
-    provide { bs.store.Database(db) } { bs.merges.follow_events() }
-}
-
-/// The thread that turns what happened into deliveries of webhooks.
-priv fn follow_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup) needs {
-    csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.secrets.Secrets, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
-} {
-    provide { bs.store.Database(db), bs.hooks.Payloads.On(db, l, setup) } { bs.hooks.follow_events() }
-}
-
-/// The thread that turns what happened into runs of workflows.
-priv fn start_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup) needs {
-    csqlite.Sys, std.sys.Clock, std.sys.Random, std.sys.Fs, std.Log, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
+/// Drives notifications, webhooks, merge requests, commit references, and Actions from one
+/// coordinated event loop so no-op cursor advances batch into a single SQLite transaction.
+priv fn follow_events_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup, site: str) needs {
+    csqlite.Sys, std.sys.Clock, std.sys.Random, std.sys.Fs, std.Log, bs.secrets.Secrets, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
 } {
     provide {
-        bs.store.Database(db), bs.hooks.Payloads.On(db, l, setup), bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup),
-    } { bs.actions.follow_events() }
+        bs.store.Database(db), bs.hooks.Payloads.On(db, l, setup),
+        bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup),
+    } {
+        let old = bs.events.newest() ?? std.i64.MAX
+        let st_following = bs.following.FollowState { old }
+        let st_hooks = bs.hooks.FollowState { old }
+        let st_actions = bs.actions.FollowState { old }
+        let st_merges = bs.merges.FollowState {}
+        let st_refs = bs.references.FollowState { old }
+        while !bs.vcs.Engine.is_halted() {
+            let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
+            let updates: Vec<(str, i64)> = []
+            let (s_m, w_m) = bs.merges.step_events(mut st_merges)
+            if s_m is .Some(id) { updates.push((bs.merges.CONSUMER.clone(), id)) }
+            let (s_a, w_a) = bs.actions.step_events(mut st_actions)
+            if s_a is .Some(id) { updates.push((bs.actions.CONSUMER.clone(), id)) }
+            let (s_h, w_h) = bs.hooks.step_events(mut st_hooks)
+            if s_h is .Some(id) { updates.push((bs.hooks.CONSUMER.clone(), id)) }
+            let (s_f, w_f) = bs.following.step_events(mut st_following)
+            if s_f is .Some(id) { updates.push((bs.following.CONSUMER.clone(), id)) }
+            let (s_r, w_r) = bs.references.step_events(l, site, mut st_refs)
+            if s_r is .Some(id) { updates.push((bs.references.CONSUMER.clone(), id)) }
+            let wait = std.num.min(w_m, std.num.min(w_a, std.num.min(w_h, std.num.min(w_f, w_r))))
+            if !updates.is_empty() {
+                if (try bs.events.advance_many(updates)) is .Err(e) {
+                    std.Log.log(.Error, "events", "could not advance event consumers, will retry", [.Str("reason", bs.system.without_hazards("$e"))])
+                    wait = std.num.min(wait, 1000)
+                }
+            }
+            if wait > 0 && !bs.vcs.Engine.is_halted() { bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait) }
+        }
+    }
 }
 
-/// Those besides the web server: for maintenance, for counting commits, for webhooks, for notifications, for reading what commits speak of, for listening for
-/// merge requests, for starting workflows, those that do tasks, and those of the sockets.
+/// Those besides the web server: for maintenance, for counting commits, for event followers, those that do tasks, and those of the sockets.
 priv fn other_threads(config: bs.config.Config) -> u64 needs { bs.tasks.More } {
-    bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 7 + bs.tasks.threads(bs.tasks.known_kinds())
+    bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 3 + bs.tasks.threads(bs.tasks.known_kinds())
         + if config.runners.discovery is .Off { 0 } else { DISCOVERY_THREADS }
 }
 

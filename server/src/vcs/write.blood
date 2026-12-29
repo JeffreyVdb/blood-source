@@ -328,6 +328,10 @@ pub fn Trees.write_tree(mut t: Trees, i: u64) -> ObjectId needs { Machine } fail
 
 /// Check what mktree used to check, in one process for all the directories. A submodule lives elsewhere.
 pub fn Trees.check_entries(t: Trees) needs { Machine } fails { Error } {
+    if direct_check_entries(t.repo, t.dirs) is .Some(ok) {
+        if !ok { fail damaged_tree() }
+        return
+    }
     let objects = open_objects(t.repo)?
     defer Talk.stop(move objects)
     for d in t.dirs {

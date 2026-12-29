@@ -35,13 +35,13 @@ pub enum Attempt {
 }
 
 /// The repositories in which something happened, up to the event `last`.
-pub struct News { pub repositories: Vec<i64>, pub last: i64 }
+pub struct News { pub repositories: Vec<i64>, pub last: i64, pub full: bool = false }
 
 /// What happened since [[note_followed]] was called last. Whoever has done the work for these repositories calls
 /// that. If the server dies before, the work is done again.
 pub fn read_news() -> News needs { sql.Db } fails { bs.work.Failure } {
-    let news = News { repositories: [], last: 0 }
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
+    let news = News { repositories: [], last: 0, full: events.len() == MOST_EVENTS }
     for e in events {
         news.last = e.id
         let .Some(r) = e.repository_id else { continue }

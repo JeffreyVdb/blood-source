@@ -2,7 +2,7 @@
 namespace bs.hooks
 
 /// What it is called in `event_consumers`.
-priv const CONSUMER: str = "hooks"
+pub const CONSUMER: str = "hooks"
 /// How many events are read at once.
 priv const MOST_EVENTS: u64 = 100
 /// How long to wait when the database or Git does not work.
@@ -10,34 +10,52 @@ priv const BROKEN_MS: i64 = 10_000
 
 pub bundle Following = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.vcs.Engine, bs.store.Bell, Payloads }
 
+@derive(Copy)
+pub struct FollowState {
+    pub old: i64,
+    pub broken: bool = false,
+}
+
 /// Turns events into deliveries until [[bs.vcs.Engine.halt]].
 ///
 /// What is sent, the tasks that send it and the place in the events are written in one transaction. So
 /// after a crash no event is left out, and none is there twice.
 pub fn follow_events() needs { Following } {
-    let broken = false
-    // What was there at the start may be what ended the server.
-    let old = bs.events.newest() ?? std.i64.MAX
+    let st = FollowState { old: bs.events.newest() ?? std.i64.MAX }
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-        let wait = try {
-            while !bs.vcs.Engine.is_halted() && follow(old)? { }
-            broken = false
-            bs.store.LONGEST_MS
-        } catch {
-            // Git has too much to do. Nothing was moved, so the same event comes again.
-            bs.work.Failure.Busy => 1000,
-            e => {
-                if !broken {
-                    let reason = bs.system.without_hazards("$e")
-                    std.Log.log(.Error, "hooks", "could not write down what webhooks have to send, and tries again", [.Str("reason", reason)])
-                }
-                broken = true
-                BROKEN_MS
-            },
+        let (skipped, wait) = step_events(mut st)
+        if skipped is .Some(last) {
+            let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
         bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
     }
+}
+
+/// Runs one turn of webhook event following, deferring a no-op cursor advance for batching.
+pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following } {
+    let skipped: Option<i64> = .None
+    let wait = try {
+        while !bs.vcs.Engine.is_halted() {
+            let (more, skip) = follow(st.old)?
+            skipped = skip
+            if !more { break }
+        }
+        st.broken = false
+        bs.store.LONGEST_MS
+    } catch {
+        // Git has too much to do. Nothing was moved, so the same event comes again.
+        bs.work.Failure.Busy => 1000,
+        e => {
+            if !st.broken {
+                let reason = bs.system.without_hazards("$e")
+                std.Log.log(.Error, "hooks", "could not write down what webhooks have to send, and tries again", [.Str("reason", reason)])
+            }
+            st.broken = true
+            BROKEN_MS
+        },
+    }
+    (skipped, wait)
 }
 
 /// A webhook that hears of a repository.
@@ -59,14 +77,13 @@ priv fn listeners(e: bs.events.Event) -> Vec<Listener> needs { sql.Db } fails { 
 
 priv fn wanted_by(l: Listener) -> Vec<str> { std.json.decode<Vec<str>>(l.events) catch { std.json.Bad { .. } => [] } }
 
-/// Goes through the next events. Answers whether there may be more. Those up to `old` are done with care, see
-/// [[bs.tasks.enter]].
-priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
+/// Goes through the next events. Answers whether there may be more and any trailing skipped id.
+priv fn follow(old: i64) -> (bool, Option<i64>) needs { Following } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
     // Events that nobody listens to move the position with the next one that somebody does, or at the end.
     let open: i64 = 0
     for e in events {
-        if bs.vcs.Engine.is_halted() { return false }
+        if bs.vcs.Engine.is_halted() { return (false, .None) }
         open = e.id
         let who = listeners(e)?
         if who.is_empty() || !still_shown(e)? { continue }
@@ -74,7 +91,7 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
             match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
                 .Go => (),
                 .LeftOut => continue,
-                .Stopping => return false,
+                .Stopping => return (false, .None),
             }
         }
         let parcels = try Payloads.of_event(e)
@@ -86,8 +103,12 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
         write_down_for(e, who, some, quiet)?
         open = 0
     }
-    if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
-    events.len() == MOST_EVENTS
+    let more = events.len() == MOST_EVENTS
+    if open > 0 && more {
+        bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) }
+        return (true, .None)
+    }
+    (more, if open > 0 { .Some(open) } else { .None })
 }
 
 /// For each parcel, the kinds among those of `who` that have nothing to say about it. Read once for each kind.

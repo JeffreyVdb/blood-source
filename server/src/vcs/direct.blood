@@ -593,6 +593,74 @@ priv fn DirectReader.base_put(mut r: DirectReader, pack_idx: u64, offset: u64, k
     r.bases[slot] = BaseSlot { valid: true, pack_idx, offset, kind, data: data.to_vec() }
 }
 
+/// Reads only the uncompressed byte size of `id` in one `pread` when packed, avoiding delta-chain walks.
+priv fn DirectReader.read_size_only(mut r: DirectReader, id: ObjectId) -> Option<u64> needs { std.sys.Fs } {
+    if id.hash() != r.hash { return .None }
+    if r.locate(id) is .Some((pack_idx, offset)) {
+        let p = r.packs[pack_idx]
+        let max_off = p.pack_len - p.hash_len
+        if offset < 12 || offset >= max_off { return .None }
+        let buf = read_some_at(p.pack_fd, offset, std.num.min<u64>(128, max_off - offset))?
+        let (hdr, pos) = parse_pack_header_in(buf, offset, max_off, p.hash_len, r.hash)?
+        if pack_kind(hdr.kind_code) is .Some(_) { return .Some(hdr.size) }
+        // Try inflating the delta header (2 varints, <= 20 bytes) directly from the 128-byte buffer.
+        let out: Vec<u8> = []
+        let opts = std.compress.deflate.Options { max_out: 32 }
+        // slice: `pos < buf.len()` verified by `parse_pack_header_in`.
+        let tail = buf[pos..buf.len()]
+        let ok = if (try std.compress.deflate.inflate_zlib_prefix_with_scratch_into(tail, opts, mut r.scratch, mut out)) is .Ok(res) {
+            res is .Complete { .. } | .PrefixReached { .. }
+        } else { false }
+        let prefix = if ok { out } else { r.inflate_pack_prefix(pack_idx, hdr.body_off, 32)? }
+        let at: u64 = 0
+        let _ = decode_varint(prefix, mut at)?
+        return decode_varint(prefix, mut at)
+    }
+    let (_, size, _) = r.read_loose_prefix(id, 0)?
+    .Some(size)
+}
+
+/// Parses a pack entry header from `buf` read at `offset`, returning `(header, bytes_consumed)`.
+priv fn parse_pack_header_in(buf: [u8], offset: u64, max_off: u64, hash_len: u64, hash: HashKind) -> Option<(PackHeader, u64)> {
+    if buf.is_empty() { return .None }
+    let b = buf[0]
+    let kind_code = (b >> 4) & 7
+    let size = (b & 0x0f).to_u64()
+    let shift: u64 = 4
+    let pos: u64 = 1
+    while (b & 0x80) != 0 {
+        if pos >= buf.len() || shift >= 60 { return .None }
+        b = buf[pos]
+        pos += 1
+        size = size | ((b & 0x7f).to_u64() << shift)
+        shift += 7
+    }
+    let ofs_neg: u64 = 0
+    let ref_base = zero_id(hash)
+    if kind_code == PACK_OFS_DELTA {
+        if pos >= buf.len() { return .None }
+        let d = buf[pos]
+        pos += 1
+        ofs_neg = (d & 0x7f).to_u64()
+        while (d & 0x80) != 0 {
+            if pos >= buf.len() || ofs_neg > (std.u64.MAX >> 7) { return .None }
+            d = buf[pos]
+            pos += 1
+            ofs_neg = ((ofs_neg + 1) << 7) | (d & 0x7f).to_u64()
+        }
+        if ofs_neg == 0 || ofs_neg > offset - 12 { return .None }
+    } else if kind_code == PACK_REF_DELTA {
+        if pos + hash_len > buf.len() { return .None }
+        // slice: bounded by `pos + hash_len <= buf.len()`.
+        ref_base = id_of_bytes(buf[pos..pos + hash_len])?
+        pos += hash_len
+    } else if kind_code < PACK_COMMIT || kind_code > PACK_TAG {
+        return .None
+    }
+    if offset + pos >= max_off || pos >= buf.len() { return .None }
+    .Some((PackHeader { kind_code, size, body_off: offset + pos, ofs_neg, ref_base }, pos))
+}
+
 /// Reads an object's `(kind, size)` without inflating full non-delta or delta payloads.
 priv fn DirectReader.read_header(mut r: DirectReader, id: ObjectId) -> Option<(ObjectKind, u64)> needs { std.sys.Fs } {
     if id.hash() != r.hash { return .None }
@@ -820,10 +888,40 @@ priv fn direct_directory(repo: Repository, root: ObjectId, path: TreePath, most:
     let entries = all[0..kept].to_vec()
     for i in 0..entries.len() {
         if entries[i].kind is .Directory | .Submodule { continue }
-        let (_, size) = r.read_header(entries[i].id)?
+        let size = r.read_size_only(entries[i].id)?
         entries[i].size = .Some(size)
     }
     .Some(Directory { id: tree_id, entries, total })
+}
+
+priv fn direct_entries_at(repo: Repository, root: ObjectId, path: TreePath) -> Option<Vec<Entry>> needs { std.sys.Fs } {
+    let r = DirectReader.open(repo, root.hash())?
+    defer DirectReader.close(move r)
+    let (_, raw) = r.tree_at(root, path)?
+    (try entries_of(raw, r.hash)).ok()
+}
+
+/// Verifies every non-submodule entry in `dirs` exists with its expected kind (`Tree` or `Blob`).
+priv fn direct_check_entries(repo: Repository, dirs: [Open]) -> Option<bool> needs { std.sys.Fs } {
+    let sample: Option<ObjectId> = .None
+    for d in dirs {
+        for e in d.entries {
+            if !(e.kind is .Submodule) { sample = .Some(e.id); break }
+        }
+        if sample is .Some(_) { break }
+    }
+    let .Some(first) = sample else { return .Some(true) }
+    let r = DirectReader.open(repo, first.hash())?
+    defer DirectReader.close(move r)
+    for d in dirs {
+        for e in d.entries {
+            if e.kind is .Submodule { continue }
+            let .Some((kind, _)) = r.read_header(e.id) else { return .None }
+            let want = if e.kind is .Directory { ObjectKind.Tree } else { ObjectKind.Blob }
+            if kind != want { return .Some(false) }
+        }
+    }
+    .Some(true)
 }
 
 priv fn direct_find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<Option<Entry>> needs { std.sys.Fs } {

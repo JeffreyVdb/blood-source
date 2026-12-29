@@ -355,7 +355,11 @@ priv fn insert_merge(repository: i64, push: i64, wanted: [Change], m: Merge) nee
 priv struct PushRow { repository_id: i64, state: str }
 
 /// Closes a push whose process is gone. `unchanged` is its state if it changed nothing.
-priv fn end(push: i64, unchanged: str) -> Outcome needs { Parts } fails { Failure } {
+priv fn end(push: i64, unchanged: str) -> Outcome needs { Parts } fails { Failure } { end_with(push, unchanged, false)? }
+
+/// As [[end]]. `synced_by_us` is true only after an internal non-mirror change whose objects were
+/// synced by `sync_loose` and whose refs were synced by `update_refs`.
+priv fn end_with(push: i64, unchanged: str, synced_by_us: bool) -> Outcome needs { Parts } fails { Failure } {
     let row = sql"SELECT repository_id, state FROM pushes WHERE id = $push".query_opt<PushRow>() catch { e => fail database(e) }
     let .Some(p) = row else {
         // The repository was purged, and its pushes with it.
@@ -368,7 +372,7 @@ priv fn end(push: i64, unchanged: str) -> Outcome needs { Parts } fails { Failur
     // Inside the lock, so that nobody else closes it in between and calls it something else. If
     // the comparison fails, the push is over all the same, and the next one closes it.
     let _ = Underway.remove(push)
-    let _ = compare(repository, .Some((push, unchanged.clone())))?
+    let _ = compare_synced(repository, .Some((push, unchanged.clone())), synced_by_us)?
     Outcome { push, changes: changes_of(push)? }
 }
 
@@ -381,18 +385,119 @@ priv fn changes_of(push: i64) -> Vec<Change> needs { sql.Db } fails { Failure } 
     [Change { name: r.name.clone(), old: r.old_target.clone(), new: r.new_target.clone(), forced: r.is_forced } for r in rows]
 }
 
+/// Begins and announces an internal non-forced change in one lock and one SQLite transaction so
+/// API commits, merges, and releases avoid a second synchronous transaction before `update-ref`.
+priv fn begin_and_announce(who: bs.access.Subject, repository: i64, wanted: [Change], aim: Aim, mirror: Option<Source>) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    let secret = std.text.to_hex(bs.secrets.Secrets.random(32).into_vec())
+    let person = bs.repositories.doer(who)
+    let by = if mirror is .Some(_) { Option<i64>.None } else { person }
+    let answer = if mirror is .Some(_) { person } else { Option<i64>.None }
+    let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } && id > 0 { .Some(id) } else { .None }
+    let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
+    loop {
+        let step = try_begin_and_announce(who, repository, wanted, aim, mirror, secret, by, answer, token)?
+        match step {
+            .Ok(begun) => return begun,
+            .Err(name) => {
+                if std.sys.Clock.now() >= until { fail Failure.Busy { name } }
+                std.time.sleep(std.time.millis(PAUSE_MS))
+            },
+        }
+    }
+}
+
+priv fn try_begin_and_announce(
+    who: bs.access.Subject, repository: i64, wanted: [Change], aim: Aim, mirror: Option<Source>,
+    secret: str, by: Option<i64>, answer: Option<i64>, token: Option<i64>,
+) -> Result<Begun, str> needs { Parts } fails { Failure } {
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    if !wanted.is_empty() && Underway.is_held_off(repository) { return .Err(wanted[0].name.clone()) }
+    let current = bs.identify.renewed(who, .None) catch {
+        bs.accounts.Problem.Database(e) => fail database(e),
+        e => fail Failure.Git { reason: "could not look up who pushes: $e" },
+    } ?? fail Failure.Refused(.SignIn)
+    let r = if mirror is .Some(source) { led(current, repository, source)? }
+        else if aim is .Merge(_) { owned(current, repository, true)? }
+        else { writable(current, repository, .Some(wanted.to_vec()))? }
+    let path = path_of(r.storage_key)?
+    if blocked(open_pushes(repository)?, 0, wanted) is .Some(name) { return .Err(name.clone()) }
+    unlock(repository, path, 0)
+    let compared = compare(repository, .None)?
+    if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
+    let ruling: Option<bs.protection.Ruling> = .None
+    match aim {
+        .Refs | .Release(_) => bs.protection.check_push(current, r, bs.vcs.Repository { dir: path.clone(), incoming: .None }, wanted)?,
+        .Merge(m) => {
+            let said = Git.rule(current, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
+            if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
+            ruling = .Some(said)
+        },
+    }
+    let push_id = write({ tx => provide { sql.InTx(tx) } {
+        let again = bs.identify.renewed(who, .None) catch {
+            bs.accounts.Problem.Database(e) => fail database(e),
+            e => fail Failure.Git { reason: "could not look up who pushes: $e" },
+        } ?? fail Failure.Refused(.SignIn)
+        if aim is .Merge(m) && ruling is .Some(said) { still_allowed(again, repository, m, said)? } else {
+            let _ = if mirror is .Some(source) { led(again, repository, source)? } else { writable(again, repository, .Some(wanted.to_vec()))? }
+        }
+        let at = now()
+        let row = sql"INSERT INTO pushes (repository_id, account_id, answered_by, via, ssh_key_id, token_id, job_id, started_at, state)
+            VALUES ($repository, $by, $answer, 'api', NULL, $token, ${who.job()}, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
+        insert_proposed(row.id, wanted)?
+        match aim {
+            .Refs => (),
+            .Merge(m) => insert_merge(repository, row.id, wanted, m)?,
+            .Release(p) => {
+                if wanted.len() != 1 { fail Failure.NotUnderWay }
+                bs.releases.announce(again, repository, row.id, wanted[0].new ?? "", p) catch {
+                    bs.work.Failure.Database(e) => fail database(e),
+                    e => fail Failure.Release(e),
+                }
+            },
+        }
+        row.id
+    } })?
+    Underway.add(Running { push: push_id, repository, who: who.clone(), key: .None, mirror, secret: secret.clone() })
+    let _ = Underway.ask(push_id)
+    Underway.allow(push_id)
+    .Ok(Begun { push: push_id, secret: secret.clone(), path })
+}
+
 priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change], aim: Aim, mirror: Option<Source>) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
-    let begun = begin_push(who, repository, .Api, .None, mirror)?
+    let wanted = check(changes)?
+    let r_check = if mirror is .Some(source) { led(who, repository, source)? } else if aim is .Merge(_) { owned(who, repository, true)? } else { writable(who, repository, .Some(wanted.clone()))? }
+    let path_check = path_of(r_check.storage_key)?
+    let has_replaced = false
+    for i in 0..wanted.len() {
+        if wanted[i].old is .Some(old) && wanted[i].new is .Some(new) {
+            let forced = Git.is_forced(path_check, .None, old, new) catch { GitFailed { reason } => fail Failure.Git { reason } }
+            wanted[i].forced = forced
+        }
+        if wanted[i].forced && wanted[i].old is .Some(_) { has_replaced = true }
+    }
+    let begun = if !has_replaced {
+        begin_and_announce(who, repository, wanted, aim, mirror)?
+    } else {
+        let b = begin_push(who, repository, .Api, .None, mirror)?
+        let announced = try {
+            let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
+            let _ = Underway.ask(b.push)
+            announce(running, .None, changes, aim)?
+        }
+        if announced is .Err(e) {
+            let _ = end(b.push, "failed")?
+            fail e
+        }
+        b
+    }
     let done = try {
-        let running = Underway.find(begun.push) ?? fail Failure.NotUnderWay
-        // There is no hook, so nobody else may ask for it either.
-        let _ = Underway.ask(begun.push)
-        announce(running, .None, changes, aim)?
-        let ours = check(changes)?
-        Git.change(begun.path, ours) catch { GitFailed { reason } => fail Failure.Git { reason } }
+        Git.change(begun.path, wanted) catch { GitFailed { reason } => fail Failure.Git { reason } }
     }
     // Whatever Git said, the comparison finds what is true.
-    let outcome = end(begun.push, if done.is_ok() { "refused" } else { "failed" })?
+    let synced_by_us = mirror is .None && done.is_ok()
+    let outcome = end_with(begun.push, if done.is_ok() { "refused" } else { "failed" }, synced_by_us)?
     if done is .Err(e) && outcome.changes.is_empty() { fail e.clone() }
     outcome
 }

@@ -64,3 +64,22 @@ pub fn advance(consumer: str, last: i64) needs { sql.Db, std.sys.Clock } fails {
         ON CONFLICT (name) DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at
         WHERE excluded.position > event_consumers.position".exec()?
 }
+
+/// Notes that several consumers are done with events up to their positions in a single transaction.
+pub fn advance_many(updates: [(str, i64)]) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if updates.is_empty() { return }
+    let tx = sql.Db.begin(.Immediate)?
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    provide { sql.InTx(tx) } {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        for (consumer, last) in updates {
+            if last <= 0 { continue }
+            let _ = sql"INSERT INTO event_consumers (name, position, updated_at) VALUES ($consumer, $last, $now)
+                ON CONFLICT (name) DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at
+                WHERE excluded.position > event_consumers.position".exec()?
+        }
+    }
+    sql.Db.commit(tx)?
+    done = true
+}

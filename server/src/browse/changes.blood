@@ -127,6 +127,7 @@ pub fn changes(p: Place, q: ChangeQuery, from: u64, limit_ms: u64) -> Option<str
     let d = match try bs.vcs.VersionControl.diff(p.git, bs.vcs.DiffQuery { head: q.head, base: base_for(q), ignore_space: q.ignore_space, limits, limit_ms }) {
         .Ok(d) => d,
         .Err(.TooSlow) => { Answers.finish_work(key, .None); took_too_long(key); return .None },
+        .Err(.Busy) if limit_ms <= DIFF_FIRST_MS => { Answers.finish_work(key, .None); return .None },
         .Err(.TooLarge { .. }) => {
             // It always will be, so nobody has to ask Git again.
             let none = std.json.encode(DiffShape {

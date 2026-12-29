@@ -227,6 +227,7 @@ priv fn add_sizes(mut t: Talk, mut entries: Vec<Entry>) needs { Machine } fails 
 }
 
 priv fn entries_at(repo: Repository, root: ObjectId, path: TreePath) -> Vec<Entry> needs { Machine } fails { Error } {
+    if direct_entries_at(repo, root, path) is .Some(entries) { return entries }
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     let (_, entries) = read_tree(mut t, root, path)?

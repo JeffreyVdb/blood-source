@@ -1,35 +1,57 @@
 /// The first cursor takes events in order. Each event then has its own cursor among the recipients.
 namespace bs.following
 
-priv const CONSUMER: str = "following"
+pub const CONSUMER: str = "following"
 priv const BATCH: u64 = 256
 priv const DIRECT: u64 = 32
 priv const MENTIONS: u64 = 20
 
 pub bundle Background = { sql.Db, std.sys.Clock, std.Log, bs.store.Bell, bs.vcs.Engine }
 
+@derive(Copy)
+pub struct FollowState {
+    pub old: i64,
+    pub broken: bool = false,
+    pub waiting: i64 = 0,
+}
+
 pub fn follow() needs { Background } {
-    let old = bs.events.newest() ?? std.i64.MAX
-    let broken = false
-    let waiting: i64 = 0
+    let st = FollowState { old: bs.events.newest() ?? std.i64.MAX }
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-        let wait = try {
-            waiting = admit(waiting)?
-            let more = take_event(old)?
-            let sent = deliver()?
-            broken = false
-            if more || sent || (waiting != 0 && bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE active = 1 AND attempts < 4)")? == 0) { continue }
-            if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
-        } catch {
-            e => {
-                if !broken { std.Log.log(.Error, CONSUMER, "could not update notifications, will retry", [.Str("reason", bs.system.without_hazards("$e"))]) }
-                broken = true
-                1000
-            },
+        let (skipped, wait) = step_events(mut st)
+        if skipped is .Some(last) {
+            let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
-        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+        if wait > 0 { bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait) }
     }
+}
+
+/// Runs one turn of notification following. Returns `(skipped_cursor, next_wait_ms)`; when all
+/// unread events were skipped, `skipped_cursor` lets the coordinator batch the cursor advance.
+pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Background } {
+    let skipped: Option<i64> = .None
+    let wait = try {
+        loop {
+            if bs.vcs.Engine.is_halted() { break bs.store.LONGEST_MS }
+            st.waiting = admit(st.waiting)?
+            let (more, skip) = take_event(st.old)?
+            if skip is .Some(id) { skipped = .Some(id) } else if more { skipped = .None }
+            let sent = deliver()?
+            st.broken = false
+            if more || sent || (st.waiting != 0 && bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE active = 1 AND attempts < 4)")? == 0) {
+                continue
+            }
+            break if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
+        }
+    } catch {
+        e => {
+            if !st.broken { std.Log.log(.Error, CONSUMER, "could not update notifications, will retry", [.Str("reason", bs.system.without_hazards("$e"))]) }
+            st.broken = true
+            1000
+        },
+    }
+    (skipped, wait)
 }
 
 @derive(std.Json)
@@ -59,7 +81,7 @@ priv fn advance(id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure
     bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
 }
 
-priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failure } {
+priv fn take_event(old: i64) -> (bool, Option<i64>) needs { Background } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, 32) catch { e => fail bs.work.Failure.Database(e) }
     let last: i64 = 0
     for e in events {
@@ -72,7 +94,7 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
             match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
                 .Go => (),
                 .LeftOut => continue,
-                .Stopping => return false,
+                .Stopping => return (false, .None),
             }
         }
         let .Some(d) = details(e) else {
@@ -81,7 +103,7 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
                 if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
             } })?
             std.Log.log(.Error, CONSUMER, "could not read notification details", [.Int("event", e.id)])
-            return true
+            return (true, .None)
         }
         let historical = if d.review is .Some(review) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0
@@ -98,10 +120,13 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
             advance(e.id)?
             if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
         } })?
-        return true
+        return (true, .None)
     }
-    if last > 0 { advance(last)? }
-    last > 0
+    if last > 0 && events.len() == 32 {
+        advance(last)?
+        return (true, .None)
+    }
+    (false, if last > 0 { .Some(last) } else { .None })
 }
 
 @derive(sql.Row)

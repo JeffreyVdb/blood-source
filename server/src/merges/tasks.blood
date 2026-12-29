@@ -24,41 +24,63 @@ pub layer Host.Of(public_url: Option<str>): Host { fn name() -> str { bs.web.hos
 
 pub bundle Listening = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell }
 
+@derive(Copy)
+pub struct FollowState {
+    pub is_first: bool = true,
+    pub is_broken: bool = false,
+}
+
 /// Turns what happens into tasks until [[bs.vcs.Engine.halt]]. The tasks and the place in the events are written in
 /// one transaction, so nothing is left out.
 pub fn follow_events() needs { Listening } {
-    let (is_first, is_broken) = (true, false)
+    let st = FollowState {}
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-        let wait = try {
-            if is_first {
-                ask_for(HOLD, with_merge_requests()?)?
-                is_first = false
-            }
-            while !bs.vcs.Engine.is_halted() && take_news()? { }
-            is_broken = false
-            bs.store.LONGEST_MS
-        } catch {
-            e => {
-                if !is_broken { std.Log.log(.Error, "merges", "could not follow what happened to merge requests", [.Str("reason", bs.system.without_hazards("$e"))]) }
-                is_broken = true
-                BROKEN_MS
-            },
+        let (skipped, wait) = step_events(mut st)
+        if skipped is .Some(last) {
+            let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
         bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
     }
 }
 
-/// Answers whether there may be more.
-priv fn take_news() -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Runs one turn of merge-request event following, deferring a no-op cursor advance for batching.
+pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Listening } {
+    let skipped: Option<i64> = .None
+    let wait = try {
+        if st.is_first {
+            ask_for(HOLD, with_merge_requests()?)?
+            st.is_first = false
+        }
+        while !bs.vcs.Engine.is_halted() {
+            let (more, skip) = take_news()?
+            skipped = skip
+            if !more { break }
+        }
+        st.is_broken = false
+        bs.store.LONGEST_MS
+    } catch {
+        e => {
+            if !st.is_broken { std.Log.log(.Error, "merges", "could not follow what happened to merge requests", [.Str("reason", bs.system.without_hazards("$e"))]) }
+            st.is_broken = true
+            BROKEN_MS
+        },
+    }
+    (skipped, wait)
+}
+
+/// Answers whether there may be more and any trailing skipped event id.
+priv fn take_news() -> (bool, Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let news = read_news()?
-    if news.last == 0 { return false }
+    if news.last == 0 { return (false, .None) }
     let known = if news.repositories.is_empty() { [] } else { with_branches_of_merge_requests()? }
+    let matched = [r for r in news.repositories if known.contains(r)]
+    if matched.is_empty() && !news.full { return (false, .Some(news.last)) }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
-        for r in news.repositories { if known.contains(r) { add(FOLLOW, r)? } }
+        for r in matched { add(FOLLOW, r)? }
         note_followed(news.last)?
     } })?
-    true
+    (news.full, .None)
 }
 
 /// In a transaction.

@@ -276,6 +276,7 @@ pub fn holding(p: Place, version: i64, commit: bs.vcs.ObjectId, kind: RefKind, l
     let queried = try bs.vcs.VersionControl.holders(p.git, commit, named, 50, limit_ms)
     let maybe = match queried {
         .Ok(v) => v,
+        .Err(.Busy) if limit_ms <= PAGE_MS => { Answers.finish_work(key, .None); return .None },
         .Err(e) => { Answers.finish_work(key, .None); fail e },
     }
     let .Some(found) = maybe else {

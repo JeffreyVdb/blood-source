@@ -196,13 +196,17 @@ pub fn run_session(socket: str, move visit: Visit) needs { Caller, std.sys.Stdio
 /// coming from sshd until the end of the session.
 priv fn pass_input(fd: std.os.Fd) needs { std.sys.Net, std.os.Libc } {
     let bytes = std.bytes.Bytes.new()
+    let wire = std.bytes.Bytes.new()
     let sending = true
     loop {
         bytes.clear()
         let n = std.sys.read_fd_within(0, "standard input", mut bytes, WAIT_NS, false) catch {
             e => if e.kind is .TimedOut { continue } else { return },
         }
-        if sending { sending = (try std.sys.Net.send(fd, if n == 0 { encode(.InputEnd, []) } else { encode(.Input, bytes) })).is_ok() }
+        if sending {
+            if n == 0 { encode_into(mut wire, .InputEnd, []) } else { encode_into(mut wire, .Input, bytes) }
+            sending = (try std.sys.Net.send(fd, wire)).is_ok()
+        }
         if n == 0 { return }
     }
 }
@@ -212,23 +216,24 @@ priv const WAIT_NS: u64 = 3_600_000_000_000
 /// Everything from the server to standard output and error, up to the exit code.
 priv fn pass_output(fd: std.os.Fd, input_done: std.sync.Latch) -> u8 needs { std.sys.Net, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { CallError } {
     let decoder = Decoder.new(MOST)
+    let bytes = std.bytes.Bytes.with_capacity(PIECE)
     let until: Option<u64> = .None
     let sent_output = false
     loop {
-        let next = decoder.next() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
-        if next is .Some(frame) {
-            let written: Result<(), std.sys.IoError> = match frame.kind {
+        let next = decoder.next_span() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+        if next is .Some((kind, start, end)) {
+            let written: Result<(), std.sys.IoError> = match kind {
                 .Output => {
                     sent_output = true
-                    try std.sys.Stdio.write_out_no_sigpipe(frame.content)
+                    try std.sys.Stdio.write_out_no_sigpipe(decoder.bytes().view_range(start, end))
                 },
-                .Errors => try std.sys.Stdio.write_err_bytes_no_sigpipe(frame.content),
-                .Exit if frame.content.len() == 1 => {
-                    let code = frame.content[0]
+                .Errors => try std.sys.Stdio.write_err_bytes_no_sigpipe(decoder.bytes().view_range(start, end)),
+                .Exit if end - start == 1 => {
+                    let code = decoder.bytes().view_range(start, end)[0]
                     if code != 0 && sent_output { finish_refusal(input_done) }
                     return code
                 },
-                .Refused => fail CallError.Refused { message: std.text.from_utf8_lossy(frame.content) },
+                .Refused => fail CallError.Refused { message: std.text.from_utf8_lossy(decoder.bytes().view_range(start, end)) },
                 _ => fail CallError.Refused { message: NO_SENSE.clone() },
             }
             // sshd has gone, and so has the person. Ending tells the server.
@@ -236,7 +241,7 @@ priv fn pass_output(fd: std.os.Fd, input_done: std.sync.Latch) -> u8 needs { std
             continue
         }
         wait_for_server(fd, mut until)?
-        let bytes = std.bytes.Bytes.new()
+        bytes.clear()
         let n = std.sys.Net.recv_upto(fd, mut bytes, PIECE) catch { _ => fail CallError.CutOff }
         if n == 0 { fail CallError.CutOff }
         decoder.push(bytes)

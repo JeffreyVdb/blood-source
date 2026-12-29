@@ -176,7 +176,9 @@ pub fn Pump.send<P>(mut p: Pump, mut peer: P, ready: Ready, act: (mut P, Turn, m
         p.hold()
         return
     }
-    if p.down.is_empty() || (p.fd >= 0 && !ready.peer_write && !ready.peer_closed) { return }
+    // Send right away when `ready.output` just filled `p.down` so streaming clones do not pay an
+    // extra epoll_ctl + epoll_wait round-trip for every chunk.
+    if p.down.is_empty() || (p.fd >= 0 && !ready.peer_write && !ready.peer_closed && !ready.output) { return }
     let had = p.down.len()
     // What nobody listens to any more is dropped.
     if p.is_gone { p.down.clear() } else if act(mut peer, .Write, mut p.down) is .Gone { p.lose() } else { p.sent += had - p.down.len() }

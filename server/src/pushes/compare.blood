@@ -24,6 +24,10 @@ priv struct RepositoryRow { storage_key: str, default_branch: str }
 /// 4. Then one transaction. If anything fails or the server dies before it is over, nothing
 ///    is written, and the next comparison finds the same again.
 priv fn compare(repository: i64, ending: Option<(i64, str)>) -> Comparison needs { sql.Db, Git, Underway, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+    compare_synced(repository, ending, false)?
+}
+
+priv fn compare_synced(repository: i64, ending: Option<(i64, str)>, synced_by_us: bool) -> Comparison needs { sql.Db, Git, Underway, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
     let row = sql"SELECT storage_key, default_branch FROM repositories WHERE id = $repository".query_opt<RepositoryRow>() catch { e => fail database(e) }
     let .Some(r) = row else { fail Failure.NotFound }
     let path = path_of(r.storage_key)?
@@ -38,7 +42,9 @@ priv fn compare(repository: i64, ending: Option<(i64, str)>) -> Comparison needs
     let found = attribute(known, git.targets, open)
     mark_forced(path, mut found.unknown)?
     let names = names_in(found)
-    if !names.is_empty() { Git.sync(path, names) catch { GitFailed { reason } => fail Failure.Git { reason } } }
+    let only_our_synced = synced_by_us && found.unknown.is_empty() && found.ended.len() == 1
+        && (if ending is .Some((p, _)) { found.ended[0].push == p } else { false })
+    if !names.is_empty() && !only_our_synced { Git.sync(path, names) catch { GitFailed { reason } => fail Failure.Git { reason } } }
     if !names.is_empty() || !found.ended.is_empty() {
         let first = first_branch(known, found, r.default_branch)
         write({ tx => provide { sql.InTx(tx) } { write_findings(repository, found, ending, first)? } })?
