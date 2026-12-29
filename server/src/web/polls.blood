@@ -27,11 +27,9 @@ pub layer Polls.Live: Polls {
                 if all[i].key == v.key { place = i; break }
             }
             if place < all.len() { all[place] = v.clone() }
-            else if all.len() < 512 { all.push(v.clone()) }
             else {
-                // Pick a slot from the digest. Eviction just costs a fresh read.
-                let slot = (v.key.byte(0).to_u64() * 31 + v.key.byte(1).to_u64()) % 512
-                all[slot] = v.clone()
+                if all.len() >= 512 { let _ = (try all.remove(0)).is_ok() }
+                all.push(v.clone())
             }
         })
     }
@@ -40,10 +38,10 @@ pub layer Polls.Live: Polls {
 priv fn new_polls() -> std.sync.Shared<std.sync.Mutex<Vec<Validator>>> { std.sync.Shared.new_mutex<Vec<Validator>>([]) }
 priv fn drop_polls(move saved: std.sync.Shared<std.sync.Mutex<Vec<Validator>>>) { std.sync.Shared.release_mutex(move saved) }
 
-pub fn unchanged(mut call: httpd.Call, v: Validator) -> bool needs { httpd.Io } fails { httpd.Error } {
+pub fn unchanged(mut call: httpd.Call, v: Validator, cached: bool) -> bool needs { httpd.Io } fails { httpd.Error } {
     if v.date != "" { let _ = call.set_header("Last-Modified", v.date) }
     if is_known(mut call, v.tag)? { return true }
-    if v.date != "" && call.header_list("If-None-Match") is .None && call.header_list("If-Modified-Since") == .Some(v.date.clone()) {
+    if cached && v.date != "" && call.header_list("If-None-Match") is .None && call.header_list("If-Modified-Since") == .Some(v.date.clone()) {
         call.reply(http.Response.empty(304))?
         return true
     }

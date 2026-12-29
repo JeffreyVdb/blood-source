@@ -91,7 +91,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let key = bs.web.page.sha256_hex(std.bytes.of_str("$who $site ${call.raw_path()}?${call.raw_query()}"))
     let prior = bs.web.Polls.find(key)
     let stamp = bs.web.from_work(try bs.following.Inbox.stamp(who))?
-    if prior is .Some(v) && v.generation == stamp.generation && bs.web.unchanged(mut call, v)? { return }
+    if prior is .Some(v) && v.generation == stamp.generation && bs.web.unchanged(mut call, v, true)? { return }
     let total: i64 = 0
     let body = if id == NEW {
         std.json.encode(Count { new: bs.web.from_work(try bs.following.Inbox.count(who))? })
@@ -112,10 +112,12 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     if prior is .Some(v) {
         if v.tag == tag { date = v.date.clone() }
         // HTTP dates have whole seconds. A second version in the same second needs the tag.
-        else if date == v.date { date = "" }
+        else if date == v.date || v.date == "" { date = "" }
     }
+    // A restart or eviction may have lost another answer with precisely this date.
+    if prior is .None && call.header_list("If-Modified-Since") == .Some(date.clone()) { date = "" }
     let v = bs.web.Validator { key, generation: stamp.generation, tag, date }
     bs.web.Polls.keep(v)
-    if bs.web.unchanged(mut call, v)? { return }
+    if bs.web.unchanged(mut call, v, false)? { return }
     call.reply_bytes(200, "application/json", body)?
 }

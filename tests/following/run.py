@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
+from programs import clock_environment  # noqa: E402
 
 REPO = "repos/bob/tool"
 ONE = f"{REPO}/issues/1"
@@ -40,6 +41,20 @@ class Following(unittest.TestCase):
 
     def poll(self, **headers):
         return self.w.raw("GET", "/api/v1/notifications/new", Authorization="token " + self.w.tokens["carol"], **headers)
+
+    def test_poll_after_restart(self):
+        self.w.server.stop()
+        clock = self.w.top / "clock"
+        clock.write_text(f"={int(time.time() * 1000)}")
+        self.w.start(**clock_environment(clock))
+        self.w.create("tool", private=False)
+        self.ask("carol", "PUT", REPO + "/subscription")
+        date = self.poll()[2]["Last-Modified"]
+        self.ask("bob", "POST", REPO + "/issues", {"title": "Door"})
+        self.caught_up()
+        self.w.server.stop()
+        self.w.start(**clock_environment(clock))
+        self.assertEqual(self.poll(If_Modified_Since=date)[:2], (200, b'{"new":1}'))
 
     def test_follow(self):
         self.w.create("tool", private=False)
