@@ -18,6 +18,13 @@ test("sign in, read private code and an issue, merge, save settings, publish, wr
 
     await page.goto("/ada/engine/src/branch/main/file");
     await text("commit 0");
+    await button("More about this file").click();
+    await button("Code font").click();
+    await page.getByRole("radio", { name: "Commit Mono" }).check();
+    await page.reload();
+    await text("commit 0");
+    const font = await page.locator(".lines pre").first().evaluate((el) => getComputedStyle(el).fontFamily);
+    assert.match(font, /^"?Commit Mono/);
     await page.goto(`/ada/engine/issues/${process.env.ISSUE}`);
     await text("Replace the valve");
     await page.goto(`/ada/engine/pulls/${process.env.MR}`);

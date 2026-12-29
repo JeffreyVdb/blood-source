@@ -1,6 +1,7 @@
 /* Blood Source: design tokens. DESIGN.md says what each one is for; design/check-colors.py tests the pairs. */
 @font-face{font-family:"Bagel Fat One";src:url(fonts/bagel-fat-one.woff2) format("woff2");font-display:swap}
 @font-face{font-family:"Hanken Grotesk";src:url(fonts/hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Ubuntu Sans Mono";src:url(fonts/ubuntu-sans-mono.woff2) format("woff2");font-weight:100 700;font-display:swap}
 @font-face{font-family:"Commit Mono";src:url(fonts/commit-mono.woff2) format("woff2");font-display:swap}
 
 :root{
@@ -20,7 +21,8 @@
   /* type */
   --display:"Bagel Fat One",system-ui,sans-serif;
   --sans:"Hanken Grotesk",system-ui,sans-serif;
-  --mono:"Commit Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --system-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --mono:"Commit Mono",var(--system-mono);
   --t-poster:clamp(3.25rem,1.6rem + 6vw,6rem);
   --t-headline:clamp(2.25rem,1.5rem + 2.6vw,3.75rem);
   --t-page:2rem; --t-title:1.25rem; --t-lead:1.375rem; --t-body:1rem; --t-small:.875rem; --t-code:.875rem;
@@ -51,3 +53,7 @@
   --act:var(--blush); --act-hover:#fff; --on-act:var(--clot); --focus:var(--bone);
   --line:#6d1c2a; --control-edge:#b8606a; --hover:#54101d;
 }
+/* The app and the type samples. The landing page keeps its own face. */
+[data-mono=ubuntu]{--mono:"Ubuntu Sans Mono",var(--system-mono)}
+[data-mono=commit]{--mono:"Commit Mono",var(--system-mono)}
+[data-mono=system]{--mono:var(--system-mono)}

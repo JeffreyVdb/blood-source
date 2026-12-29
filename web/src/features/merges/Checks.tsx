@@ -1,8 +1,11 @@
-import { For, Show } from 'solid-js';
+import { useLocation } from '@solidjs/router';
+import { createEffect, For, Show } from 'solid-js';
 import * as t from '#texts/merging';
-import type { Check, CheckState } from '../../api/shapes-merges';
+import { listInWords } from '../../app/language';
+import type { Check, CheckState, MergeData } from '../../api/shapes-merges';
 import { State, type StateName } from '../../design/Icon';
 import { LOOKS } from './Glance';
+import { missingChecks } from './standing';
 import './checks.css';
 
 export interface Checked {
@@ -34,13 +37,54 @@ export function checksInWords({ state, items }: Checked): string {
   const values = { passed, count: items.length };
   if (state === 'failure') return t.checksFailed(values);
   if (state === 'pending') return t.checksRunning(values);
-  return state === 'warning' ? t.checksWarned : t.checksPassed(values);
+  if (state === 'warning') return t.checksWarned;
+  if (passed < items.length) return t.checked(values);
+  return t.checksPassed(values);
 }
+
+/** Keep the reader's choice through refreshes. Coming back from a job opens the list. */
+export function MergeChecks(props: { data: MergeData }) {
+  const location = useLocation();
+  const checks = () => props.data.checks;
+  const missing = () => missingChecks(props.data);
+  const waiting = () => missing().length > 0 && checks().state !== 'failure';
+  let box: HTMLDetailsElement | undefined;
+  const visible = () => !!checks().state || missing().length > 0;
+  createEffect(
+    () => visible() && location.hash === '#checks',
+    (back) => {
+      if (back && box) {
+        box.open = true;
+        box.scrollIntoView({ block: 'start' });
+      }
+    },
+  );
+  return (
+    <Show when={visible()}>
+      <details class="checks" id="checks" ref={(el) => (box = el)}>
+        <summary>
+          <State
+            name={waiting() ? 'running' : lookOf(checks().state)}
+            word={waiting() ? t.missing : checksInWords(checks())}
+          />
+        </summary>
+        <CheckLines items={checks().items} />
+        <Show when={missing().length}>
+          <p>{t.checksMissing({ count: missing().length, names: listInWords(missing()) })}</p>
+        </Show>
+      </details>
+    </Show>
+  );
+}
+
+const rank = (state: string) => {
+  const index = ORDER.indexOf(state);
+  return index < 0 ? ORDER.length : index;
+};
 
 /** What machines said about a commit, each with the way to where it says more. */
 export function CheckLines(props: { items: Check[] }) {
-  const sorted = () =>
-    props.items.toSorted((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+  const sorted = () => props.items.toSorted((a, b) => rank(a.state) - rank(b.state));
   return (
     <ul class="merge-checks">
       <For each={sorted()} keyed={(check) => check.context}>
@@ -79,7 +123,9 @@ function CheckLine(props: { check: Check }) {
             </a>
           )}
         </Show>
-        <Show when={props.check.description}>
+        <Show
+          when={props.check.description && props.check.description !== WORDS[props.check.state]}
+        >
           <span class="muted small" dir="auto">
             {props.check.description}
           </span>

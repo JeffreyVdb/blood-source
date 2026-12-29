@@ -50,10 +50,20 @@
 }
 @media (max-width: 640px) {
   .follow-pair {
-    flex: 1 1 0;
+    border: 0;
+    align-items: center;
   }
   .follow-pair > .button {
-    flex: 1;
+    min-height: var(--control);
+    min-width: var(--control);
+    padding: 0;
+  }
+  .repo-name .follow-pair > a.num {
+    min-height: var(--control);
+    min-width: 28px;
+    padding-inline: var(--s1);
+    border: 0;
+    border-radius: var(--r-control);
   }
 }
 @media (forced-colors: active) {

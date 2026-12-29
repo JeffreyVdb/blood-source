@@ -13,6 +13,7 @@ import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
 import { Name } from '../../design/Name';
 import { Time } from '../../design/Time';
+import { mergeAddress } from '../merges/addresses';
 import { Person } from '../discussion/Person';
 import { createAct } from '../settings/act';
 import { ActButton, Confirm } from '../settings/parts';
@@ -27,6 +28,21 @@ interface Data {
   attempt: number;
   /** Only the page of the run has them. */
   attempts?: Attempt[];
+}
+
+/** Only a pull request event identifies the merge request behind this run. */
+export function BackToChecks(props: { data: Data }) {
+  const run = () => props.data.run;
+  return (
+    <Show when={run().event.startsWith('pull_request') && run().issue}>
+      {(number) => (
+        <a class="act-back" href={mergeAddress(props.data.repo, number()) + '#checks'}>
+          <Icon name="pull" />
+          {t.backChecks({ number: String(number()) })}
+        </a>
+      )}
+    </Show>
+  );
 }
 
 /** What a run is, how it stands, and what can be done with it. On the page of a job, that comes below. */
@@ -76,10 +92,17 @@ export function RunHead(props: {
         </a>
         <Show when={props.job}>
           <span class="crumb-slash">/</span>
-          <a href={runAddress(repo(), run().number)}>
+          <a
+            href={runAddress(
+              repo(),
+              run().number,
+              props.data.attempt < run().attempt ? props.data.attempt : undefined,
+            )}
+          >
             {t.runNumber({ number: String(run().number) })}
           </a>
         </Show>
+        <BackToChecks data={props.data} />
       </p>
       <div class="act-title">
         <Show

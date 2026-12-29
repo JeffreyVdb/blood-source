@@ -25,6 +25,7 @@ import { SessionProvider } from './session';
 
 const loadPalette = () => import('../features/palette/Palette');
 const Palette = lazy(loadPalette);
+const CodeFontDialog = lazy(() => import('./CodeFontDialog'));
 const HelpSheet = lazy(() => import('../features/help/HelpSheet'));
 
 /** What stays when the page changes: the skip link, the bar and the main region. */
@@ -85,6 +86,7 @@ export function Frame(props: ParentProps) {
       keys: '?',
       run: () => setOverlay('help'),
     },
+    { words: t.codeFont, group: t.everywhere, icon: 'gear', run: () => setOverlay('font') },
     { words: t.openSourceLicences, group: t.goTo, icon: 'licence', to: '/licences' },
   ]);
 
@@ -107,6 +109,7 @@ export function Frame(props: ParentProps) {
         </a>
         <button
           class="bar-search"
+          aria-label={t.goSomewhere}
           type="button"
           aria-keyshortcuts="Control+K Meta+K"
           onPointerEnter={() => ahead(loadPalette)}
@@ -134,6 +137,9 @@ export function Frame(props: ParentProps) {
       <Loading fallback={null}>
         <Show when={overlay() === 'palette'}>
           <Palette onClose={() => setOverlay(undefined)} perform={perform} />
+        </Show>
+        <Show when={overlay() === 'font'}>
+          <CodeFontDialog onClose={() => setOverlay(undefined)} />
         </Show>
         <Show when={overlay() === 'help'}>
           <HelpSheet onClose={() => setOverlay(undefined)} />

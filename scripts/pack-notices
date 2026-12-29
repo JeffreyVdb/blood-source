@@ -42,6 +42,7 @@ const IN_BLOOD = [
 const FONTS = [
   ['Bagel Fat One 1.000', 'bagel-fat-one', 'https://github.com/JAMO-TYPEFACE/BagelFat', 'Reduced to the characters that the interface needs.'],
   ['Hanken Grotesk 3.013', 'hanken-grotesk', 'https://github.com/marcologous/hanken-grotesk', 'Reduced to the characters that the interface needs.'],
+  ['Ubuntu Sans Mono 1.100', 'ubuntu-sans-mono', 'https://github.com/canonical/Ubuntu-Sans-Mono-fonts/tree/c57353c1772eb8aaab9c539e3d42c971a03a5fcd/fonts/webfont', 'Canonical Ltd., original variable WOFF2, unchanged.', 'UFL'],
   ['Commit Mono 1.143', 'commit-mono', 'https://commitmono.com', ''],
 ];
 
@@ -162,9 +163,15 @@ const fonts = readdirSync(join(root, 'ui/fonts')).filter((file) => file.endsWith
 for (const file of fonts) {
   if (!FONTS.some(([, id]) => `${id}.woff2` === file)) stop(`Whose font is ui/fonts/${file}? Add it to scripts/pack-notices.`);
 }
-for (const [name, id, from, change] of FONTS) {
-  const text = read(join(root, `ui/fonts/OFL-${id}.txt`), '');
-  parts.push(part(name, 'OFL-1.1', `A font of the web interface, from ${from}. ${change}`.trim(), checked(name, 'OFL-1.1', text)));
+for (const [name, id, from, change, family = 'OFL'] of FONTS) {
+  const text = read(join(root, `ui/fonts/${family}-${id}.txt`), '');
+  const about = `A font of the web interface, from ${from}. ${change}`.trim();
+  if (id === 'ubuntu-sans-mono') {
+    if (!text.includes('UBUNTU FONT LICENCE Version 1.0') || !text.includes('Copyright 2011, 2022, 2023 Canonical Ltd.')) stop('Missing Ubuntu Sans Mono licence or copyright.');
+    parts.push(part(name, 'UFL-1.0', about, text));
+  } else {
+    parts.push(part(name, 'OFL-1.1', about, checked(name, 'OFL-1.1', text)));
+  }
 }
 
 const made = `# Third-party notices

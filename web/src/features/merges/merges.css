@@ -347,12 +347,28 @@
   max-width: none;
 }
 @media (max-width: 640px) {
-  /* The name of a file and what one can do with it need a row each. */
+  .merge-head {
+    gap: var(--s1);
+  }
+  .merge-head .issue-title > h1 {
+    flex: 1;
+    align-self: center;
+    font-weight: 720;
+  }
+  .merge-head .issue-stand {
+    align-items: baseline;
+    gap: var(--s2);
+  }
+  .merge-stand {
+    flex: 1 1 180px;
+    font-size: var(--t-small);
+    line-height: 1.5;
+  }
   .merge-files .diff-head {
     flex-wrap: wrap;
   }
   .merge-files .diff-head h3 {
-    flex-basis: calc(100% - 110px);
+    flex-basis: 12ch;
   }
   .merge-files .diff-head-end {
     margin-inline-start: auto;

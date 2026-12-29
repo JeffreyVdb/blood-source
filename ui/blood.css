@@ -201,6 +201,16 @@ textarea.input{line-height:1.5;resize:vertical}
 /* Pale cells need an edge on a pale ground, and dark ones on scarlet */
 .cell{box-shadow:0 0 0 1px var(--control-edge)}
 
+/* The most recent commit, in the same vessel as the history. */
+.last-commit.on-clot{border:0}
+.last-commit.on-clot .cell{--control-edge:var(--blush)}
+.last-commit.on-clot .last-id{display:inline-flex;align-items:center;gap:var(--s2);color:var(--bone)}
+.last-commit.on-clot .last-id::before{content:"";width:20px;height:17px;border-radius:55% 45% 51% 49%/48% 55% 45% 52%;background:var(--dimple);border:5px solid var(--coral);transform:rotate(-18deg)}
+.last-commit.on-clot .last-when{align-items:center;gap:var(--s2)}
+.last-commit.on-clot .last-subject{color:var(--bone)}
+.font-choices .check{min-height:44px;padding-inline:var(--s3);border-radius:var(--r-control);cursor:pointer;font-family:var(--mono)}
+.font-choices .check:is(:hover,:has(:checked)){background:var(--hover)}
+
 /* Something small below a button: links, or a form */
 .menu{position:fixed;inset:auto;margin:0;overflow:auto;max-width:calc(100vw - 16px)}
 .menu.list{min-width:220px;padding:var(--s2)}
@@ -260,7 +270,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .pages{display:flex;align-items:center;justify-content:center;gap:var(--s4)}
 
 /* A working page: everything below the bar */
-.page{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) clamp(16px,4vw,40px) var(--s8)}
+.page{--page-x:clamp(16px,4vw,40px);display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) var(--page-x) var(--s8)}
 .page:focus,h1:focus,h2:focus{outline:none}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5)}
 .address{overflow-wrap:anywhere}
@@ -291,6 +301,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .ref-button{min-width:0;max-width:min(100%,360px);padding:0 14px}
 .ref-name{overflow:hidden;text-overflow:ellipsis}
 .count-link{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--control);color:var(--ink);text-decoration:none}
+.commit-total{display:none}
 .count-link:hover{color:var(--ink);text-decoration:underline}
 .clone{display:grid;gap:var(--s2);justify-items:start}
 .clone-line{display:flex;gap:var(--s1);width:100%}
@@ -350,14 +361,14 @@ pre.code{padding:var(--s4)}
    the width of the widest line have to be said here. */
 .lines-box{position:relative}
 .code-sheet{overflow:clip}
-.lines{direction:ltr;position:relative;overflow-x:auto;background:var(--sheet);font:400 var(--t-code)/var(--code-line) var(--mono);tab-size:4}
+.lines{--gutter-pad:16px;--line-end:24px;--extra:calc(2 * var(--gutter-pad) + var(--line-end) + var(--beside,0px));direction:ltr;position:relative;overflow-x:auto;background:var(--sheet);font:400 var(--t-code)/var(--code-line) var(--mono);tab-size:4}
 .lines:focus-visible{outline-offset:-3px}
-.lines .block{display:flex;width:max-content;min-width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--lines)*var(--code-line));content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--lines)*var(--code-line))}
-.lines .numbers{position:sticky;inset-inline-start:0;z-index:1;flex:none;width:calc(var(--digits)*1ch + 32px);padding-inline-end:16px;background:var(--sheet);color:var(--muted);text-align:end;white-space:pre;user-select:none;cursor:pointer}
+.lines .block{display:flex;width:max-content;min-width:max(100%,calc((var(--digits) + var(--columns))*1ch + var(--extra)));height:calc(var(--lines)*var(--code-line));content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--lines)*var(--code-line))}
+.lines .numbers{position:sticky;inset-inline-start:0;z-index:1;flex:none;width:calc(var(--digits)*1ch + 2 * var(--gutter-pad));padding-inline-end:var(--gutter-pad);background:var(--sheet);color:var(--muted);text-align:end;white-space:pre;user-select:none;cursor:pointer}
 .lines .numbers:hover{color:var(--ink)}
-.lines pre{flex:1;margin:0;padding-inline-end:24px;white-space:pre;font:inherit}
+.lines pre{flex:1;margin:0;padding-inline-end:var(--line-end);white-space:pre;font:inherit}
 .lines i{font-style:normal}
-.lines .marked-lines{position:absolute;inset-inline-start:0;top:calc(var(--from)*var(--code-line));z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--count)*var(--code-line));background:var(--plasma);opacity:.35;mix-blend-mode:multiply;pointer-events:none}
+.lines .marked-lines{position:absolute;inset-inline-start:0;top:calc(var(--from)*var(--code-line));z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + var(--extra)));height:calc(var(--count)*var(--code-line));background:var(--plasma);opacity:.35;mix-blend-mode:multiply;pointer-events:none}
 .marked-tools{position:sticky;bottom:var(--s4);display:flex;align-items:center;gap:var(--s2);width:max-content;margin-block:var(--s2) var(--s4);margin-inline:auto var(--s4);padding-inline-start:var(--s4)}
 /* Markdown from the server. The only markup in the interface that somebody else wrote. */
 .rendered{width:100%;display:flow-root;overflow-wrap:break-word}
@@ -433,9 +444,9 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .rendered .table table{display:table;width:auto;max-width:100%;border-collapse:collapse}
 .rendered .table>table:is([width="100%"],:has(td[width$="%"],th[width$="%"])){width:100%}
 .rendered :is([align=center]>.table>table,.table>table[align=center]){margin-inline:auto}
-.rendered .table th{padding:8px 13px;color:inherit;font-size:inherit;white-space:normal}
+.rendered .table th{padding:8px var(--s4);color:inherit;font-size:inherit;white-space:normal}
 .rendered .table thead th{background:var(--ground);font-weight:650}
-.rendered .table td{padding:8px 13px}
+.rendered .table td{padding:8px var(--s4)}
 .rendered .table table:has(>thead) tbody tr:nth-child(even){background:var(--ground)}
 .rendered [align=left]{text-align:start}.rendered [align=center]{text-align:center}
 .rendered [align=right]{text-align:end}.rendered [align=justify]{text-align:justify}
@@ -525,26 +536,54 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 @media (max-width:640px){
   :root{--control:44px}
   .input{font-size:1rem}
-  .bar{flex-wrap:nowrap;gap:var(--s1);padding-inline:var(--s4)}
-  .wordmark-words,.bar-words,.account-name,.bar-search kbd,.wide-words{display:none}
+  .bar.on-scarlet{min-height:56px;padding:6px var(--s2) 6px var(--s3);gap:0;flex-wrap:nowrap}
+  .bar .wordmark{gap:var(--s2);min-width:0;margin-inline-end:auto;container-type:inline-size;flex:1}
+  @container (width < 184px){.wordmark-words{display:none}}
+  .bar .wordmark img{flex:none;width:30px;height:30px}
+  .bar-end{gap:0;margin-inline-start:0}
+  .bar-search-words{display:none}
+  .bar-words,.account-name,.bar-search kbd,.wide-words{display:none}
   .narrow-words{display:inline}
-  .bar-search{flex:1;margin-inline-start:var(--s3)}
+  .bar-search{flex:0 0 var(--control);justify-content:center;padding:0;margin:0;border:0;background:none}
   .bar-link{justify-content:center;min-width:var(--control);padding:0 var(--s1)}
-  .page{padding-top:var(--s5)}
-  .tabs{scrollbar-width:none;margin-inline:calc(-1*clamp(16px,4vw,40px));padding-inline:clamp(16px,4vw,40px)}
+  .page:has(.repo-head){padding-top:var(--s2);gap:var(--s3)}
+  .repo-head{gap:0}
+  .repo-name{min-height:36px;font-size:1.125rem;gap:var(--s1) var(--s2)}
+  .repo-head .tabs a,.merge-head .tabs a{font-size:var(--t-small);padding:0 var(--s2);gap:var(--s1)}
+  .repo-head .tabs a[aria-current]{color:var(--act)}
+  .repo-head .tabs .icon,.merge-head .tabs .icon{display:none}
+  .source-tools{gap:var(--s1) var(--s2)}
+  .source-tools .button{padding-inline:var(--s2);gap:var(--s1)}
+  .source-tools .count-link>.icon{display:none}
+  .source-tools-end{gap:var(--s1)}
+  .source-tools-end>.quiet{min-width:var(--control);padding-inline:0;border:0}
+  .source-tools .crumbs{font-size:var(--t-body)}
+  .lines{--gutter-pad:9px;--line-end:var(--s3)}
+  .file-sheet,.diff-view .diff-file,.sheet.act-log{margin-inline:calc(-1 * var(--page-x));border-inline:0;border-radius:0}
+  .tabs{scrollbar-width:none;margin-inline:calc(-1*var(--page-x));padding-inline:var(--page-x)}
   .empty{background-position:center bottom}
   .tree-name{width:auto}
   .tree-commit,.last-id{display:none}
   .tree .tree-time{width:8em}
   .sheet>.last-commit{flex-wrap:wrap;gap:2px var(--s3);padding-block:var(--s3)}
   .last-subject{order:3;flex:1 0 100%}
-  .follow{flex:1 0 100%}
+  .follow{gap:0}
   .follow.wide-only{display:none}
-  .source-tools>:is(.count-link,.crumbs){order:3;flex-basis:100%}
-  .licence{min-height:var(--control)}
+  .source-tools>.crumbs{order:3;flex-basis:100%}
+  .count-link{font-size:var(--t-small);gap:var(--s1)}
+  .licence{gap:var(--s1);font-size:var(--t-small);min-height:26px;padding-inline:0;color:var(--muted);background:none;border:0}
+  a.licence{text-decoration:underline}
+  .last-when,.last-subject{font-size:var(--t-small)}
+  .sheet>.last-commit.on-clot{padding-block:var(--s2)}
   .dialog-body{padding-inline:var(--s4)}
   .readme .markdown,.sheet.file-sheet .markdown{padding:var(--s4) var(--s4) var(--s5)}
   .toasts{inset-inline-start:var(--s4);max-width:none}
+}
+@media (max-width:389px){
+  .source-tools{column-gap:var(--s1)}
+  .source-tools .count-link>.icon,.commit-total{display:block}
+  .count-link .commit-words{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .last-commit.on-clot .last-id code{display:none}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media (forced-colors:active){.pill,.button,.sheet,.bell-count{border:1px solid}}

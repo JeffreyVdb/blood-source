@@ -105,6 +105,10 @@
   gap: var(--s2);
 }
 .act-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
   font-size: var(--t-body);
   font-weight: 500;
 }
@@ -241,24 +245,67 @@
   text-decoration: underline;
 }
 
-@media (max-width: 900px) {
-  .act-beside {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--s4);
-  }
-  /* Side by side they take one line, and the log is what one came for. */
-  .act-others {
-    position: static;
-    display: flex;
-    overflow-x: auto;
-    padding-block: 3px;
-  }
-  .act-others > a {
-    flex: none;
-    max-width: 240px;
-  }
+.act-crumbs > .act-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  margin-inline-start: auto;
+  font-weight: 650;
+}
+.act-others > .act-switch,
+.menu.list > .act-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding-block: var(--s2);
+  overflow-wrap: anywhere;
+}
+.act-switch .state {
+  font-size: var(--t-small);
+  white-space: normal;
+  gap: var(--s1);
+}
+.act-switch .state svg {
+  width: 18px;
+  height: 18px;
+}
+.menu.list > .act-switch[aria-current] {
+  background: var(--hover);
+  font-weight: 650;
+}
+.act-switcher + .menu {
+  width: min(360px, calc(100vw - 16px));
+}
+.act-switcher.button {
+  padding-inline: var(--s3);
+  gap: var(--s1);
+  border-color: var(--clot);
+  background: var(--clot);
+  color: var(--bone);
+}
+.act-switcher.button:is(:hover, :has(+ :popover-open)) {
+  background: var(--crimson);
+  color: var(--bone);
 }
 @media (max-width: 640px) {
+  .act-head {
+    gap: var(--s1);
+  }
+  .act-crumbs,
+  .act-facts {
+    font-size: var(--t-small);
+    gap: var(--s1) var(--s2);
+  }
+  .act-crumbs > .act-back {
+    min-height: 32px;
+  }
+  .act-title > h1 {
+    font-size: 1.375rem;
+    font-weight: 720;
+  }
+  .act-title-end:empty {
+    display: none;
+  }
   .act-end {
     display: flex;
     flex-wrap: wrap;

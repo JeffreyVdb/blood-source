@@ -9,11 +9,9 @@ import { Icon } from '../../design/Icon';
 
 /**
  * Under which licence one may use this. All that are known are named, and lead to what they mean.
- * Words that are nobody's standard lead to their file. That there is none is only said to those
- * who can change it.
+ * Words that are nobody's standard lead to their file.
  */
 export function LicenceLinks(props: { repo: Repo; point: Point; licences: LicenceNames }) {
-  const mayWrite = () => props.repo.permission !== 'read';
   const custom = () => props.licences.custom;
   const known = () => props.licences.known;
   return (
@@ -44,12 +42,11 @@ export function LicenceLinks(props: { repo: Repo; point: Point; licences: Licenc
       <Show when={custom().length > 3}>
         <a href={`${repoAddress(props.repo)}/licence`}>{t.allLicences}</a>
       </Show>
-      <Show when={known().length + custom().length === 0 && mayWrite()}>
+      <Show when={known().length + custom().length === 0}>
         <span class="licence none">
           <Icon name="licence" />
           {t.noLicence}
         </span>
-        <span class="licence-hint muted small">{t.onlyWritersSee}</span>
       </Show>
     </div>
   );

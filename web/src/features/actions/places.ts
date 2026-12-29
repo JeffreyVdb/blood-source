@@ -11,7 +11,8 @@ export type Named = Pick<Repo, 'owner' | 'name'>;
 
 export const actionsAddress = (repo: Named) => `${repoAddress(repo)}/actions`;
 export const workflowsAddress = (repo: Named) => `${actionsAddress(repo)}/workflows`;
-export const runAddress = (repo: Named, number: number) => `${actionsAddress(repo)}/runs/${number}`;
+export const runAddress = (repo: Named, number: number, attempt?: number) =>
+  `${actionsAddress(repo)}/runs/${number}${attempt ? `?attempt=${attempt}` : ''}`;
 /** `attempt` only for one that is not the last. */
 export const jobAddress = (repo: Named, number: number, place: number, attempt?: number) =>
   `${runAddress(repo, number)}/jobs/${place}${attempt ? `?attempt=${attempt}` : ''}`;

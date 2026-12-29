@@ -5,10 +5,10 @@ import { Author } from '../../design/Avatar';
 import { Time } from '../../design/Time';
 
 /** The commit that changed something last, on one line. */
-export function LastCommitLine(props: { repo: Repo; commit: CommitLine }) {
+export function LastCommitLine(props: { repo: Repo; commit: CommitLine; vessel?: boolean }) {
   const address = () => commitAddress(props.repo, props.commit.id);
   return (
-    <header class="last-commit">
+    <header class={['last-commit', { 'on-clot': props.vessel }]}>
       <Author of={props.commit.author} />
       <a class="last-subject" href={address()}>
         {props.commit.subject}

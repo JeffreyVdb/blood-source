@@ -1,16 +1,20 @@
 /* What machines said about a commit: at a merge request and at the commit itself. */
 .merge-checks {
   display: grid;
-  gap: var(--s2);
+  gap: 0;
 }
 .merge-checks > li {
   display: grid;
   grid-template-columns: 104px minmax(0, 1fr);
   gap: 0 var(--s3);
-  align-items: baseline;
+  align-items: center;
+  min-height: var(--control);
+  padding-block: var(--s1);
+  position: relative;
 }
 .merge-checks .state {
-  align-self: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: var(--t-small);
 }
 .merge-checks .state svg {
@@ -33,10 +37,77 @@
   white-space: normal;
 }
 .checks[open] > .merge-checks {
-  margin-block-start: var(--s3);
+  margin-block-start: var(--s1);
+}
+.merge-checks > li + li {
+  border-block-start: 1px solid var(--line);
+}
+.check-name a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.merge-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--s2);
+}
+.merge-overview:has(details[open]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.merge-overview > a,
+.merge-overview:not(:has(details)) {
+  display: none;
+}
+.merge-overview summary {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  min-height: var(--control);
+  overflow-wrap: anywhere;
+}
+.merge-overview summary::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.merge-overview details[open] summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.merge-overview details[open] {
+  grid-column: 1 / -1;
+}
+.merge-overview details[open] + a {
+  justify-self: start;
+}
+@media (max-width: 900px) {
+  .issue-page:has(#merge-details :is(.fact, a, button)) .merge-overview {
+    display: grid;
+  }
+  .issue-page:has(#merge-details :is(.fact, a, button)) .merge-overview > a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    min-height: var(--control);
+    font-size: var(--t-small);
+  }
 }
 @media (max-width: 640px) {
+  .merge-overview {
+    font-size: var(--t-small);
+    margin-block: calc(-1 * var(--s2));
+  }
   .merge-checks > li {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+    gap: var(--s2);
+    font-size: var(--t-body);
+  }
+  .merge-checks .state {
+    gap: var(--s1);
   }
 }
