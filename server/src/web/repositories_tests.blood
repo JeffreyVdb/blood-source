@@ -12,11 +12,9 @@ priv struct Village {
     narrow: Who,
 }
 
-bundle Machine = {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
-}
+bundle Machine = { WebAround, std.test.Asserts }
 
-priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+priv fn settle_people(db: bs.store.Handle, data: str) -> Village needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
     let t = settle(db)?
     t.data = data.clone()
     let (dave, erin) = provide { bs.store.Database(db), TownServices } {
@@ -25,9 +23,16 @@ priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machin
         let erin = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "erin" })?.id
         (session_of(dave)?, session_of(erin)?)
     }
+    Village { town: t, dave, erin, narrow: stranger() }
+}
+
+priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+    let v = settle_people(db, data)?
+    let t = v.town
     furnish(t, "vault", true)?
-    furnish(t, "square", false)?
-    furnish(t, "shed", true)?
+    let (tpl_id, tpl_key) = repo_place(t, "vault")
+    furnish_from_template(t, tpl_id, tpl_key, "square", false)?
+    furnish_from_template(t, tpl_id, tpl_key, "shed", true)?
     let shed = std.num.parse_i64(field(expect(t, t.bob, "GET", "/api/v1/repos/bob/shed", "", 200)?, "id")) ?? 0
     let narrow = provide { bs.store.Database(db), TownServices } {
         let bob = (bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound).id
@@ -36,7 +41,60 @@ priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machin
         })?
         Who { header: "Authorization", value: "token ${made.secret}" }
     }
-    Village { town: t, dave, erin, narrow }
+    Village { narrow, ..v }
+}
+
+@derive(sql.Row)
+priv struct RepoPlace { id: i64, storage_key: str }
+
+priv fn repo_place(t: Town, name: str) -> (i64, str) needs { csqlite.Sys, std.test.Asserts } {
+    let found = provide { bs.store.Database(t.db) } {
+        try { bs.work.first<RepoPlace>(sql"SELECT id, storage_key FROM repositories WHERE name = $name AND deleted_at IS NULL")? } catch {
+            e => {
+                std.test.fail_msg(e.code().said().message)
+                .None
+            },
+        }
+    }
+    if found is .Some(p) { (p.id, p.storage_key) } else { (0, "") }
+}
+
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        let src = "$from/${e.name}"
+        let dst = "$to/${e.name}"
+        if e.kind is .Dir { copy_tree(src, dst)? } else { std.sys.Fs.write(dst, std.sys.Fs.read(src)?)? }
+    }
+}
+
+/// Creates a repository matching [[furnish]] by copying a template bare repo and its refs instead of
+/// running ~12 Git subprocesses to recreate the same commits, branch and tag each time.
+priv fn furnish_from_template(t: Town, tpl_id: i64, tpl_key: str, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
+    let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
+    let (id, key) = repo_place(t, name)
+    let l = bs.store.Layout.new(t.data)
+    let copied: Option<()> = try {
+        std.sys.Fs.remove_tree(l.repository(key))?
+        copy_tree(l.repository(tpl_key), l.repository(key))?
+    }
+    assert copied.is_some()
+    let synced: Option<()> = provide { bs.store.Database(t.db) } {
+        try {
+            let _ = sql"INSERT INTO refs (repository_id, name, target) SELECT $id, name, target FROM refs WHERE repository_id = $tpl_id".exec()?
+            let _ = sql"INSERT INTO events (kind, repository_id, account_id, happened_at, detail)
+                SELECT kind, $id, account_id, happened_at, detail FROM events WHERE repository_id = $tpl_id AND kind = 'push' LIMIT 1".exec()?
+            let _ = sql"UPDATE repositories SET has_actions = 1, pushed_at = (SELECT pushed_at FROM repositories WHERE id = $tpl_id) WHERE id = $id".exec()?
+        }
+    }
+    assert synced.is_some()
+    let one = "/api/v1/repos/bob/$name"
+    let _ = expect(t, t.bob, "POST", "$one/pulls", r#"{"title":"Topic","base":"main","head":"topic"}"#, 201)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+    let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"One"}"#, 201)?
+    let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/2", r#"{"column":-1}"#, 200)?
+    furnish_run(t, name)
 }
 
 /// A repository of Bob with one file, a branch and a tag with slashes in their names, Dave and Erin, and an
@@ -65,7 +123,7 @@ priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let l = bs.store.Layout.new(t.data)
     let text = std.bytes.of_str("one")
     let hash = std.crypto.sha256(text)
-    let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.ops.Spaces.Live, bs.logs.Logs.On(l) } {
+    let done: Option<()> = provide { bs.store.Database(t.db), bs.ops.Spaces.Live, bs.logs.Logs.On(l) } {
         try {
             let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
                 VALUES ($id, $id, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
@@ -655,8 +713,15 @@ priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours:
 /// Sends every request that changes a repository, each to one of its own, as the administrator of
 /// the site or as a writer. Every `of`th, beginning with number `part`: all in one test take too long.
 priv fn try_changes(db: bs.store.Handle, data: str, about_issues: bool, as_admin: bool, part: u64, of: u64) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
-    let v = settle_village(db, data)?
+    let v = settle_people(db, data)?
     let t = v.town
+    let (tpl_id, tpl_key): (i64, str) = (0, "")
+    if !about_issues {
+        furnish(t, "tpl", true)?
+        let pair = repo_place(t, "tpl")
+        tpl_id = pair.0
+        tpl_key = pair.1
+    }
     let wrong: Vec<str> = []
     let n: u64 = 0
     let tried: u64 = 0
@@ -670,7 +735,7 @@ priv fn try_changes(db: bs.store.Handle, data: str, about_issues: bool, as_admin
         n += 1
         if n % of != part { continue }
         tried += 1
-        if about_issues { furnish_issues(t, "own-$n", true)? } else { furnish(t, "own-$n", true)? }
+        if about_issues { furnish_issues(t, "own-$n", true)? } else { furnish_from_template(t, tpl_id, tpl_key, "own-$n", true)? }
         let got = send(t, who, http.method_name(r.method), place_of(t, "own-$n", r)?, body_for(r))?
         if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
         // What was given to `acme` or got another name would be in the way of the next one.

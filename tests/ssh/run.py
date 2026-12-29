@@ -8,6 +8,7 @@ bs.testing.link_desk, which stands in for accounts and repositories.
 BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it. It has to run with glibc 2.34
 """
 
+import concurrent.futures
 import hashlib
 import platform
 import os
@@ -227,6 +228,12 @@ TESTS = [
     known_keys_get_in_and_others_do_not, others_keep_what_they_have, git_gets_nothing_but_git, the_environment_stays_outside, git_clones_and_pushes,
     a_client_that_vanishes_ends_its_session, without_a_server_people_learn_why,
 ]
+PARALLEL = {
+    others_keep_what_they_have,
+    git_gets_nothing_but_git,
+    git_clones_and_pushes,
+    a_client_that_vanishes_ends_its_session,
+}
 
 
 def image(fetch=False):
@@ -260,15 +267,32 @@ def main():
     CONTAINER = started.stdout.strip()
     try:
         prepare(os.path.abspath(sys.argv[1]), desk)
-        for test in tests:
+
+        def run_one(test):
             began = time.monotonic()
             try:
                 test()
-                print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)", flush=True)
+                return True, f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)"
             except Exception as error:  # every test gets its turn
-                failed = True
                 lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.name == test.__name__]
-                print(f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}", flush=True)
+                return False, f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}"
+
+        parallel = [t for t in tests if t in PARALLEL]
+        serial_before = [t for t in tests if t is known_keys_get_in_and_others_do_not]
+        serial_after = [t for t in tests if t not in PARALLEL and t is not known_keys_get_in_and_others_do_not]
+        for test in serial_before:
+            ok, line = run_one(test)
+            print(line, flush=True)
+            failed = failed or not ok
+        if parallel:
+            with concurrent.futures.ThreadPoolExecutor(len(parallel)) as pool:
+                for ok, line in pool.map(run_one, parallel):
+                    print(line, flush=True)
+                    failed = failed or not ok
+        for test in serial_after:
+            ok, line = run_one(test)
+            print(line, flush=True)
+            failed = failed or not ok
         if failed:
             print(inside("tail -n 25 /tmp/sshd.log /tmp/desk.log", ok=None).stdout)
     finally:

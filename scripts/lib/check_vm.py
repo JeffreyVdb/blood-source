@@ -93,17 +93,39 @@ def prepare():
         (work / "changes.img").replace(BASE)
 
 
+@contextlib.contextmanager
+def vm_slot():
+    """Allow up to two disposable guests in parallel when the host has enough RAM."""
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**30
+    slots = 2 if memory >= 24 else 1
+    while True:
+        for index in range(slots):
+            lock = (CACHE / f"vm-slot-{index}").open("a")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                continue
+            try:
+                yield index + 1, slots
+            finally:
+                lock.close()
+            return
+        time.sleep(1)
+
+
 def main():
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         sys.exit("Runner installation needs access to /dev/kvm on Linux x86-64.")
     CACHE.mkdir(parents=True, exist_ok=True)
-    if sys.argv[1:] == ["--prepare"] and BASE.exists() and not subprocess.call(["podman", "image", "exists", IMAGE]):
+    if not (BASE.exists() and not subprocess.call(["podman", "image", "exists", IMAGE])):
+        with (CACHE / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            prepare()
+    if sys.argv[1:] == ["--prepare"]:
         return
-    with (CACHE / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare()
-        if sys.argv[1:] == ["--prepare"]:
-            return
+    with vm_slot() as (slot, slots):
+        print(f"VM guest, slot {slot}/{slots}", flush=True)
         with guest(BASE) as (ssh, work, cid), tempfile.TemporaryDirectory(dir="build") as releases:
             releases = Path(releases).resolve().relative_to(Path.cwd())
             if date := os.getenv("CHECK_DATE"):
@@ -118,9 +140,7 @@ def main():
                 if archive.wait():
                     sys.exit("Could not send installation tests to the guest")
             run(*ssh, f"sudo python3 tests/install/inside.py machine $PWD/{releases}")
-            with open("build/check-runner.lock", "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
+            run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
 
 
 if __name__ == "__main__":

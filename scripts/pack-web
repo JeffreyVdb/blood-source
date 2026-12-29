@@ -8,7 +8,7 @@
 //
 // It writes server/generated/web.inc, for server/src/assets/embedded.c. The same input gives the same output.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -134,19 +134,23 @@ packed.forEach(({ path, type, plain, gz, br }, id) => {
 });
 
 mkdirSync(dirname(target), { recursive: true });
-writeFileSync(
-  `${target}.new`,
-  `/* Made by scripts/pack-web. Do not edit. */
+const output = `/* Made by scripts/pack-web. Do not edit. */
 ${data.join('\n')}
 static const struct web_file web_files[] = {
 ${table.join('\n')}
 };
-`,
-);
-renameSync(`${target}.new`, target);
+`;
+const changed = !existsSync(target) || readFileSync(target, 'utf8') !== output;
+if (changed) {
+  writeFileSync(`${target}.new`, output);
+  renameSync(`${target}.new`, target);
+}
+const stamp = join(root, 'build', 'web.packed');
+mkdirSync(dirname(stamp), { recursive: true });
+writeFileSync(stamp, `${empty ? 'empty' : files.length}\n`);
 
 console.log(
   empty
     ? 'Packed a page that says the web interface was not built.'
-    : `Packed ${files.length} files.`,
+    : `Packed ${files.length} files${changed ? '' : ' (unchanged)'}.`,
 );

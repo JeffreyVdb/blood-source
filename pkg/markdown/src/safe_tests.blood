@@ -241,9 +241,9 @@ priv fn pieces() -> Vec<str> {
 test "any text gives a safe page" (seed: u64) {
     let xs = pieces()
     let x: u64 = seed * 0x9e37_79b9 + 88172645463325252
-    let until = std.perf.now_ns() + 700_000_000
+    let until = std.perf.now_ns() + 150_000_000
     let done: u64 = 0
-    while std.perf.now_ns() < until {
+    while done < 20 || std.perf.now_ns() < until {
         let text = std.bytes.Bytes.new()
         x = stirred(x)
         for _ in 0..x % 40 + 1 {

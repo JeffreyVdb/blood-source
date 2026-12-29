@@ -183,6 +183,41 @@ signal.pause()
         r = self.run_it("scripts/check", "test", "asan", "tsan")
         self.fails(r, "FAILED: scripts/check test asan tsan")
 
+    def test_local_check_routing_and_vm_gating(self):
+        sys.path.insert(0, str(ROOT / "scripts/lib"))
+        import check_local
+        try:
+            self.assertFalse(check_local.needs_vm(["web/src/App.tsx", "server/src/web/issues.blood"]))
+            self.assertTrue(check_local.needs_vm(["install.sh"]))
+            self.assertTrue(check_local.needs_vm(["server/src/worker/jobs.blood"]))
+            self.assertTrue(check_local.needs_vm(["scripts/build"]))
+            self.assertTrue(check_local.needs_vm(None))
+            need_web, targets, suites, need_blood = check_local.fast_targets(["server/src/worker/jobs.blood", "tests/lfs/full_disk.py"])
+            self.assertFalse(need_web)
+            self.assertTrue(need_blood)
+            self.assertEqual(targets, ["server/src/worker"])
+            self.assertEqual(suites, ["lfs", "worker"])
+            self.assertEqual(check_local.parse_args(["--fast"]), (False, "fast", "auto"))
+            self.assertEqual(check_local.parse_args(["--inside", "--vm"]), (True, "full", "on"))
+            self.assertEqual(check_local.parse_args(["--no-vm"]), (False, "full", "off"))
+        finally:
+            sys.path.remove(str(ROOT / "scripts/lib"))
+
+    def test_pack_web_preserves_mtime_when_unchanged(self):
+        self.write("THIRD-PARTY-NOTICES.md", "MIT\n")
+        self.write("web/dist/index.html", "<!doctype html><title>x</title>\n")
+        r1 = self.run_it("scripts/pack-web")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        inc = self.dir / "server/generated/web.inc"
+        stamp = self.dir / "build/web.packed"
+        self.assertTrue(inc.is_file() and stamp.is_file())
+        os.utime(inc, (1_700_000_000, 1_700_000_000))
+        r2 = self.run_it("scripts/pack-web")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("(unchanged)", r2.stdout)
+        self.assertEqual(int(inc.stat().st_mtime), 1_700_000_000)
+        self.assertGreater(stamp.stat().st_mtime, 1_700_000_000)
+
 
 CACHE = """      - uses: actions/cache{which}@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -378,6 +413,46 @@ class Release(Case):
             # As GitHub calls it for "shell: bash".
             r = self.run_it("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step, PATH=f"{self.dir}/tools:{os.environ['PATH']}", TARGET="linux-x64")
             self.assertEqual(r.returncode == 0, answers, r.stdout + r.stderr)
+
+
+class TrimObjects(Case):
+    def test_caps_k2_objects_and_keeps_receipts(self):
+        version = re.search(r'toolchain:\s*"([^"]+)"', (self.dir / "workspace.blood").read_text())[1]
+        home = self.dir / "home"
+        blood = home / ".blood" / "toolchains" / f"v{version}" / "blood"
+        blood.parent.mkdir(parents=True)
+        blood.write_text('#!/bin/sh\necho "$@" >> "$HOME/blood.log"\n', encoding="utf-8")
+        blood.chmod(0o755)
+
+        k2 = self.dir / "build" / "db" / "asan" / "k2-objects"
+        rcpt = k2 / "object_receipt" / "keep.k2r"
+        rcpt.parent.mkdir(parents=True)
+        rcpt.write_bytes(b"receipt")
+        import time
+
+        now = time.time()
+        expired = k2 / "expired.v5"
+        old_big = k2 / "old.v5"
+        new_big = k2 / "new.v5"
+        for p, size, mtime in (
+            (expired, 1024, now - 8 * 86400),
+            (old_big, 90 * 1024 * 1024, now - 100),
+            (new_big, 90 * 1024 * 1024, now - 10),
+        ):
+            with p.open("wb") as f:
+                f.truncate(size)
+            os.utime(p, (mtime, mtime))
+
+        # Refuses to run outside CI.
+        self.fails(self.run_it("scripts/trim-objects", HOME=str(home)), "only for CI")
+
+        r = self.run_it("scripts/trim-objects", CI="true", HOME=str(home), BLOOD_TRIM_MAX_GB="2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cache prune --max-gb 2", (home / "blood.log").read_text())
+        self.assertFalse(expired.exists())
+        self.assertFalse(old_big.exists())
+        self.assertTrue(new_big.exists())
+        self.assertTrue(rcpt.exists())
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ layer Trial: Trade {
         if job.asked == "stop" { fail bs.vcs.Error.Halted }
         "did ${job.asked}"
     }
+    fn pause_after(tries: u64) -> i64 { default_pause(tries) }
 }
 
 priv fn about(mark: str) -> About { About { kind: "trial", repository: 7, storage_key: KEY.clone(), limit_s: 60, mark: mark.clone() } }

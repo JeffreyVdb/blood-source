@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs the checks that CI runs. Stops at the first step that fails.
 #
-#   scripts/check                all steps
+#   scripts/check                all steps (path-gates the VM guest locally)
+#   scripts/check --fast         fast inner loop on changed packages and suites
+#   scripts/check --vm | --all   all steps, forcing the VM guest
+#   scripts/check --no-vm        all steps without the VM guest
 #   scripts/check <step>...      only these
 #   scripts/check --list         what the steps are
 #
@@ -13,6 +16,11 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 cd "$root"
 if [ "$#" -eq 0 ]; then exec python3 -I scripts/lib/check_local.py; fi
+case ${1:-} in
+    --fast | --vm | --all | --no-vm)
+        exec python3 -I scripts/lib/check_local.py "$@"
+        ;;
+esac
 
 steps=(
     "parts       everything in scripts/parts.txt is there"
@@ -66,6 +74,7 @@ need_blood() {
     write_build_info
     scripts/pack-helper
     scripts/pack-installer
+    if [ ! -f "$root/server/generated/web.inc" ]; then pack_empty_web; fi
 }
 
 # The files with Blood tests below a directory.
@@ -213,7 +222,13 @@ run_tests() { # name, options of blood test...
         blood --frozen --db "$build_dir/db/$name" test --timeout 180 "$@"
     )
 }
-step_test() { run_tests test; }
+step_test() {
+    local targets=()
+    if [ -n "${BLOOD_TEST_TARGETS:-}" ]; then
+        read -r -a targets <<< "$BLOOD_TEST_TARGETS"
+    fi
+    run_tests test ${targets[@]+"${targets[@]}"}
+}
 step_asan() { run_tests asan --asan; }
 step_ubsan() {
     UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan
@@ -275,7 +290,7 @@ case ${1:-} in
         list
         exit
         ;;
-    -*) die "usage: scripts/check [--list | <step>...]" ;;
+    -*) die "usage: scripts/check [--list | --fast | --vm | --all | --no-vm | <step>...]" ;;
 esac
 
 wanted=("$@")

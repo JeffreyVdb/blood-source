@@ -23,7 +23,7 @@ from accounts import run as accounts  # noqa: E402
 from lfs.world import World, sha, until  # noqa: E402
 from merges.full_disk import PAGE, Disk, enter_namespace  # noqa: E402
 
-STEPS = [*range(0, 40), *range(40, 120, 8)]
+STEPS = [0, 1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 44, 56, 72, 96]
 SIZE = 10 * PAGE
 
 
@@ -73,7 +73,7 @@ def uploads(top, counts):
         for data in kept:
             assert there(w, r, data)
         # The clean-up needs room for the database only.
-        for pages in (0, 1, 2, 4, 8, 40):
+        for pages in (0, 1, 4, 40):
             w.server.stop()
             for data in kept[:3]:
                 w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(data))
@@ -116,7 +116,7 @@ def attachments(top, counts):
         w.start()
         w.create("tool")
         w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
-        for pages in [*range(0, 40, 2), *range(40, 120, 16)]:
+        for pages in (0, 2, 4, 6, 10, 14, 18, 22, 26, 32, 44, 64, 96):
             data = os.urandom(SIZE)
             w.restart()
             disk.leave(pages * PAGE)

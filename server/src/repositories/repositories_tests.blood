@@ -549,43 +549,54 @@ test "the filter for lists says the same as decide, for everybody and everything
                 fill_jobs()?
                 fill_keys()?
                 for who in everybody()? {
-                    let visible = sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?
-                    let ids = [v.id for v in visible]
-                    for id in 1i64..=30 {
-                        let .Some(k) = look_up(who, id)? else { fail sql.Error.NotFound }
-                        let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
-                        // A deploy key opens its repository by name, and no list shows it anything.
-                        if who is .DeployKey { fingerprint } {
-                            assert (seed, id, may) == (seed, id, k.facts.given_to_key != .None && !k.facts.is_deleted) && (!may || fingerprint == "SHA256:${id % 3}")
-                            for list in [bs.access.visible_repositories(who), bs.access.known_repositories(who), bs.access.repositories_with_visible_issues(who),
-                                bs.access.repositories_with_visible_merges(who), bs.access.tied_repositories(who)] {
-                                assert sql"SELECT r.id FROM repositories r WHERE $list".query_as<Id>()?.is_empty()
-                            }
-                            if may { keys += 1 }
-                            continue
+                    let rows = sql"${select(who)?} ORDER BY r.id".query_as<Row>()?
+                    assert rows.len() == 30
+                    // A deploy key opens its repository by name, and no list shows it anything.
+                    if who is .DeployKey { fingerprint } {
+                        for list in [bs.access.visible_repositories(who), bs.access.known_repositories(who), bs.access.repositories_with_visible_issues(who),
+                            bs.access.repositories_with_visible_merges(who), bs.access.tied_repositories(who)] {
+                            assert sql"SELECT r.id FROM repositories r WHERE $list".query_as<Id>()?.is_empty()
                         }
+                        for row in rows {
+                            let k = know(who, row.clone())
+                            let id = k.repository.id
+                            let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
+                            assert (seed, id, may) == (seed, id, k.facts.given_to_key != .None && !k.facts.is_deleted) && (!may || fingerprint == "SHA256:${id % 3}")
+                            if may { keys += 1 }
+                        }
+                        continue
+                    }
+                    let ids = [v.id for v in sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?]
+                    let known_ids = [v.id for v in sql"SELECT r.id FROM repositories r WHERE ${bs.access.known_repositories(who)}".query_as<Id>()?]
+                    let issue_ids = [v.id for v in sql"SELECT r.id FROM repositories r WHERE ${bs.access.repositories_with_visible_issues(who)}".query_as<Id>()?]
+                    let release_ids = [v.id for v in sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_releases(who)}".query_as<Id>()?]
+                    let merge_ids = [v.id for v in sql"SELECT r.id FROM repositories r WHERE ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?]
+                    let said_issue_ids = [v.id for v in sql"SELECT r.id FROM repositories r, (SELECT 0 AS is_merge) i WHERE ${bs.access.visible_conversations(who)}".query_as<Id>()?]
+                    let said_merge_ids = [v.id for v in sql"SELECT r.id FROM repositories r, (SELECT 1 AS is_merge) i WHERE ${bs.access.visible_conversations(who)}".query_as<Id>()?]
+                    for row in rows {
+                        let k = know(who, row.clone())
+                        let id = k.repository.id
+                        let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
                         assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
                         if may { shown += 1 } else { hidden += 1 }
                         // The same for knowing that it is there, and for issues of it at all.
-                        let known = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.known_repositories(who)}".query_as<Id>()?.len() == 1
+                        let known = known_ids.contains(id)
                         let sees = bs.access.decide(who, .SeeRepository, .Repository(k.facts)) == .Allow
                         // For jobs a list says no more than what they read of the code.
                         if !is_job(who) { assert (seed, who.clone(), id, known) == (seed, who.clone(), id, sees) } else { assert !known || sees }
                         if sees && !may { partly += 1 }
-                        let with_issues = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_issues(who)}".query_as<Id>()?.len() == 1
+                        let with_issues = issue_ids.contains(id)
                         assert (seed, who.clone(), id, with_issues) == (
                             seed, who.clone(), id, bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about: .Issue, ..k.facts })) == .Allow,
                         )
-                        let releases = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.visible_releases(who)}".query_as<Id>()?
-                        assert (seed, who.clone(), id, releases.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadReleases, .Repository(k.facts)) == .Allow)
+                        assert (seed, who.clone(), id, release_ids.contains(id)) == (seed, who.clone(), id, bs.access.decide(who, .ReadReleases, .Repository(k.facts)) == .Allow)
                         // The same for merge requests, and for what is said at one of the two.
-                        let one = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?
-                        assert (seed, who.clone(), id, one.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)
+                        assert (seed, who.clone(), id, merge_ids.contains(id)) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)
                         for about in [bs.access.About.Issue, .Merge] {
                             let is_merge = if about == .Merge { 1i64 } else { 0i64 }
-                            let said = sql"SELECT r.id FROM repositories r, (SELECT $is_merge AS is_merge) i WHERE r.id = $id AND ${bs.access.visible_conversations(who)}".query_as<Id>()?
+                            let said = if about == .Merge { said_merge_ids.contains(id) } else { said_issue_ids.contains(id) }
                             let may_read = bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about, ..k.facts })) == .Allow
-                            assert (seed, who.clone(), id * 2 + is_merge, said.len() == 1) == (seed, who.clone(), id * 2 + is_merge, may_read)
+                            assert (seed, who.clone(), id * 2 + is_merge, said) == (seed, who.clone(), id * 2 + is_merge, may_read)
                         }
                     }
                 }

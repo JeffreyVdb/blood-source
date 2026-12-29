@@ -55,12 +55,12 @@ test "cleaning up fails when a list of containers cannot be read" {
         let root = t.path().clone()
         let p = pretender(root)?
         let store = "$root/store/overlay-containers"
-        assert clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert clean_up_every(home_in(root), p, .Some(7), [], 0).is_empty()
         write_durable("$store/containers.json", "[{")?
-        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert !clean_up_every(home_in(root), p, .Some(7), [], 0).is_empty()
         write_durable("$store/containers.json", "[]")?
         write_durable("$store/volatile-containers.json", r#"[{"id":"../x","names":["bs-abcd1234-7-job"],"layer":"77aa"}]"#)?
-        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert !clean_up_every(home_in(root), p, .Some(7), [], 0).is_empty()
     }
 }
 
@@ -72,12 +72,12 @@ test "cleaning up fails when a list of containers is no file, or too large" {
         let p = pretender(root)?
         let list = "$root/store/overlay-containers/containers.json"
         make_dir(list, PRIVATE_DIRECTORY)?
-        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert !clean_up_every(home_in(root), p, .Some(7), [], 0).is_empty()
         std.sys.Fs.remove_tree(list)?
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(list), .ReadWriteCreate, PRIVATE_FILE)?
         assert Sys.grow(fd.borrow().raw_fd(), 1_099_511_627_776) == 0
         std.sys.Fs.close_quiet(move fd)
-        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert !clean_up_every(home_in(root), p, .Some(7), [], 0).is_empty()
     }
 }
 

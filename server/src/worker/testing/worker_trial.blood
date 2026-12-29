@@ -28,6 +28,7 @@ pub layer Trial: bs.worker.Trade needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
             other => fail bs.vcs.Error.NotFound,
         }
     }
+    fn pause_after(tries: u64) -> i64 { match tries { 0 => 0, 1 => 50, 2 => 100, _ => 200 } }
 }
 
 /// What this process is and can reach.
@@ -116,7 +117,7 @@ pub fn enter(args: Vec<str>) -> u8 needs { bs.cli.Machine } {
         },
     }
     let git = bs.vcs.find_git(bs.vcs.EngineOptions {}) catch { e => { bs.link.Door.close(move door); std.sys.Stdio.eprintln(e.what()); return 1 } }
-    let starter = if user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter.of(data) }
+    let starter = if user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter { restart_ms: 50, ..bs.worker.Starter.of(data) } }
     provide { bs.vcs.Engine.Of(git), bs.worker.Crew.Live, Rings } {
         let doors = Vec.new_linear<bs.link.Door>()
         doors.push_linear(move door)

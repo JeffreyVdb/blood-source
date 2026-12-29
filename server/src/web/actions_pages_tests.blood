@@ -40,7 +40,7 @@ test "the pages of Actions say who may do what, and nothing to anybody else" {
         // Of long words only the beginning is looked for, at both addresses.
         let l = bs.store.Layout.new(t.data)
         let words = "a".repeat(1000)
-        provide { bs.logs.Memory.Live, bs.ops.Spaces.Live, bs.logs.Logs.On(l) } { let _ = bs.logs.Logs.append(id, 1, [bs.logs.Line { at: 1, step: 0, text: words.clone() }])? }
+        provide { bs.ops.Spaces.Live, bs.logs.Logs.On(l) } { let _ = bs.logs.Logs.append(id, 1, [bs.logs.Line { at: 1, step: 0, text: words.clone() }])? }
         for path in [lines, "/api/v1/repos/bob/vault/actions/jobs/$id/logs"] { assert expect(t, v.dave, "GET", "$path?q=${words}bbb", "", 200)?.contains(words) }
 
         // Off: whoever could switch them on is told what they are, and there is nothing for others. Pages that are kept hear of it.
@@ -217,9 +217,7 @@ test "an approval is for the commit that is proposed now, and pages show what is
 }
 
 /// The status, the tag and the body of a page, for a browser that has it with `tag`.
-priv fn known_page(t: Town, who: Who, path: str, tag: str) -> (u16, str, str) needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
-} fails { http.RouteConflict } {
+priv fn known_page(t: Town, who: Who, path: str, tag: str) -> (u16, str, str) needs { WebAround } fails { http.RouteConflict } {
     let r = ask_in(httpd.Request.new("GET", path).with_header(who.header, who.value).with_header("If-None-Match", tag), t.db, t.data)?
     (r.status, r.header("ETag") ?? "", r.text().clone())
 }

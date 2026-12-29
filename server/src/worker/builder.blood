@@ -79,6 +79,8 @@ pub struct Starter {
     /// Its arguments, without the path of the program. Empty if it may not start one: where the worker is to be another user,
     /// one of our own would have all the rights that this is to keep from it.
     pub args: Vec<str>,
+    /// Base pause before restarting a child worker that exited unexpectedly.
+    pub restart_ms: u64 = 1000,
 }
 
 /// For a data directory whose path is absolute.
@@ -173,7 +175,7 @@ priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool ne
     if o.was_cut {
         o.was_cut = false
         o.idle_ends = if tries == o.tries { o.idle_ends + 1 } else { 0 }
-        o.next_at = now + (1u64 << std.num.min<u64>(o.idle_ends, 5)) * 1_000_000_000
+        o.next_at = now + (1u64 << std.num.min<u64>(o.idle_ends, 5)) * starter.restart_ms * 1_000_000
     }
     if o.idle_ends >= MOST_IDLE_ENDS {
         o.idle_ends = MOST_IDLE_ENDS - 1

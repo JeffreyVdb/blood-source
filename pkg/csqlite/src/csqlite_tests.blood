@@ -299,7 +299,7 @@ test "check finds damage, dangling references and files that are no database" {
         provide { Open(path, .{ readers: 1 }) } {
             setup()?
             sql.exec_script("CREATE TABLE child(item INTEGER REFERENCES items(id)) STRICT")?
-            for n in 0..500 { let _ = add("a longer name, to fill some pages, $n")? }
+            sql.exec_script("INSERT INTO items(name) WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < 499) SELECT 'a longer name, to fill some pages, ' || i FROM c")?
         }
         let bytes = std.sys.Fs.read(path)?
         for i in 12288..20480 { bytes[i] = 90 }
@@ -318,7 +318,7 @@ test "after damage is found the pool stops writing" {
         let path = dir.join("a.db")?
         provide { Open(path, .{ readers: 1 }) } {
             setup()?
-            for n in 0..500 { let _ = add("a longer name, to fill some pages, $n")? }
+            sql.exec_script("INSERT INTO items(name) WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < 499) SELECT 'a longer name, to fill some pages, ' || i FROM c")?
         }
         let bytes = std.sys.Fs.read(path)?
         for i in 8192..bytes.len() { bytes[i] = 90 }
