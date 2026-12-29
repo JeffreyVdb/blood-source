@@ -15,8 +15,20 @@ priv fn choose_rights(mut plan: ImportPlan) {
         teams.insert(t.id, t.org)
         if t.covers_all && plan.choices.with_rights { plan.losses.push("Team ${t.name}: only existing repository links are copied.") }
     }
+    for m in plan.roster.members {
+        if plan.choices.with_rights && people.contains(m.person) { continue }
+        let name = names.lookup(m.person) ?? "person ${m.person}"
+        let org = names.lookup(m.org) ?? "organisation ${m.org}"
+        let where = if m.team == 0 { org.clone() } else { "$org team ${m.team}" }
+        let why = if plan.choices.with_rights { "person not joined" } else { "without --with-rights" }
+        plan.losses.push("$name in $where: membership omitted, $why.")
+    }
     for u in plan.roster.units {
-        if !plan.choices.with_rights || !teams.contains(u.team) { continue }
+        if !teams.contains(u.team) { continue }
+        if !plan.choices.with_rights {
+            plan.losses.push("Team ${u.team}, unit ${u.part}: permission ${u.level} omitted without --with-rights.")
+            continue
+        }
         if u.part<1 || u.part>10 || u.part==6 || u.part==7 || u.level<0 || u.level>3 {
             plan.losses.push("Team ${u.team}, unit ${u.part}: unsupported right, no grant.")
         } else if u.level == 3 { plan.losses.push("Team ${u.team}, unit ${u.part}: using write for admin.") }
@@ -26,7 +38,10 @@ priv fn choose_rights(mut plan: ImportPlan) {
         let grants: Vec<OldGrant> = []
         let skipped: u64 = 0
         for g in r.grants {
-            if g.team != 0 && teams.lookup(g.team) != .Some(r.owner) { continue }
+            if g.team != 0 && teams.lookup(g.team) != .Some(r.owner) {
+                plan.losses.push("${r.name}: no separate grant for owner or missing team ${g.team}.")
+                continue
+            }
             if !plan.choices.with_rights { skipped += 1; continue }
             if g.team == 0 && (!people.contains(g.person) || g.level < 1 || g.level > 3) {
                 let name = names.lookup(g.person) ?? "person ${g.person}"

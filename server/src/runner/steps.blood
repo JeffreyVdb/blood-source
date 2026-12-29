@@ -5,7 +5,6 @@ namespace bs.runner
 priv const MOST_DEEP_ACTIONS: u64 = 10
 /// Markdown for people, all steps together.
 priv const MOST_SUMMARY: u64 = 1_048_576
-priv const BUILD_MS: u64 = 3_600_000
 
 /// What became of something that was started.
 pub struct Did { pub how: Conclusion, pub outputs: Vec<(str, str)> = [] }
@@ -13,8 +12,8 @@ pub struct Did { pub how: Conclusion, pub outputs: Vec<(str, str)> = [] }
 /// Somebody wrote something that cannot be done. It ends the step and not the job.
 priv fn unfit(m: workflow.Mistake) -> Trouble { Trouble { what: m.what.clone() } }
 
-pub fn Job.filled(j: Job, text: str, s: workflow.Scope) -> str needs { Host } fails { Trouble } {
-    provide { InWorkspace(j.files_root()) } { workflow.fill(text, s) catch { m => fail unfit(m) } }
+pub fn Job.filled(j: Job, signs: Signs, text: str, s: workflow.Scope) -> str needs { Host } fails { Trouble } {
+    provide { InWorkspace(j.files_root(), j.time(signs), signs) } { workflow.fill(text, s) catch { m => fail unfit(m) } }
 }
 /// The workspace, seen from the machine.
 pub fn Job.files_root(j: Job) -> str {
@@ -23,17 +22,18 @@ pub fn Job.files_root(j: Job) -> str {
     "${j.room}/work${w[IN_WORK.len()..w.len()]}"
 }
 
-/// How a step is called if it does not say.
+/// How a step is called if it does not say. As long as it is written: who shows it hides secrets first, and then shortens it.
 pub fn name_of(s: workflow.Step) -> str {
     if s.name != "" { return s.name.clone() }
     if s.uses != "" { return "Run ${s.uses}" }
-    for line in s.run.split("\n") { if line.trim() != "" { return bs.system.shortened("Run ${line.trim()}", 200) } }
+    for line in s.run.split("\n") { if line.trim() != "" { return "Run ${line.trim()}" } }
     "Run"
 }
 
 /// Does a step if its condition says so, and writes down for later steps what became of it.
 pub fn Job.do_step(mut j: Job, signs: Signs, s: workflow.Step, mut f: Frame, key: str) -> Conclusion needs { Host } fails { Trouble } {
     let _ = j.look(signs)
+    if j.is_unmasked { return .Skipped }
     let around = j.env_around(f)
     let outcome = Conclusion.Failure
     let outputs: Vec<(str, str)> = []
@@ -43,7 +43,7 @@ pub fn Job.do_step(mut j: Job, signs: Signs, s: workflow.Step, mut f: Frame, key
     // The condition sees the environment of the step. A mistake there is only one if the step is to run at all.
     let scope = j.scope(f, around, true)
     for (name, value) in s.env {
-        let text = j.filled(value, scope) catch {
+        let text = j.filled(signs, value, scope) catch {
             e => {
                 wrong = .Some(e)
                 break
@@ -55,15 +55,20 @@ pub fn Job.do_step(mut j: Job, signs: Signs, s: workflow.Step, mut f: Frame, key
     seen.over(own)
     scope = j.scope(f, seen, true)
     let root = j.files_root()
-    let is_met: Result<bool, workflow.Mistake> = provide { InWorkspace(root) } { try workflow.is_met(s.condition, scope) }
+    let is_met: Result<bool, workflow.Mistake> = provide { InWorkspace(root, j.time(signs), signs) } { try workflow.is_met(s.condition, scope) }
     match is_met {
         .Err(m) => j.complain("The condition of the step: ${m.what}")?,
         .Ok(false) => { outcome = .Skipped },
         .Ok(true) => if wrong is .Some(e) { j.complain(e.what)? } else {
-            let yes: Result<bool, workflow.Mistake> = provide { InWorkspace(root) } { try workflow.is_yes(s.continue_on_error, false, scope) }
+            let yes: Result<bool, workflow.Mistake> = provide { InWorkspace(root, j.time(signs), signs) } { try workflow.is_yes(s.continue_on_error, false, scope) }
             is_forgiven = yes.ok() ?? false
-            let did = j.act(signs, s, f, own, scope, key) catch {
-                e => {
+            let had = j.step_until_ms
+            let went = try j.act(signs, s, f, own, scope, key)
+            j.step_until_ms = had
+            let did = match went {
+                .Ok(d) => Did { how: d.how, outputs: d.outputs.clone() },
+                .Err(e) => {
+                    let _ = j.look(signs)
                     j.complain(e.what)?
                     Did { how: if j.is_cancelled() { .Cancelled } else { .Failure } }
                 },
@@ -72,7 +77,7 @@ pub fn Job.do_step(mut j: Job, signs: Signs, s: workflow.Step, mut f: Frame, key
             outputs = did.outputs
         },
     }
-    let conclusion = if outcome == .Failure && is_forgiven { Conclusion.Success } else { outcome }
+    let conclusion = if outcome == .Failure && is_forgiven && !j.is_unmasked { Conclusion.Success } else { outcome }
     if s.id != "" {
         let now: workflow.Value = .Map([("outputs", map_of_texts(outputs)), ("outcome", text_value(outcome.text())), ("conclusion", text_value(conclusion.text()))])
         f.steps.push((s.id.clone(), now))
@@ -84,14 +89,15 @@ pub fn Job.do_step(mut j: Job, signs: Signs, s: workflow.Step, mut f: Frame, key
 priv fn Job.act(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, own: Variables, scope: workflow.Scope, key: str) -> Did needs { Host } fails { Trouble } {
     let inner = f.copy_of()
     inner.env.over(own)
-    let minutes = j.filled(s.timeout_minutes, scope)?.trim().clone()
+    let minutes = j.filled(signs, s.timeout_minutes, scope)?.trim().clone()
     if minutes != "" {
         let t = read_thousandths(minutes) ?? fail Trouble { what: "\"timeout-minutes\" is ${bs.system.quoted(minutes)} and not a number of minutes." }
         inner.until_ms = std.num.min(inner.until_ms, std.u64.saturating_add(now_ms(), std.u64.saturating_mul(t, 60)))
+        j.step_until_ms = inner.until_ms
     }
     if s.uses == "" { return j.run_script(signs, s, inner, scope)? }
     let with: Vec<(str, str)> = []
-    for (name, value) in s.with { with.push((name.clone(), j.filled(value, scope)?)) }
+    for (name, value) in s.with { with.push((name.clone(), j.filled(signs, value, scope)?)) }
     inner.action = if s.id != "" { s.id.clone() } else { "__action_${key.replace("/", "_")}" }
     j.use_action(signs, s.uses, with, inner, name_of(s), key)?
 }
@@ -99,13 +105,13 @@ priv fn Job.act(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, own: Varia
 // Scripts
 
 /// A shell as words, with `{0}` where the script goes, and the ending of its file.
-priv fn Job.shell(j: Job, asked: str) -> (Vec<str>, str) needs { Host } fails { Trouble } {
+priv fn Job.shell(j: Job, signs: Signs, asked: str) -> (Vec<str>, str) needs { Host } fails { Trouble } {
     match asked {
         "" => (if j.has_bash { ["bash", "-e", "{0}"] } else { ["sh", "-e", "{0}"] }, "sh"),
         "bash" => (["bash", "--noprofile", "--norc", "-eo", "pipefail", "{0}"], "sh"),
         "sh" => (["sh", "-e", "{0}"], "sh"),
         // Debian and others only have the longer name.
-        "python" => (if j.ask_inside(["python", "--version"])?.0 == 0 { ["python", "{0}"] } else { ["python3", "{0}"] }, "py"),
+        "python" => (if j.ask_inside(signs, ["python", "--version"])?.0 == 0 { ["python", "{0}"] } else { ["python3", "{0}"] }, "py"),
         "node" => {
             let words = j.node.clone()
             if words.is_empty() { words = ["node"] }
@@ -127,24 +133,24 @@ priv fn directory_of(workspace: str, asked: str) -> str {
 }
 
 priv fn Job.run_script(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, scope: workflow.Scope) -> Did needs { Host } fails { Trouble } {
-    let script = j.filled(s.run, scope)?
+    let script = j.filled(signs, s.run, scope)?
     // What the workflow says for all steps is not meant for those in actions.
     let shell = if s.shell != "" || f.depth > 0 { s.shell.clone() } else { j.shell_for_all.clone() }
     let directory = if s.directory != "" || f.depth > 0 { s.directory.clone() } else { j.directory_for_all.clone() }
-    let (words, ending) = j.shell(j.filled(shell, scope)?.trim())?
+    let (words, ending) = j.shell(signs, j.filled(signs, shell, scope)?.trim())?
     let name = "script-${random_name(16)?}.$ending"
-    j.say("##[group]${bs.system.shortened(name_of(workflow.Step { name: "", id: "", condition: "", uses: "", with: [], run: script.clone(), shell: "", directory: "", env: [], continue_on_error: "", timeout_minutes: "" }), 200)}")?
+    j.say("##[group]${bs.system.shortened(j.masks.hide_text(name_of(workflow.Step { name: "", id: "", condition: "", uses: "", with: [], run: script.clone(), shell: "", directory: "", env: [], continue_on_error: "", timeout_minutes: "" })), 200)}")?
     j.say(script.trim_end())?
     j.say("shell: ${std.text.join(words, " ")}")?
     if !f.env.all.is_empty() {
         j.say("env:")?
-        for (key, value) in f.env.all { j.say("  $key: ${value.replace("\n", " ")}")? }
+        for (key, value) in f.env.all { j.say("  $key: ${j.masks.hide_text(value).replace("\n", " ")}")? }
     }
     j.say("##[endgroup]")?
     if ending == "ps1" { script = "$$ErrorActionPreference = 'stop'\n$script\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $$LASTEXITCODE }\n" }
     write_new("${j.room}/box/files", name, script, PROGRAM_FILE)?
     let argv = [w.replace("{0}", "$IN_FILES/$name") for w in words]
-    j.launch(signs, j.container.clone(), argv, f, Variables.new(), directory_of(workspace_of(j.given), j.filled(directory, scope)?.trim()), "", false)?
+    j.launch(signs, j.container.clone(), argv, f, Variables.new(), directory_of(workspace_of(j.given), j.filled(signs, directory, scope)?.trim()), "", false)?
 }
 
 /// Starts something in a container, waits for it, and reads what it left in its files. `key` is that of an action whose
@@ -163,6 +169,8 @@ priv fn Job.launch(mut j: Job, signs: Signs, container: str, argv: Vec<str>, f: 
     let now = now_ms()
     let limit: Option<u64> = if f.until_ms == std.u64.MAX { .None } else { .Some(std.u64.saturating_sub(f.until_ms, now)) }
     let how = j.run(signs, p, .Inside { container: container.clone() }, limit, false)?
+    // What it wrote could be what cannot be hidden.
+    if how == .Unmasked || j.is_unmasked { return Did { how: .Failure } }
     let is_read = j.read_mailbox(m, key)?
     let (is_fine, outputs) = is_read
     let conclusion = match how {
@@ -179,6 +187,7 @@ priv fn Job.launch(mut j: Job, signs: Signs, container: str, argv: Vec<str>, f: 
             j.say(if j.reason == "too-long" { "##[error]The job took longer than it may." } else { "##[error]The job was cancelled." })?
             Conclusion.Cancelled
         },
+        .Unmasked => Conclusion.Failure,
     }
     Did { how: conclusion, outputs }
 }
@@ -284,14 +293,14 @@ priv fn container_with(image: str, entrypoint: str, args: Vec<str>) -> Option<Ca
 }
 
 /// The inputs as the action gets them: what was given, and what it has for the others.
-priv fn Job.inputs_of(mut j: Job, a: workflow.Action, with: Vec<(str, str)>, f: Frame) -> Vec<(str, str)> needs { Host } fails { Trouble } {
+priv fn Job.inputs_of(mut j: Job, signs: Signs, a: workflow.Action, with: Vec<(str, str)>, f: Frame) -> Vec<(str, str)> needs { Host } fails { Trouble } {
     let out: Vec<(str, str)> = []
     let scope = j.scope(f, j.env_around(f), false)
     for one in a.inputs {
         let given: Option<str> = .None
         for (name, value) in with { if std.text.eq_fold(name, one.name) { given = .Some(value.clone()) } }
         if given is .Some(_) && one.deprecation != "" { j.warn("The input ${one.name} is out of date: ${one.deprecation}")? }
-        let value = given ?? j.filled(one.default ?? "", scope)?
+        let value = given ?? j.filled(signs, one.default ?? "", scope)?
         out.push((one.name.clone(), value))
     }
     for (name, value) in with {
@@ -338,11 +347,12 @@ priv fn Job.call_container(mut j: Job, signs: Signs, image: str, entrypoint: Vec
     j.count += 1
     let name = j.podman.name(j.given.id, "a${j.count}")
     // It waits, and what it is there for is started in it as steps are. So nothing of the workflow is an argument.
-    let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=none", "--entrypoint=$IN_HELPER"]
-    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, Wishes {}), j.mounts(false)] { for a in part { words.push(a.clone()) } }
-    words.push(image.clone())
-    words.push("init")
-    let _ = j.podman.call("The container of the action could not be started", words, START_MS)?
+    let words = Words.of(["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=none", "--entrypoint=$IN_HELPER"])
+    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, Wishes {}), j.mounts(false)] { words.own(part) }
+    words.theirs("the name of an image", "", image)
+    words.own(["init"])
+    let _ = j.podman.call("The container of the action could not be started", j.open_words(words)?, START_MS)?
+    if !j.has_limits(name, j.config.bounds)? { fail Trouble { what: "The container of the action ended at once." } }
     let did = try j.launch(signs, name, argv, f, more, workspace_of(j.given), key, true)
     let _ = j.podman.call("The container of the action could not be removed", ["rm", "--force", "--volumes", "--time=0", name.clone()], START_MS)?
     match did { .Ok(d) => Did { how: d.how, outputs: d.outputs.clone() }, .Err(e) => fail e }
@@ -355,25 +365,17 @@ priv fn Job.image_of(mut j: Job, signs: Signs, site: Place, dockerfile: str) -> 
     // Read here, so that a link in its place leads nowhere, and given to podman through a pipe.
     let source = read_below(site.root, dockerfile, workflow.MOST_SOURCE, true)?
     refuse_transports(source)?
+    refuse_network(source)?
     let image = "localhost/${j.podman.name(j.given.id, "i${j.built.len()}")}"
-    let auth = "${j.place}/auth.json"
-    write_durable(auth, "{\"auths\":{}}")?
-    defer std.sys.Fs.remove(auth) ?? ()
-    let context = "${site.root}/${std.path.parent(dockerfile) ?? ""}"
-    let words: Vec<str> = ["build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--authfile=$auth", "--memory=${j.config.bounds.memory}", "--memory-swap=${j.config.bounds.memory}"]
-    for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
-    words.push(context)
-    let p = j.podman.program(words)
-    p.input.push_str(source)
     j.say("##[group]Build the image of the action")?
-    j.must(signs, "Building the image of the action", p, BUILD_MS)?
+    j.build(signs, image, source, site.root, std.path.parent(dockerfile) ?? "")?
     j.say("##[endgroup]")?
     j.built.push((key, image.clone()))
     image
 }
 
-/// Podman can take an image from a file or a directory of the machine. No action gets that. This looks at every word, since
-/// a line can go on in the next one and a name can come from a variable.
+/// Podman can take an image from a file or a directory of the machine. No action gets that: see policy.blood. This only says it
+/// in words that people understand, where the name stands there as a whole.
 pub fn refuse_transports(source: str) fails { Trouble } {
     let plain = std.text.ascii_lower_str(source)
     for sign in ["\n", "\r", "\t", "=", ",", "\"", "'", "{", "}", "-:", ":-"] { plain = plain.replace(sign, " ") }
@@ -384,11 +386,33 @@ pub fn refuse_transports(source: str) fails { Trouble } {
     }
 }
 
+/// A RUN with the network of the machine would reach what listens there for the machine only.
+pub fn refuse_network(source: str) fails { Trouble } {
+    let whole = ""
+    for line in std.text.ascii_lower_str(source).replace("\r", "").split("\n") {
+        let text = line.trim()
+        // Lines of comments are not there, also between the parts of a longer one.
+        if text.starts_with("#") { continue }
+        // slice: without the last character, which is one of the two that a line can go on with.
+        if text.ends_with("\\") || text.ends_with("`") { whole.push("${text[0..text.len() - 1]} ") } else { whole.push("$text\n") }
+    }
+    for line in whole.split("\n") {
+        let words = [w.clone() for w in line.replace("\t", " ").split(" ") if w != "" && w != "onbuild"]
+        if words.is_empty() || words[0] != "run" { continue }
+        for i in 1..words.len() {
+            if !words[i].starts_with("--") { break }
+            if words[i].starts_with("--network") && words[i] != "--network=default" && words[i] != "--network=none" {
+                fail Trouble { what: "The Dockerfile asks for another network with ${bs.system.quoted(words[i])}. A build has one of its own, or none." }
+            }
+        }
+    }
+}
+
 /// Does everything of an action, and notes what is to be done at the end of the job.
 pub fn Job.use_action(mut j: Job, signs: Signs, uses: str, with: Vec<(str, str)>, f: Frame, name: str, key: str) -> Did needs { Host } fails { Trouble } {
     if f.depth >= MOST_DEEP_ACTIONS { fail Trouble { what: "Actions use each other more than $MOST_DEEP_ACTIONS deep." } }
     if read_uses(uses, j.config.actions_url, j.config.server)? is .Image { name: image } {
-        if j.masks.is_in(image) { fail Trouble { what: "There is a secret in the name of an image, where others on the machine could read it." } }
+        j.keep_open("the name of an image", image)?
         j.fetch_image(signs, image, "", "")?
         let entry = value_in(with, "entrypoint")
         let c = Call.Container { image, entrypoint: if entry == "" { [] } else { [entry] }, args: split_args(value_in(with, "args"))? }
@@ -406,7 +430,7 @@ pub fn Job.use_action(mut j: Job, signs: Signs, uses: str, with: Vec<(str, str)>
             j.call(signs, .Container { image, entrypoint: if entry == "" { [] } else { [entry] }, args: split_args(value_in(with, "args"))? }, inner, as_variables(with), key)?
         },
         .Known(a) => {
-            let inputs = j.inputs_of(a, with, f)?
+            let inputs = j.inputs_of(signs, a, with, f)?
             match a.runs {
                 .Composite { steps } => j.do_composite(signs, a, steps, inputs, inner, f, key)?,
                 _ => {
@@ -441,13 +465,13 @@ priv fn Job.parts_of(mut j: Job, signs: Signs, a: workflow.Action, site: Place, 
             seen.inputs = map_of_texts(inputs)
             let scope = j.scope(seen, j.env_around(f), false)
             let own_args: Vec<str> = []
-            for one in args { own_args.push(j.filled(one, scope)?) }
+            for one in args { own_args.push(j.filled(signs, one, scope)?) }
             let asked = value_in(inputs, "args")
             if asked != "" && !a.inputs.any({ i => std.text.eq_fold(i.name, "args") }) { own_args = split_args(asked)? }
             let entry = value_in(inputs, "entrypoint")
             if entry == "" || a.inputs.any({ i => std.text.eq_fold(i.name, "entrypoint") }) { entry = entrypoint.clone() }
             let more = Variables.new()
-            for (name, value) in env { more.set(name, j.filled(value, scope)?) }
+            for (name, value) in env { more.set(name, j.filled(signs, value, scope)?) }
             let main = Call.Container { image: own.clone(), entrypoint: if entry == "" { [] } else { [entry] }, args: own_args.clone() }
             Parts { pre: container_with(own, pre_entrypoint, own_args), pre_if: pre_if.clone(), main, post: container_with(own, post_entrypoint, own_args), post_if: post_if.clone(), env: more }
         },
@@ -466,11 +490,13 @@ priv fn Job.do_composite(
     let was_cancelled = j.is_cancelled()
     for i in 0..steps.len() {
         if now_ms() >= f.until_ms { fail Trouble { what: "The step took longer than it may." } }
+        // Actions in actions can make very many steps out of a few.
+        if j.is_unmasked || now_ms() >= j.last_moment(signs) { break }
         let _ = j.do_step(signs, steps[i], mut f, "$key/$i")?
     }
     let scope = j.scope(f, j.env_around(f), false)
     let outputs: Vec<(str, str)> = []
-    for (name, value) in a.outputs { outputs.push((name.clone(), j.filled(value, scope)?)) }
+    for (name, value) in a.outputs { outputs.push((name.clone(), j.filled(signs, value, scope)?)) }
     Did { how: if j.is_cancelled() && !was_cancelled { .Cancelled } else if f.status is .Failure { .Failure } else { .Success }, outputs }
 }
 
@@ -483,6 +509,7 @@ pub fn Job.prepare_actions(mut j: Job, signs: Signs, steps: Vec<workflow.Step>, 
     if depth > MOST_DEEP_ACTIONS { return 0 }
     for s in steps {
         if s.uses == "" { continue }
+        j.go_on(signs, "The actions could not be prepared")?
         let uses = read_uses(s.uses, j.config.actions_url, j.config.server)?
         if uses is .Image { .. } { continue }
         if uses is .Here { .. } {
@@ -505,17 +532,17 @@ pub fn Job.prepare_actions(mut j: Job, signs: Signs, steps: Vec<workflow.Step>, 
 
 /// Runs what actions of the job want to do before its first step.
 pub fn Job.do_pre(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, key: str) -> Conclusion needs { Host } fails { Trouble } {
-    if s.uses == "" || !(read_uses(s.uses, j.config.actions_url, j.config.server)? is .Remote { .. }) { return .Success }
+    if s.uses == "" || j.is_unmasked || !(read_uses(s.uses, j.config.actions_url, j.config.server)? is .Remote { .. }) { return .Success }
     let site = j.site_of(signs, s.uses)?
     let .Known(a) = definition_in(site.root, site.path, s.uses)? else { return .Success }
     let has_pre = match a.runs { .Node { pre, .. } => pre != "", .Docker { pre_entrypoint, .. } => pre_entrypoint != "", .Composite { .. } => false }
     if !has_pre { return .Success }
     let inner = f.copy_of()
     let scope = j.scope(f, j.env_around(f), true)
-    for (name, value) in s.env { inner.env.set(name, j.filled(value, scope)?) }
+    for (name, value) in s.env { inner.env.set(name, j.filled(signs, value, scope)?) }
     let with: Vec<(str, str)> = []
-    for (name, value) in s.with { with.push((name.clone(), j.filled(value, scope)?)) }
-    let inputs = j.inputs_of(a, with, f)?
+    for (name, value) in s.with { with.push((name.clone(), j.filled(signs, value, scope)?)) }
+    let inputs = j.inputs_of(signs, a, with, f)?
     inner.action = if s.id != "" { s.id.clone() } else { "__action_$key" }
     inner.action_path = site.inside.clone()
     inner.action_repository = site.name.clone()
@@ -524,7 +551,7 @@ pub fn Job.do_pre(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, key: str
     let .Some(c) = parts.pre else { return .Success }
     let condition = if parts.pre_if == "" { "always()" } else { parts.pre_if.clone() }
     let root = j.files_root()
-    let is_met = provide { InWorkspace(root) } { workflow.is_met(condition, scope) catch { m => fail unfit(m) } }
+    let is_met = provide { InWorkspace(root, j.time(signs), signs) } { workflow.is_met(condition, scope) catch { m => fail unfit(m) } }
     if !is_met { return .Skipped }
     j.say("Pre ${name_of(s)}")?
     let more = as_variables(inputs)
@@ -539,7 +566,7 @@ pub fn Job.do_later(mut j: Job, signs: Signs, l: Later, status: workflow.Status)
     f.until_ms = std.u64.MAX
     let root = j.files_root()
     let scope = j.scope(f, j.env_around(f), false)
-    let is_met = provide { InWorkspace(root) } { workflow.is_met(if l.condition == "" { "always()" } else { l.condition }, scope) catch { m => fail unfit(m) } }
+    let is_met = provide { InWorkspace(root, j.time(signs), signs) } { workflow.is_met(if l.condition == "" { "always()" } else { l.condition }, scope) catch { m => fail unfit(m) } }
     if !is_met { return .Skipped }
     j.call(signs, l.call, f, l.env, l.key)?.how
 }

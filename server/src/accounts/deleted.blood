@@ -116,7 +116,7 @@ priv fn staying() -> Vec<str> {
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
         // Source mappings are historical. Reuse checks that the actual owner is still active.
-        "import_accounts.history_id", "import_accounts.account_id", "import_accounts.owner_id", "import_accounts.approved_owner",
+        "import_accounts.history_id", "import_accounts.account_id", "import_accounts.owner_id", "import_accounts.approved_owner", "import_references.actor",
         // History, for which the row of the account stays.
         "invitations.created_by", "invitations.accepted_by", "repositories.created_by", "repositories.deleted_by",
         "repository_redirects.owner_id", "pushes.account_id",

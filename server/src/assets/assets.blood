@@ -43,6 +43,8 @@ pub shareable extern service Packed {
     fn read(id: u64, form: u64, at: u64, mut out: [u8]) -> u64 = "bs_web_read"
     fn text(id: u64, field: u64, mut out: [u8]) -> u64 = "bs_web_text"
     fn hash(id: u64, form: u64, mut out: [u8]) -> u64 = "bs_web_hash"
+    fn installer_len() -> u64 = "bs_web_installer_len"
+    fn installer_read(at: u64, mut out: [u8]) -> u64 = "bs_web_installer_read"
 }
 
 /// One pre-validated form of an immutable embedded asset.
@@ -151,6 +153,35 @@ pub fn each_packed_part(id: u64, form: Form, len: u64, send: |view [u8]| -> () f
         send(part.view_of()[0..n])?
         at += n
     }
+}
+
+/// Streams the embedded `install.sh` directly from `Packed` in chunks of at most `PART_LEN`.
+pub fn each_installer_part(send: |view [u8]| -> () from { send } fails E) needs { Packed } fails E {
+    let len = Packed.installer_len()
+    if len == 0 { return }
+    let part = std.bytes.Bytes.zeroed(std.num.min(len, PART_LEN))
+    let at: u64 = 0
+    while at < len {
+        let n = Packed.installer_read(at, mut part.slice_mut(0, part.len()))
+        if n == 0 { break }
+        // slice: `n` bytes written by `Packed.installer_read` within `part.len()`.
+        send(part.view_of()[0..n])?
+        at += n
+    }
+}
+
+/// Returns the embedded `install.sh` bytes.
+pub fn installer_bytes() -> std.bytes.Bytes needs { Packed } {
+    let len = Packed.installer_len()
+    let out = std.bytes.Bytes.zeroed(len)
+    let at: u64 = 0
+    while at < len {
+        let n = Packed.installer_read(at, mut out.slice_mut(at, len))
+        if n == 0 { break }
+        at += n
+    }
+    out.truncate(at)
+    out
 }
 
 /// The files that `scripts/pack-web` put in the binary.

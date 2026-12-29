@@ -134,7 +134,7 @@ out. This is an estimate of payload, not the space for a completed move.
 
 | Limit in plan | Value |
 |---|---:|
-| Time for the command after opening the roots | 5 minutes, then attempt immediate cleanup |
+| Time for `plan` after opening the roots | 5 minutes, then attempt immediate cleanup |
 | Process address space (RLIMIT_AS) | 512 MiB or a smaller system limit |
 | SQLite heap in this process | 128 MiB |
 | Database and WAL | 16 GiB and 4 GiB respectively |
@@ -188,7 +188,9 @@ Options that name people or repositories can be repeated.
   roster, including organisations for which you supplied an owner.
 * Private is the default even when anonymous readers had access. Each
   `--public OWNER/NAME` requires eligible anonymous access, including the
-  code and any wiki, a public unrestricted owner and a non-fork. Check
+  code, issues, merge requests and any wiki, a public unrestricted owner
+  and a non-fork. When access to projects was restricted or uncertain,
+  imported board data stays behind a disabled board. Check
   environment overrides and all the old permissions before using it. Forks
   must stay private. Each records its old parent and links it here if
   already imported and present. A wiki shares access with its repository.
@@ -208,6 +210,19 @@ Options that name people or repositories can be repeated.
 * Review `losses` before using `--accept-losses`. An unsupported title or
   description leaves the affected organisation or repository out by
   default. With consent, the text is left empty and the rest is copied.
+  This version leaves out branch and tag protections, releases and their
+  files. It names each rule and release in the plan. It skips affected
+  repositories unless you accept those losses. Recreate protections before
+  granting write access. Other repository settings use local defaults,
+  including whether maintainers may edit a contributor's branch by default.
+* A reported loss of existing discussion data also requires consent.
+  Review the per-repository `discussion.losses` separately from the notes.
+  A recorded commit already missing on the old server has no bytes to copy.
+  Apply reports it separately, without asking for consent. Reduced rights,
+  generated HTML and push summaries, detached heads, personal read and
+  mention markers, notifications, stars, watches and joined account details
+  are notes. They never authorize a grant or replacement of local settings.
+  The plan also counts pictures, topics, hooks, keys and mirrors left out.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -251,10 +266,16 @@ a registered account matches only its own issues and those explicitly
 joined to it. A later join changes the displayed identity through the
 mapping. It gives no ownership of historical rows or new rights.
 
+An earlier migration may have recorded a separate `original_author`.
+Its name takes precedence over the account that stored the record.
+Names of this kind get negative source numbers within the import, grouped
+by spelling within each repository. They cannot be joined to a login.
+The plan counts the records that use them.
+
 ### Discussions
 
 Issue and merge request numbers share one counter. It starts at the
-greater of the old high-water mark and the observed numbers. Deleted
+greater of the validated old counter and the accepted issue numbers. Deleted
 numbers stay used. The command reads milestones, labels, one board,
 issues, merge requests, reviews, timeline entries and their links in
 parent order. The server independently checks identifiers, references,
@@ -277,11 +298,21 @@ does not render old server HTML or execute its links.
 Reviews and commit statuses are historical. Neither satisfies a rule or
 blocks a merge. Automatic merge instructions stay out. Open requests
 retain the old maintainer-edit choice and use the local rules on merge.
-A branch missing at publication is recorded as already gone. Startup
+Plan checks for a loose or packed head for each merge request, up to 10,000
+per repository. Apply verifies that the head denotes a commit. An ordinary
+branch missing at publication is recorded as already gone. Startup
 does not follow untouched imported heads. A local push, merge or request
 to merge brings them into normal processing. An edit does not activate
 issue references already present in the imported text. Only new references
-can cause local work.
+can cause local work. The baseline includes titles, bodies, comments and
+a review followed by its line comments in order. Changing a closing phrase
+around an existing reference leaves it historical.
+
+Title changes keep both titles. Old issue, comment and merge request
+references retain their direction and closing flag for display. Two
+repositories may arrive in either order. The link becomes visible only
+when both texts have been imported and the reader may see both sides.
+It cannot notify anyone or close an issue, even on a later merge.
 
 Issue and comment files use the shared store. The command hashes their
 contents, then the server verifies the transfer. Each keeps its UUID,
@@ -321,7 +352,8 @@ of encoded batches. A body or patch is at most 64 KiB before encoding.
 The sender reads 128 rows per page. The receiver flushes staged rows
 after a page reaches 2,048 rows or 1 MiB of input. The reviewed plan
 also bounds the number of uploads and reported losses.
-Plan limits still apply during reinspection. The socket idle limit is two
+Apply keeps the size and memory limits during reinspection. The five-minute
+alarm of `plan` does not run during `apply`. The socket idle limit is two
 minutes. The command waits up to 30 minutes per reply. Git verification
 uses the server's process and memory limits and a 30 minute budget per
 tree. Allow room for the incoming trees, freshly built indexes, the current
@@ -405,8 +437,7 @@ Git children and filesystem cache are separate.
 
 ## Work still to do
 
-* Resolve cross-repository links only after checking both mappings and
-  both sets of rights. Keep historical files with each revision.
+* Keep historical files with each revision.
 * Releases, settings, pictures, inherited rights and integration details
   need separate validation. Existing avatars and credentials stay local.
 * Catch-up needs generation history and detection of rollback and reused

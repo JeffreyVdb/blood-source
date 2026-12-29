@@ -4,7 +4,7 @@ namespace bs.ops
 @derive(std.Json)
 priv struct Staged {
     kind: str, id: i64, issue: i64, actor: i64, peer: i64, code: i64, number: i64,
-    created: i64, updated: i64, title: str, body: str, detail: str,
+    created: i64, updated: i64, title: str, body: str, detail: Option<OldEntry>,
 }
 
 /// Keep the UUID, remove an absolute prefix only for a file in this repository.
@@ -39,10 +39,14 @@ priv fn local_addresses(text: str, uploads: std.Set<str>) -> str {
     out
 }
 
-priv fn receive_discussion(s: bs.link.Stream, key: str, r: OldRepository) needs { sql.Db, bs.link.Wire } fails { bs.link.NotNow } {
+priv fn receive_discussion(s: bs.link.Stream, source: str, key: str, r: OldRepository, keep: bool) needs { sql.Db, bs.link.Wire } fails { bs.link.NotNow } {
     let uploads: std.Set<str> = std.Set.new()
     for u in r.discussion.uploads { uploads.insert(u.uuid.clone()) }
     let checked = history()
+    // Negative ids belong only to name-only authors from earlier migrations.
+    // The operator cannot join these ids. Never use the intermediary's login.
+    let first = bs.db.number(sql"SELECT min(0,coalesce(min(old_id),0)) FROM import_accounts WHERE source=$source") catch { _ => fail bad_input() }
+    let names: std.Map<str, i64> = std.Map.new()
     let digest = std.crypto.Sha256.new()
     let size: u64 = 0
     let count: u64 = 0
@@ -55,6 +59,7 @@ priv fn receive_discussion(s: bs.link.Stream, key: str, r: OldRepository) needs 
         if batch == "" { break }
         size += batch.len()
         if size > DISCUSSION_BYTES { fail bad_input() }
+        if !keep { continue }
         digest.update(std.bytes.of_str(batch))
         let rows = std.json.decode<Vec<OldEntry>>(batch) catch { _ => fail bad_input() }
         if rows.len() > 128 || rows.is_empty() || count + rows.len() > DISCUSSION_ROWS { fail bad_input() }
@@ -68,13 +73,23 @@ priv fn receive_discussion(s: bs.link.Stream, key: str, r: OldRepository) needs 
             }
             // Store only decoded values. Do not let a second JSON parser
             // interpret unknown or duplicate keys in the wire representation.
-            let more = if e.kind == "comment" && e.code == 0 { "{}" } else {
+            let actor = e.actor
+            if e.original != "" {
+                if !names.contains(e.original) {
+                    if names.len() >= 10000 { fail bad_input() }
+                    let next = first.checked_sub(names.len().to_i64() + 1) ?? fail bad_input()
+                    names.insert(e.original.clone(), next)
+                }
+                actor = names.lookup(e.original) ?? fail bad_input()
+            }
+            let more: Option<OldEntry> = if e.kind == "comment" && e.code == 0 && e.original == "" { .None } else {
                 let detail = e.clone()
                 detail.body = ""
-                std.json.encode(detail)
+                .Some(detail)
             }
-            details.push(Staged { kind: e.kind.clone(), id: e.id, issue: e.issue, actor: e.actor, peer: e.peer, code: e.code, number: e.number,
-                created: e.created*1000, updated: e.updated*1000, title: e.title.clone(), body: local_addresses(e.body, uploads), detail: more })
+            let body = if e.kind == "comment" && e.code == 10 { e.body.clone() } else { local_addresses(e.body, uploads) }
+            details.push(Staged { kind: e.kind.clone(), id: e.id, issue: e.issue, actor, peer: e.peer, code: e.code, number: e.number,
+                created: e.created*1000, updated: e.updated*1000, title: e.title.clone(), body, detail: more })
         }
         buffered += batch.len()
         count += rows.len()
@@ -84,6 +99,7 @@ priv fn receive_discussion(s: bs.link.Stream, key: str, r: OldRepository) needs 
             buffered = 0
         }
     }
+    if !keep { return }
     if !details.is_empty() { stage_batch(key, details, count)? }
     if std.enc.hex_str(digest.finish()) != r.discussion.digest || count != r.discussion.count || files != r.discussion.uploads.len() { fail bad_input() }
 }
@@ -94,7 +110,7 @@ priv fn stage_batch(key: str, details: Vec<Staged>, count: u64) needs { sql.Db }
     let before = (count - details.len()).to_i64()
     let _ = bs.db.run(sql"INSERT INTO import_rows(storage_key,kind,old_id,ordinal,issue,actor,peer,code,number,created,updated,title,body,detail)
         SELECT $key,value->>'kind',value->>'id',$before+key+1,value->>'issue',value->>'actor',value->>'peer',value->>'code',value->>'number',
-            value->>'created',value->>'updated',value->>'title',value->>'body',value->>'detail' FROM json_each($page)") catch {
+            value->>'created',value->>'updated',value->>'title',value->>'body',coalesce(value->>'detail','{}') FROM json_each($page)") catch {
         _ => fail decline("Cannot stage the discussion. Check database space and the source."),
     }
 }

@@ -86,6 +86,18 @@ pub fn read_options(text: str) -> Wishes fails { Mistaken } {
     out
 }
 
+/// What of the `options:` gets into a command, in the words that were written. Variables do not: see [[Wishes]].
+pub fn open_options(text: str) -> Vec<str> fails { Mistaken } {
+    let out: Vec<str> = []
+    let is_value = false
+    for word in words_of(text)? {
+        let is_variable = is_value || word.starts_with("--env=") || word.starts_with("-e=")
+        is_value = !is_value && (word == "--env" || word == "-e")
+        if !is_variable { out.push(word.clone()) }
+    }
+    out
+}
+
 priv fn is_known(name: str) -> bool {
     let all: Vec<str> = ["--health-cmd", "--health-interval", "--health-timeout", "--health-start-period", "--health-retries", "--memory", "--cpus",
         "--pids-limit", "--shm-size", "--ulimit", "--user", "--hostname", "--env", "--workdir", "--tmpfs", "--add-host"]
@@ -175,7 +187,8 @@ priv fn only(text: str, more: str) -> bool {
 
 /// An absolute path in a container, which cannot be read as anything else and leads to nothing of the runner.
 pub fn is_inside_path(path: str) -> bool {
-    if !path.starts_with("/") || path == "/" || !only(path, "/._-+@") { return false }
+    // With two slashes it is the same place, and does not look like it.
+    if !path.starts_with("/") || path == "/" || path.contains("//") || !only(path, "/._-+@") { return false }
     for part in path.split("/") { if part == ".." || part == "." { return false } }
     for ours in [IN_WORK, IN_RUNNER, "/proc", "/sys", "/dev"] { if path == ours || path.starts_with("$ours/") { return false } }
     true

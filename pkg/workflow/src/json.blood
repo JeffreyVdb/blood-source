@@ -56,8 +56,11 @@ priv fn begin_line(indent: Option<u64>, mut out: std.bytes.Bytes) {
 }
 
 /// With the limits of docs/ACTIONS.md. A mistake never repeats the text, which can have a secret in it.
-pub fn from_json(text: str) -> Value fails { Mistake } {
-    if text.len() > MOST_RESULT { fail Mistake { line: 0, what: "the JSON is too large" } }
+pub fn from_json(text: str) -> Value fails { Mistake } { from_large_json(text, MOST_RESULT)? }
+
+/// For what does not come from a workflow, such as a whole job, which can be larger than one text in it may be.
+pub fn from_large_json(text: str, most: u64) -> Value fails { Mistake } {
+    if text.len() > most { fail Mistake { line: 0, what: "the JSON is too large" } }
     let s: [u8] = text
     let r = JsonReader { at: 0, values: 0 }
     skip_blanks(s, mut r)

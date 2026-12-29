@@ -173,7 +173,7 @@ pub fn follow_head(git: bs.vcs.Repository, issue: i64) needs { sql.Db, std.sys.C
         let h = bs.work.first<Head>(sql"SELECT merge_base, head_commit, head_version, base_branch FROM merge_requests WHERE issue_id = $issue")? ?? return
         let lost = bs.work.all<Lost>(sql"SELECT id, path, side, base_commit, head_commit, first_line, last_line FROM line_comments
             WHERE issue_id = $issue AND thread_id IS NULL AND (placed_at <> ${h.head_version} OR placed_base <> ${h.merge_base})")?
-        let others = bs.work.number(sql"SELECT count(*) FROM reviews WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit} OR base_branch <> ${h.base_branch})")?
+        let others = bs.work.number(sql"SELECT count(*) FROM reviews WHERE historical=0 AND issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit} OR base_branch <> ${h.base_branch})")?
         if lost.is_empty() && others == 0 { return }
         let places = find_places(git, Compared { base: known_id(h.merge_base)?, head: known_id(h.head_commit)? }, lost)?
         let is_written = bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } { write_places(issue, h, lost, places)? } })?
@@ -202,7 +202,7 @@ priv fn write_places(issue: i64, h: Head, lost: [Lost], places: [Option<Spot>]) 
 /// changes either of them, because an approval must not count for what it does not mean, not even for a moment.
 pub fn mark_stale(issue: i64) needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.run(sql"UPDATE reviews SET is_stale = is_other FROM (SELECT r.id AS other_id, (r.commit_id <> m.head_commit OR r.base_branch <> m.base_branch) AS is_other
-            FROM reviews r JOIN merge_requests m ON m.issue_id = r.issue_id WHERE r.issue_id = $issue)
+            FROM reviews r JOIN merge_requests m ON m.issue_id = r.issue_id WHERE r.historical=0 AND r.issue_id = $issue)
         WHERE id = other_id AND is_stale <> is_other")?
 }
 

@@ -215,7 +215,7 @@ priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule:
         if changes && rule.block_on_changes { out.push(.ChangesAsked) }
     }
     if rule.block_on_requests {
-        let asked = bs.work.all<Asked>(sql"SELECT q.account_id, NOT EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = q.issue_id
+        let asked = bs.work.all<Asked>(sql"SELECT q.account_id, NOT EXISTS (SELECT 1 FROM reviews v WHERE v.historical=0 AND v.issue_id = q.issue_id
                 AND v.author_id = q.account_id AND v.submitted_at >= q.requested_at) AS is_open
             FROM review_requests q WHERE q.issue_id = $issue")?
         for a in asked {

@@ -1,7 +1,7 @@
 /// Durable import identities, reservations and publication checkpoints.
 namespace bs.store
 
-priv const M0060: str = r#"
+priv const M0031: str = r#"
 CREATE TABLE import_sources (
     id TEXT PRIMARY KEY CHECK(length(id)=32),
     marks TEXT NOT NULL UNIQUE,
@@ -92,6 +92,7 @@ CREATE TRIGGER historical_name BEFORE UPDATE OF deleted_at ON accounts
 WHEN new.deleted_at IS NULL AND EXISTS (SELECT 1 FROM import_accounts WHERE history_id=old.id)
 BEGIN SELECT RAISE(ABORT,'Historical author'); END;
 
+ALTER TABLE issue_references ADD COLUMN historical INTEGER NOT NULL DEFAULT 0 CHECK(historical IN (0,1));
 ALTER TABLE reviews ADD COLUMN historical INTEGER NOT NULL DEFAULT 0 CHECK(historical IN (0,1));
 ALTER TABLE commit_statuses ADD COLUMN historical INTEGER NOT NULL DEFAULT 0 CHECK(historical IN (0,1));
 
@@ -128,8 +129,29 @@ CREATE TABLE import_texts (
     issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
     entry INTEGER NOT NULL,
     original TEXT NOT NULL,
-    PRIMARY KEY(issue_id,entry)
+    source TEXT REFERENCES import_sources(id),
+    old_issue INTEGER,
+    old_entry INTEGER,
+    PRIMARY KEY(issue_id,entry),
+    UNIQUE(source,old_issue,old_entry)
 ) STRICT, WITHOUT ROWID;
+
+-- A reference can arrive before the repository it came from. Resolve it
+-- only when both sides have their own local ids, in either order.
+CREATE TABLE import_references (
+    source TEXT NOT NULL REFERENCES import_sources(id),
+    old_id INTEGER NOT NULL,
+    target INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    old_repository INTEGER NOT NULL,
+    old_issue INTEGER NOT NULL,
+    old_entry INTEGER NOT NULL,
+    closes INTEGER NOT NULL,
+    actor INTEGER NOT NULL REFERENCES accounts(id),
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(source,old_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX import_references_waiting ON import_references(source,old_repository);
+CREATE INDEX import_references_target ON import_references(target);
 
 -- The publication receipt covers the validated discussion and grants. Invalidate
 -- it in the same transaction as any later edit, including removal and addition.
@@ -147,11 +169,14 @@ BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_i
 CREATE TRIGGER imported_milestones_delete AFTER DELETE ON milestones
 BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=old.repository_id); END;
 CREATE TRIGGER imported_labels_insert AFTER INSERT ON labels
-BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=new.repository_id OR repository_id IN (SELECT id FROM repositories WHERE owner_id=new.account_id)); END;
+BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=new.repository_id OR repository_id IN
+    (SELECT id FROM repositories WHERE deleted_at IS NULL AND owner_id=new.account_id)); END;
 CREATE TRIGGER imported_labels_update AFTER UPDATE ON labels
-BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=old.repository_id OR repository_id IN (SELECT id FROM repositories WHERE owner_id=old.account_id)); END;
+BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=old.repository_id OR repository_id IN
+    (SELECT id FROM repositories WHERE deleted_at IS NULL AND owner_id=old.account_id)); END;
 CREATE TRIGGER imported_labels_delete AFTER DELETE ON labels
-BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=old.repository_id OR repository_id IN (SELECT id FROM repositories WHERE owner_id=old.account_id)); END;
+BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=old.repository_id OR repository_id IN
+    (SELECT id FROM repositories WHERE deleted_at IS NULL AND owner_id=old.account_id)); END;
 CREATE TRIGGER imported_issue_numbers_insert AFTER INSERT ON issue_numbers
 BEGIN UPDATE import_repositories SET changed=1 WHERE changed=0 AND (repository_id=new.repository_id); END;
 CREATE TRIGGER imported_issue_numbers_update AFTER UPDATE ON issue_numbers

@@ -181,7 +181,7 @@ priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
 
 /// Attachments `a` with their files. A `WHERE` follows it.
 priv fn select() -> sql.Query {
-    sql"SELECT a.id, a.uuid, a.repository_id, a.sha256, f.size, a.name, a.uploader_id, (SELECT name FROM accounts WHERE id = a.uploader_id) AS uploader,
+    sql"SELECT a.id, a.uuid, a.repository_id, a.sha256, f.size, a.name, a.uploader_id, ${bs.accounts.author_name(sql"a.uploader_id")} AS uploader,
         a.created_at, a.downloads, a.format, a.width, a.height
         FROM attachments a JOIN large_files f ON f.sha256 = a.sha256"
 }

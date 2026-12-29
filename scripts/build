@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Builds the binary for Linux with glibc 2.34 or later.
 #
-#   scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web]
+#   scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web|--no-web]
 #
 # The default is a release build for this machine. It writes build/<target>/blood-source, and
 # build/<target>-dev/blood-source with --dev. --packed-web takes the web interface that `scripts/check web`
-# built and packed, instead of building it again.
+# built and packed, instead of building it again. --no-web packs the placeholder page without building web/.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-usage="usage: scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web]"
+usage="usage: scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web|--no-web]"
 target=$(host_target)
 mode=release
-packed=no
+web=build
 while [ "$#" -gt 0 ]; do
     case $1 in
         --target)
@@ -22,11 +22,81 @@ while [ "$#" -gt 0 ]; do
             ;;
         --release) mode=release ;;
         --dev) mode=dev ;;
-        --packed-web) packed=yes ;;
+        --packed-web)
+            [ "$web" != empty ] || die "--packed-web and --no-web cannot go together. $usage"
+            web=packed
+            ;;
+        --no-web)
+            [ "$web" != packed ] || die "--packed-web and --no-web cannot go together. $usage"
+            web=empty
+            ;;
         *) die "$usage" ;;
     esac
     shift
 done
+
+pack_empty_web() {
+    if have node; then
+        "$root/scripts/pack-web" --empty
+        return
+    fi
+    python3 - "$root" <<'PY'
+import gzip, hashlib, os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+target = root / "server" / "generated" / "web.inc"
+not_built = (
+    '<!doctype html>\n'
+    '<html lang="en">\n'
+    '<meta charset="utf-8">\n'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    '<title>Web interface not built: Blood Source</title>\n'
+    '<h1>The web interface is not in this build</h1>\n'
+    '<p>The server works, but it was built without its web interface.</p>\n'
+    '<p>To add it, run <code>npm ci</code> and <code>npm run build</code> in <code>web/</code>, '
+    'then <code>scripts/pack-web</code>, and build the server again.</p>\n'
+    '</html>\n'
+).encode()
+files = [
+    ("/index.html", "text/html; charset=utf-8", not_built),
+    ("/licences.txt", "text/plain; charset=utf-8", (root / "THIRD-PARTY-NOTICES.md").read_bytes()),
+]
+def literal(raw):
+    if not raw:
+        return '""'
+    return "\n".join(
+        '"' + "".join(f"\\{b:03o}" for b in raw[i:i + 64]) + '"'
+        for i in range(0, len(raw), 64)
+    )
+def pack_gz(raw):
+    buf = bytearray(gzip.compress(raw, compresslevel=9, mtime=0))
+    buf[9] = 255
+    return bytes(buf)
+data, table = [], []
+for idx, (path, ctype, plain) in enumerate(files):
+    gz = pack_gz(plain)
+    forms = [plain, gz if len(gz) < len(plain) * 0.95 else None, None]
+    cells = []
+    for fidx, form in enumerate(forms):
+        if form is None:
+            cells.append('{0, 0, ""}')
+        else:
+            data.append(f"static const unsigned char web_{idx}_{fidx}[] =\n{literal(form)};")
+            digest = hashlib.sha256(form).hexdigest()[:32]
+            cells.append(f'{{web_{idx}_{fidx}, {len(form)}, "{digest}"}}')
+    table.append(f'  {{"{path}", "{ctype}", 0, {{{", ".join(cells)}}}}},')
+target.parent.mkdir(parents=True, exist_ok=True)
+tmp = target.with_name(f"{target.name}.new.{os.getpid()}")
+tmp.write_text(
+    "/* Made by scripts/build --no-web. Do not edit. */\n"
+    + "\n".join(data) + "\n"
+    + "static const struct web_file web_files[] = {\n"
+    + "\n".join(table) + "\n};\n",
+    encoding="utf-8",
+)
+tmp.replace(target)
+print("Packed a page that says the web interface was not built.")
+PY
+}
 
 # The oldest processors that Enterprise Linux 9 runs on, so that the binary asks for no more than
 # the system does. Blood's own defaults are higher: x86-64-v3, and armv8.2-a on arm64.
@@ -41,11 +111,16 @@ esac
 use_blood
 write_build_info
 "$root/scripts/pack-helper"
-if [ "$packed" = no ]; then
-    build_web
-elif [ ! -f "$root/web/dist/index.html" ] || [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ]; then
-    die "the web interface is not packed. Run scripts/check web, or leave --packed-web out."
-fi
+"$root/scripts/pack-installer"
+case $web in
+    build) build_web ;;
+    empty) pack_empty_web ;;
+    packed)
+        if [ ! -f "$root/web/dist/index.html" ] || [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ]; then
+            die "the web interface is not packed. Run scripts/check web, or leave --packed-web out."
+        fi
+        ;;
+esac
 sysroot=$("$root/scripts/sysroot" "$target")
 
 # Blood starts the program in BLOOD_CC as its C compiler and linker. The name has to be "clang".

@@ -65,7 +65,7 @@ priv fn prepare_repository(source: str, r: OldRepository, digest: str) -> str ne
         if f.size < 0 || !bs.store.is_sha256(f.oid) || f.size.to_u64() > IMPORT_MAX - total { return "Invalid large file. Left unchanged." }
         total += f.size.to_u64()
     }
-    if !bs.store.is_sha256(r.discussion.digest) || r.discussion.uploads.len() > 10000 { return "Invalid discussion. Left unchanged." }
+    if r.discussion.refusal != "" || !bs.store.is_sha256(r.discussion.digest) || r.discussion.uploads.len() > 10000 { return "Invalid discussion. Left unchanged." }
     for u in r.discussion.uploads {
         if old_file_path(u.uuid, false) is .None || !bs.store.is_sha256(u.file.oid) || u.file.size < 0 || u.file.size.to_u64() > IMPORT_MAX - total {
             return "Invalid attachment. Left unchanged."
@@ -134,12 +134,16 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
             SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key AND sha256=${file.oid} ON CONFLICT DO NOTHING")?
         if added != 1 { fail mismatch() }
     }
+    if r.board_off {
+        let _ = bs.db.run(sql"INSERT INTO repository_settings(repository_id,has_board) VALUES($id,0)")?
+    }
     publish_rights(source, r, id, owner, rights, now)?
     publish_discussion(source, r, key, id)?
     let local = local_digest(id, links, old)?
     if local == "" { fail mismatch() }
     let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at,old_parent)
         VALUES($source,${r.id},$id,$old,$local,$now,${r.fork})")?
+    publish_references(source, r.id, id)?
     // Leave only private scratch rows to reclaim after the commit. Recovery
     // distinguishes these from failed transfers by the installed storage key.
     let _ = bs.db.run(sql"DELETE FROM import_files WHERE storage_key=$key")?

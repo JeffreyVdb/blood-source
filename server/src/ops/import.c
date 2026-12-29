@@ -243,7 +243,7 @@ static int private_dir(char *path, int source, int target, char *data) {
 }
 
 int bs_system_import_work(int source, int target, const uint8_t *name, size_t len,
-                          const uint8_t *dest, size_t dest_len) {
+                          const uint8_t *dest, size_t dest_len, int planning) {
     char path[PATH_MAX], data[PATH_MAX];
     struct stat st;
     if (name_of(path, name, len) || name_of(data, dest, dest_len)) return -1;
@@ -267,7 +267,7 @@ int bs_system_import_work(int source, int target, const uint8_t *name, size_t le
         size.rlim_cur = 32 * GIB;
         if (setrlimit(RLIMIT_FSIZE, &size)) return -1;
     }
-    alarm(300);
+    if (planning) alarm(300);
     umask(0077);
     int fd = private_dir(path, source, target, data);
     if (fd < 0) return -1;

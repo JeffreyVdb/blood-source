@@ -29,8 +29,9 @@ priv fn check_entry(mut h: History, e: OldEntry, r: OldRepository) -> str {
         if date < 0 || date > 253402300799 { return "invalid date" }
     }
     for bit in [e.edit, e.done, e.stale, e.dismissed, e.locked] { if bit != 0 && bit != 1 { return "invalid flag" } }
-    if e.actor < 0 || e.resolver < 0 || e.issue < 0 || e.peer < 0 || e.pin < 0 || e.pin > 2147483647 || e.estimate < 0
-        || e.original != "" || e.title.len() > 1024 || e.body.len() > 65536 || e.body.contains("\0") || e.title.contains("\0")
+    if (e.actor < 0 && e.original == "") || e.resolver < 0 || e.issue < 0 || e.peer < 0 || e.pin < 0 || e.pin > 2147483647 || e.estimate < 0
+        || (e.original != "" && (e.original.trim() == "" || bs.system.has_hazard(e.original) || e.original.len() > 1024))
+        || (e.title.len() > 1024 && !(e.kind == "comment" && e.code == 21)) || e.body.len() > 65536 || e.body.contains("\0") || e.title.contains("\0")
         || e.patch.len() > 65536 || e.patch.contains("\0") { return "invalid author, identifier or text" }
     if e.issue != 0 && e.kind != "pull_request" && !h.issues.contains(e.issue) { return "missing issue" }
     let dated = e.created > 0 && e.updated > 0
@@ -81,9 +82,16 @@ priv fn check_entry(mut h: History, e: OldEntry, r: OldRepository) -> str {
                 0 => if e.body.trim() == "" { return "empty comment" },
                 21 | 22 | 27 => {
                     if h.reviews.lookup(e.peer) != .Some(e.issue) { return "missing review" }
-                    if e.code == 21 && (e.number == 0 || e.number < -2147483647 || e.number > 2147483647 || !title
+                    if e.code == 21 && (e.number == 0 || e.number < -2147483647 || e.number > 2147483647 || e.title == "" || bs.vcs.TreePath.of(e.title) is .None
                         || !oid_for(e.commit, hash)) { return "invalid line or commit" }
                 },
+                3 | 5 | 6 => {
+                    if e.peer == 0 || e.number <= 0 || (e.code == 5) != (e.pin != 0)
+                        || (e.number == r.id && (!h.issues.contains(e.peer) || (e.pin != 0 && h.comments.lookup(e.pin) != .Some(e.peer)))) {
+                        return "missing source of reference"
+                    }
+                },
+                10 => if !title || (try bs.issues.check_texts(e.body, "")).is_err() { return "invalid title change" },
                 4 => if !oid_for(e.commit, hash) { return "invalid commit reference" },
                 1 | 2 | 7 | 8 | 9 | 14 | 19 | 28 | 29 | 36 => (),
                 _ => return "unsupported timeline type ${e.code}",

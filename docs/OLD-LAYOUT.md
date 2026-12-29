@@ -267,6 +267,19 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   The final team had read on code and issues alone. `team_repo` included
   both the owners team and this team for the organisation repository.
   The owners team had authorize 4. Check includes_all_repositories too.
+* On fresh examples of 17.0.5 and 28.5.0, I changed the title of issue 2,
+  posted a comment referring to 3 and 4, set the body of pull 4 to
+  `Closes #3 and relates to #2` and referred back from issue 3. In both
+  databases, type 10 held old_title and new_title. Types 3, 5 and 6
+  appeared on the target issue for references from an issue, comment
+  and pull respectively. ref_repo_id and ref_issue_id named the source
+  by database id, ref_comment_id was the comment id or zero. ref_action
+  was 1 for the closing reference and 0 for the others. ref_is_pull
+  distinguished the pull. The text alone does not give the date or actor
+  of such an entry.
+* The four examples had issue_user.is_read and is_mentioned, along with
+  notification, watch, issue_watch, star and email_address. These can be
+  counted separately without selecting addresses or notification contents.
 * I also submitted separate approval, comment and change requests on
   the two newer images and asked for a review. The review type was
   1, 2, 3 and 4 respectively. Type 4 had no commit. The type 27 comment

@@ -1,0 +1,24 @@
+# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
+# Afterwards: sudo systemctl restart bs-runner-test
+server = "SERVER"
+name = "shed"
+secret_file = "/etc/bs-runner-test/secret"
+directory = "/var/lib/bs-runner-test/state/runner"
+workspaces = "/var/lib/bs-runner-test/home/runner"
+slots = 2
+
+[limits]
+memory = "1024m"
+processors = 1
+processes = 2048
+
+[podman]
+cgroup_manager = "cgroupfs"
+images_size = "1228m"
+
+[actions]
+size = "153m"
+
+[caches]
+size = "614m"
+repository_size = "307m"

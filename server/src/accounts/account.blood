@@ -52,6 +52,29 @@ pub struct Account {
 /// The kind of the account `a`. The table knows none for what is part of the server.
 pub fn kind_column() -> sql.Query { sql.frag("CASE WHEN a.id < 1 THEN 'builtin' ELSE a.kind END AS kind") }
 
+/// Display only. The id stays that of the author on the record, even
+/// after an operator links the historical name to a local account.
+/// Use the ordinary account queries for every decision about rights.
+pub fn authors() -> sql.Query {
+    sql"(SELECT a.id,${kind_column()},CASE WHEN h.history_id IS NULL THEN a.name ELSE coalesce(j.name,'') END AS name,
+        CASE WHEN h.history_id IS NULL THEN a.full_name ELSE coalesce(j.full_name,h.name) END AS full_name,
+        a.description,a.website,a.location,NULL AS owner_id,0 AS is_admin,a.is_private,a.created_at,a.updated_at,
+        CASE WHEN h.history_id IS NOT NULL AND j.id IS NULL THEN a.disabled_at END AS disabled_at
+        FROM accounts a LEFT JOIN import_accounts h ON h.history_id=a.id
+        LEFT JOIN accounts j ON j.id=h.account_id AND j.deleted_at IS NULL
+        WHERE a.deleted_at IS NULL OR h.history_id IS NOT NULL)"
+}
+
+/// For a text-only field without separate account and display names.
+pub fn author_name(id: sql.Query) -> sql.Query {
+    sql"(SELECT coalesce(nullif(p.name,''),p.full_name) FROM ${authors()} p WHERE p.id=$id)"
+}
+
+/// Which records match a filter by person. A reused name never counts.
+pub fn author_ids(id: sql.Query) -> sql.Query {
+    sql"(SELECT $id UNION ALL SELECT history_id FROM import_accounts WHERE account_id=$id AND history_id IS NOT NULL)"
+}
+
 priv fn columns() -> sql.Query {
     sql"a.id, ${kind_column()}, ${sql.frag("a.name, a.full_name, a.description, a.website, a.location, a.owner_id, a.is_admin, a.is_private, a.created_at, a.updated_at, a.disabled_at")}"
 }

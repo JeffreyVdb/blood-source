@@ -65,6 +65,7 @@ need_blood() {
     use_blood
     write_build_info
     scripts/pack-helper
+    scripts/pack-installer
 }
 
 # The files with Blood tests below a directory.

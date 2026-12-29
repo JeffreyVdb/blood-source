@@ -13,7 +13,7 @@ Nothing has been released yet. This is what a release consists of, how it is mad
    ```
 
    Keep the private file and its password in a safe place that is not GitHub, twice. Whoever has it can make programs that every server installs. If it is lost, the script on every server has to be replaced by hand.
-4. **Put the public half into `install.sh`**, as `RELEASE_KEY="ssh-ed25519 AAAA…"`, through a normal pull request. Publish it in a second place as well, so that people can compare.
+4. **Put the public half into `install.sh`**, as `RELEASE_KEY="ssh-ed25519 AAAA…"`, through a normal pull request. `scripts/build` also compiles `RELEASE_KEY` from `install.sh` into the binary, so `blood-source update` trusts the same key automatically. Publish it in a second place as well, so that people can compare.
 5. **Make an environment called `release`** in the settings of the repository. Allow only tags `v*`, and require your own approval. Its one secret is `RELEASE_SIGNING_KEY`: a copy of the private key without a password (`ssh-keygen -p`), because a workflow cannot type one.
 
    Safer, and more work: skip this step and the last one. A tag then starts a test run. Download the files `release-…` of that run, sign them on your own machine with `scripts/sign-release`, and make the release by hand.
