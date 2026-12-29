@@ -111,16 +111,16 @@ function About(props: { data: HomeAnswer }) {
   };
   return (
     <div class="about">
-      <div class="repo-description">
-        <Show when={props.data.repo.description}>
+      <Show when={props.data.repo.description}>
+        <div class="repo-description">
           <span>{props.data.repo.description}</span>
-        </Show>
-        <LicenceLinks
-          repo={props.data.repo}
-          point={props.data.point}
-          licences={props.data.licences}
-        />
-      </div>
+          <LicenceLinks
+            repo={props.data.repo}
+            point={props.data.point}
+            licences={props.data.licences}
+          />
+        </div>
+      </Show>
       <Show when={website()}>
         {(address) => (
           <a class="address" href={address()} rel="nofollow noopener noreferrer external">

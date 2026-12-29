@@ -204,7 +204,7 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Field**: label above, hint or error below. An error has an icon, a heavier edge and says what to do.
 - **State** and **pill**: icon and word, always both.
 - **Sheet**, **rows**, **tabs**, **notice**, **code**, **diff**, **empty**: the parts of a working page. Sheets do not lie in sheets.
-- **Repository head**, **crumbs**, **tree**: owner and name, the path as a heading of links, and files with who last changed them. The latest commit sits on Clot above the tree with a red cell beside its hash. On a phone the commits beside the files are left out. A compact licence link or detection status follows the description for every code reader.
+- **Repository head**, **crumbs**, **tree**: owner and name, the path as a heading of links, and files with who last changed them. The latest commit sits on Clot above the tree with a red cell beside its hash. On a phone the commits beside the files are left out. Every code reader sees a compact licence link or detection status. It follows the description or sits beside Star and Watch when there is no description.
 - **Review on a phone** puts the checks summary and conversation before the repository details. Failed checks lead the list. Job logs keep search and a job switcher in reach, and link back to the checks when the run belongs to a merge request.
 - **Menu**, **dialog**, **palette**, **toast**: what lies above a page. A toast says what was done, never what went wrong.
 - **Cell**: somebody with their initials. Form and colour come from the account's name.
