@@ -27,6 +27,12 @@ from git.world import SSHD, WAYS, World, processes  # noqa: E402
 PACK_SHIM = SHIM + r"""
 int linkat(int from, const char *old, int to, const char *name, int flags) {
     int (*real)(int, const char *, int, const char *, int) = dlsym(RTLD_NEXT, "linkat");
+    // Quick maintenance removed the old pack between linkat and opening it for comparison.
+    if (strncmp(name, "pack-", 5) == 0 && strstr(name, ".pack") && unlink(getenv("VANISH")) == 0) {
+        note("gone", name);
+        errno = EEXIST;
+        return -1;
+    }
     if (strncmp(name, "pack-", 5) == 0 && strstr(name, ".idx") && unlink(getenv("FAIL_LINK")) == 0) {
         note("full", name);
         errno = ENOSPC;
@@ -46,7 +52,8 @@ def pushed_pack(top):
     w = World(top, people=("bob",), ssh=False)
     try:
         log, full, program = top / "log", top / "full", top / "git"
-        env = dict(build_shim(str(top), PACK_SHIM), FAIL_LINK=str(full))
+        vanish = top / "vanish"
+        env = dict(build_shim(str(top), PACK_SHIM), FAIL_LINK=str(full), VANISH=str(vanish))
         exports = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
         write_program(program, f'#!/bin/sh\nexport {exports}\nexec {shlex.quote(shutil.which("git"))} "$@"\n')
         w.start(BLOOD_SOURCE_GIT_PROGRAM=str(program))
@@ -56,6 +63,7 @@ def pushed_pack(top):
         url = w.url("bob/tool", "bob", "http")
         with w.unmaintained():
             log.write_text("")
+            vanish.touch()
             w.git("bob", "push", "-q", url, "main", cwd=here)
             events = log.read_text().splitlines()
             before = events[:events.index(f"synced {repo}/refs/heads/main.lock")]
@@ -63,6 +71,7 @@ def pushed_pack(top):
             assert before.count(f"synced {packs}") == 1, events
             linked = [line for line in before[:before.index(f"synced {packs}")] if line.startswith("linked ")]
             [pack] = packs.glob("*.pack")
+            assert f"gone {pack.name}" in before, events
             assert linked == [f"linked {pack.stem}{ext}" for ext in (".pack", ".rev", ".idx") if pack.with_suffix(ext).exists()], events
             first = w.refs(r)
             lost = w.commit(here, "full")

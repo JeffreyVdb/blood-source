@@ -419,7 +419,7 @@ One thread of the server (`bs.maintenance`) looks after it, one repository at a 
 - **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `packing` is on another disk, the new packs need space on both.
 - **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
 - **Stopping** the server ends Git, and packing begins again after the next start. New packs that were finished are used then.
-- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
+- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. After the same two days, maintenance removes an index and the other small files left behind when a pack is gone. Backups skip them. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
 ## Activity

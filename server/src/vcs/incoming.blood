@@ -35,13 +35,7 @@ pub fn store_incoming(quarantine: str) needs { std.os.Libc, std.sys.Fs } fails {
         for ending in ["pack", "rev", "idx"] {
             let file = "$pack.$ending"
             if !files.contains(file) { continue }
-            let bytes = std.bytes.of_str(file)
-            source.link_at_bytes(bytes, target, bytes, 0) catch {
-                e => {
-                    if e.code != std.os.EEXIST { fail e }
-                    if !same_incoming(source, target, bytes)? { fail invalid("A file of the same name already has different contents.") }
-                },
-            }
+            link_incoming(source, target, std.bytes.of_str(file))?
         }
         // Also on a repeat after a crash between the last link and this sync.
         target.sync()?
@@ -66,13 +60,32 @@ priv fn incoming_names(dir: std.os.DirFd) -> Vec<str> needs { std.os.Libc } fail
     names
 }
 
-/// Never replace a file in use. Compare all its bytes, in bounded space, only on a collision.
-priv fn same_incoming(source: std.os.DirFd, target: std.os.DirFd, name: [u8]) -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+/// Quick maintenance can remove an old pack between the link and the comparison. Try the link
+/// once more in that case. Never replace a file in use.
+priv fn link_incoming(source: std.os.DirFd, target: std.os.DirFd, name: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError, Error } {
     let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
-    let a = source.open_at_bytes(name, flags, 0)?
-    defer std.sys.Fs.close_quiet(move a)
-    let b = target.open_at_bytes(name, flags, 0)?
-    defer std.sys.Fs.close_quiet(move b)
+    let again = false
+    loop {
+        match try source.link_at_bytes(name, target, name, 0) {
+            .Ok(_) => return,
+            .Err(e) => if e.code != std.os.EEXIST { fail e },
+        }
+        let b = target.open_at_bytes(name, flags, 0) catch {
+            e => {
+                if !again && e.code == std.os.ENOENT { again = true; continue }
+                fail e
+            },
+        }
+        defer std.sys.Fs.close_quiet(move b)
+        let a = source.open_at_bytes(name, flags, 0)?
+        defer std.sys.Fs.close_quiet(move a)
+        if !same_incoming(a, b)? { fail invalid("A file of the same name already has different contents.") }
+        return
+    }
+}
+
+/// Compare all the bytes in bounded space, only on a collision.
+priv fn same_incoming(a: std.os.Fd, b: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.stat_fd(b)?
     if !(st.kind is .File) || st.len != std.sys.Fs.size(a)? { return false }
     let (left, right) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
