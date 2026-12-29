@@ -65,6 +65,8 @@ priv struct AccountPage {
     may: May,
     q: str,
     sort: str,
+    /// Which repositories: those they own (nothing), those with their `stars`, or those they are `watching`.
+    tab: str,
     repositories: RepoList,
     organisations: Vec<OrganisationLine>,
     members: Option<MemberList>,
@@ -80,11 +82,20 @@ priv fn account(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
     let a = bs.web.account_at(call, who, "owner")?
     let q = wanted_text(call)
     let (sort, by, descending) = sorted_by(call.query("sort") ?? "")
-    let repositories = list_repositories(call, who, q, bs.repositories.Filter { owner_id: .Some(a.id), sort: by, descending })?
     let me: i64 = if asker.caller is .Some(c) { c.account } else { 0 }
+    let wanted = if a.kind == .Organisation { "" } else { call.query("tab") ?? "" }
+    let filter = bs.repositories.Filter { sort: by, descending }
+    let tab: str = match wanted {
+        // The word of Forgejo's address.
+        "stars" => { filter.starred_by = .Some(a.id); "stars" },
+        // Our pages show this to nobody else.
+        "watching" if me == a.id => { filter.watched_by = .Some(a.id); "watching" },
+        _ => { filter.owner_id = .Some(a.id); "" },
+    }
+    let repositories = list_repositories(call, who, q, filter)?
     let out = AccountPage {
         page: "account", account: account_shape(who, a)?, may: May { own: me == a.id, role: .None, public: false, create: me == a.id, settings: me == a.id },
-        q, sort, repositories, organisations: [], members: .None, activity: .None,
+        q, sort, tab, repositories, organisations: [], members: .None, activity: .None,
     }
     if a.kind == .Organisation {
         let found = bs.organisations.Organisations.members(who, a.id, bs.organisations.MemberFilter {}, bs.db.Page { limit: MEMBERS_SHOWN })?

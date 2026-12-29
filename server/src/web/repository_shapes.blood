@@ -157,7 +157,7 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         private: r.is_private, fork: false, template: code && s.is_template, parent: .None, mirror: code && r.mirror_interval is .Some(_),
         size: if code { (r.size + 1023) / 1024 } else { 0 }, language: "",
         languages_url: if code { "$api/languages" } else { "" }, html_url: page.clone(), url: api, link: "", ssh_url: if code { ssh_url(site, r) } else { "" }, clone_url: if code { "$page.git" } else { "" },
-        original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
+        original_url: "", website: r.website.clone(), stars_count: s.stars, forks_count: 0, watchers_count: s.watchers, open_issues_count: s.open_issues,
         open_pr_counter: if code { s.open_merge_requests } else { 0 }, release_counter: if code { s.releases } else { 0 },
         default_branch: if code { r.default_branch.clone() } else { "" }, archived: r.archived_at is .Some(_),
         created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),

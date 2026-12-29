@@ -3,8 +3,8 @@
 /// neither a cookie nor the password of an account opens anything there.
 namespace bs.web
 
-/// The number of an account. In an answer it says for whom that is, and `0` is nobody. In a change it
-/// says for whom the page was drawn that sends it.
+/// The number of an account. In an answer it says for whom that is, and `0` is nobody. In a request
+/// it says for whom the page was drawn that sends it.
 pub const FOR_WHOM: str = "Blood-Source-Account"
 
 /// Who sent a request, once what they sent was checked.
@@ -55,8 +55,8 @@ pub fn who_asks(call: httpd.Call) -> Asker needs { Services } fails { Refusal, b
         fail Refusal { status: 401, code: .SessionEnded, forget_session: true }
     }
     // Another tab signed in as somebody else since the page was drawn. What is in it was not meant
-    // for this account.
-    if is_change(call) && call.header(FOR_WHOM) is .Some(meant) && meant != "${caller.account}" { fail refuse(412, .OtherAccount) }
+    // for this account, and an answer about somebody else, such as how much news they have, is not for it.
+    if call.header(FOR_WHOM) is .Some(meant) && meant != "${caller.account}" { fail refuse(412, .OtherAccount) }
     Asker { caller: .Some(caller), client }
 }
 

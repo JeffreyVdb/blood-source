@@ -80,12 +80,12 @@ msgid "Sign in"
 msgstr ""
 
 #. On a button. A verb.
-msgctxt "common.signOut"
+msgctxt "own.signOut"
 msgid "Sign out"
 msgstr ""
 
 #. Below the button for signing out.
-msgctxt "common.stillSignedIn"
+msgctxt "own.stillSignedIn"
 msgid "You are still signed in, because the server did not answer. Try again."
 msgstr ""
 
@@ -100,17 +100,17 @@ msgid "Signed in as <name/>"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: the page that others see of you.
-msgctxt "common.yourPage"
+msgctxt "own.yourPage"
 msgid "Your page"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: issues of all repositories that somebody opened, has to do or is mentioned in.
-msgctxt "common.yourIssues"
+msgctxt "own.yourIssues"
 msgid "Your issues"
 msgstr ""
 
 #. In the list of commands.
-msgctxt "common.yourSettings"
+msgctxt "own.yourSettings"
 msgid "Your settings"
 msgstr ""
 
@@ -120,7 +120,7 @@ msgid "Settings"
 msgstr ""
 
 #. In the menu of an administrator: the pages for running this server.
-msgctxt "common.administration"
+msgctxt "own.administration"
 msgid "Administration"
 msgstr ""
 
@@ -2215,12 +2215,12 @@ msgid "The answer is not from Blood Source. Try again later."
 msgstr ""
 
 #. In the menu of the account and in the list of commands: the page with everything that somebody has to do.
-msgctxt "common.waitingForYou"
+msgctxt "own.waitingForYou"
 msgid "Waiting for you"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: merge requests of all repositories that somebody opened, has to do or is to review.
-msgctxt "common.yourMerges"
+msgctxt "own.yourMerges"
 msgid "Your merge requests"
 msgstr ""
 
@@ -3129,6 +3129,16 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.labels"
 msgid "There can be at most {most} labels."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.following"
+msgid "There can be at most {most} choices of this kind per account."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-notifications"
+msgid "There can be at most {most} pinned notifications."
 msgstr ""
 
 #. {most} is a number.
@@ -18135,6 +18145,531 @@ msgstr ""
 #. Above a log. A group is a piece of it with a heading that folds it.
 msgctxt "actions-log.manyGroups"
 msgid "This log has very many groups. From line {line} on, they are not folded, and all lines are there."
+msgstr ""
+
+#. Name of the bell in the bar and of its page: news about conversations and repositories that somebody follows.
+msgctxt "common.notifications"
+msgid "Notifications"
+msgstr ""
+
+#. In the menu of the account and in the list of commands: repositories with a star of theirs, and those they watch.
+msgctxt "own.stars"
+msgid "Stars and watching"
+msgstr ""
+
+#. Read out after “Notifications” at the bell in the bar.
+msgctxt "unread.count"
+msgid "{count} unread"
+msgid_plural "{count} unread"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the bell, when there are more than 99.
+msgctxt "unread.many"
+msgid "99+"
+msgstr ""
+
+#. On a button at the top of a repository. A verb: it gives the repository a star.
+msgctxt "following.star"
+msgid "Star"
+msgstr ""
+
+#. On the same button once the repository has a star of whoever looks. A state.
+msgctxt "following.starred"
+msgid "Starred"
+msgstr ""
+
+#. Name of the button “Star” for screen readers. {repository} is such as ada/engine.
+msgctxt "following.starThis"
+msgid "Star {repository}"
+msgstr ""
+
+#. Name of the button “Starred” for screen readers.
+msgctxt "following.unstarThis"
+msgid "Starred. Take the star back from {repository}"
+msgstr ""
+
+#. On the button that opens the choices for notifications of a repository. A verb.
+msgctxt "following.watch"
+msgid "Watch"
+msgstr ""
+
+#. On the same button when somebody gets everything. A state.
+msgctxt "following.watching"
+msgid "Watching"
+msgstr ""
+
+#. On the same button when somebody gets nothing. A state.
+msgctxt "following.muted"
+msgid "Muted"
+msgstr ""
+
+#. Name of the button “Watch” for screen readers: what is chosen now.
+msgctxt "following.watchNow"
+msgid "Watch: you hear of what concerns you"
+msgstr ""
+
+#. Name of the button “Watching” for screen readers: what is chosen now.
+msgctxt "following.watchingNow"
+msgid "Watching: you hear of everything"
+msgstr ""
+
+#. Name of the button “Muted” for screen readers: what is chosen now.
+msgctxt "following.mutedNow"
+msgid "Muted: you hear of nothing"
+msgstr ""
+
+#. Above the three choices. <repository/> is such as ada/engine.
+msgctxt "following.choose"
+msgid "Notifications from <repository/>"
+msgstr ""
+
+#. A choice.
+msgctxt "following.all"
+msgid "Everything"
+msgstr ""
+
+#. Below the choice “Everything”.
+msgctxt "following.allAbout"
+msgid "Every issue, merge request, comment and release."
+msgstr ""
+
+#. A choice, and what holds until somebody chooses.
+msgctxt "following.participating"
+msgid "Only what concerns me"
+msgstr ""
+
+#. Below the choice “Only what concerns me”.
+msgctxt "following.participatingAbout"
+msgid "Conversations you take part in or are mentioned in, and work you are given."
+msgstr ""
+
+#. A choice.
+msgctxt "following.none"
+msgid "Nothing"
+msgstr ""
+
+#. Below the choice “Nothing”.
+msgctxt "following.noneAbout"
+msgid "Not even when somebody mentions you."
+msgstr ""
+
+#. Name of a link with a number, beside the button “Star”. It leads to the list of them.
+msgctxt "following.stars"
+msgid "{count} star. See who gave it"
+msgid_plural "{count} stars. See who gave them"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Name of a link with a number, beside the button “Watch”. It leads to the list of them.
+msgctxt "following.watchers"
+msgid "{count} person watches everything. See who"
+msgid_plural "{count} people watch everything. See who"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Name of the button “Star” for whoever is not signed in.
+msgctxt "following.signInToStar"
+msgid "Star: sign in first"
+msgstr ""
+
+#. Name of the button “Watch” for whoever is not signed in.
+msgctxt "following.signInToWatch"
+msgid "Watch: sign in first"
+msgstr ""
+
+#. Read out after a star was given.
+msgctxt "following.nowStarred"
+msgid "{repository} has your star."
+msgstr ""
+
+#. Read out after a star was taken back.
+msgctxt "following.nowUnstarred"
+msgid "{repository} no longer has your star."
+msgstr ""
+
+#. Beside a button to try again, in place of the buttons “Star” and “Watch”.
+msgctxt "following.notLoaded"
+msgid "Stars and watching did not load."
+msgstr ""
+
+#. Title of the page with the accounts that gave a repository a star.
+msgctxt "followers.stars"
+msgid "Stars"
+msgstr ""
+
+#. Title of the page with the accounts that watch everything in a repository.
+msgctxt "followers.watchers"
+msgid "Watching everything"
+msgstr ""
+
+#. Label of the two links to these lists.
+msgctxt "followers.lists"
+msgid "Who follows this repository"
+msgstr ""
+
+#. Below the heading.
+msgctxt "followers.starCount"
+msgid "{count} account gave this repository a star."
+msgid_plural "{count} accounts gave this repository a star."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the heading.
+msgctxt "followers.watcherCount"
+msgid "{count} account gets every notification of this repository."
+msgid_plural "{count} accounts get every notification of this repository."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of the list.
+msgctxt "followers.noStars"
+msgid "Nobody has given this repository a star yet."
+msgstr ""
+
+#. In place of the list.
+msgctxt "followers.noWatchers"
+msgid "Nobody watches everything in this repository yet."
+msgstr ""
+
+#. Below the list.
+msgctxt "followers.privateOnes"
+msgid "Private accounts are neither listed nor counted."
+msgstr ""
+
+#. Name of the links to the pages of the list, for screen readers.
+msgctxt "followers.pages"
+msgid "Pages of accounts"
+msgstr ""
+
+#. Name of the links above the list on the page of a person, for screen readers.
+msgctxt "account.lists"
+msgid "Lists of repositories"
+msgstr ""
+
+#. Link above the list on the page of a person: repositories with a star of theirs.
+msgctxt "account.stars"
+msgid "Stars"
+msgstr ""
+
+#. Link above the list on your own page: repositories of which you get every notification.
+msgctxt "account.watching"
+msgid "Watching"
+msgstr ""
+
+#. On your own page, in place of the list.
+msgctxt "account.noStars"
+msgid "You have not given a star yet. The button is at the top of every repository."
+msgstr ""
+
+#. On the page of somebody else, in place of the list. Some stars can be on repositories that you may not see. {name} is an account.
+msgctxt "account.noStarsToSee"
+msgid "{name} has given no stars that you can see."
+msgstr ""
+
+#. On your own page, in place of the list.
+msgctxt "account.noWatching"
+msgid "You watch no repository. Choose “Everything” under “Watch” at the top of a repository to hear of all that happens there."
+msgstr ""
+
+#. Heading beside an issue or merge request: whether whoever looks gets notifications of it.
+msgctxt "subscription.title"
+msgid "Notifications"
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.author"
+msgid "You get them because you opened this."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.comment"
+msgid "You get them because you wrote here."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.mention"
+msgid "You get them because somebody mentioned you."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.assign"
+msgid "You get them because this is assigned to you."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.reviewRequested"
+msgid "You get them because you were asked for a review."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.subscribed"
+msgid "You get them because you subscribed."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.watching"
+msgid "You get them because you watch this repository."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.left"
+msgid "You left. You get none, even if somebody mentions you."
+msgstr ""
+
+#. Under “Notifications”. “Muted” is the name of the button.
+msgctxt "subscription.muted"
+msgid "You get none, because this repository is muted. Change that under “Muted” at the top."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.none"
+msgid "You get them once you take part or somebody mentions you."
+msgstr ""
+
+#. Button: get notifications of this conversation from now on. A verb.
+msgctxt "subscription.subscribe"
+msgid "Subscribe"
+msgstr ""
+
+#. Button: get no more notifications of this conversation. A verb.
+msgctxt "subscription.leave"
+msgid "Leave"
+msgstr ""
+
+#. Title of the page.
+msgctxt "notifications.title"
+msgid "Notifications"
+msgstr ""
+
+#. Below the title: how this page differs from the page “Waiting for you”, to which the link leads.
+msgctxt "notifications.about"
+msgid "What changed in the conversations and repositories you follow. What needs you now is in <link>Waiting for you</link>."
+msgstr ""
+
+#. Name of the three links that choose what the list shows, for screen readers.
+msgctxt "notifications.show"
+msgid "Show"
+msgstr ""
+
+#. Link: the list shows what is unread, and what is pinned.
+msgctxt "notifications.unreadAndPinned"
+msgid "Unread and pinned"
+msgstr ""
+
+#. Link: the list shows all notifications.
+msgctxt "notifications.all"
+msgid "All"
+msgstr ""
+
+#. Link: the list shows only what somebody has pinned.
+msgctxt "notifications.pinnedOnes"
+msgid "Pinned"
+msgstr ""
+
+#. On a button with a menu: only notifications about one kind of thing.
+msgctxt "notifications.kind"
+msgid "Kind"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.allKinds"
+msgid "All kinds"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.issues"
+msgid "Issues"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.merges"
+msgid "Merge requests"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.releases"
+msgid "Releases"
+msgstr ""
+
+#. On a button with a menu: only notifications from one repository. The menu has those of the list on the page.
+msgctxt "notifications.repository"
+msgid "Repository in this list"
+msgstr ""
+
+#. Choice in the menu for repositories.
+msgctxt "notifications.allRepositories"
+msgid "All repositories"
+msgstr ""
+
+#. Button above the list.
+msgctxt "notifications.markAll"
+msgid "Mark all as read"
+msgstr ""
+
+#. Button above the list, when only one kind or repository is shown.
+msgctxt "notifications.markThese"
+msgid "Mark all of these as read"
+msgstr ""
+
+#. Said after that button has worked.
+msgctxt "notifications.markedAll"
+msgid "They are marked as read."
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.author"
+msgid "You opened it"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.comment"
+msgid "You wrote there"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.mention"
+msgid "You were mentioned"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.assign"
+msgid "It is assigned to you"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.reviewRequested"
+msgid "You were asked for a review"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.subscribed"
+msgid "You subscribed"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.watching"
+msgid "You watch the repository"
+msgstr ""
+
+#. For screen readers, before the title of a notification. A state.
+msgctxt "notifications.unread"
+msgid "Unread:"
+msgstr ""
+
+#. Beside the title of a notification. A state.
+msgctxt "notifications.pinned"
+msgid "Pinned"
+msgstr ""
+
+#. For screen readers, at the icon of a notification about a release.
+msgctxt "notifications.release"
+msgid "Release"
+msgstr ""
+
+#. Name of a button. {title} is that of an issue, merge request or release.
+msgctxt "notifications.markRead"
+msgid "Mark as read: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.markUnread"
+msgid "Mark as unread: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.pin"
+msgid "Pin: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.unpin"
+msgid "Unpin: {title}"
+msgstr ""
+
+#. In place of a notification whose subject was deleted or hidden.
+msgctxt "notifications.gone"
+msgid "This is no longer there, or you may no longer see it."
+msgstr ""
+
+#. Above the list, when more has arrived since it was loaded. The button loads it.
+msgctxt "notifications.newer"
+msgid "There is something new. <button>Show it</button>"
+msgstr ""
+
+#. Title in place of the list.
+msgctxt "notifications.nothing"
+msgid "Nothing unread"
+msgstr ""
+
+#. Below “Nothing unread”.
+msgctxt "notifications.nothingAbout"
+msgid "News about conversations you take part in and repositories you watch shows up here."
+msgstr ""
+
+#. Link below “Nothing unread”.
+msgctxt "notifications.seeAll"
+msgid "See all notifications"
+msgstr ""
+
+#. In place of the list.
+msgctxt "notifications.noneYet"
+msgid "You have no notifications."
+msgstr ""
+
+#. In place of the list.
+msgctxt "notifications.nonePinned"
+msgid "You have pinned none. A pinned notification stays in the list after it is read."
+msgstr ""
+
+#. In place of the list, when only one kind or repository is shown.
+msgctxt "notifications.noneFit"
+msgid "No notification fits these filters."
+msgstr ""
+
+#. Link beside it.
+msgctxt "notifications.withoutFilters"
+msgid "Show without filters"
+msgstr ""
+
+#. In place of the list, when the repository was deleted or hidden.
+msgctxt "notifications.repositoryGone"
+msgid "This repository is no longer there, or you may no longer see it."
+msgstr ""
+
+#. Name of the links to the pages of the list, for screen readers.
+msgctxt "notifications.pages"
+msgid "Pages of notifications"
+msgstr ""
+
+#. In the list of shortcuts: the notification below.
+msgctxt "notifications.next"
+msgid "Next notification"
+msgstr ""
+
+#. In the list of shortcuts: the notification above.
+msgctxt "notifications.previous"
+msgid "Previous notification"
+msgstr ""
+
+#. In the list of shortcuts: for the notification with the focus.
+msgctxt "notifications.toggleRead"
+msgid "Mark as read or unread"
+msgstr ""
+
+#. In the list of shortcuts: for the notification with the focus.
+msgctxt "notifications.togglePin"
+msgid "Pin or unpin"
+msgstr ""
+
+#. Heading in the list of shortcuts.
+msgctxt "notifications.thisList"
+msgid "This list"
+msgstr ""
+
+#. Below the title of the page “Waiting for you”: how it differs from the page “Notifications”, to which the link leads.
+msgctxt "waiting.about"
+msgid "What needs you now, until it is done. What only changed is in <link>Notifications</link>."
 msgstr ""
 
 #. A mark beside the name of a repository that follows one on another server. A noun.

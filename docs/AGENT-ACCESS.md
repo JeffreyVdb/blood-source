@@ -122,3 +122,7 @@ Before anybody can use it:
 - Whether search answers Zoekt's own JSON API to others too, so that existing Zoekt clients work. The rewrite has it, but without signing in or rights.
 - Search by meaning (embeddings). Not needed for a start.
 - Whether the forge itself ever calls a model. Nothing here needs one.
+
+## Following
+
+[Notifications](WEB.md#following) need `read:notification`, or `write:notification` for marking. Include `read:repository` and, for issues and merge requests, `read:issue`. Limited tokens get only the named repositories in the inbox. Stars and repository watches use the repository scope, conversation subscriptions the issue scope. Changing a choice needs the write scope and a named repository for a limited token. An agent has its own inbox. The owner gets no copy.

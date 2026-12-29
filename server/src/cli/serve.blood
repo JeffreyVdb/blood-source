@@ -155,7 +155,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.vcs.Engine.Of(git), bs.vcs.Engine.Signing(signing), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
         bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live,
-        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
+        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.web.runner.Downloads.Live(limits.downloads),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
         bs.worker.Builder.ByWorker(starter), bs.mirrors.Turns.Live(mirror_limits(config)),
@@ -482,6 +482,7 @@ priv fn serve_all(
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
+        let inbox = fork { provide { bs.store.Database(db) } { bs.following.follow() } }
         let hooks = fork { follow_until_halted(db, bs.store.Layout.new(config.data), setup) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         // Reads which commits speak of which issues.
@@ -518,6 +519,7 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move counter)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move merging)
+        std.tasks.Task.join_ok(move inbox)
         std.tasks.Task.join_ok(move hooks)
         std.tasks.Task.join_ok(move starting)
         std.tasks.Task.join_ok(move finding)
@@ -665,7 +667,7 @@ priv fn start_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.we
     } { bs.actions.follow_events() }
 }
 
-/// Those besides the web server: for maintenance, for counting commits, for webhooks, for reading what commits speak of, for listening for
+/// Those besides the web server: for maintenance, for counting commits, for webhooks, for notifications, for reading what commits speak of, for listening for
 /// merge requests, for starting workflows, those that do tasks, and those of the sockets.
 priv fn other_threads(config: bs.config.Config) -> u64 needs { bs.tasks.More } {
     bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 7 + bs.tasks.threads(bs.tasks.known_kinds())

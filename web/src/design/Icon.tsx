@@ -54,7 +54,10 @@ export type IconName =
   | 'grip'
   | 'comment'
   | 'calendar'
-  | 'milestone';
+  | 'milestone'
+  // Following a repository, and what comes of it.
+  | 'bell'
+  | 'star';
 
 /** The symbols that show a state. They bring their own colours. */
 export type StateName = 'passed' | 'failed' | 'running' | 'skipped';

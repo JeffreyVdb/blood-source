@@ -5,7 +5,7 @@ namespace bs.web
 /// Whether the address is about issues, labels or milestones of one repository.
 priv fn is_about_issues(r: Route) -> bool {
     let subject = r.id / IDS
-    is_about_repository(r) && (subject == ISSUES || subject == LABELS || subject == TIMES)
+    is_about_repository(r) && (subject == ISSUES || subject == LABELS || subject == TIMES || (subject == FOLLOWING && r.path.contains("/issues/")))
 }
 
 /// As [[repository_decisions]], for issue 1 of Bob with a comment, a label and a milestone.
@@ -102,13 +102,12 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH /milestones/{id}", 401, 403, 200, 200),
         ("DELETE /milestones/{id}", 401, 403, 204, 204),
 
-        // What does not work yet.
         ("GET /issues/{index}/subscriptions/check", 401, 200, 200, 200),
     ]
     all.push(("GET /issues/{index}/subscriptions", 200, 200, 200, 200))
     for what in [
         "PUT /issues/{index}/subscriptions/{user}", "DELETE /issues/{index}/subscriptions/{user}",
-    ] { all.push((what.clone(), 401, 422, 422, 422)) }
+    ] { all.push((what.clone(), 401, 201, 403, 403)) }
     all
 }
 

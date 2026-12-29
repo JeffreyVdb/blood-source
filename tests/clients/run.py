@@ -107,8 +107,6 @@ FIELDS = [
 # Requests that the clients make on the official servers only, because of an earlier answer.
 ONLY_THERE = [
     r"GET token 200", r"GET repos/bob/tool/actions/runs\?.* 200",
-    # There, the commands before starred and watched it.
-    r"(GET|DELETE) user/starred/carol/gear 204", r"(GET|DELETE) repos/carol/gear/subscription 20[04]",
     r"DELETE repos/bob/tool/issues/comments/\{n\}/reactions 204",
     r"GET repos/bob/lathe 301",
     # We answer 201, as Gitea does.

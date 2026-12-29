@@ -19,7 +19,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         SEARCH => search(mut call, who)?,
         GET => {
             let a = bs.web.account_at(call, who, "username")?
-            bs.web.reply_json(mut call, 200, bs.web.show_user(call, who, a)?)?
+            bs.web.profile(mut call, who, a)?
         },
         ORGANISATIONS => reply_organisations(mut call, who, bs.web.person_at(call, "username")?.id)?,
         _ => (),
