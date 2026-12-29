@@ -441,6 +441,15 @@ priv fn is_job(who: Subject) -> bool { who is .Known { credential: .Job { .. }, 
 priv fn in_person(who: Subject) -> bool { who is .Known { credential: .Person, .. } }
 
 /// Allows what the credential allows, once the account may.
+/// A personal preference or inbox belongs to the account that signed in. Jobs have neither.
+pub fn personal(who: Subject, area: Area, write: bool) -> Verdict {
+    match who {
+        .Stranger => .Refuse(.SignIn),
+        .Known { credential: .Person, .. } | .Known { credential: .Token { .. }, .. } => with_scope(who, area, write),
+        _ => .Refuse(.Permission),
+    }
+}
+
 priv fn with_scope(who: Subject, area: Area, write: bool) -> Verdict {
     match who {
         .Stranger => .Allow,

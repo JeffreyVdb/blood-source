@@ -112,7 +112,8 @@ priv fn staying() -> Vec<str> {
         // These end with the account and do not come back.
         "sessions.account_id", "sign_ins.account_id", "transfers.receiver_id", "transfers.sender_id",
         // Nobody sees it while the account is gone, and [[purge_deleted]] deletes it.
-        "avatars.account_id",
+        "avatars.account_id", "stars.account_id", "watches.account_id", "subscriptions.account_id", "notifications.account_id",
+        "mention_budget.actor", "following_totals.account_id",
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
         // History, for which the row of the account stays.
@@ -172,6 +173,10 @@ pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } 
     bs.db.write({ tx => provide { sql.InTx(tx) } {
         let over = aged()?
         let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
+        for table in ["stars", "watches", "subscriptions", "notifications", "following_totals"] {
+            let _ = bs.db.run(sql"DELETE FROM ${sql.ident(table)} WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
+        }
+        let _ = bs.db.run(sql"DELETE FROM mention_budget WHERE actor IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
         bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= $over")?
     } })?
 }

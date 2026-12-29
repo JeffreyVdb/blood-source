@@ -77,8 +77,8 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
 | `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
 | `repo fork` | `POST R/forks` | Yes. Forking one's own repository, or the same one again, is refused with a sentence |
-| `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
-| `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
+| `repo watch-status`, `watch`, `unwatch` | `GET R/subscription`, `PUT`, `DELETE` | Yes |
+| `repo star-status`, `star`, `unstar` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT`, `DELETE` | Yes |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
 | `repo units` | `PATCH R` | Issues, merge requests, projects, releases, the wiki and actions. Packages are refused |
 | `wiki contents`, `view`, `browse`, `clone` | `GET R/wiki/pages`, `GET R/wiki/page/{page}`, `GET R`, then Git | Yes |
@@ -141,7 +141,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `auth status`, `status`, `api`, `doctor`, `schema`, `version`, `browse` | Yes | `activity` |
 | `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories, also creating them. `Owners`, `Writers` and `Readers` are roles | |
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
-| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --enable-wiki`, `edit --add-topic` and `--remove-topic`, `deploy-key list` | `list --starred`, `list --watched`, `activity`, `license`, `gitignore` |
+| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --enable-wiki`, `edit --add-topic` and `--remove-topic`, `deploy-key list`, `list --starred`, `list --watched` | `activity`, `license`, `gitignore` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `tag protect`, `tag protection list`, `commit status` and `commit pr` | |
 | `time` | All | |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
@@ -162,7 +162,7 @@ fj shows our sentence for the statuses that the API description names for an add
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo units` for packages, `pr create --agit`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo units` for packages, `pr create --agit`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -196,7 +196,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Acting for others | `Sudo` and `?sudo=` are refused with 403 |
 | Wrong credentials | 401 everywhere, also where a stranger would get an answer |
 | Email addresses | Always hidden from others: `email` is empty, and `hide_email: false` is refused. An organisation has none |
-| Profile | No pictures, pronouns, followers or stars. The fields are there, empty or 0. `last_login` is never known |
+| Profile | No pronouns or followers. The profile field `starred_repos_count` stays 0. Use the paged list for the visible count. `last_login` is never known |
 | Visibility | Organisations are `public` or `private`. `limited` is refused. People are always public |
 | Keys | A token can read them with `read:user`, but not add or delete them: 403. So `fj user key upload` does not work. Use `blood-source admin key add`. `read_only` keys do not exist |
 | Tokens | Only with a password or a session, as in Forgejo. At least one scope is needed. Tokens for some repositories, or with an end, are made at our own address |
@@ -235,10 +235,12 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
-| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror or starred. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror. `starredBy` filters by account number. Sorting by stars counts public stars. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
 | Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission`. `permission` says `none` for a disabled account, and for an administrator of the server unless an administrator asks |
 | `assignees` | The people and agents who may write, for those who may write themselves |
-| `stargazers`, `subscribers`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
+| Stars and watching | `stargazers`, `subscribers`, `user/starred`, `user/subscriptions` and the lists under `users/{username}` are paged. `GET user/starred/{owner}/{repo}` gives 204 or 404. `PUT` and `DELETE` give 204. `GET R/subscription` gives 404 without a watch, otherwise WatchInfo as does `PUT`. `DELETE` gives 204 and goes back to participating. Even owners start with participation only |
+| Notifications | [Addresses and filters](WEB.md#following) checked against the public descriptions and running Forgejo 17.0.5 and Gitea 28.5.0. The embedded repository has identity and links only. There is also `reason`. Marking returns 205. The HTTP server sends an empty body with that status. Both other servers include JSON. Read the thread or list again. `X-Total-Count` gives the number matched. Pins survive marking the whole list read |
+| Languages | `languages` is an empty object, because nobody counts them yet |
 | Branches | `user_can_push` and `user_can_merge` say what the rule allows whoever asks, without what a merge request needs besides. `effective_branch_protection_name` is only for those who may write. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
 | Tags | One that points to a file or directory is only in `git/refs` |
 | `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
@@ -345,7 +347,7 @@ Compared with Forgejo 17.0.5 and Gitea 28.5.0. [WIKI.md](WIKI.md) describes wiki
 | Tracked times | `time` has 1 to 31,622,400 seconds, where both servers take any number. `created` is between 1970 and a day from now, and the year 1 means now, because gt sends it. `user_name` for somebody else needs administration of the repository, otherwise 403, where both servers take the caller instead. Whoever may read an issue sees all of its times, where both show readers only their own. `times/{user}` is open to them too, and comes in pages. In a repository without time tracking all of these are 404 |
 | Stopwatches | Starting one stops the one that runs elsewhere and adds its time, as at both. One of less than a second counts as one second. Without `began` in the address, stopping and discarding mean the one that runs now. If the token may not write in the other repository, the answer is 409 |
 | `time_estimate` | Can be set with `PATCH R/issues/{n}`, in seconds, 0 for none. Neither server describes a way to set it |
-| Subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Subscriptions | `subscriptions` lists accounts, `subscriptions/check` gives WatchInfo. Only your own login for `PUT` and `DELETE`, 201 on a change of subscription and 200 otherwise |
 | Fields that never have anything | Issues: `projects`, `ref`, `original_author`, `original_author_id`. Comments: `original_author`, `original_author_id`. Timelines: `assignee_team`, `resolve_doer` and the ids of projects |
 ### Merge requests: what is the same, and what differs from Forgejo and Gitea
 

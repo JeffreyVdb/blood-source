@@ -1,0 +1,121 @@
+/// Polling, listing and marking notifications.
+namespace bs.web.notices
+
+priv const LIST: u32 = 1
+priv const MARK: u32 = 2
+priv const NEW: u32 = 3
+priv const ONE: u32 = 4
+priv const CHANGE: u32 = 5
+priv const HERE: u32 = 6
+priv const MARK_HERE: u32 = 7
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let n = "/api/v1/notifications"
+    let r = "/api/v1/repos/{owner}/{repo}/notifications"
+    [
+        bs.web.Route { method: .Get, path: n.clone(), id: LIST }, bs.web.Route { method: .Put, path: n.clone(), id: MARK },
+        bs.web.Route { method: .Get, path: "$n/new", id: NEW },
+        bs.web.Route { method: .Get, path: "$n/threads/{id}", id: ONE }, bs.web.Route { method: .Patch, path: "$n/threads/{id}", id: CHANGE },
+        bs.web.Route { method: .Get, path: r.clone(), id: HERE }, bs.web.Route { method: .Put, path: r.clone(), id: MARK_HERE },
+    ]
+}
+
+@derive(std.Json, Copy)
+priv struct Count { new: i64 }
+
+@derive(std.Json)
+priv struct Repository { id: i64, name: str, full_name: str, private: bool, url: str, html_url: str }
+
+@derive(std.Json)
+priv struct Subject { title: str, url: str, html_url: str, latest_comment_url: str, latest_comment_html_url: str, type: str, state: str }
+
+@derive(std.Json)
+priv struct Thread { id: i64, repository: Repository, subject: Subject, reason: str, unread: bool, pinned: bool, updated_at: str, url: str }
+
+priv fn thread(n: bs.following.Notice, site: str) -> Thread {
+    let full = "${n.owner}/${n.name}"
+    let api = "$site/api/v1/repos/$full"
+    let page = "$site/$full"
+    let kind = match n.kind { "Issue" => "issues", "Pull" => "pulls", _ => "releases" }
+    let html = if kind == "releases" { "$page/releases/tag/${bs.web.ref_text(n.tag)}" } else { "$page/$kind/${n.number}" }
+    let (comment, link) = if n.comment is .Some(id) { ("$api/issues/comments/$id", "$html#issuecomment-$id") } else { ("", "") }
+    Thread {
+        id: n.id, unread: n.unread, pinned: n.pinned, updated_at: bs.web.time_text(n.updated_at), reason: n.reason.clone(), url: "$site/api/v1/notifications/threads/${n.id}",
+        repository: Repository { id: n.repository_id, name: n.name.clone(), full_name: full, private: n.is_private, url: api.clone(), html_url: page },
+        subject: Subject { title: n.title.clone(), url: "$api/$kind/${n.number}", html_url: html, latest_comment_url: comment,
+            latest_comment_html_url: link, type: n.kind.clone(), state: n.state.clone() },
+    }
+}
+
+/// Both repeated words in the published API and the comma-separated form.
+priv fn values(call: httpd.Call, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for field in call.raw_query().split("&") {
+        let v = std.url.query_param(field, key) catch { std.NotFound {} | std.Malformed { .. } => continue }
+        for word in v.split(",") {
+            if word != "" && out.len() < 8 { out.push(std.text.ascii_lower_str(word)) }
+        }
+    }
+    out
+}
+
+priv fn filter_of(call: httpd.Call, id: u32, repository: Option<i64>) -> bs.following.Filter fails { bs.web.Refusal } {
+    if id == ONE || id == CHANGE { return bs.following.Filter { thread: .Some(bs.web.number(call, "id")?) } }
+    let states = values(call, "status-types")
+    if states.is_empty() && !bs.web.flag(call, "all", false) {
+        states.push("unread")
+        if id == LIST || id == HERE { states.push("pinned") }
+    }
+    let marking = id == MARK || id == MARK_HERE
+    bs.following.Filter {
+        repository, states, kinds: values(call, "subject-type"), since: bs.web.time_in_query(call, "since")?,
+        before: bs.web.time_in_query(call, if marking { "last_read_at" } else { "before" })?,
+        page: if marking { bs.db.Page {} } else { bs.web.wanted_page(call) },
+    }
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, repository): (bs.access.Subject, Option<i64>) = if id == HERE || id == MARK_HERE {
+        let at = bs.web.repository_at(call, .SeeRepository)?
+        (at.who, .Some(at.it.id))
+    } else { (bs.web.who_asks(call)?.subject(), .None) }
+    let site = bs.web.site_url(call)
+    let writing = id == CHANGE || id == MARK || id == MARK_HERE
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    if writing {
+        let f = filter_of(call, id, repository)?
+        let total = bs.web.from_work(try bs.following.Inbox.mark(who, f, call.query("to-status") ?? "read"))?
+        let _ = call.set_header("X-Total-Count", "$total")
+        return call.reply(http.Response.empty(205))?
+    }
+    let key = bs.web.page.sha256_hex(std.bytes.of_str("$who $site ${call.raw_path()}?${call.raw_query()}"))
+    let prior = bs.web.Polls.find(key)
+    let stamp = bs.web.from_work(try bs.following.Inbox.stamp(who))?
+    if prior is .Some(v) && v.generation == stamp.generation && bs.web.unchanged(mut call, v)? { return }
+    let total: i64 = 0
+    let body = if id == NEW {
+        std.json.encode(Count { new: bs.web.from_work(try bs.following.Inbox.count(who))? })
+    } else {
+        let f = filter_of(call, id, repository)?
+        let result = bs.web.from_work(try bs.following.Inbox.list(who, f))?
+        if f.thread is .Some(_) {
+            let .Some(n) = result.items.get_view(0) else { fail bs.web.missing() }
+            std.json.encode(thread(n.to_owned(), site))
+        } else {
+            total = result.total
+            bs.web.set_page_headers(mut call, f.page, total)
+            std.json.encode([thread(n, site) for n in result.items])
+        }
+    }
+    let tag = bs.web.page.sha256_hex(std.bytes.of_str("$total $body"))
+    let date = stamp.date.clone()
+    if prior is .Some(v) {
+        if v.tag == tag { date = v.date.clone() }
+        // HTTP dates have whole seconds. A second version in the same second needs the tag.
+        else if date == v.date { date = "" }
+    }
+    let v = bs.web.Validator { key, generation: stamp.generation, tag, date }
+    bs.web.Polls.keep(v)
+    if bs.web.unchanged(mut call, v)? { return }
+    call.reply_bytes(200, "application/json", body)?
+}

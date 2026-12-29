@@ -1,0 +1,113 @@
+/// The inbox stores identities, not titles or links. Count, read and mark share one visibility condition.
+namespace bs.following
+
+pub struct Filter {
+    pub repository: Option<i64> = .None,
+    pub thread: Option<i64> = .None,
+    pub states: Vec<str> = [],
+    pub kinds: Vec<str> = [],
+    pub since: Option<i64> = .None,
+    pub before: Option<i64> = .None,
+    pub page: bs.db.Page = bs.db.Page {},
+}
+
+@derive(sql.Row)
+pub struct Notice {
+    pub id: i64, pub unread: bool, pub pinned: bool, pub updated_at: i64, pub reason: str,
+    pub repository_id: i64, pub owner: str, pub name: str, pub is_private: bool,
+    pub title: str, pub number: i64, pub kind: str, pub state: str, pub comment: Option<i64>, pub tag: str,
+}
+
+@derive(sql.Row)
+pub struct Stamp { pub generation: i64, pub date: str }
+
+pub service Inbox {
+    fn stamp(who: bs.access.Subject) -> Stamp fails { bs.work.Failure };
+    fn count(who: bs.access.Subject) -> i64 fails { bs.work.Failure };
+    fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Notice> fails { bs.work.Failure };
+    fn mark(who: bs.access.Subject, filter: Filter, state: str) -> i64 fails { bs.work.Failure };
+}
+
+pub layer Inbox.Live: Inbox needs { sql.Db, std.sys.Clock } {
+    fn stamp(who: bs.access.Subject) -> Stamp fails { bs.work.Failure } {
+        bs.work.require(bs.access.personal(who, .Notification, false))?
+        let seconds = bs.db.now() / 1000
+        bs.work.first<Stamp>(sql"SELECT generation,
+            substr('SunMonTueWedThuFriSat', 1 + 3 * strftime('%w', $seconds, 'unixepoch'), 3) || strftime(', %d ', $seconds, 'unixepoch') ||
+            substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', $seconds, 'unixepoch') - 2, 3) ||
+            strftime(' %Y %H:%M:%S GMT', $seconds, 'unixepoch') AS date FROM following_size WHERE id = 1")? ?? fail bs.work.Failure.NotFound
+    }
+
+    fn count(who: bs.access.Subject) -> i64 fails { bs.work.Failure } {
+        let q = visible_notices(who, false)?
+        bs.work.number(sql"SELECT count(*) $q AND n.unread = 1")?
+    }
+
+    fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Notice> fails { bs.work.Failure } {
+        let q = selected(visible_notices(who, false)?, filter)
+        let total = bs.work.number(sql"SELECT count(*) $q")?
+        if filter.thread is .Some(_) && total == 0 { fail bs.work.Failure.NotFound }
+        bs.db.Listed<Notice> { items: read(q, filter.page)?, total }
+    }
+
+    fn mark(who: bs.access.Subject, filter: Filter, state: str) -> i64 fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { mark_in(who, filter, state)? } })?
+    }
+}
+
+priv fn visible_notices(who: bs.access.Subject, write: bool) -> sql.Query fails { bs.work.Failure } {
+    bs.work.require(bs.access.personal(who, .Notification, write))?
+    bs.work.require(bs.access.may_list(who))?
+    let me = bs.work.doer(who)?
+    sql"FROM notifications n JOIN repositories r ON r.id = n.repository_id JOIN accounts o ON o.id = r.owner_id
+        LEFT JOIN repository_settings s ON s.repository_id = r.id
+        LEFT JOIN issues i ON i.id = n.issue_id AND i.repository_id = r.id LEFT JOIN releases l ON l.id = n.release_id AND l.repository_id = r.id
+        WHERE n.account_id = $me AND ${in_token(who)} AND (
+            (i.id IS NOT NULL AND i.deleted_at IS NULL AND ${bs.issues.kinds_anywhere()} AND ${bs.access.visible_conversations(who)})
+            OR (l.id IS NOT NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND coalesce(s.has_releases, 1) = 1 AND ${bs.access.visible_releases(who)}))"
+}
+
+priv fn selected(base: sql.Query, f: Filter) -> sql.Query {
+    let q = base.clone()
+    if f.repository is .Some(id) { q = sql"$q AND r.id = $id" }
+    if f.thread is .Some(id) { return sql"$q AND n.id = $id" }
+    if f.since is .Some(at) { q = sql"$q AND n.updated_at >= $at" }
+    if f.before is .Some(at) { q = sql"$q AND n.updated_at <= $at" }
+    if !f.states.is_empty() {
+        q = sql"$q AND ((${f.states.contains("unread")} AND n.unread = 1) OR (${f.states.contains("pinned")} AND n.pinned = 1)
+            OR (${f.states.contains("read")} AND n.unread = 0 AND n.pinned = 0))"
+    }
+    if !f.kinds.is_empty() {
+        q = sql"$q AND ((${f.kinds.contains("issue")} AND i.is_merge = 0) OR (${f.kinds.contains("pull")} AND i.is_merge = 1)
+            OR (${f.kinds.contains("repository") || f.kinds.contains("release")} AND l.id IS NOT NULL))"
+    }
+    q
+}
+
+priv fn read(q: sql.Query, page: bs.db.Page) -> Vec<Notice> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Notice>(sql"SELECT n.id, n.unread, n.pinned, n.updated_at, n.reason, r.id AS repository_id, o.name AS owner, r.name, r.is_private,
+        coalesce(i.title, nullif(l.title, ''), l.tag) AS title, coalesce(i.number, l.id) AS number, coalesce(l.tag, '') AS tag,
+        CASE WHEN i.is_merge = 1 THEN 'Pull' WHEN i.id IS NOT NULL THEN 'Issue' ELSE 'Repository' END AS kind,
+        CASE WHEN l.id IS NOT NULL THEN '' WHEN i.closed_at IS NULL THEN 'open'
+            WHEN i.is_merge = 1 AND EXISTS (SELECT 1 FROM merge_requests m WHERE m.issue_id = i.id AND m.merged_at IS NOT NULL) THEN 'merged' ELSE 'closed' END AS state,
+        (SELECT max(c.id) FROM timeline c WHERE c.issue_id = i.id AND c.kind = 'comment' AND c.deleted_at IS NULL) AS comment
+        $q ORDER BY n.updated_at DESC, n.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+}
+
+priv fn mark_in(who: bs.access.Subject, f: Filter, state: str) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let base = visible_notices(who, true)?
+    let q = selected(base, f)
+    let change = match state {
+        "read" => if f.thread is .Some(_) { sql"unread = 0, pinned = 0" } else { sql"unread = 0" },
+        "unread" => sql"unread = 1",
+        "pinned" => sql"unread = 0, pinned = 1",
+        _ => fail bs.work.Failure.Bad(.BadOperation),
+    }
+    let marked = bs.work.run(sql"UPDATE notifications SET $change WHERE id IN (SELECT n.id $q)")?
+    if marked == 0 && f.thread is .Some(_) { fail bs.work.Failure.NotFound }
+    let me = bs.work.doer(who)?
+    if state == "pinned" && bs.work.number(sql"SELECT count(*) FROM notifications WHERE account_id = $me AND pinned = 1")? > 100 {
+        fail bs.work.Failure.Bad(.TooMany { what: .PinnedNotifications, most: 100 })
+    }
+    marked
+}

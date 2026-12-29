@@ -57,6 +57,7 @@ In `server/src/`, one directory per namespace:
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
 | `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
+| `bs.following` | Stars, repository and conversation subscriptions, [the event follower and inbox](BACKGROUND-WORK.md#notifications) | 4b |
 | `bs.attachments` | Files at issues, merge requests, comments and reviews: which text uses which file, who may see it, and deleting what no text uses | 4b |
 | `bs.avatars` | Pictures of accounts and repositories, and the cell for who has none: [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#pictures) | 4b |
 | `bs.releases`, `bs.topics` | What is published on a tag, with files, and the words that say what a repository is about: [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md) | 4b |

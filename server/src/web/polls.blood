@@ -1,0 +1,51 @@
+/// Conditional reads of the inbox. Remember only validators, never titles or the contents of a page.
+namespace bs.web
+
+pub struct Validator { pub key: str, pub generation: i64, pub tag: str, pub date: str }
+
+pub shareable service Polls {
+    fn find(key: str) -> Option<Validator>;
+    fn keep(v: Validator);
+}
+
+pub layer Polls.Live: Polls {
+    let saved: std.sync.Shared<std.sync.Mutex<Vec<Validator>>> = new_polls()
+    defer drop_polls(move saved)
+
+    fn find(key: str) -> Option<Validator> {
+        saved.with_mutex({ mut all =>
+            let found: Option<Validator> = .None
+            for v in all { if v.key == key { found = .Some(v.clone()); break } }
+            found
+        })
+    }
+
+    fn keep(v: Validator) {
+        saved.with_mutex({ mut all =>
+            let place = all.len()
+            for i in 0..all.len() {
+                if all[i].key == v.key { place = i; break }
+            }
+            if place < all.len() { all[place] = v.clone() }
+            else if all.len() < 512 { all.push(v.clone()) }
+            else {
+                // Pick a slot from the digest. Eviction just costs a fresh read.
+                let slot = (v.key.byte(0).to_u64() * 31 + v.key.byte(1).to_u64()) % 512
+                all[slot] = v.clone()
+            }
+        })
+    }
+}
+
+priv fn new_polls() -> std.sync.Shared<std.sync.Mutex<Vec<Validator>>> { std.sync.Shared.new_mutex<Vec<Validator>>([]) }
+priv fn drop_polls(move saved: std.sync.Shared<std.sync.Mutex<Vec<Validator>>>) { std.sync.Shared.release_mutex(move saved) }
+
+pub fn unchanged(mut call: httpd.Call, v: Validator) -> bool needs { httpd.Io } fails { httpd.Error } {
+    if v.date != "" { let _ = call.set_header("Last-Modified", v.date) }
+    if is_known(mut call, v.tag)? { return true }
+    if v.date != "" && call.header_list("If-None-Match") is .None && call.header_list("If-Modified-Since") == .Some(v.date.clone()) {
+        call.reply(http.Response.empty(304))?
+        return true
+    }
+    false
+}

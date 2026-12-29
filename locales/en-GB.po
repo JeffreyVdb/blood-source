@@ -3132,6 +3132,16 @@ msgid "There can be at most {most} labels."
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.too-many.following"
+msgid "There can be at most {most} choices of this kind per account."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-notifications"
+msgid "There can be at most {most} pinned notifications."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.too-many.pinned-issues"
 msgid "There can be at most {most} pinned issues."
 msgstr ""

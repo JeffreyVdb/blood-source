@@ -1,0 +1,133 @@
+/// Personal choices. Repository summaries and public lists use the same test for a visible account.
+namespace bs.following
+
+@derive(std.Json, sql.Row)
+pub struct State { pub starred: bool, pub stars: i64, pub watch: str, pub watchers: i64, pub created_at: i64 }
+
+@derive(sql.Row, Copy)
+pub struct Choice { pub subscribed: bool, pub ignored: bool, pub created_at: i64 }
+
+@derive(Copy, Eq)
+pub enum People { Stars, Watchers, Subscribers(i64) }
+
+pub service Following {
+    fn state(who: bs.access.Subject, repository: i64) -> State fails { bs.work.Failure };
+    fn choose(who: bs.access.Subject, repository: i64, star: Option<bool>, watch: Option<str>) fails { bs.work.Failure };
+    fn people(who: bs.access.Subject, repository: i64, which: People, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure };
+    fn check(who: bs.access.Subject, repository: i64, number: i64) -> Choice fails { bs.work.Failure };
+    fn subscribe(who: bs.access.Subject, repository: i64, number: i64, account: i64, yes: bool) -> bool fails { bs.work.Failure };
+}
+
+pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
+    fn state(who: bs.access.Subject, repository: i64) -> State fails { bs.work.Failure } {
+        let me = personal(who, repository, false)?
+        bs.work.first<State>(sql"SELECT EXISTS (SELECT 1 FROM stars WHERE repository_id = $repository AND account_id = $me) AS starred,
+            ${count_for(sql"$repository", true)} AS stars, ${count_for(sql"$repository", false)} AS watchers, coalesce(mode, 'participating') AS watch,
+            coalesce(created_at, 0) AS created_at FROM (SELECT 1) LEFT JOIN watches ON repository_id = $repository AND account_id = $me")? ?? fail bs.work.Failure.NotFound
+    }
+
+    fn choose(who: bs.access.Subject, repository: i64, star: Option<bool>, watch: Option<str>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let me = personal(who, repository, true)?
+            if star == .Some(true) {
+                let _ = bs.work.run(sql"INSERT INTO stars (repository_id, account_id, created_at) VALUES ($repository, $me, ${bs.db.now()}) ON CONFLICT DO NOTHING")?
+            } else if star == .Some(false) {
+                let _ = bs.work.run(sql"DELETE FROM stars WHERE repository_id = $repository AND account_id = $me")?
+            }
+            if watch is .Some(mode) {
+                if mode != "all" && mode != "participating" && mode != "none" { fail bs.work.Failure.Bad(.BadOperation) }
+                let _ = bs.work.run(sql"INSERT INTO watches (repository_id, account_id, mode, since_event, created_at)
+                    VALUES ($repository, $me, $mode, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
+                    ON CONFLICT (repository_id, account_id) DO UPDATE SET mode = excluded.mode, since_event = excluded.since_event, created_at = excluded.created_at
+                    WHERE watches.mode <> excluded.mode")?
+            }
+            check_room(me)?
+        } })?
+    }
+
+    fn people(who: bs.access.Subject, repository: i64, which: People, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure } {
+        let from = if which is .Subscribers(number) {
+            let issue = conversation(who, repository, number)?
+            sql"FROM subscriptions x JOIN accounts a ON a.id = x.account_id WHERE x.issue_id = $issue AND x.reason <> 'ignored'
+                AND a.is_private = 0 AND ${bs.accounts.acting()}"
+        } else {
+            let _ = bs.work.allowed(who, repository, .SeeRepository)?
+            visible(sql"$repository", which == .Stars)
+        }
+        let total = bs.work.number(sql"SELECT count(*) $from")?
+        let items = bs.work.ids(sql"SELECT a.id $from ORDER BY x.account_id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        bs.db.Listed<i64> { items, total }
+    }
+
+    fn check(who: bs.access.Subject, repository: i64, number: i64) -> Choice fails { bs.work.Failure } {
+        let issue = conversation(who, repository, number)?
+        let me = mine(who, .Issue, false, repository)?
+        current(me, repository, issue)?
+    }
+
+    fn subscribe(who: bs.access.Subject, repository: i64, number: i64, account: i64, yes: bool) -> bool fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let issue = conversation(who, repository, number)?
+            let me = mine(who, .Issue, true, repository)?
+            if me != account { fail bs.work.Failure.Refused(.Permission) }
+            let was = current(me, repository, issue)?
+            let reason = if yes { "subscribed" } else { "ignored" }
+            let _ = bs.work.run(sql"INSERT INTO subscriptions (issue_id, account_id, reason, since_event, created_at)
+                VALUES ($issue, $me, $reason, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
+                ON CONFLICT (issue_id, account_id) DO UPDATE SET reason = excluded.reason, since_event = excluded.since_event, created_at = excluded.created_at
+                WHERE subscriptions.reason <> excluded.reason")?
+            check_room(me)?
+            was.subscribed != yes
+        } })?
+    }
+}
+
+priv fn check_room(me: i64) needs { sql.Db } fails { bs.work.Failure } {
+    if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM following_totals WHERE account_id = $me AND max(stars, watches, subscriptions) > 10000)")? != 0 {
+        fail bs.work.Failure.Bad(.TooMany { what: .Following, most: 10000 })
+    }
+    if bs.work.number(sql"SELECT max(stars, watches, subscriptions) FROM following_size WHERE id = 1")? > 10000000 { fail bs.work.Failure.Busy }
+}
+
+priv fn personal(who: bs.access.Subject, repository: i64, write: bool) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .SeeRepository)?
+    mine(who, .Repository, write, repository)?
+}
+
+priv fn mine(who: bs.access.Subject, area: bs.access.Area, write: bool, repository: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.require(bs.access.personal(who, area, write))?
+    if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories r WHERE r.id = $repository AND ${in_token(who)})")? == 0 { fail bs.work.Failure.NotFound }
+    bs.work.doer(who)?
+}
+
+priv fn in_token(who: bs.access.Subject) -> sql.Query {
+    if who is .Known { credential: .Token { id, limited: true, .. }, .. } {
+        return sql"EXISTS (SELECT 1 FROM token_repositories tr WHERE tr.token_id = $id AND tr.repository_id = r.id)"
+    }
+    sql"1"
+}
+
+priv fn conversation(who: bs.access.Subject, repository: i64, number: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let issue = bs.work.number(sql"SELECT coalesce((SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id
+        LEFT JOIN repository_settings s ON s.repository_id = r.id WHERE i.repository_id = $repository AND i.number = $number AND i.deleted_at IS NULL
+        AND ${bs.issues.kinds_anywhere()} AND ${bs.access.visible_conversations(who)}), 0)")?
+    if issue == 0 { fail bs.work.Failure.NotFound }
+    issue
+}
+
+priv fn current(me: i64, repository: i64, issue: i64) -> Choice needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Choice>(sql"SELECT (mode <> 'none' AND reason <> 'ignored' AND (mode = 'all' OR reason <> '')) AS subscribed,
+        (mode = 'none' OR reason = 'ignored') AS ignored, created_at FROM
+        (SELECT coalesce(w.mode, 'participating') AS mode, coalesce(u.reason, '') AS reason, coalesce(u.created_at, w.created_at, 0) AS created_at
+        FROM (SELECT 1) LEFT JOIN watches w ON w.repository_id = $repository AND w.account_id = $me
+        LEFT JOIN subscriptions u ON u.issue_id = $issue AND u.account_id = $me)")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn visible(repository: sql.Query, stars: bool) -> sql.Query {
+    let table = if stars { sql"stars" } else { sql"watches" }
+    let chosen = if stars { sql"1" } else { sql"x.mode = 'all'" }
+    sql"FROM $table x JOIN accounts a ON a.id = x.account_id WHERE x.repository_id = $repository AND $chosen AND a.is_private = 0 AND ${bs.accounts.acting()}"
+}
+
+pub fn count_for(repository: sql.Query, stars: bool) -> sql.Query { sql"(SELECT count(*) ${visible(repository, stars)})" }

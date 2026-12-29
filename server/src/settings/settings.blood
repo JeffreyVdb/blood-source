@@ -106,6 +106,8 @@ pub struct Change {
 /// What the answer about a repository says beside its settings.
 @derive(Eq, Show)
 pub struct Summary {
+    pub stars: i64 = 0,
+    pub watchers: i64 = 0,
     pub repository: i64,
     pub settings: Kept,
     pub tracker: Option<Tracker>,
@@ -204,6 +206,8 @@ pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.wo
         offer: bs.work.first<Offered>(sql"SELECT t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver FROM transfers t
             JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id")?,
         releases: if settings.has_releases { bs.releases.count(id)? } else { 0 }, topics: bs.topics.of(id)?,
+        stars: bs.work.number(sql"SELECT ${bs.following.count_for(sql"$id", true)}")?,
+        watchers: bs.work.number(sql"SELECT ${bs.following.count_for(sql"$id", false)}")?,
         wiki_branch: written_wiki(id)?,
         picture: repo.version,
     }

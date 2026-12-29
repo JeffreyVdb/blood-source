@@ -70,7 +70,7 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
         bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-        bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -84,7 +84,7 @@ priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
         bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-        bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -207,7 +207,7 @@ priv layer SiteDown: httpd.Site needs {
             bs.board.Board.Live,
             bs.references.References.Live,
             bs.templates.Templates.Live,
-            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live, bs.following.Following.Live, bs.following.Inbox.Live,
             bs.merges.Merges.Live,
             bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, NoSources, bs.actions.Site.Of(Setup {}), bs.actions.Actions.Live,
             bs.runs.Runs.Live, bs.runs.Desk.Live,
@@ -422,7 +422,7 @@ test "renaming author between rendering and storing never serves stale body or E
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
             bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
                 let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
@@ -478,7 +478,7 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
             bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { CountingPageCache(page_hits), Site(db, setup) } {
                 let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?

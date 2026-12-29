@@ -122,7 +122,7 @@ priv fn samples() -> Vec<Code> {
     for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
-        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
+        Things.Agents, .Following, .PinnedNotifications, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
         .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Names, .Assets, .Topics, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
         .TemplatePatterns, .TemplateFiles, .TemplatePointers, .TemplateSteps,
     ] { all.push(.TooMany { what, most: 50 }) }
