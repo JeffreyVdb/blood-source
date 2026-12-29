@@ -106,7 +106,7 @@ In `server/src/`, one directory per namespace:
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories, logs or artifacts are deleted or backed up
   logs/<n>/<job>.log         what a job printed, n being its number divided by 1000: batches with checksums, only ever added to
-  artifacts/<n>/<id>         an artifact that arrived whole. Its row has its size and SHA-256
+  artifacts/<n>/<id>         a complete artifact, kept until verified in S3 if a bucket was chosen
   artifacts/unfinished/<id>/ the blocks of one that is being sent. No backup has them
   packing/                   <k>/ for each repository that is being packed: links to its packs, and new ones. For the server only
   work/                      for the worker, which has a user of its own if install.sh set it up
@@ -198,6 +198,8 @@ A route that has to collect more than 1 MiB, because its body is JSON, has a lin
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
 
 **Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The task `cleanup` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
+
+**An artifact in S3.** `bs.artifacts` records a random key and destination in `artifact_objects` at finalization. This row survives a repository purge until `artifact.store` confirms remote deletion. Repository overrides and their sealed credentials live in `artifact_storage` and `artifact_buckets`. See [Actions](ACTIONS.md#artifact-storage).
 
 **A file of a job that has to go.** Triggers write it into `job_file_removals` in the transaction that ends its row, also when the whole repository goes. `Artifacts.clean` deletes it afterwards, as soon as neither a backup nor a reader holds it.
 

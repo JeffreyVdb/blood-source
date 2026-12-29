@@ -17,6 +17,7 @@ const KINDS: Partial<Record<string, { name: string; about: string }>> = {
   'actions.advance': { name: t.advance, about: t.advanceAbout },
   'actions.due': { name: t.scheduled, about: t.scheduledAbout },
   'actions.deadlines': { name: t.deadlines, about: t.deadlinesAbout },
+  'artifact.store': { name: t.artifact, about: t.artifactAbout },
 };
 
 /** One that has no words here, such as that of a newer server, goes by its own name. */

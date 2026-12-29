@@ -259,20 +259,42 @@ priv fn put_down(l: bs.store.Layout, artifact: i64, size: i64, hash: Vec<u8>) ne
 
 // Reading
 
-priv fn open_file(l: bs.store.Layout, a: Artifact) -> Reading needs { std.sys.Fs } fails { Failure } {
+priv fn open_file(l: bs.store.Layout, store: Option<bs.config.S3>, a: Artifact, head_only: bool) -> Reading
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, copenssl.Sys, bs.secrets.Vault, Turns } fails { Failure } {
     if a.is_gone || a.id <= 0 { fail Failure.NotFound }
     let path = l.artifact(a.id)
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => fail from_disk("open an artifact", e) }
+    // Open first: an open descriptor stays good after unlink. If the worker just unlinked it, its
+    // successful read-back was committed before that, so a fresh query sees the verified object.
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        e => {
+            if !a.in_bucket || !(e.kind is .NotFound) { fail from_disk("open an artifact", e) }
+            Turns.hold(a.id)
+            errdefer Turns.release(a.id)
+            // Cleanup checks the reader count only after it has seen that the artifact is gone.
+            if number(sql"SELECT count(*) FROM artifacts WHERE id = ${a.id} AND state = 'ready'")? == 0 { fail Failure.NotFound }
+            let o = object_of(a.id)? ?? fail Failure.NotFound
+            if !o.verified { fail from_disk("open an artifact", e) }
+            let remote = if head_only {
+                inspect_object(store, o, a.size)?
+                copenssl.Download.empty()
+            } else { download(store, o, a.size)? }
+            return Reading { fd: .None, remote: move remote, artifact: a.id, size: a.size.to_u64(), at: 0, hash: std.crypto.Sha256.new(), sha256: a.sha256.clone() }
+        },
+    }
     errdefer std.sys.Fs.close_quiet(move fd)
     let size = std.sys.Fs.size(fd) catch { e => fail from_disk("open an artifact", e) }
     if size != std.num.max(a.size, 0).to_u64() { fail Failure.Broken { reason: "$path has $size bytes, and it had ${a.size}." } }
-    Reading { fd: move fd, artifact: a.id, size, at: 0, hash: std.crypto.Sha256.new(), sha256: a.sha256.clone() }
+    Reading { fd: .Some(move fd), remote: copenssl.Download.empty(), artifact: a.id, size, at: 0, hash: std.crypto.Sha256.new(), sha256: a.sha256.clone() }
 }
 
-priv fn read_piece(l: bs.store.Layout, mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Fs } fails { Failure } {
+priv fn read_piece(l: bs.store.Layout, mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Fs, copenssl.Sys } fails { Failure } {
     if r.at >= r.size { return 0 }
     let had = into.len()
-    let n = std.sys.Fs.read_at(r.fd, r.at, std.num.min(most, r.size - r.at), mut into) catch { e => fail from_disk("read an artifact", e) }
+    let n = if r.fd is .Some(fd) {
+        std.sys.Fs.read_at(fd, r.at, std.num.min(most, r.size - r.at), mut into) catch { e => fail from_disk("read an artifact", e) }
+    } else {
+        r.remote.piece(mut into, most) catch { e => fail service_error(e) }
+    }
     if n == 0 { fail Failure.Broken { reason: "${l.artifact(r.artifact)} got shorter while it was read." } }
     r.hash.update(into.view_range(had, into.len()))
     r.at += n
@@ -283,7 +305,8 @@ priv fn read_piece(l: bs.store.Layout, mut r: Reading, mut into: std.bytes.Bytes
     n
 }
 
-priv fn close_file(move r: Reading) needs { std.sys.Fs } {
-    let Reading { fd, artifact: _, size: _, at: _, hash: _, sha256: _ } = move r
-    std.sys.Fs.close_quiet(move fd)
+priv fn close_file(move r: Reading) needs { std.sys.Fs, copenssl.Sys, Turns } {
+    let Reading { fd, remote, artifact, .. } = move r
+    copenssl.Download.close(move remote)
+    if move fd is .Some(file) { std.sys.Fs.close_quiet(move file) } else { Turns.release(artifact) }
 }

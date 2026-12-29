@@ -9,6 +9,7 @@ priv struct JobFiles {
     broken: Vec<str> = [],
     /// Paths that nothing in the database belongs to.
     stray: Vec<str> = [],
+    remote: Vec<str> = [],
     logs: u64 = 0,
     artifacts: u64 = 0,
     bytes: u64 = 0,
@@ -16,16 +17,17 @@ priv struct JobFiles {
 
 priv const JOB_CHECK: str = "jobs"
 
-priv fn check_job_files(p: Patient, l: bs.store.Layout, running: bool) -> Vec<Finding> needs { Machine } {
+priv fn check_job_files(p: Patient, l: bs.store.Layout, running: bool) -> Vec<Finding> needs { Machine, copenssl.Sys } {
     // If the database cannot be read, `check_open_database` has said so.
     if (try bs.store.check_database_files(l.root)).is_err() || !((try std.sys.Fs.exists(l.database)) is .Ok(true)) { return [] }
-    let seen = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
-    if running && !(seen.missing.is_empty() && seen.broken.is_empty() && seen.stray.is_empty()) {
+    let seen = look_at_job_files(l, p.full, p.store) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
+    if running && !(seen.missing.is_empty() && seen.broken.is_empty() && seen.stray.is_empty() && seen.remote.is_empty()) {
         // One may have come or gone just now.
         std.time.sleep(std.time.millis(SETTLE_MS))
-        let again = look_at_job_files(l, p.full) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
+        let again = look_at_job_files(l, p.full, p.store) catch { std.sys.IoError { kind, path } => return [unreadable(JOB_CHECK, std.sys.io(kind, path))], csqlite.Failure { .. } => return [] }
         seen.missing.retain({ m => again.missing.contains(m) })
         seen.broken.retain({ m => again.broken.contains(m) })
+        seen.remote.retain({ m => again.remote.contains(m) })
         seen.stray.retain({ m => again.stray.contains(m) })
     }
     let out: Vec<Finding> = []
@@ -37,6 +39,10 @@ priv fn check_job_files(p: Patient, l: bs.store.Layout, running: bool) -> Vec<Fi
         out.push(problem(JOB_CHECK, "These are not what they were: ${some_of(seen.broken)}.",
             "Check the disk. A backup may have them whole, under the same paths. Copy them from there with the server stopped."))
     }
+    if !seen.remote.is_empty() {
+        out.push(problem(JOB_CHECK, "These artifacts could not be checked in S3: ${some_of(seen.remote)}.",
+            "Check the S3 settings, credentials and access to the bucket. If an object was lost, look for its file in a backup."))
+    }
     if !seen.stray.is_empty() {
         out.push(note(JOB_CHECK, "Nothing in the database belongs to these files: ${some_of(seen.stray)}.", "They only take space. If you do not miss anything, delete them. The server leaves them alone."))
     }
@@ -47,7 +53,7 @@ priv fn check_job_files(p: Patient, l: bs.store.Layout, running: bool) -> Vec<Fi
     out
 }
 
-priv fn look_at_job_files(l: bs.store.Layout, full: bool) -> JobFiles needs { Machine } fails { std.sys.IoError, csqlite.Failure } {
+priv fn look_at_job_files(l: bs.store.Layout, full: bool, store: Option<bs.config.S3>) -> JobFiles needs { Machine, copenssl.Sys } fails { std.sys.IoError, csqlite.Failure } {
     let out = JobFiles {}
     // The files first: a row is there before its file.
     let logs = numbers_below(l.logs, ".log")?
@@ -74,13 +80,26 @@ priv fn look_at_job_files(l: bs.store.Layout, full: bool) -> JobFiles needs { Ma
         // What did not arrive yet can be missing or cut.
         if k.state != "ready" { continue }
         let path = l.artifact(k.id)
-        if !std.sys.Fs.exists(path)? {
+        let remote = known.objects.get_view(k.id)
+        if remote is .Some(o) && o.verified {
+            out.artifacts += 1
+            out.bytes = std.u64.saturating_add(out.bytes, std.num.max(k.size, 0).to_u64())
+            provide { bs.secrets.Vault.In(l) } { try {
+                if full {
+                    let _ = bs.artifacts.verify_object<()>(store, o, k.size, k.sha256, { _ => .Ok(()) })?
+                } else { bs.artifacts.inspect_object(store, o, k.size)? }
+            } catch { e => out.remote.push("${artifact_words(k)} (${e.message()})") } }
+            // Until the task removes it, downloads still use this copy first.
+            if !std.sys.Fs.exists(path)? { continue }
+        } else if !std.sys.Fs.exists(path)? {
             out.missing.push(artifact_words(k))
             continue
         }
         let size = std.sys.Fs.stat(path)?.len
-        out.artifacts += 1
-        out.bytes = std.u64.saturating_add(out.bytes, size)
+        if !(remote is .Some(o) && o.verified) {
+            out.artifacts += 1
+            out.bytes = std.u64.saturating_add(out.bytes, size)
+        }
         if size.to_i64() != k.size { out.broken.push("${artifact_words(k)} (It has $size bytes, and it had ${k.size}.)") } else if full && digest(path)?.sha256 != k.sha256 {
             out.broken.push("${artifact_words(k)} (Its content has changed.)")
         }

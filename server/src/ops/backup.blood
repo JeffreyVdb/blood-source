@@ -49,7 +49,7 @@ pub struct BackupMade {
 /// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`. After that,
 /// and only then, `keep` limits how many backups of this installation stay there: see `delete_older`.
 /// Several backups may go into one directory at the same time: see `lock_target`.
-pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOptions) -> BackupMade needs { Machine } fails { Error } {
+pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOptions, store: Option<bs.config.S3> = .None) -> BackupMade needs { Machine, copenssl.Sys } fails { Error } {
     let nothing = "No backup was made."
     let begin = std.sys.Clock.now()
     let from = bs.store.Layout.new(data)
@@ -65,7 +65,7 @@ pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOp
     // Only what this call created. If that fails too, the next backup names it.
     errdefer remove_quietly(partial)
     let all = Copied {}
-    let contents = copy_all(from, target, partial, before, git, mut all)?
+    let contents = copy_all(from, target, partial, before, git, store, mut all)?
     match try bs.store.check_instance(data, contents.instance) {
         .Ok(_) => (),
         // The database is sound, and a backup of it is better than none.
@@ -118,14 +118,16 @@ pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOp
 
 /// Copies every part and answers what the copied database says about itself. No file of a repository or
 /// of a job is deleted meanwhile.
-priv fn copy_all(from: bs.store.Layout, target: str, partial: str, before: Vec<str>, git: bs.vcs.EngineOptions, mut all: Copied) -> Contents needs { Machine } fails { Error } {
+priv fn copy_all(
+    from: bs.store.Layout, target: str, partial: str, before: Vec<str>, git: bs.vcs.EngineOptions, store: Option<bs.config.S3>, mut all: Copied,
+) -> Contents needs { Machine, copenssl.Sys } fails { Error } {
     let nothing = "No backup was made."
     let held = hold_repositories(from, nothing)?
     defer if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
     let contents: Option<Contents> = .None
     for part in parts() {
         let older = if contents is .Some(c) { find_older(target, before, c.instance) } else { Option<Older>.None }
-        let done = copy_part(part, from, partial, older, git)?
+        let done = copy_part(part, from, partial, older, git, store)?
         all.files.append_move(done.files.clone())
         all.repositories += done.repositories
         all.linked += done.linked

@@ -412,6 +412,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /actions/runs/{number}/approve", 401, 403, 422, 422),
         ("POST /actions/approvals", 401, 403, 422, 422),
         ("POST /actions/runs/{number}/jobs/{place}/cancel", 401, 403, 204, 204),
+        ("PUT /actions/artifact-storage", 401, 403, 403, 422),
         ("GET /actions/trusted", 401, 403, 200, 200),
         ("PUT /actions/trusted/{username}", 401, 403, 204, 204),
         ("DELETE /actions/trusted/{username}", 401, 403, 404, 404),

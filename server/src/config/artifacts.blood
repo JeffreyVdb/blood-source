@@ -1,0 +1,90 @@
+/// The endpoint, bucket and region identify one store. Changing the credentials leaves it the same store.
+/// No Show: the two lines of the credentials file never belong in the log or the list of settings.
+namespace bs.config
+
+pub struct S3 {
+    pub host: str,
+    pub port: u16,
+    pub region_name: str,
+    pub bucket: str,
+    pub key_id: str,
+    pub secret: str,
+    pub ca_file: Option<str> = .None,
+}
+
+pub fn S3.authority(s: S3) -> str {
+    let host = if s.host.contains(":") { "[${s.host}]" } else { s.host.clone() }
+    if s.port == 443 { host } else { "$host:${s.port}" }
+}
+
+pub fn S3.destination(s: S3) -> str { "https://${s.authority()}/${s.bucket}/${s.region_name}" }
+
+priv fn read_artifact_store(mut r: Reader) -> Option<S3> needs { std.sys.Fs } {
+    let before = r.mistakes.len()
+    let enabled = take(mut r, "actions.artifact_storage", { text => match text {
+        "local" => .Ok(false), "s3" => .Ok(true), _ => .Err("Write local or s3."),
+    } }) ?? false
+    let endpoint = take(mut r, "actions.s3_endpoint", read_public_url) ?? .None
+    let region_name = take(mut r, "actions.s3_region", { text => read_words(text, 63) }) ?? ""
+    let bucket = take(mut r, "actions.s3_bucket", { text => read_words(text, 63) }) ?? ""
+    let file = take(mut r, "actions.s3_credentials_file", read_optional_path) ?? .None
+    let ca_file = take(mut r, "actions.s3_ca_file", read_optional_path) ?? .None
+    if r.mistakes.len() > before { return .None }
+    if !enabled {
+        if endpoint.is_some() || region_name != "" || bucket != "" || file.is_some() || ca_file.is_some() {
+            r.mistakes.push("Set actions.artifact_storage to s3 to use the S3 settings.")
+        }
+        return .None
+    }
+    let url = (try std.url.parse(endpoint ?? "")).ok()
+    if !(url is .Some(u) && u.scheme == "https" && (u.port ?? 443) > 0) {
+        r.mistakes.push("actions.s3_endpoint must be an HTTPS address without a path.")
+    }
+    if !s3_word(region_name, false) { r.mistakes.push("actions.s3_region must name a region, such as us-west-004.") }
+    if bucket.len() < 3 || !s3_word(bucket, true) { r.mistakes.push("actions.s3_bucket must name a bucket using letters, digits, dots and hyphens.") }
+    let .Some(keys) = credentials(file ?? "") else {
+        r.mistakes.push("actions.s3_credentials_file must name a private file (mode 0600) with the key ID on the first line and secret key on the second.")
+        return .None
+    }
+    let .Some(u) = url else { return .None }
+    let host = if u.host.starts_with("[") && u.host.ends_with("]") { u.host[1..u.host.len() - 1].clone() } else { u.host.clone() }
+    .Some(S3 { host, port: u.port ?? 443, region_name, bucket, key_id: keys.0.clone(), secret: keys.1.clone(), ca_file })
+}
+
+pub fn s3_word(text: str, dots: bool) -> bool {
+    if text == "" || !std.text.is_ascii_alnum(text.byte(0)) || !std.text.is_ascii_alnum(text.byte(text.len() - 1)) || text.contains("..") { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && !(dots && c == '.') { return false }
+    }
+    true
+}
+
+priv fn credentials(path: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    if path == "" { return .None }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return .None
+    if st.kind != .File || st.mode.to_u32() & 63 != 0 || st.len == 0 || st.len > 4096 { return .None }
+    let body = std.bytes.Bytes.new()
+    while body.len() <= st.len {
+        let n = std.sys.Fs.read_some_max(fd, mut body, 4096) ?? return .None
+        if n == 0 { break }
+    }
+    if body.len() != st.len { return .None }
+    let lines = (body.to_str() ?? return .None).lines()
+    if lines.len() != 2 || !s3_key_id(lines[0]) || !s3_secret(lines[1]) { return .None }
+    .Some((lines[0].clone(), lines[1].clone()))
+}
+
+/// An opaque identifier in the Credential field, before the slash that begins its scope.
+pub fn s3_key_id(text: str) -> bool {
+    if text == "" { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' && c != '_' { return false }
+    }
+    true
+}
+
+pub fn s3_secret(text: str) -> bool { text != "" && is_visible(text) && !text.contains(" ") }

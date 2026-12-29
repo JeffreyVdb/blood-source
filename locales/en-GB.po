@@ -7394,7 +7394,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.transferWhatStays"
-msgid "Its webhooks stay, and go on telling the same addresses what happens here."
+msgid "Its webhooks stay, and go on telling the same addresses what happens here. New artifacts use the server default. Existing artifacts stay in their buckets and the new owner can still download and delete them."
 msgstr ""
 
 #. In the dialog.
@@ -13932,6 +13932,16 @@ msgctxt "background-work.deadlinesAbout"
 msgid "Ends jobs whose runner is gone or that take too long, and runs that waited too long."
 msgstr ""
 
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.artifact"
+msgid "Manage an artifact in S3"
+msgstr ""
+
+#. Below background-work.artifact, what the task does.
+msgctxt "background-work.artifactAbout"
+msgid "Uploads an artifact and checks the copy, or removes it from the bucket after deletion or expiry."
+msgstr ""
+
 #. Title of the page with everything that somebody has to do.
 msgctxt "waiting.title"
 msgid "Waiting for you"
@@ -13943,7 +13953,7 @@ msgid "Repositories offered to you"
 msgstr ""
 
 msgctxt "waiting.offersAbout"
-msgid "A repository that you accept moves to its new owner with everything in it. From then on, the new owner decides about it."
+msgid "A repository that you accept moves to its new owner with everything in it. New artifacts use the server default. The former owner still controls any bucket they used for older artifacts."
 msgstr ""
 
 #. {person} and {name} are accounts.
@@ -17086,6 +17096,171 @@ msgstr ""
 #. Said for a moment.
 msgctxt "repository-settings.isNotTrusted"
 msgid "Runs of {name} need an approval again."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.storage"
+msgid "Artifact storage"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.storageAbout"
+msgid "Choose where to keep new artifacts from this repository. Existing artifacts stay where they are."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.useDefault"
+msgid "Use the server default"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.onDisk"
+msgid "On this server"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.inBucket"
+msgid "In an S3-compatible bucket"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.localStorage"
+msgid "Keep artifacts on this server"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.ownBucket"
+msgid "Use your own S3-compatible bucket"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.bucketHelp"
+msgid "Use a private bucket. Give the key permission to read, write and delete objects under artifacts/."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.endpoint"
+msgid "S3 endpoint"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.endpointHint"
+msgid "Use the public HTTPS address without the bucket name."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.region"
+msgid "Region"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.bucket"
+msgid "Bucket name"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.keyId"
+msgid "Access key ID"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.secretKey"
+msgid "Secret access key"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.showKey"
+msgid "Show the secret key"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.credentialsHint"
+msgid "Blood Source encrypts the keys. Enter both keys each time you save the bucket settings."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.needEndpoint"
+msgid "Enter an HTTPS address for the bucket service."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.needRegion"
+msgid "Enter the region of the bucket."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.needBucket"
+msgid "Enter the bucket name."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.needKeyId"
+msgid "Enter the access key ID."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.needSecret"
+msgid "Enter the secret access key."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.storageSaved"
+msgid "Artifact storage settings saved."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.olderBuckets"
+msgid "Keys for older artifacts"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.olderBucketsAbout"
+msgid "These buckets still hold artifacts from this repository. Replacing a key here leaves the destination for new uploads unchanged."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.olderBucket"
+msgid "Bucket"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.replaceKeys"
+msgid "Replace keys"
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.keysReplaced"
+msgid "The bucket keys have been replaced."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.missingDestination"
+msgid "Choose a bucket that still holds artifacts."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.badEndpoint"
+msgid "Use a public HTTPS address without a path, query or fragment."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.badRegion"
+msgid "Check the region name with your storage provider."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.badBucket"
+msgid "Enter a bucket name with 3 to 63 letters, digits, dots or hyphens."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.badKeyId"
+msgid "Check the access key ID for spaces or unsupported characters."
+msgstr ""
+
+#. Repository settings, under Actions.
+msgctxt "repository-settings.badSecret"
+msgid "Enter the secret access key without spaces or line breaks."
 msgstr ""
 
 #. A heading, about logs and files that runs left.

@@ -14,6 +14,7 @@ priv const TRUST: u32 = 7
 priv const DISTRUST: u32 = 8
 priv const JOB: u32 = 9
 priv const APPROVE_ALL: u32 = 10
+priv const STORAGE: u32 = 11
 
 /// So many runs can be approved together: as many as can wait in a repository.
 priv const MOST_TOGETHER: u64 = 100
@@ -39,6 +40,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Post, path: "$base/runs/{number}/approve", id: APPROVE },
         bs.web.Route { method: .Post, path: "$base/approvals", id: APPROVE_ALL },
         bs.web.Route { method: .Post, path: "$base/runs/{number}/jobs/{place}/cancel", id: CANCEL_JOB },
+        bs.web.Route { method: .Put, path: "$base/artifact-storage", id: STORAGE },
         bs.web.Route { method: .Get, path: "$base/trusted", id: TRUSTED },
         bs.web.Route { method: .Put, path: "$base/trusted/{username}", id: TRUST },
         bs.web.Route { method: .Delete, path: "$base/trusted/{username}", id: DISTRUST },
@@ -46,7 +48,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, match id { WORKFLOWS | BRIEF | JOB => .ReadActions, FORM | CANCEL_JOB => .WriteActions, _ => .ApproveRuns })?
+    let at = bs.web.repository_at(call, match id { WORKFLOWS | BRIEF | JOB => .ReadActions, FORM | CANCEL_JOB => .WriteActions, STORAGE => .AdminRepository, _ => .ApproveRuns })?
     let (who, repository) = (at.who.clone(), at.it.id)
     match id {
         WORKFLOWS => bs.web.reply_json(mut call, 200, bs.web.page.actions.flow_lines(who, repository)?)?,
@@ -74,6 +76,11 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         CANCEL_JOB => {
             bs.web.from_work(try bs.actions.Actions.cancel_job(who, repository, bs.web.number(call, "number")?, bs.web.number(call, "place")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        STORAGE => {
+            let input = bs.web.read_json<bs.artifacts.StorageInput>(mut call)?
+            bs.web.from_work(try bs.artifacts.Artifacts.set_storage(who, repository, input))?
             bs.web.reply_nothing(mut call)?
         },
         TRUSTED => bs.web.reply_json(mut call, 200, trusted(who, repository)?)?,

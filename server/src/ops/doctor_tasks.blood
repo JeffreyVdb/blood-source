@@ -44,6 +44,11 @@ priv fn look_at_tasks(path: str, running: bool, now: i64) -> Vec<Finding> needs 
             if failed > shown.len().to_i64() {
                 out.push(problem(TASK_CHECK, "$failed tasks failed. Only the latest are listed here.", "\"blood-source tasks list --failed\" shows all of them."))
             }
+            let retrying = sql"SELECT count(*) FROM tasks WHERE kind = ${bs.artifacts.STORE} AND state = 'waiting' AND last_error <> ''".scalar<i64>()?
+            if retrying > 0 {
+                out.push(problem(TASK_CHECK, "The server is retrying ${count_of(retrying.to_u64(), "S3 transfer", "S3 transfers")} after an error.",
+                    "Check the bucket and the credentials. See \"blood-source tasks list\" for the tasks."))
+            }
             // Without a server, nothing is done in time, and that is no surprise.
             if running && late.due_at is .Some(at) {
                 out.push(problem(TASK_CHECK,

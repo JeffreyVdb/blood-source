@@ -746,6 +746,7 @@ static int look_up(const char *host, const char *port, int64_t deadline, int64_t
 struct connection {
     int fd;
     int64_t deadline;
+    uint32_t idle_ms;
     SSL_CTX *ctx;
     SSL *ssl; /* NULL without TLS */
     BIO *in, *out; /* belong to ssl */
@@ -805,13 +806,19 @@ static int connect_any(const char *host, const char *port, int64_t deadline, int
     return fail_errno(COS_CONNECT, "cannot connect", error);
 }
 
+static int64_t wait_until(const struct connection *c) {
+    if (!c->idle_ms) return c->deadline;
+    int64_t idle = now_ms() + c->idle_ms;
+    return idle < c->deadline ? idle : c->deadline;
+}
+
 static int send_all(struct connection *c, const uint8_t *data, size_t len) {
     for (size_t at = 0; at < len;) {
         ssize_t sent = send(c->fd, data + at, len - at, MSG_NOSIGNAL);
         if (sent > 0) {
             at += (size_t)sent;
         } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!wait_for(c->fd, POLLOUT, c->deadline)) return fail_with(COS_TIMEOUT, "the server read too slowly");
+            if (!wait_for(c->fd, POLLOUT, wait_until(c))) return fail_with(COS_TIMEOUT, "the server read too slowly");
         } else if (sent == 0 || errno != EINTR) {
             return fail_errno(COS_CUT, "the connection was lost", sent == 0 ? EPIPE : errno);
         }
@@ -822,7 +829,7 @@ static int send_all(struct connection *c, const uint8_t *data, size_t len) {
 /* Waits for something and receives it. The number of bytes, 0 at the end, or a failure below zero. */
 static int64_t receive(struct connection *c, uint8_t *out, size_t cap) {
     for (;;) {
-        if (!wait_for(c->fd, POLLIN, c->deadline)) return -fail_with(COS_TIMEOUT, "the server did not answer in time");
+        if (!wait_for(c->fd, POLLIN, wait_until(c))) return -fail_with(COS_TIMEOUT, "the server did not answer in time");
         ssize_t got = recv(c->fd, out, cap, 0);
         if (got >= 0) return got;
         if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
@@ -895,6 +902,35 @@ static int is_host(const char *host, size_t len) {
 static int is_address(const char *host) {
     uint8_t space[sizeof(struct in6_addr)];
     return inet_pton(AF_INET, host, space) == 1 || inet_pton(AF_INET6, host, space) == 1;
+}
+
+/* A caller that checked addresses supplies the full list. Never resolve a name here. As in
+ * connect_any, no one TCP attempt gets the entire remaining time while there are others. */
+static int connect_pinned(const uint8_t *list, size_t len, const char *port, int64_t deadline, int *fd) {
+    int count = 1, error = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (list[i] == ',' && ++count > 64) return fail_with(COS_USAGE, "too many addresses");
+    }
+    for (size_t at = 0; at < len; count--) {
+        char place[INET6_ADDRSTRLEN];
+        size_t end = at;
+        while (end < len && list[end] != ',') end++;
+        if (end == at || end - at >= sizeof place || memchr(list + at, 0, end - at)) return fail_with(COS_USAGE, "this is not an address");
+        memcpy(place, list + at, end - at);
+        place[end - at] = 0;
+        struct addrinfo *a = NULL;
+        if (!is_address(place) || resolve(place, port, AI_NUMERICHOST, &a) != 0) return fail_with(COS_USAGE, "this is not an address");
+        int64_t now = now_ms();
+        if (now < deadline) {
+            *fd = connect_one(a, now + (deadline - now) / count + 1);
+            error = errno;
+        }
+        freeaddrinfo(a);
+        if (*fd >= 0) return COS_OK;
+        if (now_ms() >= deadline) return fail_with(COS_TIMEOUT, "the server did not accept the connection in time");
+        at = end + 1;
+    }
+    return fail_errno(COS_CONNECT, "cannot connect", error);
 }
 
 /* Everything that has to be right before the first byte is sent. */
@@ -1018,11 +1054,11 @@ int64_t cos_look_up(const uint8_t *host, size_t host_len, uint32_t limit_ms, int
 
 /* Connects to `host`, and with `secure` checks that it is who it says. Everything on this connection
  * has to be done within `limit_ms` from now, and connecting within `connect_ms`. `address` is where to
- * connect to if the caller has chosen that, as a plain address. Then nobody is asked for the name. An
+ * connect to if the caller has chosen that, as comma-separated IP addresses. Then nobody is asked for the name. An
  * empty `ca_file` means the authorities of the system. */
 int32_t cos_open(const uint8_t *host, size_t host_len, const uint8_t *address, size_t address_len, uint32_t port, int32_t secure,
-                 const uint8_t *ca_file, size_t ca_len, uint32_t connect_ms, uint32_t limit_ms, uint64_t *handle) {
-    char name[MAX_HOST + 1], place[INET6_ADDRSTRLEN], service[8], path[PATH_MAX];
+                 const uint8_t *ca_file, size_t ca_len, uint32_t connect_ms, uint32_t limit_ms, uint32_t idle_ms, uint64_t *handle) {
+    char name[MAX_HOST + 1], service[8], path[PATH_MAX];
     int64_t begin = now_ms();
     int64_t deadline = begin + limit_ms, connected = begin + (connect_ms < limit_ms ? connect_ms : limit_ms);
     *handle = 0;
@@ -1034,10 +1070,6 @@ int32_t cos_open(const uint8_t *host, size_t host_len, const uint8_t *address, s
     memcpy(name, host, host_len);
     name[host_len] = 0;
     if (strchr(name, ':') && !is_address(name)) return fail_with(COS_USAGE, "this is not a host name");
-    if (address_len >= sizeof place) return fail_with(COS_USAGE, "this is not an address");
-    memcpy(place, address, address_len);
-    place[address_len] = 0;
-    if (address_len && !is_address(place)) return fail_with(COS_USAGE, "this is not an address");
     if (ca_len) memcpy(path, ca_file, ca_len);
     path[ca_len] = 0;
     snprintf(service, sizeof service, "%u", port);
@@ -1045,8 +1077,9 @@ int32_t cos_open(const uint8_t *host, size_t host_len, const uint8_t *address, s
     if (!c) return fail_with(COS_FAILED, "out of memory");
     c->fd = -1;
     c->deadline = deadline;
+    c->idle_ms = idle_ms;
     code = secure ? prepare(c, name, ca_len ? path : NULL) : COS_OK;
-    if (code == COS_OK) code = connect_any(address_len ? place : name, service, connected, &c->fd);
+    if (code == COS_OK) code = address_len ? connect_pinned(address, address_len, service, connected, &c->fd) : connect_any(name, service, connected, &c->fd);
     if (code == COS_OK && secure) code = shake_hands(c);
     if (code != COS_OK) {
         char first[MESSAGE_SIZE];

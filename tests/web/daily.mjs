@@ -55,6 +55,31 @@ test("sign in, read private code and an issue, merge, save settings, publish, wr
     await field("Description").fill("Pump and valve");
     await page.getByRole("region", { name: "About this repository" }).getByRole("button", { name: "Save" }).click();
     await text("The settings are saved.");
+
+    await page.goto("/ada/engine/settings/actions");
+    const storage = page.getByRole("region", { name: "Artifact storage" });
+    const saveStorage = () => storage.getByRole("button", { name: "Save" }).click();
+    await storage.getByRole("radio", { name: /Use your own S3-compatible bucket/ }).check();
+    await field("S3 endpoint").fill("https://s3.us-west-004.backblazeb2.com");
+    await field("Region").fill("us-west-004");
+    await field("Bucket name").fill("private-builds");
+    await field("Access key ID").fill("example-id");
+    await field("Secret access key").fill("example-secret");
+    await saveStorage();
+    await text("Artifact storage settings saved.");
+    assert.equal(await field("Secret access key").inputValue(), "");
+    await page.reload();
+    await field("Bucket name").waitFor();
+    assert.equal(await field("Bucket name").inputValue(), "private-builds");
+    assert.equal(await field("Region").inputValue(), "us-west-004");
+    assert.equal(await field("Access key ID").inputValue(), "");
+    assert.equal(await field("Secret access key").inputValue(), "");
+    await storage.getByRole("radio", { name: "Keep artifacts on this server" }).check();
+    await saveStorage();
+    await text("Artifact storage settings saved.");
+    await page.reload();
+    assert.ok(await storage.getByRole("radio", { name: "Keep artifacts on this server" }).isChecked());
+
     await page.goto("/ada/engine/releases/new");
     await page.locator("#tag").fill("v1");
     await field("Notes").fill("Valve kit");

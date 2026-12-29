@@ -23,6 +23,8 @@ pub struct Request {
     /// Where to connect to, if the caller has chosen one of [[look_up]]. `host` stays what the server has
     /// to prove, and what it is asked for.
     pub address: Option<std.sys.IpAddr> = .None,
+    /// Other approved addresses to try if the TCP connection to `address` fails.
+    pub alternatives: Vec<std.sys.IpAddr> = [],
     pub port: u16 = 443,
     /// Path and query, such as `/token`.
     pub target: str,
@@ -39,6 +41,8 @@ pub struct Limits {
     pub time_ms: u32 = 10_000,
     /// Until the server has accepted the connection. No more than `time_ms`.
     pub connect_ms: u32 = 10_000,
+    /// Also limit each wait for the other end during a long transfer. Zero uses the overall deadline.
+    pub idle_ms: u32 = 0,
     pub max_body: u64 = 262_144,
     /// For those who want the status, and of the body what can be had: once the headers are there, a body
     /// that is too large, too slow, cut or broken is no failure, and [[Reply.is_whole]] says so.
@@ -116,14 +120,18 @@ pub fn stream<E>(
     stream_reply<E>(mut source, limits, request.method == .Head, on_chunk)?
 }
 
-priv fn start_request(request: Request, ca_file: Option<str>, limits: Limits) -> u64 needs { Sys } fails { Failure } {
-    let text = head_of(request)?
+priv fn start_request(request: Request, ca_file: Option<str>, limits: Limits, length: Option<u64> = .None) -> u64 needs { Sys } fails { Failure } {
+    let text = head_of(request, length)?
     text.push_str(request.body)
     text.push_bytes(request.bytes)
     let handle: u64 = 0
     let address = if request.address is .Some(a) { a.text() } else { "" }
+    if !request.alternatives.is_empty() {
+        if address == "" || request.alternatives.len() >= MOST_ADDRESSES { fail problem(.Usage, "invalid list of addresses") }
+        address = "$address,${std.text.join([ip.text() for ip in request.alternatives], ",")}"
+    }
     let secure: i32 = if request.secure { 1 } else { 0 }
-    check(Sys.cos_open(request.host, address, request.port.to_u32(), secure, ca_file ?? "", limits.connect_ms, limits.time_ms, mut handle))?
+    check(Sys.cos_open(request.host, address, request.port.to_u32(), secure, ca_file ?? "", limits.connect_ms, limits.time_ms, limits.idle_ms, mut handle))?
     let code = Sys.cos_write(handle, text)
     if code != 0 {
         let f = failure_now(code)
@@ -142,7 +150,7 @@ priv fn is_plain(text: str) -> bool {
     true
 }
 
-priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
+priv fn head_of(r: Request, length: Option<u64> = .None) -> std.bytes.Bytes fails { Failure } {
     if !r.target.starts_with("/") || r.target.contains(" ") || !is_plain(r.target) || !is_plain(r.host) || r.host.contains(" ") {
         fail problem(.Usage, "this is not an address to ask")
     }
@@ -153,7 +161,7 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     out.push_str(" HTTP/1.1\r\nHost: $host")
     if r.port != (if r.secure { 443u16 } else { 80 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method != .Get && r.method != .Head { out.push_str("Content-Length: ${r.body.len() + r.bytes.len()}\r\n") }
+    if r.method != .Get && r.method != .Head { out.push_str("Content-Length: ${length ?? (r.body.len() + r.bytes.len())}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")

@@ -1,0 +1,153 @@
+/// Path-style S3 with Signature Version 4. Only fixed path components and a random hexadecimal name:
+/// no quoting of client input, query parameters, redirects, or addresses handed out to clients.
+namespace bs.artifacts
+
+/// Kept apart from the artifact so that even a repository purge leaves instructions for deleting the object.
+@derive(sql.Row)
+pub struct Object {
+    pub artifact_id: i64,
+    pub destination: str,
+    pub object_key: str,
+    pub verified: bool,
+    pub store_repository: Option<i64>,
+    pub store_owner: Option<i64>,
+    pub sealed: Option<Vec<u8>>,
+}
+
+pub fn objects() -> sql.Query {
+    sql"SELECT o.artifact_id, o.destination, o.object_key, o.verified, o.store_repository, o.store_owner, b.sealed FROM artifact_objects o
+        LEFT JOIN artifact_buckets b ON b.repository_id = o.store_repository AND b.owner_id = o.store_owner AND b.destination = o.destination"
+}
+
+priv const SIGNED: str = "host;x-amz-content-sha256;x-amz-date"
+priv const ALGORITHM: str = "AWS4-HMAC-SHA256"
+
+priv fn limits() -> copenssl.Limits { copenssl.Limits { time_ms: 3_600_000, idle_ms: 30_000, max_body: LARGEST.to_u64() } }
+
+priv fn service_error(e: copenssl.Failure) -> Failure {
+    .Broken { reason: "The S3 request failed (${e.kind}): ${e.why}." }
+}
+
+priv fn signed(
+    s: bs.config.S3, method: copenssl.Method, key: str, payload: str, at: std.time.Timestamp,
+) -> copenssl.Request needs { copenssl.Sys } fails { copenssl.Failure } {
+    let verb = match method { .Put => "PUT", .Get => "GET", .Head => "HEAD", .Delete => "DELETE", _ => fail copenssl.Failure { kind: .Usage, why: "unsupported S3 method" } }
+    let path = "/${s.bucket}/artifacts/$key"
+    let seconds = std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }
+    let stamp = std.time.format_rfc3339(seconds).replace("-", "").replace(":", "")
+    let date = stamp.split("T").get_cloned(0) ?? ""
+    let scope = "$date/${s.region_name}/s3/aws4_request"
+    let headers = "host:${s.authority()}\nx-amz-content-sha256:$payload\nx-amz-date:$stamp\n"
+    let canonical = "$verb\n$path\n\n$headers\n$SIGNED\n$payload"
+    let hash = std.enc.hex_str(copenssl.sha256(std.bytes.of_str(canonical))?)
+    let message = "$ALGORITHM\n$stamp\n$scope\n$hash"
+    let day_key = copenssl.hmac_sha256(std.bytes.of_str("AWS4${s.secret}"), std.bytes.of_str(date))?
+    let zone_key = copenssl.hmac_sha256(day_key, std.bytes.of_str(s.region_name))?
+    let service_key = copenssl.hmac_sha256(zone_key, b"s3")?
+    let signing_key = copenssl.hmac_sha256(service_key, b"aws4_request")?
+    let signature = std.enc.hex_str(copenssl.hmac_sha256(signing_key, std.bytes.of_str(message))?)
+    let authorization = "$ALGORITHM Credential=${s.key_id}/$scope, SignedHeaders=$SIGNED, Signature=$signature"
+    copenssl.Request {
+        method, host: s.host.clone(), port: s.port, target: path,
+        headers: [("x-amz-content-sha256", payload.clone()), ("x-amz-date", stamp), ("Authorization", authorization)],
+    }
+}
+
+priv fn at_store(store: Option<bs.config.S3>, o: Object) -> bs.config.S3 needs { bs.secrets.Vault } fails { Failure } {
+    let wrong = Failure.Broken { reason: "The S3 settings do not match the stored location of artifact ${o.artifact_id}." }
+    if !bs.store.is_sha256(o.object_key) { fail wrong }
+    let .Some(repository) = o.store_repository else {
+        if store is .Some(s) && s.destination() == o.destination { return s.clone() }
+        fail wrong
+    }
+    let owner = o.store_owner ?? fail wrong
+    let sealed = o.sealed ?? fail wrong
+    let plain = bs.secrets.Vault.unseal(sealed, "artifact-bucket/$repository/$owner/${o.destination}") catch { e => fail Failure.Broken { reason: e.reason } }
+    let keys = plain.split("\n")
+    if keys.len() != 2 { fail wrong }
+    let b = bucket_at(o.destination) ?? fail wrong
+    let s = repository_store(b, keys[0], keys[1]) catch { _ => fail wrong }
+    if s.destination() != o.destination { fail wrong }
+    s
+}
+
+priv fn request(s: bs.config.S3, o: Object, method: copenssl.Method, payload: str = "") -> copenssl.Request needs { copenssl.Sys, std.sys.Clock } fails { Failure } {
+    let hash = if payload == "" { std.enc.hex_str(std.crypto.sha256(b"")) } else { payload.clone() }
+    let req = signed(s, method, o.object_key, hash, std.sys.Clock.wall()) catch { e => fail service_error(e) }
+    if o.store_owner is .Some(owner) {
+        let found = copenssl.look_up(s.host, 10_000, owner) catch { e => fail service_error(e) }
+        if found.is_empty() || found.any({ ip => bs.hooks.is_internal(ip) }) { fail Failure.Broken { reason: "The S3 endpoint must have only public addresses." } }
+        req.address = found.get_cloned(0)
+        req.alternatives = found.slice(1, found.len())
+    }
+    req
+}
+
+priv fn upload_object(
+    s: bs.config.S3, o: Object, path: str, size: i64, hash: str,
+) needs { std.sys.Fs, std.sys.Clock, copenssl.Sys, bs.vcs.Engine } fails { Failure } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => fail from_disk("open an artifact", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch { e => fail from_disk("inspect an artifact", e) }
+    if st.kind != .File || size < 0 || size > LARGEST || size.to_u64() != st.len || !bs.store.is_sha256(hash) {
+        fail Failure.Broken { reason: "The local file for artifact ${o.artifact_id} does not match its row." }
+    }
+    let put = request(s, o, .Put, hash)?
+    let reply = copenssl.put_file(put, s.ca_file, .{ time_ms: 3_600_000, idle_ms: 30_000 }, fd, st.len, || bs.vcs.Engine.is_halted()) catch {
+        std.sys.IoError { kind, .. } => fail from_disk("read an artifact", std.sys.io(kind, path)),
+        e => fail service_error(e),
+    }
+    if reply.status != 200 { fail Failure.Broken { reason: "S3 refused the upload of artifact ${o.artifact_id} (HTTP ${reply.status})." } }
+}
+
+priv fn delete_object(s: bs.config.S3, o: Object) needs { std.sys.Clock, copenssl.Sys } fails { Failure } {
+    let remove = request(s, o, .Delete)?
+    let reply = copenssl.send(remove, s.ca_file, .{}) catch { e => fail service_error(e) }
+    if reply.status != 204 && reply.status != 200 && reply.status != 404 {
+        fail Failure.Broken { reason: "S3 refused to delete artifact ${o.artifact_id} (HTTP ${reply.status})." }
+    }
+}
+
+priv fn download(store: Option<bs.config.S3>, o: Object, size: i64) -> copenssl.Download needs { std.sys.Clock, copenssl.Sys, bs.secrets.Vault } fails { Failure } {
+    if size < 0 || size > LARGEST { fail Failure.Broken { reason: "Artifact ${o.artifact_id} has an invalid size." } }
+    let s = at_store(store, o)?
+    let get = request(s, o, .Get)?
+    copenssl.download(get, s.ca_file, limits(), size.to_u64()) catch { e => fail service_error(e) }
+}
+
+/// For a quick check without reading the whole object.
+pub fn inspect_object(store: Option<bs.config.S3>, o: Object, size: i64) needs { std.sys.Clock, copenssl.Sys, bs.secrets.Vault } fails { Failure } {
+    let s = at_store(store, o)?
+    let head = request(s, o, .Head)?
+    let reply = copenssl.send(head, s.ca_file, .{}) catch { e => fail service_error(e) }
+    if reply.status != 200 || reply.header("content-length") != .Some("$size") {
+        fail Failure.Broken { reason: "S3 did not confirm the size of artifact ${o.artifact_id} (HTTP ${reply.status})." }
+    }
+}
+
+/// For read-back after PUT, a full check, or a backup. A backup can distinguish a damaged object from a full destination disk.
+pub fn verify_object<E>(
+    store: Option<bs.config.S3>, o: Object, size: i64, sha256: str,
+    accept: |view [u8]| -> Result<(), E> from { accept },
+) -> Result<(), E> needs { std.sys.Clock, copenssl.Sys, bs.secrets.Vault } fails { Failure } {
+    let source = download(store, o, size)?
+    let result = try through(mut source, sha256, accept)
+    copenssl.Download.close(move source)
+    match move result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+priv fn through<E>(
+    mut source: copenssl.Download, expected: str, accept: |view [u8]| -> Result<(), E> from { accept },
+) -> Result<(), E> needs { copenssl.Sys } fails { Failure } {
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.new()
+    loop {
+        piece.clear()
+        let n = source.piece(mut piece, PIECE) catch { e => fail service_error(e) }
+        if n == 0 { break }
+        hash.update(piece)
+        if accept(piece.view_of()) is .Err(e) { return .Err(e) }
+    }
+    if std.enc.hex_str(hash.finish()) != expected { fail Failure.Broken { reason: "The SHA-256 of the S3 object does not match the artifact." } }
+    .Ok(())
+}

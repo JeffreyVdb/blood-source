@@ -13,6 +13,10 @@ blood-source backup /srv/backup
 
 Run it as the user who runs the server. If your data is not in `/var/lib/blood-source` and your configuration file does not say where, add `--data DIR`.
 
+**S3 artifacts.** Run backup and doctor with the same settings as the server. A backup reads remote objects and checks their length and SHA-256. It reuses a verified copy from the previous backup when possible. Allow for download charges and enough space for every artifact. An unavailable object without a good local or previous copy makes the backup damaged. Check the report before relying on it. A normal `doctor` asks S3 for the size, while `doctor --full` downloads the contents.
+
+Verification and restore work without the original bucket. Restored artifacts live on disk. Restore clears their links to S3 and pending uploads and deletions so the restored server cannot remove the original objects. Repository settings for future uploads stay in the database with their encrypted keys. The server configuration and its credentials file must be supplied separately.
+
 This makes a new directory, named after the time in UTC:
 
 ```

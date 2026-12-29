@@ -336,7 +336,7 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Setting up a runner takes over nothing.** What has one of its names already stops it, and removal only takes what a record or the thing itself shows to be from setup.
 - **A unit of root watches the rules** that keep jobs away from the machine, and stops all jobs while any part is missing. The account of the runner cannot start them again.
-- **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
+- **Artifacts are kept on the server or in an S3 bucket, caches on the runner's machine.** Losing a cache only costs time.
 - **Artifacts and logs have their own files**, not the store of large files: they go when their days are over, and that store keeps what nobody uses for 30 days more.
 - **Our own CI** uses [the same workflows](CI.md#on-our-own-runner) for pull request checks and sanitizers. The three runner suites need GitHub or a local check. Run arm64 jobs only where a native runner is available.
 - **Backups have format 5** since logs and artifacts are in them. Older versions of Blood Source cannot restore them.
