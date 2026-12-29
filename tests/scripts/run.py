@@ -186,6 +186,7 @@ signal.pause()
     def test_local_check_routing_and_vm_gating(self):
         sys.path.insert(0, str(ROOT / "scripts/lib"))
         import check_local
+        saved = {k: os.environ.pop(k) for k in ("CHECK_DATE", "CHECK_VM", "EXTERNAL_SUITES") if k in os.environ}
         try:
             self.assertFalse(check_local.needs_vm(["web/src/App.tsx", "server/src/web/issues.blood"]))
             self.assertTrue(check_local.needs_vm(["install.sh"]))
@@ -201,6 +202,7 @@ signal.pause()
             self.assertEqual(check_local.parse_args(["--inside", "--vm"]), (True, "full", "on"))
             self.assertEqual(check_local.parse_args(["--no-vm"]), (False, "full", "off"))
         finally:
+            os.environ.update(saved)
             sys.path.remove(str(ROOT / "scripts/lib"))
 
     def test_pack_web_preserves_mtime_when_unchanged(self):
