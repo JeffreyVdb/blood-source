@@ -104,7 +104,7 @@ if [ ! -x "$toolchain/blood" ]; then
         case $(host_target) in linux-x64) machine=linux-x86_64 ;; *) machine=linux-arm64 ;; esac
         sum=$(awk -v v="$version" -v m="$machine" '$1 == v && $2 == m { print $3 }' "$root/scripts/blood.lock")
         [ -n "$sum" ] || die "scripts/blood.lock has no Blood $version for $machine"
-        archive=$build_dir/downloads/blood-$version-$machine.tar.gz
+        archive=$downloads_dir/blood-$version-$machine.tar.gz
         fetch "$sum" "$archive" \
             "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$machine.tar.gz"
         mkdir -p "$HOME/.blood/toolchains"
@@ -124,12 +124,12 @@ licences=https://raw.githubusercontent.com/spdx/license-list-data/$list_tag
 # GitHub refuses some of many small requests at times. The hashes make any source as good as another.
 licences_mirror=https://cdn.jsdelivr.net/gh/spdx/license-list-data@$list_tag
 # Fast path when all cached licence files already match their expected SHA-256.
-if ! awk -v dir="$build_dir/downloads/licences" '!/^#/ && NF == 2 {
+if ! awk -v dir="$downloads_dir/licences" '!/^#/ && NF == 2 {
     n = split($2, parts, "/"); printf "%s  %s/%s\n", $1, dir, parts[n]
 }' "$root/scripts/licences.lock" | sha256sum --check --status 2>/dev/null; then
     jobs=()
     while read -r sum path; do
-        fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
+        fetch "$sum" "$downloads_dir/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
         jobs+=("$!")
         if [ "${#jobs[@]}" -eq 10 ]; then
             for job in "${jobs[@]}"; do wait "$job"; done
@@ -145,20 +145,33 @@ fi
 write_build_info
 "$root/scripts/pack-helper"
 "$root/scripts/pack-installer"
-if [ "$web" = yes ]; then build_web; fi
+if [ "$web" = yes ]; then
+    build_web
+elif [ ! -f "$root/server/generated/web.inc" ]; then
+    pack_empty_web
+fi
 
 # --- Checkers ---
 
 if [ "$tools" = yes ]; then
-    mkdir -p "$build_dir/tools"
+    mkdir -p "$build_dir/tools" "$cache_dir/tools"
     while read -r name machine sum url; do
         [ "$machine" = "$(uname -m)" ] || continue
-        archive=$build_dir/downloads/$(basename "$url")
-        fetch "$sum" "$archive" "$url"
-        member=$(tar --list --gzip --file "$archive" | grep -E "(^|/)$name\$")
-        tar --extract --gzip --to-stdout --file "$archive" "$member" > "$build_dir/tools/$name.new"
-        chmod +x "$build_dir/tools/$name.new"
-        mv "$build_dir/tools/$name.new" "$build_dir/tools/$name"
+        cached=$cache_dir/tools/$name-$machine-$sum
+        if [ ! -x "$cached" ]; then
+            (
+                flock 9
+                if [ ! -x "$cached" ]; then
+                    archive=$downloads_dir/$(basename "$url")
+                    fetch "$sum" "$archive" "$url"
+                    member=$(tar --list --gzip --file "$archive" | grep -E "(^|/)$name\$")
+                    tar --extract --gzip --to-stdout --file "$archive" "$member" > "$cached.$$"
+                    chmod +x "$cached.$$"
+                    mv "$cached.$$" "$cached"
+                fi
+            ) 9>"$cache_dir/tools/.lock"
+        fi
+        ln -sfn "$cached" "$build_dir/tools/$name"
     done < <(grep -v '^#' "$root/scripts/tools.lock")
 fi
 
