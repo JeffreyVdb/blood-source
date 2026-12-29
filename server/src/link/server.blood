@@ -384,7 +384,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
         let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
     }
     let Waiting { fd, decoder, .. } = move w
-    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } | .Worker(_) => 2 }
+    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } | .Worker(_) | .Import => 2 }
     let job = Job { fd, decoder, asked, place }
     let sent = match to {
         0 => hub.sessions.send(move job),
@@ -432,7 +432,7 @@ priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         let Job { fd, decoder, asked, place } = move job
         std.sys.Net.set_nonblocking(fd, true) ?? ()
-        let idle_ms = if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
+        let idle_ms = if asked is .Import { 120000u64 } else if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
         let stream = new_stream(move fd, move decoder, state, place, idle_ms)
         let done = try answer(stream, asked, ssh_user)
         if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }
@@ -462,6 +462,18 @@ priv fn answer(stream: Stream, asked: Asked, ssh_user: str) -> Option<u8> needs 
         .Keys(k) => answer_keys(stream, k, ssh_user)?,
         .Session(s) => return .Some(answer_session(stream, s)?),
         .Hook(h) => answer_hook(stream, h)?,
+        .Import => {
+            let busy = stream.state.with { st => st.importing.swap(1, .SeqCst) }
+            if busy != 0 {
+                refuse(stream, "Another import is running.")?
+                return .None
+            }
+            defer { stream.state.with { st => st.importing.store(0, .SeqCst) } }
+            match try Admin.receive(stream) {
+                .Ok(_) => send_frame(stream, .Answer, [])?,
+                .Err(e) => refuse(stream, e.message)?,
+            }
+        },
         .Admin { text } => match try Admin.answer(text) {
             .Ok(said) => if said.len() <= MOST { send_frame(stream, .Answer, std.bytes.of_str(said))? } else { refuse(stream, "The answer is too long.")? },
             .Err(e) => refuse(stream, e.message)?,

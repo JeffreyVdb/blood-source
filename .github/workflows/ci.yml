@@ -7,6 +7,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -70,6 +71,8 @@ jobs:
       - run: scripts/ci-prepare
       - run: scripts/setup --tools --no-web
       - run: scripts/check parts format shell workflows vendor lock colors texts web notices build binary smoke
+      - if: github.event_name == 'workflow_dispatch'
+        run: tests/import/servers.py --binary build/linux-x64/blood-source
       - run: scripts/build-helpers
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -310,7 +313,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: git crash merges logs ops link oidc store repositories
+      EXTERNAL_SUITES: git crash merges logs ops import compare_import link oidc store repositories
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

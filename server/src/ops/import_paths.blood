@@ -1,0 +1,153 @@
+/// Only local paths below --from. Never trust an absolute host path from app.ini.
+namespace bs.ops
+
+@derive(Eq)
+priv struct OldPaths {
+    database: str = "data/gitea.db",
+    repositories: str = "git/repositories",
+    default_root: bool = false,
+    lfs: str = "git/lfs",
+    attachments: str = "data/attachments",
+    visibility: str = "No app.ini. REQUIRE_SIGNIN_VIEW is unknown. Keep all repositories private.",
+    public_allowed: bool = false,
+}
+
+priv fn old_directory(value: str) -> str {
+    let n = value.len()
+    while n > 1 && value.byte(n - 1) == '/' { n -= 1 }
+    value[0..n].clone() // slice: only trailing ASCII slashes removed
+}
+
+priv fn local_path(value: str, base: str) -> str fails { Error } {
+    let path = old_directory(value)
+    let prefix = if base == "/" { "/" } else { "$base/" }
+    if path.starts_with("/") && base.starts_with("/") && path.starts_with(prefix) {
+        // slice: the prefix ends with an ASCII slash.
+        path = path[prefix.len()..].clone()
+    }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." || part.contains("%") || part.contains("\u{24}") || part.contains("\\")
+            || part.contains("\"") || part.contains("`") || part.contains("'") || bs.system.has_invisible(part) {
+            fail import_error("A storage path cannot be resolved safely below --from.")
+        }
+    }
+    path
+}
+
+priv fn work_path(value: str, base: str, work: str) -> str fails { Error } {
+    if value.starts_with("/") || work == base { return local_path(value, base)? }
+    if !work.starts_with("/") { fail import_error("Cannot resolve a relative path with a relative WORK_PATH.") }
+    local_path("$work/$value", base)?
+}
+
+priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths needs { Disk } fails { Error } {
+    let buf = std.bytes.Bytes.zeroed(262144)
+    let n = match config {
+        .Some(path) => Disk.import_read(-1, path, mut buf.slice_mut(0, buf.len())),
+        .None => Disk.import_read(root, "custom/conf/app.ini", mut buf.slice_mut(0, buf.len())),
+    }
+    let paths = OldPaths {}
+    if anonymous {
+        paths.public_allowed = true
+        paths.visibility = "REQUIRE_SIGNIN_VIEW absent. Operator confirmed anonymous viewing. Review public repositories."
+    }
+    if n == -2 && config is .None { return paths }
+    let bad = import_error("Cannot read the old app.ini as a local SQLite configuration.")
+    if n < 0 { fail bad }
+    let text = std.bytes.to_str(buf.view_range(0, n.to_u64())) catch { _ => fail bad }
+    if text.starts_with("\u{feff}") || text.contains("\u{0}") {
+        fail import_error("Cannot interpret app.ini with a byte order mark or NUL.")
+    }
+    if !anonymous { paths.visibility = "REQUIRE_SIGNIN_VIEW absent from app.ini. Keep all repositories private." }
+    let section = ""
+    let base = "/var/lib/gitea"
+    let settings: std.Map<str, str> = std.Map.new()
+    for line in text.split("\n") {
+        let field = line.trim()
+        if field == "" || field.starts_with(";") || field.starts_with("#") { continue }
+        if field.contains("\"\"\"") || field.contains("\u{27}\u{27}\u{27}") || field.contains("```") || field.ends_with("\\") {
+            fail import_error("Multiline settings in app.ini are unsupported.")
+        }
+        if field.starts_with("[") && field.ends_with("]") {
+            // slice: the brackets are ASCII.
+            section = bs.names.key(field[1..field.len() - 1].trim())
+            if section.starts_with("include") || section == "import" {
+                fail import_error("Included configuration files in app.ini are unsupported.")
+            }
+            continue
+        }
+        let at = field.find("=") ?? fail bad
+        let name = bs.names.key(field[0..at].trim()) // slice: at is an ASCII equals sign
+        if name.starts_with("include") || name == "import" || name == "!include" {
+            fail import_error("Included configuration files in app.ini are unsupported.")
+        }
+        let key = "$section.$name"
+        let value = field[at + 1..].trim() // slice: at is an ASCII equals sign
+        if (value.starts_with("\"") && !value.ends_with("\"")) || (value.starts_with("`") && !value.ends_with("`"))
+            || (value.starts_with("'") && !value.ends_with("'")) {
+            fail import_error("Unclosed or multiline settings in app.ini are unsupported.")
+        }
+        if name == "path" && (section == "storage" || section.starts_with("storage.")) {
+            fail import_error("Inherited storage paths in app.ini are unsupported.")
+        }
+        if key == "database.db_type" && bs.names.key(value) != "sqlite3" { fail bad }
+        if key.ends_with(".storage_type") && bs.names.key(value) != "local" { fail bad }
+        if key == "database.path" || key == "repository.root" || key == "lfs.path" || key == "attachment.path"
+            || key == ".work_path" || key == "server.work_path" || key == "server.app_data_path" || key == "service.require_signin_view" {
+            if settings.contains(key) { fail bad }
+            settings.insert(key, value.clone())
+        }
+    }
+    if settings.lookup("server.app_data_path") is .Some(v) {
+        base = old_directory(v)
+        if !base.starts_with("/") { fail import_error("Use an absolute APP_DATA_PATH in the old configuration.") }
+    }
+    let work = base.clone()
+    if settings.lookup(".work_path") is .Some(v) { work = old_directory(v) }
+    if settings.lookup("server.work_path") is .Some(v) {
+        if settings.contains(".work_path") && work != old_directory(v) { fail bad }
+        work = old_directory(v)
+    }
+    // --from corresponds to APP_DATA_PATH when set, otherwise to WORK_PATH.
+    // Do not search elsewhere when a setting names a missing file.
+    let prefix = if settings.contains("server.app_data_path") { "" } else { base = work.clone(); "data/" }
+    paths.attachments = "${prefix}attachments"
+    paths.lfs = "${prefix}lfs"
+    if settings.lookup("database.path") is .Some(v) {
+        paths.database = work_path(v, base, work)?
+    } else {
+        let empty = std.bytes.Bytes.new()
+        let forgejo = "${prefix}forgejo.db"
+        let gitea = "${prefix}gitea.db"
+        let a = Disk.import_read(root, forgejo, mut empty.slice_mut(0, 0))
+        let b = Disk.import_read(root, gitea, mut empty.slice_mut(0, 0))
+        if (a == -2) == (b == -2) {
+            fail import_error("Expected exactly one of $forgejo and $gitea below --from. Set database.PATH explicitly.")
+        }
+        paths.database = if a == -2 { gitea } else { forgejo }
+    }
+    if settings.lookup("repository.root") is .Some(v) { paths.repositories = work_path(v, base, work)? }
+    else { paths.default_root = true; paths.repositories = prefix.clone() }
+    if settings.lookup("lfs.path") is .Some(v) { paths.lfs = local_path(v, base)? }
+    if settings.lookup("attachment.path") is .Some(v) { paths.attachments = local_path(v, base)? }
+    if settings.lookup("service.require_signin_view") is .Some(v) {
+        paths.public_allowed = bs.names.key(v) == "false"
+        paths.visibility = if paths.public_allowed {
+            "REQUIRE_SIGNIN_VIEW is false in app.ini. Review public repositories."
+        } else if bs.names.key(v) == "true" {
+            "REQUIRE_SIGNIN_VIEW is true in app.ini. Keep all repositories private."
+        } else { "REQUIRE_SIGNIN_VIEW in app.ini is unclear. Keep all repositories private." }
+    }
+    paths
+}
+
+/// An explicit database path need not reveal the product. Use the verified
+/// version markers when the old configuration did not name the Git root.
+priv fn located(paths: OldPaths, product: str) -> OldPaths {
+    let found = paths.clone()
+    if found.default_root {
+        found.repositories.push(if product.starts_with("Forgejo") { "forgejo-repositories" } else { "gitea-repositories" })
+        found.default_root = false
+    }
+    found
+}

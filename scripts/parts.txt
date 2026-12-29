@@ -36,6 +36,11 @@ required file tests/httpd/run.py
 required file tests/server/run.py
 required file tests/oidc/run.py
 required file tests/ops/run.py
+required file tests/import/run.py
+required file tests/import/servers.py
+required file tests/import/stop.c
+required file docs/IMPORT.md
+required file docs/OLD-LAYOUT.md
 required file tests/scripts/run.py
 required file tests/repositories/run.py
 required file tests/link/run.py
@@ -112,3 +117,7 @@ required file scripts/check-storage
 required file tests/ops/interruptions.py
 required file tests/web/daily.mjs
 required file scripts/pull-test-image
+required file tools/compare-import
+required file tests/compare_import/run.py
+required file tests/compare_import/observations.json
+required file tests/compare_import/new.sql

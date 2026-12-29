@@ -133,6 +133,10 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     }
     git.leash = leash.end()
 
+    provide { bs.store.Database(store.handle()) } {
+        let released: Option<()> = try bs.ops.abandon_imports(layout)
+        if released is .None { std.Log.log(.Warn, "import", "could not release unfinished imports", []) }
+    }
     let proxy_key = image_proxy_key(layout, config.markdown.image_proxy)
     let signing = provide { bs.store.Database(store.handle()), bs.secrets.Vault.In(layout) } { bs.signing.own_key() }
 
