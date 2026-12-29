@@ -67,6 +67,8 @@ Inside the service only the program and the two disks appear at their usual path
 
 **Restoring storage.** Setup puts a random installation ID in both `setup.json` and `made-by-blood-source-runner-setup` in the data directory. Setup adds it to older installations on the next run. A restored disk image can have a different device number or file system UUID. Keep both files together with the original disks and directory structure. Removal checks the recorded parts individually and names any other files left in the directory.
 
+Before disconnecting a drive by hand, stop the runner, jobs, fence and both mount units, wait until `sudo losetup --associated` with each of the two disk file paths prints nothing, then unmount the drive. Removal waits for the loop devices to release both files and reports any that stay busy.
+
 **Moving to another disk.** Setup remembers the path in `setup.json`. You can leave `--data-dir` out on subsequent runs. Setup refuses to move the files or resize the disk for jobs. Wait for jobs to finish and logs to reach the server. Keep a copy of the program outside the directory, run `sudo blood-source runner remove`, then set up and register a new runner. Removal discards both disks and leaves a directory that was there before setup.
 
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
