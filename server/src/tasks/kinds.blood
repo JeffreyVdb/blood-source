@@ -33,6 +33,8 @@ priv fn own_kinds() -> Vec<Kind> {
         Kind { name: bs.releases.FINISH.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.releases.LOST.clone(), lane: .Data, start: .Asked, attempts: 5 },
         Kind { name: bs.sizes.LOOK.clone(), lane: .Reading, start: .Asked, attempts: 3 },
+        Kind { name: bs.mirrors.SYNC.clone(), lane: .Mirrors, start: .Asked, attempts: MERGE_TRIES },
+        Kind { name: bs.mirrors.SWEEP.clone(), lane: .Data, start: .Every("@every 5m") },
         Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
         Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
         // The delivery itself counts its tries, and gives up before this.
@@ -57,6 +59,7 @@ pub fn known_kinds() -> Vec<Kind> needs { More } {
 
 /// What the work of all kinds may use.
 pub bundle Tools = {
+    bs.mirrors.Syncing,
     sql.Db, std.sys.Fs, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders, bs.browse.Answers, bs.previews.Previews,
     bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host, bs.artifacts.Artifacts,
     bs.hooks.Payloads, bs.actions.Language, bs.actions.Sources, bs.actions.Site, bs.logs.Logs, bs.lfs.Looking,
@@ -69,6 +72,8 @@ priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {
     if w.kind == bs.releases.FINISH { return .Some(bs.releases.finish(w)) }
     if w.kind == bs.releases.LOST { return .Some(bs.releases.report_lost(w)) }
     if w.kind == bs.sizes.LOOK { return .Some(bs.sizes.look_at(l, w)) }
+    if w.kind == bs.mirrors.SYNC { return .Some(bs.mirrors.sync(l, w)) }
+    if w.kind == bs.mirrors.SWEEP { return .Some(bs.mirrors.sweep(l)) }
     if w.kind == CLEANUP {
         let released: Option<()> = try bs.ops.abandon_imports(l)
         let outcome = bs.maintenance.clean_up(w)

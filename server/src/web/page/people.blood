@@ -16,6 +16,7 @@ priv const ORGANISATION_TEAM: u32 = 10
 priv const GENERATE: u32 = 11
 priv const STARS: u32 = 12
 priv const WATCHERS: u32 = 13
+priv const IMPORT: u32 = 14
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -23,6 +24,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/explore/{section}", EXPLORE),
         bs.web.page.page_at("/{owner}", ACCOUNT),
         bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
+        bs.web.page.page_at("/repo/migrate", IMPORT),
         bs.web.page.page_at("/{owner}/{repo}/generate", GENERATE),
         bs.web.page.page_at("/{owner}/{repo}/stars", STARS),
         bs.web.page.page_at("/{owner}/{repo}/watchers", WATCHERS),
@@ -41,6 +43,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         EXPLORE => explore(mut call)?,
         ACCOUNT => account(mut call)?,
         NEW_REPOSITORY => new_repository(mut call)?,
+        IMPORT => import_repository(mut call)?,
         GENERATE => from_template(mut call)?,
         STARS | WATCHERS => followers(mut call, id == STARS)?,
         NEW_ORGANISATION => {

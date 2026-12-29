@@ -1,0 +1,57 @@
+/// A key for SSH, in the way in which OpenSSH keeps one in a file (PROTOCOL.key in its sources describes it).
+namespace bs.mirrors
+
+/// Both halves: one for the server alone, and one for whoever has to let it in.
+priv struct Pair { private_key: str, public_key: str }
+
+priv const KIND: str = "ssh-ed25519"
+
+priv fn make_pair(comment: str) -> Pair needs { bs.secrets.Secrets } {
+    let random = bs.secrets.Secrets.random(36).into_vec()
+    let seed: Vec<u8> = random[0..32].to_vec()
+    // slice: there are 36.
+    pair_of(seed, random[32..36].to_vec(), comment)
+}
+
+/// `check` can be anything: it only tells OpenSSH whether it has decrypted a key well, and this one is not encrypted.
+priv fn pair_of(seed: Vec<u8>, check: Vec<u8>, comment: str) -> Pair {
+    let raw: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { raw[i] = seed[i] }
+    let half = std.crypto.ed25519_public(raw).to_vec()
+    let public = std.bytes.Bytes.new()
+    put(mut public, std.bytes.of_str(KIND))
+    put(mut public, half)
+    let inner = std.bytes.Bytes.new()
+    for _ in 0..2 { for b in check { inner.push_byte(b) } }
+    put(mut inner, std.bytes.of_str(KIND))
+    put(mut inner, half)
+    let both = seed.clone()
+    for b in half { both.push(b) }
+    put(mut inner, both)
+    put(mut inner, std.bytes.of_str(comment))
+    let n: u8 = 1
+    while inner.len() % 8 != 0 { inner.push_byte(n); n += 1 }
+    let all = std.bytes.Bytes.new()
+    all.push_str("openssh-key-v1\0")
+    for word in ["none", "none", ""] { put(mut all, std.bytes.of_str(word)) }
+    put_number(mut all, 1)
+    put(mut all, public.view_of())
+    put(mut all, inner.view_of())
+    let text = std.enc.base64_str(all.view_of(), .Standard)
+    let out = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min(at + 70, text.len())
+        // slice: base64 has only signs of one byte.
+        out = "$out${text[at..end]}\n"
+        at = end
+    }
+    Pair { private_key: "$out-----END OPENSSH PRIVATE KEY-----\n", public_key: "$KIND ${std.enc.base64_str(public.view_of(), .Standard)} $comment" }
+}
+
+priv fn put_number(mut to: std.bytes.Bytes, n: u32) { for shift in [24u32, 16, 8, 0] { to.push_byte(((n >> shift) & 255).to_u8()) } }
+
+priv fn put(mut to: std.bytes.Bytes, bytes: [u8]) {
+    put_number(mut to, bytes.len().to_u32())
+    for b in bytes { to.push_byte(b) }
+}

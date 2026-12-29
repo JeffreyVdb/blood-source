@@ -53,6 +53,7 @@ In `server/src/`, one directory per namespace:
 | `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory, and bounded files for who last changed what in slow directories (`answers.blood`, `earlier.blood`). It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Keeping repositories packed in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.mirrors` | [Mirrors](MIRRORS.md), their settings, scheduling, sign-ins and verified imports through `bs.pushes` | 4b |
 | `bs.worker` | Work with what strangers send, in a process of its own: orders and results as directories, who does them, and who may read what. Never opens the database: [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) | 4b |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
@@ -109,7 +110,7 @@ In `server/src/`, one directory per namespace:
   artifacts/unfinished/<id>/ the blocks of one that is being sent. No backup has them
   packing/                   <k>/ for each repository that is being packed: links to its packs, and new ones. For the server only
   work/                      for the worker, which has a user of its own if install.sh set it up
-    server.sock              there while the server runs. A worker asks it for work
+    server.sock              there while the server runs. A worker asks it for work and for the destination and sign-in of a claimed order
     orders/                  what the worker has to do, one directory each. Only the server writes here
     results/                 what the worker made. Only the worker writes here, and the server believes none of it
       worker.lock            held with flock by the one worker, and says who it is

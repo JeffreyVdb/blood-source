@@ -30,6 +30,10 @@ pub struct Repository {
     /// Whether it has neither a branch nor a tag, as the record of pushes says.
     pub is_empty: bool,
     pub archived_at: Option<i64>,
+    /// Every how many milliseconds it follows another repository, 0 for never by itself. `None` if it is no mirror.
+    pub mirror_interval: Option<i64> = .None,
+    /// When it last did that.
+    pub mirrored_at: Option<i64> = .None,
     pub deleted_at: Option<i64>,
     /// When a deleted one goes for good.
     pub purge_after: Option<i64>,
@@ -78,8 +82,11 @@ pub struct Filter {
     pub settings: bs.settings.Change = bs.settings.Change {},
     pub has_actions: Option<bool> = .None,
     pub wiki_branch: str = "",
+    pub mirror: Option<bs.mirrors.Patch> = .None,
     /// Whether it is a fork, as far as the subject may know: only if they may read the original too.
     pub is_fork: Option<bool> = .None,
+    /// Whether it follows a repository of another server.
+    pub is_mirror: Option<bool> = .None,
     pub is_template: Option<bool> = .None,
     /// Only forks of the repository with this number.
     pub fork_of: Option<i64> = .None,
@@ -132,6 +139,9 @@ pub struct Change {
     pub has_actions: Option<bool> = .None,
     pub has_code: Option<bool> = .None,
     pub wiki_branch: str = "",
+    /// Only a sync sets this. Compare its revision inside the write transaction.
+    pub from_mirror: Option<(i64, i64)> = .None,
+    pub mirror: Option<bs.mirrors.Patch> = .None,
 }
 
 /// What somebody can be given. Owning is not among it: for that, transfer the repository.
@@ -265,6 +275,7 @@ pub fn explain(reason: bs.access.Reason) -> str {
         },
         .InPerson => "This needs a signed-in person, not a token or a key.",
         .Archived => "The repository is archived. Unarchive it first.",
+        .Mirror => bs.errors.Code.IsMirror.message(),
     }
 }
 

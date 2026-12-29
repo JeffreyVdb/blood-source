@@ -199,7 +199,14 @@ def history(old, db):
         root = old / "git/repositories/ada" / f"{name}.git"
         git("init", "--bare", "--quiet", "--template=")
         blob = git("hash-object", "-w", "--stdin", data=b"# Test\n")
-        tree = git("mktree", data=f"100644 blob {blob}\tHome.md\n".encode())
+        entries = f"100644 blob {blob}\tHome.md\n"
+        if name == "red.cell":
+            workflow = b"name: CI\non: push\njobs:\n  a: {runs-on: small, steps: [{run: 'true'}]}\n"
+            ci = git("hash-object", "-w", "--stdin", data=workflow)
+            workflows = git("mktree", data=f"100644 blob {ci}\tci.yml\n".encode())
+            forgejo = git("mktree", data=f"040000 tree {workflows}\tworkflows\n".encode())
+            entries += f"040000 tree {forgejo}\t.forgejo\n"
+        tree = git("mktree", data=entries.encode())
         head = git("commit-tree", tree, "-m", "First")
         git("update-ref", "refs/heads/main", head)
         if name == "red.cell":
@@ -371,6 +378,8 @@ def publication(top):
     server = accounts.Server(new, **os.environ)
     try:
         assert not rows("SELECT id FROM repositories WHERE import_hold<>1 OR has_actions<>0")
+        assert not rows("SELECT id FROM mirrors")
+        assert not rows("SELECT id FROM tasks WHERE kind = 'mirror.sync'")
         for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes"):
             assert not rows(f"SELECT 1 FROM {table}"), table
         assert not rows("SELECT id FROM events WHERE repository_id IS NOT NULL")
@@ -480,7 +489,8 @@ def publication(top):
         db.execute("DELETE FROM repo_unit WHERE repo_id=4 AND type IN (1,4)")
         db.commit()
     plan.write_bytes(call(*make, "--owner", "Vessel=alice"))
-    server = accounts.Server(new, **os.environ)
+    server = accounts.Server(new, **{**os.environ, "BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS": "127.0.0.1",
+                                     "BLOOD_SOURCE_MIRRORS_ALLOW_HTTP": "yes"})
     try:
         result = json.loads(call(*apply))
         assert result["copied"] == 5 and any("grants omitted" in s for s in result["losses"]), result
@@ -502,6 +512,29 @@ def publication(top):
         assert not rows("SELECT 1 FROM repositories WHERE import_hold<>1 OR has_actions<>0")
         for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "collaborators", "team_members", "team_repositories"):
             assert not rows(f"SELECT 1 FROM {table}"), table
+
+        # Both repositories still have Actions on hold. An owner can set up
+        # a mirror and send a workflow without starting it on the other side.
+        status, mirror, _ = server.ask("POST", base + "push_mirrors", {
+            "remote_address": f"http://{server.address}/alice/Empty_-test",
+            "remote_username": "alice", "remote_password": token, "interval": "0", "branch_filter": "main",
+        }, **auth)
+        assert status == 200, (status, mirror)
+        with waiting.deadline("sync the new mirror after import", 45):
+            while rows("SELECT 1 FROM tasks WHERE kind='mirror.sync' AND state IN ('running','waiting')"):
+                time.sleep(0.025)
+        result = rows("SELECT synced_at IS NOT NULL, last_error FROM mirrors")
+        assert result == [(1, "")], result
+        assert rows("""SELECT 1 FROM refs src JOIN refs dst USING(name,target)
+                       JOIN repositories r ON r.id=dst.repository_id
+                       WHERE src.repository_id=? AND src.name='refs/heads/main' AND r.name='Empty_-test'""", (repo["id"],))
+        [(event,)] = rows("SELECT max(id) FROM events WHERE push_id IS NOT NULL")
+        assert event
+        with waiting.deadline("Actions to process the mirror push", 45):
+            while not rows("SELECT 1 FROM event_consumers WHERE name='actions' AND position>=?", (event,)):
+                time.sleep(0.025)
+        assert not rows("SELECT 1 FROM repositories WHERE import_hold<>1 OR has_actions<>0")
+        assert not rows("SELECT 1 FROM runs")
     finally:
         server.stop()
     with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as db:

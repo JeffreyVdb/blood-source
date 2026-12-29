@@ -49,7 +49,7 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
         let ruling = bs.protection.check_merge(who, r, git, m.id)?
         out.obstacles = ruling.obstacles.clone()
         out.is_override = ruling.is_override
-        if able(who, repository, .WriteRepository)? && tip_of(repository, m.base_branch)? is .Some(base) { out.ways = ways(r, git, m, id_of(base)?, settings)? }
+        if able(who, repository, .ChangeRefs)? && tip_of(repository, m.base_branch)? is .Some(base) { out.ways = ways(r, git, m, id_of(base)?, settings)? }
     }
     let .Some(from) = m.head_repository_id else { return out }
     if who.account_id() is .None { return out }
@@ -60,7 +60,7 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
             .Err(_) => false,
         }
     }
-    if able(who, from, .WriteRepository)? {
+    if able(who, from, .ChangeRefs)? {
         out.may_restore_branch = !out.has_branch
         out.may_share_head = m.is_open() && paused(m)? == .Some(.Private)
         out.may_unshare_head = m.is_open() && m.shared_by is .Some(_)

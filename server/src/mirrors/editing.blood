@@ -1,0 +1,194 @@
+/// Setting mirrors up and changing them.
+namespace bs.mirrors
+
+/// Fails with the word for what is wrong with the wish.
+priv fn check_wish(w: Wish) fails { bs.work.Failure } {
+    if w.interval_ms is .Some(ms) && ms != 0 && (ms < LEAST_INTERVAL_MS || ms > MOST_INTERVAL_MS) {
+        fail bs.work.Failure.Bad(.BadMirrorInterval { least: (LEAST_INTERVAL_MS / bs.db.MINUTE).to_u64() })
+    }
+    if !is_filter(w.branch_filter ?? "") { fail bs.work.Failure.Bad(.BadMirrorFilter) }
+    // A colon would end the name where it is sent.
+    if !is_word(w.login ?? "") || (w.login ?? "").contains(":") || !is_word(w.secret ?? "") { fail bs.work.Failure.Bad(.MirrorSignIn { most: MOST_SIGN_IN }) }
+}
+
+priv fn is_word(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return false } }
+    text.len() <= MOST_SIGN_IN
+}
+
+/// Where the address leads, if a mirror may go there. Without looking anything up.
+priv fn place_for(allow_http: bool, address: str, w: Wish) -> Place fails { bs.work.Failure } {
+    let place = read_address(address) catch { code => fail bs.work.Failure.Bad(code) }
+    if place.scheme == "http" && !allow_http { fail bs.work.Failure.Bad(.MirrorHttp) }
+    if place.scheme == "ssh" && ((w.secret ?? "") != "" || (w.login ?? "") != "") { fail bs.work.Failure.Bad(.MirrorHttpOnly) }
+    if place.scheme != "ssh" && w.with_key == .Some(true) { fail bs.work.Failure.Bad(.MirrorSshOnly) }
+    place
+}
+
+priv fn secret_of(id: i64) -> str { "mirror/$id/secret" }
+priv fn key_of(id: i64) -> str { "mirror/$id/private-key" }
+
+/// `text` encrypted for the column that `what` names, or `None` if it is empty.
+priv fn sealed(text: str, what: str) -> Option<str> needs { bs.secrets.Vault } fails { bs.work.Failure } {
+    if text == "" { return .None }
+    .Some(std.enc.hex_str(bs.secrets.Vault.seal(text, what) catch { bs.secrets.Sealed { .. } => fail bs.work.Failure.Conflict(.NoSecretKey) }))
+}
+
+@derive(sql.Row, Copy)
+priv struct Person { id: i64 }
+
+/// The person behind an account: whoever an agent belongs to.
+priv fn person_of(account: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT COALESCE((SELECT COALESCE(owner_id, id) FROM accounts WHERE id = $account), $account)")?
+}
+
+/// Neither the owner of the repository nor the person who sets it up may have too many. A deleted repository can come
+/// back, so it counts.
+priv fn require_room(limits: Limits, owner: i64, maker: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let person = person_of(maker)?
+    let of_owner = bs.work.number(sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE r.owner_id = $owner")?
+    let of_person = bs.work.number(sql"SELECT count(*) FROM mirrors m JOIN accounts a ON a.id = m.created_by WHERE COALESCE(a.owner_id, a.id) = $person")?
+    if std.num.max(of_owner, of_person) >= limits.per_owner.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .Mirrors, most: limits.per_owner }) }
+}
+
+/// The row for a new mirror. With a key for SSH somebody has to give that to the other side first, so nothing happens at
+/// once.
+priv fn insert(repository: i64, direction: str, name: str, maker: i64, place: Place, w: Wish, is_once: bool) -> i64 needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault,
+} fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let interval = if is_once { 0 } else { w.interval_ms ?? USUAL_INTERVAL_MS }
+    let is_ssh = place.scheme == "ssh"
+    let next: Option<i64> = if interval > 0 { .Some(now + interval) } else { .None }
+    let login = if is_ssh { place.login.clone() } else { (w.login ?? "").clone() }
+    let filter = (w.branch_filter ?? "").trim().clone()
+    let is_active = w.is_active ?? true
+    let id = bs.work.insert(sql"INSERT INTO mirrors (repository_id, direction, name, address, login, branch_filter, prune, on_push, is_once, is_active, interval_ms,
+            created_by, created_at, updated_at, next_at)
+        VALUES ($repository, $direction, $name, ${address_of(place)}, $login, $filter,
+            ${w.prune ?? true}, ${w.on_push ?? false}, $is_once, $is_active, $interval, $maker, $now, $now, $next) RETURNING id")?
+    set_secrets(id, is_ssh, w.secret ?? "", repository)?
+    if is_active && !is_ssh { ask(id, now)? }
+    tell_change(repository, id, .Some(maker))?
+    id
+}
+
+/// A key for SSH, or the password for everything else.
+priv fn set_secrets(id: i64, is_ssh: bool, secret: str, repository: i64) needs { sql.Db, bs.secrets.Secrets, bs.secrets.Vault } fails { bs.work.Failure } {
+    let pair = if is_ssh { make_pair("blood-source-mirror-$repository-$id") } else { Pair { private_key: "", public_key: "" } }
+    let hidden = if is_ssh { Option<str>.None } else { sealed(secret, secret_of(id))? }
+    let key = sealed(pair.private_key, key_of(id))?
+    let _ = bs.work.run(sql"UPDATE mirrors SET secret = unhex($hidden), private_key = unhex($key), public_key = ${pair.public_key} WHERE id = $id")?
+}
+
+/// Nobody can push to the repository between its creation and the first sync.
+priv fn make_import(limits: Limits, who: bs.access.Subject, new: bs.repositories.New, w: Wish, is_once: bool) -> bs.repositories.Repository needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage, bs.repositories.Locks,
+} fails { NotImported } {
+    let (maker, place) = checked(limits, who, w) catch { e => fail NotImported.Mirror(e) }
+    let person = bs.repositories.begin_import(who) catch { e => fail NotImported.Repository(e) }
+    defer bs.repositories.Locks.end_making(person)
+    let key = bs.repositories.prepare_new(who, new) catch { e => fail NotImported.Repository(e) }
+    errdefer bs.repositories.give_up(key)
+    let made = record_import(limits, who, new, key, maker, place, w, is_once)?
+    bs.repositories.Repository { mirror_interval: .Some(if is_once { 0 } else { w.interval_ms ?? USUAL_INTERVAL_MS }), ..made.clone() }
+}
+
+priv fn record_import(limits: Limits, who: bs.access.Subject, new: bs.repositories.New, key: str, maker: i64, place: Place, w: Wish, is_once: bool) -> bs.repositories.Repository needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault,
+} fails { NotImported } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail NotImported.Repository(.Database(e)) }
+    errdefer { let _ = (try sql.Db.rollback(tx)).is_ok() }
+    let made = provide { sql.InTx(tx) } {
+        let r = bs.repositories.insert(who, new, key) catch { e => fail NotImported.Repository(e) }
+        let _ = bs.work.allowed(who, r.id, .AdminRepository) catch { e => fail NotImported.Mirror(e) }
+        require_room(limits, r.owner_id, maker) catch { e => fail NotImported.Mirror(e) }
+        let _ = insert(r.id, PULL, "origin", maker, place, w, is_once) catch { e => fail NotImported.Mirror(e) }
+        r
+    }
+    sql.Db.commit(tx) catch { e => fail NotImported.Repository(.Database(e)) }
+    made
+}
+
+/// Who asks, and where the address of the wish leads.
+priv fn checked(limits: Limits, who: bs.access.Subject, w: Wish) -> (i64, Place) needs { sql.Db } fails { bs.work.Failure } {
+    let maker = bs.work.doer(who)?
+    check_wish(w)?
+    (maker, place_for(limits.allow_http, w.address ?? "", w)?)
+}
+
+priv fn add_push(limits: Limits, who: bs.access.Subject, repository: i64, w: Wish) -> Mirror needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault } fails { bs.work.Failure } {
+    let r = administer(who, repository)?
+    let maker = bs.work.doer(who)?
+    check_wish(w)?
+    let place = place_for(limits.allow_http, w.address ?? "", w)?
+    let there = bs.work.number(sql"SELECT count(*) FROM mirrors WHERE repository_id = $repository AND direction = 'push'")?
+    if there >= MOST_PUSH.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .PushMirrors, most: MOST_PUSH }) }
+    require_room(limits, r.owner_id, maker)?
+    let name = "remote_mirror_${std.text.to_hex(bs.secrets.Secrets.random(5).into_vec())}"
+    let id = insert(repository, PUSH, name, maker, place, w, false)?
+    find(repository, id)?
+}
+
+priv fn change_in(limits: Limits, who: bs.access.Subject, repository: i64, id: i64, w: Wish) -> Mirror needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault,
+} fails { bs.work.Failure } {
+    let _ = administer(who, repository)?
+    let maker = bs.work.doer(who)?
+    let before = find(repository, id)?
+    if before.direction == PULL && (w.on_push is .Some(_) || w.branch_filter is .Some(_)) { fail bs.work.Failure.Bad(.MirrorPushOnly) }
+    if before.direction == PUSH && w.prune is .Some(_) { fail bs.work.Failure.Bad(.MirrorPullOnly) }
+    check_wish(w)?
+    let place = place_for(true, w.address ?? before.address, w)?
+    let address = address_of(place)
+    let is_ssh = place.scheme == "ssh"
+    let has_moved = address != before.address
+    let is_new_start = w.is_active == .Some(true) && !before.is_active
+    if (has_moved || is_new_start) && place.scheme == "http" && !limits.allow_http { fail bs.work.Failure.Bad(.MirrorHttp) }
+    let now = bs.db.now()
+    let login = if is_ssh { place.login.clone() } else if has_moved { (w.login ?? "").clone() } else { (w.login ?? before.login).clone() }
+    let interval = if before.is_once { 0 } else { w.interval_ms ?? before.interval_ms }
+    let is_active = w.is_active ?? before.is_active
+    let next: Option<i64> = if interval == 0 { .None } else if interval == before.interval_ms { .Some(before.next_at ?? now + interval) } else { .Some(now + interval) }
+    let _ = bs.work.run(sql"UPDATE mirrors SET address = $address, login = $login, branch_filter = ${(w.branch_filter ?? before.branch_filter).trim()},
+        prune = ${w.prune ?? before.prune}, on_push = ${w.on_push ?? before.on_push}, interval_ms = $interval, is_active = $is_active, next_at = $next,
+        wants_alone = 0, updated_at = max($now, updated_at + 1) WHERE id = $id")?
+    let was_ssh = before.address.starts_with("ssh://")
+    if has_moved {
+        // The host is another one, so it has another key.
+        let _ = bs.work.run(sql"UPDATE mirrors SET host_key = '', offered_key = '', failures = 0, last_error = '' WHERE id = $id")?
+        if !is_ssh || !was_ssh { set_secrets(id, is_ssh, w.secret ?? "", repository)? }
+    } else if w.secret is .Some(text) && !is_ssh { set_secrets(id, false, text, repository)? }
+    if w.is_active is .Some(_) { let _ = bs.work.run(sql"UPDATE mirrors SET off_because = NULL WHERE id = $id")? }
+    // Whoever does this decides where everything goes or comes from now on, so they answer for it.
+    if has_moved || is_new_start {
+        let person = person_of(maker)?
+        let used = bs.work.number(sql"SELECT count(*) FROM mirrors m JOIN accounts a ON a.id = m.created_by WHERE m.id <> $id AND COALESCE(a.owner_id, a.id) = $person")?
+        if used >= limits.per_owner.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .Mirrors, most: limits.per_owner }) }
+        let _ = bs.work.run(sql"UPDATE mirrors SET created_by = $maker WHERE id = $id")?
+    }
+    let needs_key = is_ssh && has_moved && !was_ssh
+    if is_active && !needs_key && (has_moved || is_new_start || w.secret is .Some(_) || w.login is .Some(_) || (w.branch_filter is .Some(f) && f.trim() != before.branch_filter)) { ask(id, now)? }
+    tell_change(repository, id, .Some(maker))?
+    find(repository, id)?
+}
+
+/// The subset of mirror settings that can be changed together with repository settings. The secret is sealed already.
+@derive(Eq, Show)
+pub struct Patch {
+    priv id: i64, priv revision: i64, priv interval_ms: Option<i64>, priv prune: Option<bool>,
+    priv login: Option<str>, priv change_secret: bool, priv secret: Option<str>,
+}
+
+pub fn apply_in(who: bs.access.Subject, repository: i64, patch: Patch) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = administer(who, repository)?
+    let m = find(repository, patch.id)?
+    if m.direction != PULL || m.updated_at != patch.revision { fail bs.work.Failure.Bad(.NotMirror) }
+    let now = bs.db.now()
+    let interval = if m.is_once { 0 } else { patch.interval_ms ?? m.interval_ms }
+    let next: Option<i64> = if interval == 0 { .None } else if interval == m.interval_ms { .Some(m.next_at ?? now + interval) } else { .Some(now + interval) }
+    let _ = bs.work.run(sql"UPDATE mirrors SET login = ${patch.login ?? m.login}, secret = CASE WHEN ${patch.change_secret} THEN unhex(${patch.secret}) ELSE secret END,
+        prune = ${patch.prune ?? m.prune}, interval_ms = $interval, next_at = $next, wants_alone = 0, updated_at = max($now, updated_at + 1) WHERE id = ${m.id}")?
+    if m.is_active && (patch.change_secret || patch.login is .Some(_)) { ask(m.id, now)? }
+    tell_change(repository, m.id, who.account_id())?
+}

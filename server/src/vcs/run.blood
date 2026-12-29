@@ -36,6 +36,10 @@ pub fn Repository.within(r: Repository, ms: u64) -> Repository { Repository { un
 /// One call of Git. What it is asked never comes from a shell, and every argument from outside is
 /// a checked type or stands behind `--` or `--end-of-options`.
 priv struct Command {
+    /// A mirror uses its own directory, the claim of the order and, if necessary, an open file for signing in.
+    priv claim: i32 = -1,
+    priv secret: i32 = -1,
+    priv memory: u64 = 0,
     priv args: Vec<str>,
     /// Paths, which go behind the arguments after `--`. They are taken as they are, without patterns.
     priv paths: Vec<Vec<u8>> = [],
@@ -145,7 +149,7 @@ priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Mac
         words.add("safe.directory=${r.dir}")
         for setting in cmd.settings { words.add("-c"); words.add(setting) }
         words.add("--git-dir=${r.dir}")
-    }
+    } else { for setting in cmd.settings { words.add("-c"); words.add(setting) } }
     for a in cmd.args { words.add(a) }
     if !cmd.paths.is_empty() {
         words.add("--")
@@ -178,6 +182,8 @@ priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Mac
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
     let slot = slot_of(repo, cmd)
     let may = Engine.found().allowance(slot)
+    may.secret = cmd.secret
+    if cmd.memory > 0 { may.memory = cmd.memory }
     may.seconds = cmd.cpu_s
     may.file = cmd.most_file
     let own = if cmd.starts_own { own_program()? } else { -1 }
@@ -185,7 +191,8 @@ priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Mac
     take_slot(cmd, slot)?
     let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
     if changed is .Some(dir) { Engine.begin_change(dir) }
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if own >= 0 { own } else if repo is .Some(r) { r.claim } else { -1 }) catch {
+    let claim = if own >= 0 { own } else if cmd.claim >= 0 { cmd.claim } else if repo is .Some(r) { r.claim } else { -1 }
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, claim) catch {
         e => {
             if changed is .Some(dir) { Engine.end_change(dir) }
             fail e
@@ -201,7 +208,7 @@ priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Mac
 }
 
 /// Whether it locks refs, or brings objects to where all others are.
-priv fn is_change(cmd: Command) -> bool { cmd.args[0] is "update-ref" | "symbolic-ref" | "reflog" | "pack-refs" | "fetch" }
+priv fn is_change(cmd: Command) -> bool { cmd.claim < 0 && cmd.args[0] is "update-ref" | "symbolic-ref" | "reflog" | "pack-refs" | "fetch" }
 
 priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
     if repo is .Some(r) && r.is_roomy && cmd.slot is .Short | .Listing { .Heavy } else { cmd.slot }

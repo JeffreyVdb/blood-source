@@ -91,6 +91,7 @@ export const ROUTES = [
   page('/explore/:what', () => import('../features/explore/ExplorePage')),
   { path: '/licences', component: lazy(() => import('../features/licences/LicencesPage')) },
   page('/repo/create', () => import('../features/new-repository/NewRepositoryPage')),
+  page('/repo/migrate', () => import('../features/new-repository/ImportPage')),
   page('/org/create', () => import('../features/new-organisation/NewOrganisationPage')),
   page(
     '/org/:org/settings/*section',

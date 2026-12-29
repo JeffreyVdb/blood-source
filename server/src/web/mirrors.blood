@@ -1,0 +1,293 @@
+/// Mirrors, with the fields of Forgejo and Gitea. What the page needs beyond that is at our own addresses.
+namespace bs.web.mirrors
+
+priv const IMPORT: u32 = 1
+priv const CONVERT: u32 = 2
+priv const SYNC: u32 = 3
+priv const PUSH_LIST: u32 = 4
+priv const PUSH_ADD: u32 = 5
+priv const PUSH_GET: u32 = 6
+priv const PUSH_DELETE: u32 = 7
+priv const PUSH_SYNC: u32 = 8
+priv const LIST: u32 = 9
+priv const ADD: u32 = 10
+priv const CHANGE: u32 = 11
+priv const DELETE: u32 = 12
+priv const SYNC_ONE: u32 = 13
+priv const CONFIRM: u32 = 14
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}"
+    let own = "/api/blood-source/v1/repos/{owner}/{repo}/mirrors"
+    [
+        bs.web.Route { method: .Post, path: "/api/v1/repos/migrate", id: IMPORT },
+        bs.web.Route { method: .Post, path: "$base/convert", id: CONVERT },
+        bs.web.Route { method: .Post, path: "$base/mirror-sync", id: SYNC },
+        bs.web.Route { method: .Get, path: "$base/push_mirrors", id: PUSH_LIST },
+        bs.web.Route { method: .Post, path: "$base/push_mirrors", id: PUSH_ADD },
+        bs.web.Route { method: .Get, path: "$base/push_mirrors/{remote}", id: PUSH_GET },
+        bs.web.Route { method: .Delete, path: "$base/push_mirrors/{remote}", id: PUSH_DELETE },
+        bs.web.Route { method: .Post, path: "$base/push_mirrors-sync", id: PUSH_SYNC },
+        bs.web.Route { method: .Get, path: own.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: own.clone(), id: ADD },
+        bs.web.Route { method: .Patch, path: "$own/{id}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "$own/{id}", id: DELETE },
+        bs.web.Route { method: .Post, path: "$own/{id}/sync", id: SYNC_ONE },
+        bs.web.Route { method: .Post, path: "$own/{id}/host-key", id: CONFIRM },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == IMPORT { return import(mut call)? }
+    // The service asks for more, and lets administrators look also while the repository is archived.
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    if id != LIST && id != PUSH_LIST && id != PUSH_GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
+    let (who, repository) = (at.who.clone(), at.it.id)
+    let all = bs.web.from_work(try bs.mirrors.Mirrors.list(who, repository))?
+    match id {
+        CONVERT => {
+            bs.web.from_work(try bs.mirrors.Mirrors.remove(who, repository, followed(all)?.id))?
+            let now = bs.web.from_repositories(try bs.repositories.Repositories.get(who, repository, .ReadRepository))?
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, now)?)?
+        },
+        SYNC => {
+            bs.web.from_work(try bs.mirrors.Mirrors.sync(who, repository, followed(all)?.id))?
+            call.reply(http.Response.empty(200))?
+        },
+        PUSH_LIST => {
+            let page = bs.web.wanted_page(call)
+            let some = [m.clone() for m in all if m.direction == bs.mirrors.PUSH]
+            bs.web.set_page_headers(mut call, page, some.len().to_i64())
+            bs.web.reply_json(mut call, 200, [push_shape(m, at.it.name) for m in bs.web.on_page(some, page)])?
+        },
+        PUSH_ADD => {
+            let made = bs.web.from_work(try bs.mirrors.Mirrors.add(who, repository, bs.web.read_json<NewPush>(mut call)?.wish()?))?
+            bs.web.reply_json(mut call, 200, push_shape(made, at.it.name))?
+        },
+        PUSH_GET => bs.web.reply_json(mut call, 200, push_shape(named(call, all)?, at.it.name))?,
+        PUSH_DELETE => {
+            bs.web.from_work(try bs.mirrors.Mirrors.remove(who, repository, named(call, all)?.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        PUSH_SYNC => {
+            // One that is off, or waits for somebody, stays as it is.
+            for m in all { if m.direction == bs.mirrors.PUSH && m.is_active && m.offered_key == "" { bs.web.from_work(try bs.mirrors.Mirrors.sync(who, repository, m.id))? } }
+            call.reply(http.Response.empty(200))?
+        },
+        LIST => bs.web.reply_json(mut call, 200, own_shapes(all))?,
+        ADD => {
+            let wish = bs.web.read_json<Wanted>(mut call)?.wish()?
+            bs.web.reply_json(mut call, 201, own_shape(bs.web.from_work(try bs.mirrors.Mirrors.add(who, repository, wish))?))?
+        },
+        CHANGE => {
+            // 404 before anything is said about the body.
+            let m = numbered(call, all)?
+            let wish = bs.web.read_json<Wanted>(mut call)?.wish()?
+            bs.web.reply_json(mut call, 200, own_shape(bs.web.from_work(try bs.mirrors.Mirrors.change(who, repository, m.id, wish))?))?
+        },
+        DELETE => {
+            bs.web.from_work(try bs.mirrors.Mirrors.remove(who, repository, numbered(call, all)?.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        SYNC_ONE => {
+            bs.web.from_work(try bs.mirrors.Mirrors.sync(who, repository, numbered(call, all)?.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => {
+            let m = numbered(call, all)?
+            let key = bs.web.read_json<HostKey>(mut call)?.key.clone()
+            bs.web.reply_json(mut call, 200, own_shape(bs.web.from_work(try bs.mirrors.Mirrors.confirm(who, repository, m.id, key))?))?
+        },
+    }
+}
+
+/// The mirror that the repository is.
+priv fn followed(all: Vec<bs.mirrors.Mirror>) -> bs.mirrors.Mirror fails { bs.web.Refusal } {
+    for m in all { if m.direction == bs.mirrors.PULL { return m.clone() } }
+    // As Forgejo answers.
+    fail bs.web.refuse(400, .NotMirror)
+}
+
+priv fn named(call: httpd.Call, all: Vec<bs.mirrors.Mirror>) -> bs.mirrors.Mirror fails { bs.web.Refusal } {
+    let name = call.param(2) ?? ""
+    for m in all { if m.direction == bs.mirrors.PUSH && m.name == name { return m.clone() } }
+    fail bs.web.missing()
+}
+
+priv fn numbered(call: httpd.Call, all: Vec<bs.mirrors.Mirror>) -> bs.mirrors.Mirror fails { bs.web.Refusal } {
+    let id = bs.web.number(call, "id") ?? 0
+    for m in all { if m.id == id { return m.clone() } }
+    fail bs.web.missing()
+}
+
+/// `MigrateRepoOptions` of both. The code comes, and everything else is refused by name if somebody asks for it.
+@derive(std.Json)
+priv struct Import {
+    clone_addr: str,
+    repo_name: str,
+    repo_owner: Option<str>,
+    uid: Option<i64>,
+    service: Option<str>,
+    description: Option<str>,
+    private: Option<bool>,
+    mirror: Option<bool>,
+    mirror_interval: Option<str>,
+    auth_username: Option<str>,
+    auth_password: Option<str>,
+    auth_token: Option<str>,
+    issues: Option<bool>,
+    labels: Option<bool>,
+    lfs: Option<bool>,
+    lfs_endpoint: Option<str>,
+    milestones: Option<bool>,
+    pull_requests: Option<bool>,
+    releases: Option<bool>,
+    wiki: Option<bool>,
+}
+
+priv fn import(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let new = bs.web.read_json<Import>(mut call)?
+    if new.issues == .Some(true) || new.labels == .Some(true) || new.milestones == .Some(true) || new.pull_requests == .Some(true) {
+        fail bs.web.refuse(422, .NotPossible { what: .ImportedIssues })
+    }
+    if new.lfs == .Some(true) || filled(new.lfs_endpoint) is .Some(_) { fail bs.web.refuse(422, .NotPossible { what: .LargeFileMirrors }) }
+    if new.wiki == .Some(true) || new.releases == .Some(true) { fail bs.web.refuse(422, .NotPossible { what: .ImportedIssues }) }
+    let owner = filled(new.repo_owner)
+    if owner is .None && new.uid is .Some(id) && id != 0 { owner = .Some(bs.accounts.Accounts.get(me.subject, id)?.name.clone()) }
+    let is_mirror = new.mirror ?? false
+    let secret = if filled(new.auth_token) is .Some(token) { Option<str>.Some(token) } else { filled(new.auth_password) }
+    let wish = bs.mirrors.Wish {
+        address: .Some(new.clone_addr.clone()), login: login_for(new.auth_username, secret), secret: secret.clone(),
+        interval_ms: if is_mirror { read_interval(filled(new.mirror_interval))? } else { .None },
+    }
+    let wanted = bs.repositories.New {
+        owner, name: new.repo_name.clone(), description: new.description.clone() ?? "",
+        // Who does not say it may not know that it would be public.
+        is_private: new.private ?? true,
+    }
+    let made = bs.mirrors.Mirrors.import(me.subject, wanted, wish, !is_mirror) catch {
+        bs.mirrors.NotImported.Mirror(f) => fail bs.web.refusal_of_work(f),
+        bs.mirrors.NotImported.Repository(f) => fail bs.web.refusal_of_repository(f),
+    }
+    bs.web.reply_json(mut call, 201, bs.web.show_repository(call, me.subject, made)?)?
+}
+
+/// `CreatePushMirrorOption` of both.
+@derive(std.Json)
+priv struct NewPush {
+    remote_address: str,
+    remote_username: Option<str>,
+    remote_password: Option<str>,
+    branch_filter: Option<str>,
+    interval: Option<str>,
+    sync_on_commit: Option<bool>,
+    use_ssh: Option<bool>,
+}
+
+priv fn NewPush.wish(b: NewPush) -> bs.mirrors.Wish fails { bs.web.Refusal } {
+    let secret = filled(b.remote_password)
+    bs.mirrors.Wish {
+        address: .Some(b.remote_address.clone()), login: login_for(b.remote_username, secret), secret: secret.clone(), with_key: b.use_ssh,
+        branch_filter: b.branch_filter.clone(), on_push: b.sync_on_commit, interval_ms: read_interval(b.interval)?,
+    }
+}
+
+/// For the page: a server to push to, or what to change.
+@derive(std.Json)
+priv struct Wanted {
+    address: Option<str>,
+    login: Option<str>,
+    /// Empty takes it away.
+    secret: Option<str>,
+    branch_filter: Option<str>,
+    prune: Option<bool>,
+    on_push: Option<bool>,
+    interval: Option<str>,
+    is_active: Option<bool>,
+}
+
+priv fn Wanted.wish(b: Wanted) -> bs.mirrors.Wish fails { bs.web.Refusal } {
+    bs.mirrors.Wish {
+        address: b.address.clone(), login: if b.secret is .Some(s) && s != "" { login_for(b.login, b.secret) } else { b.login.clone() }, secret: b.secret.clone(),
+        branch_filter: b.branch_filter.clone(), prune: b.prune, on_push: b.on_push, interval_ms: read_interval(b.interval)?, is_active: b.is_active,
+    }
+}
+
+/// `EditRepoOption` of both, as far as it is about mirrors. `None` if nothing is.
+pub fn wish_for(interval: Option<str>, prune: Option<bool>, login: Option<str>, password: Option<str>, token: Option<str>) -> Option<bs.mirrors.Wish> fails { bs.web.Refusal } {
+    let secret = if filled(token) is .Some(t) { Option<str>.Some(t) } else { filled(password) }
+    let wish = bs.mirrors.Wish { interval_ms: read_interval(filled(interval))?, prune, login: if secret is .Some(_) { login_for(login, secret) } else { filled(login) }, secret: secret.clone() }
+    if wish == (bs.mirrors.Wish {}) { .None } else { .Some(wish) }
+}
+
+@derive(std.Json)
+priv struct HostKey { key: str }
+
+priv fn filled(text: Option<str>) -> Option<str> { if text is .Some(t) && t != "" { .Some(t.clone()) } else { .None } }
+
+/// A token belongs to nobody that has to be named, but Git always sends a name with it.
+priv fn login_for(login: Option<str>, secret: Option<str>) -> Option<str> {
+    if filled(login) is .Some(name) { return .Some(name) }
+    if filled(secret) is .Some(_) { .Some(bs.vcs.TOKEN_LOGIN.clone()) } else { login.clone() }
+}
+
+priv fn read_interval(text: Option<str>) -> Option<i64> fails { bs.web.Refusal } {
+    let t = text ?? return .None
+    .Some(bs.mirrors.read_interval(t) ?? fail bs.web.refuse(422, .BadMirrorInterval { least: (bs.mirrors.LEAST_INTERVAL_MS / bs.db.MINUTE).to_u64() }))
+}
+
+/// `PushMirror` of both.
+@derive(std.Json)
+pub struct PushShape {
+    repo_name: str, remote_name: str, remote_address: str, created: str, last_update: str, last_error: str, interval: str, sync_on_commit: bool,
+    public_key: str, branch_filter: str,
+}
+
+priv fn push_shape(m: bs.mirrors.Mirror, repository: str) -> PushShape {
+    PushShape {
+        repo_name: repository.clone(), remote_name: m.name.clone(), remote_address: m.address.clone(), created: bs.web.time_text(m.created_at),
+        last_update: bs.web.time_text(m.synced_at ?? 0), last_error: m.last_error.clone(), interval: bs.mirrors.show_interval(m.interval_ms),
+        sync_on_commit: m.on_push, public_key: m.public_key.clone(), branch_filter: m.branch_filter.clone(),
+    }
+}
+
+/// For the page. That there is a password is all that anybody hears of it.
+@derive(std.Json)
+pub struct OwnMirror {
+    id: i64, direction: str, name: str, address: str, login: str, has_secret: bool, public_key: str, branch_filter: str, prune: bool, on_push: bool,
+    is_once: bool, interval: str,
+    /// The SSH key of the other server, and another one that it showed later, which somebody has to confirm.
+    host_key: Option<HostKeyShape>, offered_key: Option<HostKeyShape>,
+    is_active: bool,
+    /// `maker` if the server switched it off because who answers for it may not administer the repository any more.
+    off_because: Option<str>, maker: Option<str>, created_at: str, tried_at: Option<str>, synced_at: Option<str>, next_at: Option<str>,
+    failures: i64, last_error: str,
+    /// `running`, `waiting`, or nothing.
+    state: str,
+}
+
+@derive(std.Json)
+pub struct HostKeyShape { key: str, kind: str, fingerprint: str }
+
+pub fn own_shapes(all: Vec<bs.mirrors.Mirror>) -> Vec<OwnMirror> needs { bs.mirrors.Mirrors } {
+    let out: Vec<OwnMirror> = []
+    for m in all { out.push(own_shape(m)) }
+    out
+}
+
+pub fn own_shape(m: bs.mirrors.Mirror) -> OwnMirror needs { bs.mirrors.Mirrors } {
+    OwnMirror {
+        id: m.id, direction: m.direction.clone(), name: m.name.clone(), address: m.address.clone(), login: m.login.clone(), has_secret: m.has_secret,
+        public_key: m.public_key.clone(), branch_filter: m.branch_filter.clone(), prune: m.prune, on_push: m.on_push, is_once: m.is_once,
+        interval: bs.mirrors.show_interval(m.interval_ms), host_key: host_shape(m.host_key), offered_key: host_shape(m.offered_key), is_active: m.is_active,
+        off_because: m.off_because.clone(), maker: m.maker.clone(), created_at: bs.web.time_text(m.created_at), tried_at: bs.web.time_or_none(m.tried_at),
+        synced_at: bs.web.time_or_none(m.synced_at), next_at: if m.is_active { bs.web.time_or_none(m.next_at) } else { .None }, failures: m.failures,
+        last_error: m.last_error.clone(), state: m.state.clone(),
+    }
+}
+
+priv fn host_shape(key: str) -> Option<HostKeyShape> needs { bs.mirrors.Mirrors } {
+    if key == "" { return .None }
+    .Some(HostKeyShape { key: key.clone(), kind: key.split(" ")[0].clone(), fingerprint: bs.mirrors.Mirrors.fingerprint(key) })
+}

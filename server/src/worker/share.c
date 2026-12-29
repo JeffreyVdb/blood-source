@@ -28,7 +28,11 @@ static int give(int fd, const struct stat *st, gid_t group, mode_t bits) {
 
 /* Lets the group read all that is in a directory, and the directory last. What is no file and no directory is left alone,
  * and so is what goes in the meantime. */
-static int give_all(int dir, gid_t group, int deep) {
+static int restrict_to_owner(int fd, const struct stat *st) {
+    return (st->st_mode & 0077) && fchmod(fd, st->st_mode & 0700) != 0 ? errno : 0;
+}
+
+static int share_tree(int dir, gid_t group, int deep, int closing) {
     struct stat st;
     int failed = 0;
     if (deep > MOST_DEEP) return ELOOP;
@@ -39,27 +43,31 @@ static int give_all(int dir, gid_t group, int deep) {
         if (again >= 0) close(again);
         return failed;
     }
-    for (struct dirent *e; !failed && (e = readdir(all));) {
+    while (!failed) {
+        errno = 0;
+        struct dirent *e = readdir(all);
+        if (!e) { failed = errno; break; }
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         if (fstatat(dir, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             failed = errno == ENOENT ? 0 : errno;
             continue;
         }
         if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) continue;
-        if (S_ISREG(st.st_mode) && st.st_gid == group && (st.st_mode & 0040) && !(st.st_mode & TOO_MUCH)) continue;
+        if (S_ISREG(st.st_mode) && (closing ? !(st.st_mode & 0077)
+            : st.st_gid == group && (st.st_mode & 0040) && !(st.st_mode & TOO_MUCH))) continue;
         int fd = openat(dir, e->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
             failed = errno == ENOENT ? 0 : errno;
             continue;
         }
         if (fstat(fd, &st) != 0) failed = errno;
-        else if (S_ISDIR(st.st_mode)) failed = give_all(fd, group, deep + 1);
-        else if (S_ISREG(st.st_mode)) failed = give(fd, &st, group, 0040);
+        else if (S_ISDIR(st.st_mode)) failed = share_tree(fd, group, deep + 1, closing);
+        else if (S_ISREG(st.st_mode)) failed = closing ? restrict_to_owner(fd, &st) : give(fd, &st, group, 0040);
         close(fd);
     }
     closedir(all);
     if (!failed && fstat(dir, &st) != 0) failed = errno;
-    return failed ? failed : give(dir, &st, group, 0050);
+    return failed ? failed : closing ? restrict_to_owner(dir, &st) : give(dir, &st, group, 0050);
 }
 
 static int open_directory(const uint8_t *path, size_t len) {
@@ -97,7 +105,16 @@ int32_t bs_worker_open_directory(const uint8_t *path, size_t len, uint32_t group
 int32_t bs_worker_open_all(const uint8_t *path, size_t len, uint32_t group) {
     int fd = open_directory(path, len);
     if (fd < 0) return errno;
-    int failed = give_all(fd, group, 0);
+    int failed = share_tree(fd, group, 0, 0);
+    close(fd);
+    return failed;
+}
+
+/* Close children first. An interruption leaves the root marked for the next start. */
+int32_t bs_worker_close_all(const uint8_t *path, size_t len) {
+    int fd = open_directory(path, len);
+    if (fd < 0) return errno;
+    int failed = share_tree(fd, 0, 0, 1);
     close(fd);
     return failed;
 }

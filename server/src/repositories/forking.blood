@@ -227,7 +227,12 @@ needs { sql.Db, std.sys.Clock } fails { Failure } {
     seen(who, made.id)?
 }
 
-/// Forks and templates share the same places, including when somebody sends an agent.
+/// Reserve the same space for preparing a repository from an address as for a local copy. Release with Locks.end_making.
+pub fn begin_import(who: bs.access.Subject) -> i64 needs { Locks } fails { Failure } {
+    begin_copy(who, bs.vcs.Effort.long(MOST_MS), .Busy)?
+}
+
+/// Forks, templates and imports share the same places, including when somebody sends an agent.
 priv fn begin_copy(who: bs.access.Subject, effort: bs.vcs.Effort, late: Failure) -> i64 needs { Locks } fails { Failure } {
     let person = person_of(who) ?? fail Failure.Refused(.SignIn)
     if !Locks.begin_making(person, effort.until) { fail if effort.is_over() { late.clone() } else { Failure.Busy } }

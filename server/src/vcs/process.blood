@@ -3,7 +3,9 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, memory: u64, seconds: u64, file: u64, score: i32, scores_itself: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, secret: i32, memory: u64, seconds: u64, file: u64, score: i32, scores_itself: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn secret_file(text: [u8]) -> i32 = "bs_vcs_secret_file"
+    fn free(path: [u8]) -> u64 = "bs_vcs_free"
     fn memory() -> u64 = "bs_vcs_memory"
     fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
@@ -38,6 +40,7 @@ pub linear struct Child {
     priv until_ns: Option<u64>,
     /// What it wrote to its errors: the beginning is dropped if it is too much.
     priv said: std.bytes.Bytes,
+    priv partial_line: bool = false,
     /// Keeps a write to a process that has gone from ending the server. Held until the input is closed.
     priv quiet: Option<std.sys.SigpipeGuard>,
     /// To be given back to the engine.
@@ -131,6 +134,7 @@ pub struct Wants {
 /// What a process may use, and each one that it starts.
 @derive(Copy)
 pub struct Allowance {
+    priv secret: i32 = -1,
     /// Bytes of memory of its own. Files that it maps, such as packs, do not count. 0 for no limit.
     priv memory: u64,
     /// Seconds of the processor, of all its threads together. 0 for no limit.
@@ -161,7 +165,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
     let ends: [i32; 4] = [-1; 4]
     // One that makes a picture small has nothing to do with repositories, so the next server need not wait for it.
     let leash = if slot is .Picture { -1 } else { Engine.found().leash }
-    let pid = Sys.spawn(words, args, vars, leash, claim, may.memory, may.seconds, may.file, may.score, if may.scores_itself { 1 } else { 0 }, mut ends)
+    let pid = Sys.spawn(words, args, vars, leash, claim, may.secret, may.memory, may.seconds, may.file, may.score, if may.scores_itself { 1 } else { 0 }, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)
@@ -294,7 +298,16 @@ pub fn Child.hear(mut c: Child) needs { Machine } {
     // The reason is mostly at the end.
     if c.said.len() > 2 * MOST_SAID {
         if c.is_fsck { c.said = without_blemishes(c.said) }
-        if c.said.len() > 2 * MOST_SAID { c.said.consume(c.said.len() - MOST_SAID) }
+        if c.said.len() > 2 * MOST_SAID {
+            c.said.consume(c.said.len() - MOST_SAID)
+            c.partial_line = true
+        }
+    }
+    // A clipped line could hold part of a sign-in. Drop it even if the newline comes in a later read.
+    if c.partial_line {
+        let at = std.bytes.find_byte(c.said.view_of(), 0, c.said.len(), '\n')
+        c.partial_line = at == c.said.len()
+        c.said.consume(if c.partial_line { at } else { at + 1 })
     }
 }
 

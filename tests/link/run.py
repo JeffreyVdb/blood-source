@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import signal
+import select
 import socket
 import stat
 import struct
@@ -230,6 +231,18 @@ def hook(p, *names, input=None, secret="secret", **more):
 def hooks_ask_the_server():
     with place() as p:
         d = p.desk()
+        # Worker calls have bounded space of their own, also after the first frame.
+        busy = os.path.join(p.data, "busy")
+        open(busy, "w").close()
+        try:
+            calls = [p.connect(p.data + "/worker.sock").send(ask(op="worker", version="1", is_child=False)) for _ in range(24)]
+            ready, _, _ = select.select([c.socket for c in calls], [], [], 10)
+            assert ready and Client(ready[0]).frame()[0] == REFUSED
+            assert hook(p, "refs/heads/a").returncode == 0
+        finally:
+            os.unlink(busy)
+        for c in calls:
+            c.close()
         done = hook(p, "refs/heads/main", "refs/tags/v1")
         assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), done
         done = hook(p, "refs/heads/main", "refs/heads/refuse")

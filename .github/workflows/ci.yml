@@ -335,7 +335,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: lfs attachments releases wiki avatars packing worker hooks following setup ssh
+      EXTERNAL_SUITES: lfs attachments releases wiki avatars packing worker mirrors hooks following setup ssh
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

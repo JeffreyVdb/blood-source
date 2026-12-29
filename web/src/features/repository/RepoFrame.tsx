@@ -237,6 +237,9 @@ function Name(props: { repo: Repo; atHome: boolean }) {
       <Show when={props.repo.template}>
         <span class="label">{t.template}</span>
       </Show>
+      <Show when={props.repo.mirror}>
+        <span class="label">{t.mirror}</span>
+      </Show>
       <Show when={props.repo.archived}>
         <span class="label">{t.archived}</span>
       </Show>
