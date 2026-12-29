@@ -226,5 +226,6 @@ pub fn resolve_import(data: str, choice: Resolution) needs { bs.link.Caller } fa
     defer std.sys.Net.close_quiet(move fd)
     send_note(fd, "resolve")?
     send_note(fd, std.json.encode(choice))?
-    let _ = reply(fd, true)?
+    let replies = bs.link.Decoder.new(bs.link.MOST)
+    let _ = reply(fd, mut replies, true)?
 }

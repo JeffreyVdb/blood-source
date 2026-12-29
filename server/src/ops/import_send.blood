@@ -87,8 +87,8 @@ priv fn send_note(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { Error 
     send_bytes(fd, std.bytes.of_str("$text\n"))?
 }
 
-priv fn reply(fd: std.os.Fd, last: bool) -> str needs { bs.link.Caller } fails { Error } {
-    bs.link.import_reply(fd, last) catch { e => fail import_error(e.message()) }
+priv fn reply(fd: std.os.Fd, mut decoder: bs.link.Decoder, last: bool) -> str needs { bs.link.Caller } fails { Error } {
+    bs.link.import_reply(fd, mut decoder, last) catch { e => fail import_error(e.message()) }
 }
 
 @derive(Copy, std.Json)
@@ -165,17 +165,18 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
 } fails { Error } {
     let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
     defer std.sys.Net.close_quiet(move fd)
+    let replies = bs.link.Decoder.new(bs.link.MOST)
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
         roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
     send_note(fd, std.json.encode(begin))?
-    let response = reply(fd, false)?
+    let response = reply(fd, mut replies, false)?
     let wanted = std.json.decode<Vec<i64>>(response) catch { _ => fail cannot_send() }
     let needed: std.Set<i64> = std.Set.new()
     for id in wanted { needed.insert(id) }
     for a in begin.accounts {
         if a.picture is .Some(p) && needed.contains(a.id) { send_picture(fd, old, paths.accounts, p)? }
     }
-    let accepted = reply(fd, false)?
+    let accepted = reply(fd, mut replies, false)?
     let saved = std.json.decode<Registered>(accepted) catch { _ => fail cannot_send() }
     let result = Applied { source: saved.source.clone(), losses: plan.losses.clone(), changes: plan.changes.clone() }
     for id in saved.omitted { result.losses.push("Account $id: could not read or decode the picture. Left out.") }
@@ -192,7 +193,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             continue
         }
         send_note(fd, std.json.encode(r))?
-        let status = reply(fd, false)?
+        let status = reply(fd, mut replies, false)?
         if status == "unchanged" { result.unchanged += 1; continue }
         if status != "send" { result.problems.push("${r.name}: $status"); continue }
         if r.copy_variables { send_note(fd, variable_message(r)?)? }
@@ -224,7 +225,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git
             || (r.wiki && git_files(old, paths, "${r.name}.wiki", r.format, { _ => () })? != r.wiki_git) { fail cannot_send() }
         send_note(fd, "publish")?
-        let done = reply(fd, false)?
+        let done = reply(fd, mut replies, false)?
         if done == "copied" || done.starts_with("copied ") {
             result.copied += 1
             for oid in done.split(" ") {
@@ -234,7 +235,7 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
         } else { result.problems.push("${r.name}: $done") }
     }
     std.sys.Net.send(fd, bs.link.encode(.InputEnd, [])) catch { _ => fail cannot_send() }
-    let _ = reply(fd, true)?
+    let _ = reply(fd, mut replies, true)?
     result
 }
 
