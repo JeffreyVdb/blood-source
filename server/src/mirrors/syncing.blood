@@ -214,7 +214,10 @@ priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.wor
             if !ssh || text != "${key.kind} ${key.content}" { fail Stop.Ours("an unexpected host key") }
         }
     }
-    if result.offered_key is .Some(_) && result.failed is .None { fail Stop.Ours("an unexpected change of host key") }
+    if result.host_key is .Some(key) && o.host_key != "" && key != o.host_key { fail Stop.Ours("an unexpected host key") }
+    if result.offered_key is .Some(key) && (result.failed is .None || o.host_key == "" || key == o.host_key || result.host_key == .Some(key.clone())) {
+        fail Stop.Ours("an unexpected change of host key")
+    }
     out.host_key = result.host_key.clone()
     out.offered_key = result.offered_key.clone()
     if result.failed is .Some(why) { fail Stop.Reason(clean(o, why)?) }

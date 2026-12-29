@@ -146,7 +146,7 @@ priv fn do_mirror(place: str, there: bs.vcs.Remote, e: Errand, claim: i32) -> Mi
     let done = try { if e.direction == PULL { pull(place, there, claim, mut out)? } else { push(place, there, e.filter, claim, mut out)? } }
     if there.scheme == "ssh" {
         if done.is_ok() || there.host_key == "" { out.host_key = bs.vcs.VersionControl.host_key(place) }
-        if done is .Err(.Mirror { reason }) && reason.starts_with(bs.vcs.CHANGED_HOST) {
+        if there.host_key != "" && done is .Err(.Mirror { reason }) && reason == bs.vcs.CHANGED_HOST {
             // The other side can write such words too, and then it is the same key.
             let offered = bs.vcs.VersionControl.offered_host_key(place, there, claim)?
             if offered != .Some(there.host_key.clone()) { out.offered_key = offered }

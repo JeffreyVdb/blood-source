@@ -26,7 +26,7 @@ Set an interval, ask for a sync on every push, or use both. Pushes within ten se
 
 ## Access and sign-in
 
-Only repository administrators can see or change mirrors. Jobs of Actions cannot. Archiving or deleting the repository stops syncs. Losing administration switches off the mirrors that person set up. Whoever changes the address or switches a mirror back on takes responsibility for it.
+Only repository administrators can see or change mirrors. Jobs of Actions cannot. Archiving or deleting the repository stops syncs. Losing administration switches off the mirrors that person set up. Whoever changes the address or switches a mirror back on takes responsibility for it and needs room for it within their limit. If the server stops allowing HTTP, you can still edit other settings, switch the mirror off or give it an HTTPS or SSH address. You cannot switch it back on with an HTTP address.
 
 | Address | What to provide |
 |---|---|
@@ -36,7 +36,7 @@ Only repository administrators can see or change mirrors. Jobs of Actions cannot
 
 The first SSH connection learns the host key. Check its fingerprint against one obtained independently. A change stops syncs until an administrator confirms the exact new key. Moving the mirror clears the remembered host key and HTTP credentials. Moving between two SSH addresses keeps the mirror's own key pair.
 
-Passwords, tokens and private keys are encrypted with the installation key. The server resolves the destination when the worker begins the job. All addresses must pass [the rules for webhooks](CONFIGURATION.md#webhooks), including `webhooks.allowed_hosts`. A refused destination and an unknown name give the same answer after the same minimum wait. Git uses the checked addresses, with redirects and submodule fetching off. Use the final address of a server offering smart HTTP or SSH.
+Passwords, tokens and private keys are encrypted with the installation key. The server resolves the destination when the worker begins the job. All addresses must pass [the rules for webhooks](CONFIGURATION.md#webhooks), including `webhooks.allowed_hosts`. A refused destination and an unknown name give the same answer after the same minimum wait. SSH tries the next checked address if it cannot connect, within the same time limit. Git uses the checked addresses, with redirects and submodule fetching off. Use the final address of a server offering smart HTTP or SSH.
 
 ## What a sync needs
 

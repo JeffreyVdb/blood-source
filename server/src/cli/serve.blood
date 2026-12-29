@@ -114,8 +114,13 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let account = user_of_worker(config.worker_user)
     let pending = account is .None && config.worker_user is .Some(_)
     let ready = false
+    let waiting: Option<str> = .None
     match try worker_door(layout, account, worker_settings, pending) {
-        .Ok(door) => { ready = !pending; doors.push_linear(move door) },
+        .Ok(door) => {
+            ready = !pending
+            if pending { waiting = config.worker_user.clone() }
+            doors.push_linear(move door)
+        },
         .Err(p) => {
             let reason = "${p.what} ${p.next}"
             std.Log.log(.Error, "worker", "could not make the socket for workers", [.Str("reason", reason)])
@@ -155,7 +160,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.worker.Builder.ByWorker(starter), bs.mirrors.Turns.Live(mirror_limits(config)),
     } {
         if ready { bs.worker.Crew.allow(if account is .Some(a) { a.value } else { std.os.current_euid() ?? 0 }) }
-        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, self_binary)
+        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, waiting, self_binary)
     }
     stopper.release()
     leash.release()
@@ -362,6 +367,7 @@ priv fn serve_all(
     limits: httpd.Config,
     config: bs.config.Config,
     worker_settings: bs.worker.Settings,
+    waiting: Option<str>,
     self_binary: Option<bs.web.SelfBinary>,
 ) needs {
     Machine, bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared,
@@ -404,7 +410,7 @@ priv fn serve_all(
     defer stop.close()
     let comparing_ends = stop.token()
     let served = scope {
-        let lookup = fork { await_worker(bs.store.Layout.new(config.data), config.worker_user, worker_settings) }
+        let lookup = fork { await_worker(bs.store.Layout.new(config.data), waiting, worker_settings) }
         let link = fork {
             provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
                 bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
@@ -712,6 +718,7 @@ priv fn await_worker(l: bs.store.Layout, user: Option<str>, settings: bs.worker.
     bs.link.Users, bs.worker.Rights, std.Log, bs.worker.Look, bs.worker.Crew, bs.vcs.Engine, bs.store.Bell,
 } {
     let .Some(name) = user else { return }
+    let reported = false
     while bs.worker.Crew.user() is .None && !bs.vcs.Engine.is_halted() {
         bs.store.Bell.wait(bs.store.STOPPING, 0, 10_000)
         if bs.vcs.Engine.is_halted() { return }
@@ -719,11 +726,16 @@ priv fn await_worker(l: bs.store.Layout, user: Option<str>, settings: bs.worker.
         let group = if separate(.Some(ids)) is .Some(i) { Option<u32>.Some(i.group) } else { Option<u32>.None }
         let done = try {
             bs.worker.prepare(l, group)?
-            let _ = bs.worker.tidy(l)
             bs.worker.write_settings(l, settings)?
             if group is .Some(g) { bs.worker.share_socket(bs.link.worker_socket(l.root), g)? }
         }
-        if done.is_ok() {
+        if done is .Err(e) {
+            if !reported {
+                std.Log.log(.Error, "worker", "could not prepare the worker", [.Str("path", e.path), .Str("reason", e.kind.message())])
+                reported = true
+            }
+        } else {
+            let _ = bs.worker.tidy(l)
             bs.worker.Crew.allow(ids.value)
             std.Log.log(.Info, "worker", "the user of the worker is available")
         }

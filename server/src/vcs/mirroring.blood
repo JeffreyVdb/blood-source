@@ -249,6 +249,20 @@ pub const TOKEN_LOGIN: str = "x-access-token"
 /// Runs one command that talks to the other side, and answers how it ended, whatever that was. `args` come before the
 /// address, `after` behind it.
 priv fn converse(repo: Option<Repository>, place: str, r: Remote, args: Vec<str>, after: Vec<str>, is_stranger: bool, claim: i32) -> Done needs { Machine } fails { Error } {
+    if r.scheme != "ssh" || r.addresses.len() < 2 { return contact(repo, place, r, args, after, is_stranger, claim)? }
+    // Retry only before connecting. Once Git may have changed refs on the far side it must not be sent again.
+    let until = now_ns() + ns_of(r.limit_ms)
+    for i in 0..r.addresses.len() {
+        let left = std.u64.saturating_sub(until, now_ns()) / 1_000_000
+        if left == 0 { break }
+        let one = Remote { addresses: [r.addresses[i].clone()], limit_ms: left, ..r.clone() }
+        let done = contact(repo, place, one, args, after, is_stranger, claim)?
+        if done.code == 0 || i + 1 == r.addresses.len() || !std.text.from_utf8_lossy(done.errors).lines().any({ l => l.starts_with("ssh: connect to host ") }) { return done }
+    }
+    fail Error.Mirror { reason: NO_ANSWER.clone() }
+}
+
+priv fn contact(repo: Option<Repository>, place: str, r: Remote, args: Vec<str>, after: Vec<str>, is_stranger: bool, claim: i32) -> Done needs { Machine } fails { Error } {
     if Engine.is_halted() { fail Error.Halted }
     let way = way_to(place, r, is_stranger)?
     defer if way.key >= 0 { std.sys.close_raw(way.key) }
@@ -542,9 +556,8 @@ priv fn told(r: Remote, text: str) -> str {
 }
 
 /// Words of Git, curl and ssh, and what they mean. The first that fits counts.
-priv const MEANINGS: [(str, str); 29] = [
+priv const MEANINGS: [(str, str); 28] = [
     ("cannot run ssh", "This server has no SSH client, which a mirror over SSH needs. Its administrator has to install the one of OpenSSH."),
-    ("Host key verification failed", CHANGED_HOST),
     ("Authentication failed", NO_ENTRY), ("could not read Username", NO_ENTRY), ("could not read Password", NO_ENTRY), ("Permission denied (", NO_ENTRY),
     ("returned error: 401", NO_ENTRY), ("returned error: 403", NO_ENTRY),
     ("returned error: 404", "The other server has no such repository, or does not show it without a sign-in."),
@@ -574,10 +587,13 @@ priv fn why_not(place: str, r: Remote, done: Done) -> Error needs { Machine } fa
     if (try arrived(place)) is .Err(.Mirror { .. }) || all.contains("Unable to find") || all.contains("Cannot obtain needed object") || all.contains("not valid: is this a git repository") {
         return Error.Mirror { reason: OLD_PROTOCOL.clone() }
     }
+    if r.scheme == "ssh" && r.host_key != "" && all.lines().any({ line => line.trim() == "Host key verification failed." }) {
+        return Error.Mirror { reason: CHANGED_HOST.clone() }
+    }
     for (sign, meaning) in MEANINGS {
         if !all.contains(sign) { continue }
         // What ssh says about that is a page of warnings.
-        return Error.Mirror { reason: if said == "" || meaning == CHANGED_HOST { meaning.clone() } else { "$meaning Git says: $said" } }
+        return Error.Mirror { reason: if said == "" { meaning.clone() } else { "$meaning Git says: $said" } }
     }
     Error.Mirror { reason: if said == "" { "Git ended with ${done.code} and said nothing." } else { "It did not work. Git says: $said" } }
 }

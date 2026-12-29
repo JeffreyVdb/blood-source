@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -232,6 +233,53 @@ def pull_and_push():
         assert "want " in trace.read_text() and hidden not in trace.read_text()
         assert here.ask("bob", "POST", "repos/bob/copy/convert", want=200)["mirror"] is False
         push(here, work, "copy", "main:refs/heads/new", who="bob")
+
+
+def ssh_and_rights():
+    """The host changes keys. Only the exact replacement confirmed by an administrator can be used."""
+    with worlds(lambda top: plain(top, ssh=True), Here) as (there, here):
+        src, work = source(there, private=True)
+        copy = here.pull(there.url("ada/src", "ada", "ssh"))["id"]
+        mirror = here.mirror("bob/copy")
+        there.ask("ada", "POST", "user/keys", {"title": "mirror", "key": mirror["public_key"]}, 201)
+        here.sync("bob/copy")
+        here.synced(copy)
+        assert here.check(copy) == there.refs(src)
+        old = here.mirror("bob/copy")["host_key"]["key"]
+        sshd = there.sshd
+        sshd.stop()
+        (sshd.dir / "host").unlink()
+        subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", sshd.dir / "host"], check=True)
+        with sshd.log.open("wb") as log:
+            sshd.process = subprocess.Popen([sshd.process.args[0], "-D", "-e", "-f", sshd.dir / "config"], stdout=log, stderr=log)
+        wait(lambda: "Server listening" in sshd.log.read_text(), why=sshd.log.read_text)
+        here.sync("bob/copy")
+        assert here.settled(copy)[2]
+        changed = here.mirror("bob/copy")
+        new = changed["offered_key"]["key"]
+        assert changed["host_key"]["key"] == old != new
+        path = f"bob/copy/mirrors/{mirror['id']}/host-key"
+        here.own("bob", "POST", path, {"key": old}, 409)
+        here.own("bob", "POST", path, {"key": new}, 200)
+        here.synced(copy)
+        assert here.mirror("bob/copy")["host_key"]["key"] == new
+
+        # A filtered push may delete only matching branches. Its maker must retain administration.
+        dst = there.create("dst", "ada")["id"]
+        push(there, work, "dst", "main:refs/heads/outside", "main:refs/tags/untouched")
+        before = there.refs(dst)
+        member = "repos/bob/copy/collaborators/ada"
+        here.ask("bob", "PUT", member, {"permission": "admin"}, 204)
+        here.ask("ada", "POST", "repos/bob/copy/push_mirrors", {
+            "remote_address": address(there, "ada/dst"), "remote_username": "ada", "remote_password": there.tokens["ada"],
+            "interval": "0", "branch_filter": "main",
+        }, 200)
+        here.synced(copy, "push")
+        now = there.check(dst)
+        assert before.items() <= now.items() and now["refs/heads/main"] == there.refs(src)["refs/heads/main"]
+        assert "refs/heads/side/one" not in now
+        here.ask("bob", "DELETE", member, want=204)
+        assert not here.mirror("bob/copy", direction="push")["is_active"]
 
 
 def code_switch():
@@ -585,7 +633,7 @@ def killed_while_pushing_out():
         here.server.kill()
         here.open_gate("kill")
         here.start(**lookup(here.top), BS_TEST_DISCARD="1")
-        assert here.server.process.wait(timeout=60) == -9
+        assert here.server.process.wait(timeout=60) == -signal.SIGKILL
         assert here.jobs() and here.query("SELECT synced_at FROM mirrors")[0][0]
         here.restart()
         here.synced(mine, "push")
@@ -604,7 +652,7 @@ def the_disk_is_full():
     assert r.returncode == 0, r.stderr[-3000:]
 
 
-TESTS = [pull_and_push, code_switch, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
+TESTS = [pull_and_push, code_switch, ssh_and_rights, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
 
 
 def main():
