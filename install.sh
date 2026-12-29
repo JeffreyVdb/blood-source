@@ -1720,7 +1720,7 @@ run_interactive() {
 # Only the record in /etc can tell us to run an installed copy elsewhere.
 # In particular, never execute a file found under a proposed --data-dir.
 runner_program() {
-    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here= filesystem= record
+    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here='' filesystem='' record
     local -a parts
     mark=/etc/$name/setup.json
     check_path "/etc/$name"
