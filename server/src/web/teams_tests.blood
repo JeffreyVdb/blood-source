@@ -17,7 +17,7 @@ priv fn parts_team(t: Town) -> str needs { Machine } fails { http.RouteConflict 
 priv fn needed_at(line: str) -> str {
     let place = if line.ends_with(" ") { "" } else { line.split(" ")[1].clone() }
     let administers = ["/actions/secrets", "/actions/variables", "/actions/runners", "/runners"].any({ a => place.starts_with(a) })
-        || ["PUT /large-files", "DELETE /large-files/unused", "POST /large-files/history"].any({ l => l == line })
+        || ["PUT /large-files", "DELETE /large-files/unused", "POST /large-files/history", "PUT /actions/artifact-storage"].any({ l => l == line })
     if administers { return "" }
     // It writes to the code, and that is asked first.
     if line == "POST /pulls/{index}/merge" || place == "/pulls/{index}/branch" { return "code" }
@@ -223,6 +223,7 @@ priv fn stays_when_off(line: str) -> bool {
         | "GET /runners" | "GET /runners/{id}" | "POST /runners/codes" | "POST /runners/{id}/approve" | "POST /runners/{id}/refuse" | "PATCH /runners/{id}" | "DELETE /runners/{id}"
         | "GET /actions/runners" | "POST /actions/runners" | "GET /actions/runners/jobs" | "GET /actions/runners/registration-token" | "POST /actions/runners/registration-token"
         | "GET /actions/runners/{id}" | "PATCH /actions/runners/{id}" | "DELETE /actions/runners/{id}"
+        | "PUT /actions/artifact-storage"
         | "GET /actions/secrets" | "PUT /actions/secrets/{name}" | "DELETE /actions/secrets/{name}"
         | "GET /actions/variables" | "GET /actions/variables/{name}" | "PUT /actions/variables/{name}" | "POST /actions/variables/{name}" | "DELETE /actions/variables/{name}"
         | "DELETE /wiki" | "GET /deleted-wikis" | "POST /deleted-wikis/{id}/undelete" => true,

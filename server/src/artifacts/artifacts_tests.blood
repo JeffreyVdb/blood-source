@@ -1,7 +1,7 @@
 /// Artifacts on a real database and a real disk.
 namespace bs.artifacts
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, bs.ops.Disk, bs.ops.Spaces.Live, bs.logs.Memory.Live, Turns.Live }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, copenssl.Sys, bs.secrets.Secrets.Testing, bs.ops.Disk, bs.ops.Spaces.Live, bs.logs.Memory.Live, Turns.Live }
 
 priv const DAY: i64 = bs.db.DAY
 
@@ -64,7 +64,7 @@ priv fn send(by: Job, name: str, content: str) -> i64 needs { Artifacts } fails 
 }
 
 priv fn content_of(a: Artifact) -> str needs { Artifacts } fails { Failure } {
-    let r = Artifacts.open(a)?
+    let r = Artifacts.open(a, false)?
     let out = std.bytes.Bytes.new()
     let done: Option<Failure> = .None
     loop {
@@ -95,7 +95,7 @@ test "an artifact arrives in blocks, and is there once the job says so" {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let bob = bs.repositories.person(1)
             let a = Artifacts.create(job(1), "out", ZIP, .None)?
             // The answer was lost, and the client asks again.
@@ -148,7 +148,7 @@ test "a job that was cancelled writes nothing any more, also at an address from 
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let done = send(job(1), "done", "x")?
             let sent = Artifacts.create(job(1), "sent", ZIP, .None)?
             put_block(sent, "MQ==", "x")?
@@ -171,7 +171,7 @@ test "a job sees its own run only, and an address opens one thing" {
         let l = furnish(tmp.join("data")?)?
         let ms = std.sync.Shared.new_atomic<u64>(0)
         defer std.sync.Shared.release_atomic(move ms)
-        provide { Ahead(ms), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { Ahead(ms), bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let first = send(job(1), "out", "first")?
             let other = send(job(3), "out", "other")?
             assert [a.id for a in Artifacts.of_run(job(3), .None, .None)?] == [other]
@@ -212,7 +212,7 @@ test "an address for reading ends when the repository changes hands or closes" {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let id = send(job(1), "out", "content")?
             let other = send(job(3), "out", "content")?
             let theirs = Artifacts.address(job(3), "out")?
@@ -243,7 +243,7 @@ test "a block ends when others have used the room that it had" {
         let l = furnish(tmp.join("data")?)?
         let free = std.sync.Shared.new_atomic<u64>(SPARE + 1000)
         defer std.sync.Shared.release_atomic(move free)
-        provide { Nearly(free), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { Nearly(free), bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let a = Artifacts.create(job(1), "out", ZIP, .None)?
             put_block(a, "MQ==", "hello ")?
             put_block(a, "Mg==", "world")?
@@ -265,7 +265,7 @@ test "what a killed server left of a block goes at the next start" {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let a = Artifacts.create(job(1), "out", ZIP, .None)?
             put_block(a, "MQ==", "hello ")?
             // One that was on its way, one whose row was replaced, and a file that was being joined.
@@ -288,7 +288,7 @@ test "room is reserved before anything is written" {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules { total: 100 }) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules { total: 100 }) } {
             let _ = send(job(1), "a", "x".repeat(40))?
             let b = Artifacts.create(job(1), "b", ZIP, .None)?
             let half = Artifacts.begin(b.secret, b.artifact, "MQ==", 50)?
@@ -312,7 +312,7 @@ test "room is reserved before anything is written" {
             let _ = Artifacts.delete_own(job(1), "a")?
             put_block(b, "Mw==", "z".repeat(40))?
         }
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let c = Artifacts.create(job(1), "c", ZIP, .None)?
             assert why(try begin_and_leave_size(c.secret, c.artifact, LARGEST + 1)) == "too much"
             assert why(try begin_and_leave_size(c.secret, c.artifact, -1)) == "too much"
@@ -346,7 +346,7 @@ test "a damaged file is never sent whole" {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?
         defer { tmp.close()? }
         let l = furnish(tmp.join("data")?)?
-        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
             let id = send(job(1), "out", "some content")?
             let a = Artifacts.of_run(job(1), .None, .None)?[0]
             std.sys.Fs.write(l.artifact(id), std.bytes.of_str("some contenT"))?
@@ -366,7 +366,7 @@ test "what is over goes, and not while a backup or a reader has it" {
         let l = furnish(tmp.join("data")?)?
         let ms = std.sync.Shared.new_atomic<u64>(0)
         defer std.sync.Shared.release_atomic(move ms)
-        provide { Ahead(ms), bs.logs.Logs.On(l), Artifacts.On(l, Rules { artifact_days: 10, log_days: 20 }) } {
+        provide { Ahead(ms), bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules { artifact_days: 10, log_days: 20 }) } {
             let bob = bs.repositories.person(1)
             let now = bs.db.now()
             let long = send(job(1), "long", "long")?
@@ -397,7 +397,7 @@ test "what is over goes, and not while a backup or a reader has it" {
             // The clock may be wrong.
             assert Artifacts.clean()? == Cleaned {}
             let a = Artifacts.get(bob, 1, long)?
-            let r = Artifacts.open(a)?
+            let r = Artifacts.open(a, false)?
             defer Artifacts.close(move r)
             bs.logs.Logs.hold(2)
             {
@@ -424,6 +424,147 @@ test "what is over goes, and not while a backup or a reader has it" {
             let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
             assert clean_up()? == Cleaned {}
             assert !std.sys.Fs.exists(l.artifact(other))? && !std.sys.Fs.exists(l.log(3))? && number(sql"SELECT count(*) FROM job_file_removals")? == 0
+        }
+    }
+}
+
+test "one object per upload, even for equal contents, and its location survives a purge" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let s = bs.config.S3 { host: "s3.example", port: 443, bucket: "builds", region_name: "us-west-004", key_id: "key", secret: "secret" }
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules { store: .Some(s.clone()) }) } {
+            let one = send(job(3), "zip", "same")?
+            let two = send(job(1), "zip", "same")?
+            assert Artifacts.finalize(job(3), "zip", 4, .Some(sum("same")))? == one
+            assert content_of(Artifacts.of_run(job(3), .None, .None)?[0])? == "same"
+            let first = object_of(one)? ?? fail Failure.NotFound
+            let second = object_of(two)? ?? fail Failure.NotFound
+            assert !first.verified && first.destination == s.destination() && first.object_key != second.object_key
+            assert number(sql"SELECT count(*) FROM tasks WHERE kind = $STORE")? == 2
+            let _ = sql"DELETE FROM tasks WHERE kind = $STORE".exec()?
+            let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
+            let _ = clean_up()?
+            assert number(sql"SELECT count(*) FROM tasks WHERE kind = $STORE AND subject = ${"$one"}")? == 1
+            assert number(sql"SELECT count(*) FROM job_file_removals WHERE kind = 'artifact' AND subject = $one")? == 1
+            assert object_of(one)? is .Some(o) && o.object_key == first.object_key
+            let changed = s.clone()
+            changed.bucket = "different"
+            assert (try at_store(.Some(changed), first)).is_err()
+            let lock = bs.repositories.open_maintenance_lock(l)?
+            defer std.sys.Fs.close_quiet(move lock)
+            std.sys.Fs.lock(lock, .SharedNonBlocking)?
+            assert discard_file(l, one)? == .InUse && std.sys.Fs.exists(l.artifact(one))?
+        }
+    }
+}
+
+test "the repository chooses at finalize, rotates keys for earlier objects, and retains them only through the last deletion" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        bs.store.write_secret_key(l, Vec.filled<u8>(32, 7))?
+        let ann = bs.repositories.person(1)
+        let system = bs.config.S3 { host: "s3.example", port: 443, bucket: "builds", region_name: "us-west-004", key_id: "system", secret: "shared" }
+        let input = StorageInput {
+            mode: .Some("s3"), endpoint: .Some("https://S3.example:443/"), r#region: .Some("us-west-004"), bucket: .Some("builds"), key_id: .Some("private.cloud_1"), secret: .Some("key/1="),
+        }
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules { store: .Some(system.clone()) }) } {
+            let original = Artifacts.storage(ann, 1)?
+            assert original.mode == "default" && original.default_mode == "s3" && original.endpoint == ""
+            Artifacts.set_storage(ann, 1, StorageInput { mode: .Some("local") })?
+            let local = send(job(1), "local", "first")?
+            assert object_of(local)? is .None
+            let shared = send(job(3), "system", "second")?
+            assert object_of(shared)? is .Some(o) && o.store_repository is .None
+            Artifacts.set_storage(ann, 1, input)?
+            let saved = Artifacts.storage(ann, 1)?
+            assert saved.mode == "s3" && saved.endpoint == "https://s3.example" && saved.bucket == "builds" && saved.r#region == "us-west-004"
+            let id = send(job(1), "private", "third")?
+            let first = object_of(id)? ?? fail Failure.NotFound
+            assert first.destination == system.destination() && at_store(.Some(system.clone()), first)?.key_id == "private.cloud_1"
+            assert bs.store.keys_in_use()?.len() == 1
+            let moved = first.clone()
+            moved.store_repository = .Some(2)
+            assert (try at_store(.Some(system), moved)).is_err()
+            let changed = input.clone()
+            changed.secret = .Some("key/2=")
+            Artifacts.set_storage(ann, 1, changed)?
+            assert (try Artifacts.set_storage(ann, 1, StorageInput { mode: .Some("s3") })).is_err()
+            assert Artifacts.storage(ann, 1)?.mode == "s3"
+            changed.bucket = .Some("replacement")
+            Artifacts.set_storage(ann, 1, changed)?
+            assert number(sql"SELECT count(*) FROM artifact_buckets")? == 2
+            let retained = Artifacts.storage(ann, 1)?.retained
+            assert retained.len() == 1 && retained[0].bucket == "builds" && retained[0].r#region == "us-west-004" && retained[0].endpoint == "https://s3.example"
+            let rotation = input.clone()
+            rotation.mode = .Some("rotate")
+            rotation.secret = .Some("key/3=")
+            let _ = sql"UPDATE tasks SET state = 'failed', failed_at = 1, attempts = 1000 WHERE kind = $STORE".exec()?
+            Artifacts.set_storage(ann, 1, rotation)?
+            assert number(sql"SELECT count(*) FROM tasks WHERE kind = $STORE AND state = 'waiting' AND attempts = 0 AND subject = ${"$id"}")? == 1
+            assert number(sql"SELECT count(*) FROM tasks WHERE kind = $STORE AND state = 'failed'")? == 1
+            let _ = sql"UPDATE tasks SET state = 'failed', failed_at = 1, cut_short = 1 WHERE kind = $STORE".exec()?
+            Artifacts.set_storage(ann, 1, rotation)?
+            assert number(sql"SELECT count(*) FROM tasks WHERE kind = $STORE AND state = 'waiting'")? == 0
+            for name in ["replacement", "missing"] {
+                rotation.bucket = .Some(name.clone())
+                assert (try Artifacts.set_storage(ann, 1, rotation)) is .Err(.Bad(.BadField { field: "bucket" }))
+            }
+            let other = send(job(1), "replacement", "fourth")?
+            assert object_of(other)? is .Some(active) && at_store(.None, active)?.bucket == "replacement"
+            let _ = sql"DELETE FROM repositories WHERE id = 1".exec()?
+            assert number(sql"SELECT count(*) FROM artifact_storage")? == 0
+            let old = object_of(id)? ?? fail Failure.NotFound
+            assert at_store(.None, old)?.secret == "key/3="
+            let _ = sql"DELETE FROM artifact_objects WHERE artifact_id = $id".exec()?
+            assert number(sql"SELECT count(*) FROM artifact_buckets")? == 1
+            let _ = sql"DELETE FROM artifact_objects WHERE artifact_id = $other".exec()?
+            assert bs.store.keys_in_use()?.is_empty()
+        }
+    }
+}
+
+test "a transfer drops the setting and a repository cannot choose a private endpoint" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        bs.store.write_secret_key(l, Vec.filled<u8>(32, 7))?
+        let ann = bs.repositories.person(1)
+        let input = StorageInput { mode: .Some("s3"), r#region: .Some("test"), bucket: .Some("jobs"), key_id: .Some("id"), secret: .Some("secret") }
+        provide { bs.secrets.Vault.In(l), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            for endpoint in ["https://localhost", "https://127.0.0.1", "https://[::1]", "https://[::ffff:10.0.0.1]", "http://example.org", "https://example.org/path", "https://name@example.org"] {
+                input.endpoint = .Some(endpoint.clone())
+                assert (try Artifacts.set_storage(ann, 1, input)) is .Err(.Bad(.BadField { field: "endpoint" }))
+            }
+            // Unusual notation is only recognized after resolution. No requests can use it.
+            input.endpoint = .Some("https://127.1")
+            Artifacts.set_storage(ann, 1, input)?
+            let id = send(job(1), "hidden", "bytes")?
+            let o = object_of(id)? ?? fail Failure.NotFound
+            let store = at_store(.None, o)?
+            assert (try request(store, o, .Get, "")) is .Err(.Broken { .. })
+            bs.work.write({ tx => provide { sql.InTx(tx) } { bs.actions.on_transferred(1)? } })?
+            assert Artifacts.storage(ann, 1)?.mode == "default"
+            assert object_of(id)? is .Some(old) && at_store(.None, old)?.bucket == "jobs"
+            let bob = bs.repositories.person(2)
+            let _ = sql"UPDATE repositories SET owner_id = 2 WHERE id = 1".exec()?
+            assert Artifacts.storage(bob, 1)?.retained.is_empty()
+            input.secret = .Some("other")
+            input.mode = .Some("rotate")
+            assert (try Artifacts.set_storage(bob, 1, input)) is .Err(.Bad(.BadField { field: "bucket" }))
+            input.mode = .Some("s3")
+            Artifacts.set_storage(bob, 1, input)?
+            assert number(sql"SELECT count(*) FROM artifact_buckets")? == 2
+            assert object_of(id)? is .Some(old) && at_store(.None, old)?.secret == "secret"
+            Artifacts.set_storage(bob, 1, StorageInput { mode: .Some("default") })?
+            assert number(sql"SELECT count(*) FROM artifact_buckets")? == 1
+            assert Artifacts.storage(bob, 1)?.retained.is_empty()
+            let _ = sql"UPDATE repositories SET archived_at = 1 WHERE id = 1".exec()?
+            assert (try Artifacts.set_storage(bob, 1, input)) is .Err(.Refused(.Archived))
         }
     }
 }

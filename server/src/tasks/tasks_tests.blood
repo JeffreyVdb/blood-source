@@ -347,3 +347,10 @@ test "packing everything shares its lane with nobody who has somebody waiting" {
     let slow = [k.name.clone() for k in own_kinds() if k.lane is .Heavy]
     assert slow == [PACK_ALL.clone()]
 }
+
+test "two threads take only artifact transfers and leave network threads to webhooks" {
+    let kinds = own_kinds()
+    assert kinds.any({ k => k.name == bs.artifacts.STORE && k.lane == .Artifacts })
+    assert kinds.any({ k => k.name == WEBHOOK && k.lane == .Network })
+    assert [l for l in posts(kinds) if l == .Some(.Artifacts)].len() == 2
+}

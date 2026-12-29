@@ -1,0 +1,65 @@
+/// A file sent or received without buffering its contents in memory.
+namespace copenssl
+
+priv const FILE_BLOCK: u64 = 65_536
+
+/// Sends exactly the first `length` bytes of a file. The caller can stop between pieces.
+pub fn put_file(
+    request: Request, ca_file: Option<str>, limits: Limits, fd: std.os.Fd, length: u64, stopped: || -> bool from { stopped },
+) -> Reply needs { Sys, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    if request.method != .Put || !request.body.is_empty() || !request.bytes.is_empty() { fail problem(.Usage, "expected a PUT without a body") }
+    let handle = start_request(request, ca_file, limits, .Some(length))?
+    defer Sys.cos_close(handle)
+    let piece = std.bytes.Bytes.with_capacity(FILE_BLOCK)
+    let at: u64 = 0
+    while at < length {
+        if stopped() { fail problem(.Cut, "upload stopped") }
+        piece.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(FILE_BLOCK, length - at), mut piece)?
+        if n == 0 { fail problem(.Cut, "upload file ended early") }
+        check(Sys.cos_write(handle, piece))?
+        at += n
+    }
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
+    read_reply(mut source, limits)?
+}
+
+/// A fixed-size response. Close it even when the caller stops reading early.
+pub linear struct Download { priv source: Incoming, priv left: u64 }
+
+/// A download with no connection and no bytes to read.
+pub fn Download.empty() -> Download {
+    Download { source: Incoming { handle: 0, secure: false, data: std.bytes.Bytes.new(), over: true }, left: 0 }
+}
+
+/// A GET that must return 200 and exactly `length` bytes. Rejects ambiguous framing and transfers of unknown length.
+pub fn download(request: Request, ca_file: Option<str>, limits: Limits, length: u64) -> Download needs { Sys } fails { Failure } {
+    if request.method != .Get || length > limits.max_body { fail problem(.Usage, "expected a GET within the size limit") }
+    let handle = start_request(request, ca_file, limits)?
+    errdefer Sys.cos_close(handle)
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
+    for _ in 0u64..8 {
+        let head = take_until(mut source, "\r\n\r\n", MAX_HEAD)?
+        let (status, headers) = parse_head(head) ?? fail no_http()
+        if status < 200 && status != 101 { continue }
+        if status != 200 { fail problem(.Reply, "the server answered HTTP $status") }
+        let text = only_header(headers, "content-length")? ?? fail no_http()
+        if only_header(headers, "transfer-encoding")?.is_some() || parse_number(text, 10) != .Some(length) {
+            fail problem(.Reply, "unexpected response length")
+        }
+        return Download { source, left: length }
+    }
+    fail no_http()
+}
+
+pub fn Download.piece(mut d: Download, mut into: std.bytes.Bytes, most: u64) -> u64 needs { Sys } fails { Failure } {
+    let n = std.num.min(d.left, std.num.min(most, FILE_BLOCK))
+    take_into(mut d.source, n, mut into)?
+    d.left -= n
+    n
+}
+
+pub fn Download.close(move d: Download) needs { Sys } {
+    let Download { source, .. } = move d
+    if source.handle != 0 { Sys.cos_close(source.handle) }
+}

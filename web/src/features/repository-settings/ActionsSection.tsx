@@ -8,6 +8,7 @@ import { Person } from '../discussion/Person';
 import { changeRuns, ours } from '../actions/places';
 import { createAct } from '../settings/act';
 import { ActButton, NotOffered, Part } from '../settings/parts';
+import { ArtifactStorage } from './ArtifactStorage';
 import { partsAddress } from './api';
 
 /** Whether machines do work here, and for whom without a question. */
@@ -60,6 +61,9 @@ export default function ActionsSection(props: { data: ActionsSettingsData }) {
             </ul>
           </Show>
         </Part>
+      </Show>
+      <Show when={!repo().archived}>
+        <ArtifactStorage data={props.data} />
       </Show>
       <Part title={t.howLong} about={t.howLongAbout}>
         <ul class="link-list">

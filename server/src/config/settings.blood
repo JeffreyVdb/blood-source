@@ -62,6 +62,12 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "mirrors.timeout_seconds", default: "7200", about: "How long one sync of a mirror may take, from 10 to 604800 seconds." },
         Setting { key: "mirrors.silence_seconds", default: "300", about: "How long another server may send nothing at all during a sync, from 1 to 86400 seconds." },
         Setting { key: "mirrors.per_owner", default: "100", about: "How many mirrors the repositories of one owner may have together, and how many one person may set up, up to 100000. 0 allows none." },
+        Setting { key: "actions.artifact_storage", default: "local", about: "Where new artifacts stay after upload, local or s3." },
+        Setting { key: "actions.s3_endpoint", about: "HTTPS address of the S3 service, without a path." },
+        Setting { key: "actions.s3_region", about: "Region of the bucket for artifacts." },
+        Setting { key: "actions.s3_bucket", about: "Private bucket for artifacts." },
+        Setting { key: "actions.s3_credentials_file", about: "Private file with the key ID and secret key on separate lines." },
+        Setting { key: "actions.s3_ca_file", about: "File of certificate authorities to trust for S3 instead of those of the system." },
         Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
         Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
         Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
@@ -95,6 +101,7 @@ pub struct Config {
     pub allowed_hosts: Hosts,
     pub mirrors: MirrorsConfig,
     pub actions: ActionsConfig,
+    pub artifact_store: Option<S3> = .None,
     pub runners: RunnersConfig,
     /// The user of the worker. `None` if the worker is started by the server, as the same user.
     pub worker_user: Option<str>,
@@ -225,7 +232,7 @@ pub struct LogConfig {
 
 /// Reads every setting. The value after `??` only stands in for one that `r` has just complained
 /// about, so that the rest can still be read; such a configuration is never used.
-priv fn read_config(mut r: Reader) -> Config {
+priv fn read_config(mut r: Reader) -> Config needs { std.sys.Fs } {
     let public_url = take(mut r, "public_url", read_public_url) ?? .None
     let oidc = read_oidc(mut r, public_url is .Some(_))
     let public_url_is_missing = public_url is .None && !r.mistakes.any({ m => m.starts_with("public_url") })
@@ -268,6 +275,7 @@ priv fn read_config(mut r: Reader) -> Config {
         markdown: MarkdownConfig {
             image_proxy: take(mut r, "markdown.image_proxy", read_bool) ?? true,
         },
+        artifact_store: read_artifact_store(mut r),
         actions: ActionsConfig {
             artifact_days: take(mut r, "actions.artifact_days", { text => read_number(text, 1, 3650) }) ?? 90,
             log_days: take(mut r, "actions.log_days", { text => read_number(text, 1, 3650) }) ?? 365,

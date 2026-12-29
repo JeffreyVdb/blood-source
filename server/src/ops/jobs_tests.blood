@@ -143,3 +143,37 @@ test "files that nothing belongs to are found" {
         assert problems.len() == 5
     }
 }
+
+test "restoring while S3 uploads and deletions are pending gives no rights over the originals" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let backups = tmp.join("backups")?
+        std.sys.Fs.create_dir_mode(backups, 448)?
+        bs.store.write_secret_key(l, Vec.filled<u8>(32, 7))?
+        provide { csqlite.Open(l.database, .{ access: .Write }), bs.secrets.Vault.In(l) } {
+            let sealed = bs.secrets.Vault.seal("keys", "example")?
+            let _ = sql"INSERT INTO artifact_buckets (repository_id, owner_id, destination, sealed) VALUES (1, 1, 'original', $sealed), (1, 1, 'current', $sealed)".exec()?
+            let _ = sql"INSERT INTO artifact_storage (repository_id, owner_id, destination) VALUES (1, 1, 'current')".exec()?
+            for id in [1i64, 3] {
+                let key = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$id")))
+                let _ = sql"INSERT INTO artifact_objects (artifact_id, destination, object_key, verified, store_repository, store_owner) VALUES ($id, 'original', $key, $id = 3, 1, 1)".exec()?
+                bs.tasks.add(bs.artifacts.STORE, "$id", 1)?
+            }
+        }
+        let made = backup(l.root, backups, .None, .{})?
+        assert made.damaged.is_empty()
+        let other = bs.store.Layout.new(tmp.join("restored")?)
+        let _ = restore(made.path, other.root, .{})?
+        assert std.sys.Fs.read_text(other.artifact(1))? == "content"
+        provide { csqlite.Open(other.database, .{ access: .Inspect }) } {
+            assert sql"SELECT count(*) FROM artifact_objects".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM artifact_buckets".scalar<i64>()? == 1
+            assert sql"SELECT count(*) FROM artifact_storage WHERE destination = 'current'".scalar<i64>()? == 1
+            assert bs.store.key_problem(other, bs.store.keys_in_use()?) is .None
+            assert sql"SELECT count(*) FROM tasks WHERE kind = ${bs.artifacts.STORE}".scalar<i64>()? == 0
+        }
+        assert known_jobs(l.database)?.objects.len() == 2
+    }
+}

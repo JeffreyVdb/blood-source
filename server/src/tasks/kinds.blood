@@ -35,6 +35,7 @@ priv fn own_kinds() -> Vec<Kind> {
         Kind { name: bs.sizes.LOOK.clone(), lane: .Reading, start: .Asked, attempts: 3 },
         Kind { name: bs.mirrors.SYNC.clone(), lane: .Mirrors, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.mirrors.SWEEP.clone(), lane: .Data, start: .Every("@every 5m") },
+        Kind { name: bs.artifacts.STORE.clone(), lane: .Artifacts, start: .Asked, attempts: 1000 },
         Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
         Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
         // The delivery itself counts its tries, and gives up before this.
@@ -61,11 +62,11 @@ pub fn known_kinds() -> Vec<Kind> needs { More } {
 pub bundle Tools = {
     bs.mirrors.Syncing,
     sql.Db, std.sys.Fs, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders, bs.browse.Answers, bs.previews.Previews,
-    bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host, bs.artifacts.Artifacts,
+    bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host, bs.artifacts.Artifacts, bs.artifacts.Turns,
     bs.hooks.Payloads, bs.actions.Language, bs.actions.Sources, bs.actions.Site, bs.logs.Logs, bs.lfs.Looking,
 }
 
-priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {
+priv fn do_own(w: Work, l: bs.store.Layout, store: Option<bs.config.S3>) -> Option<Outcome> needs { Tools } {
     if w.kind == bs.lfs.TIDY { return .Some(bs.lfs.tidy(l, w)) }
     if w.kind == bs.lfs.FORGET { return .Some(bs.lfs.forget_asked(l, w)) }
     if w.kind == bs.attachments.TIDY { return .Some(bs.attachments.tidy(w)) }
@@ -74,6 +75,7 @@ priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {
     if w.kind == bs.sizes.LOOK { return .Some(bs.sizes.look_at(l, w)) }
     if w.kind == bs.mirrors.SYNC { return .Some(bs.mirrors.sync(l, w)) }
     if w.kind == bs.mirrors.SWEEP { return .Some(bs.mirrors.sweep(l)) }
+    if w.kind == bs.artifacts.STORE { return .Some(bs.artifacts.store_object(w, l, store)) }
     if w.kind == CLEANUP {
         let released: Option<()> = try bs.ops.abandon_imports(l)
         let outcome = bs.maintenance.clean_up(w)
@@ -93,9 +95,9 @@ pub service Kinds {
     fn work(w: Work) -> Outcome;
 }
 
-pub layer Kinds.Live(db: bs.store.Handle, l: bs.store.Layout): Kinds needs { Tools, More } {
+pub layer Kinds.Live(db: bs.store.Handle, l: bs.store.Layout, store: Option<bs.config.S3>): Kinds needs { Tools, More } {
     fn all() -> Vec<Kind> { known_kinds() }
-    fn work(w: Work) -> Outcome { do_own(w, l) ?? More.work(w, db) }
+    fn work(w: Work) -> Outcome { do_own(w, l, store) ?? More.work(w, db) }
 }
 
 /// Kinds that only a program for tests has: see `server/src/testing/server.blood`. In `blood-source` it is

@@ -68,7 +68,7 @@ priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } f
                 fail Problem { what: "--keep 0 would keep no backup.", next: "Choose a number from 1 up.", exit: .Misused }
             }
             let config = configure(globals, [])?.config
-            let made = bs.ops.backup(config.data, directory, keep, git_options(config)) catch { e => fail ops_problem(e) }
+            let made = bs.ops.backup(config.data, directory, keep, git_options(config), config.artifact_store) catch { e => fail ops_problem(e) }
             for sentence in made.notes { warn(sentence) }
             answer(made, output)?
             if made.damaged.is_empty() { .Fine } else { .Found }

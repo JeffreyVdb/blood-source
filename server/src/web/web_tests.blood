@@ -188,7 +188,7 @@ bundle TestShared = {
 }
 
 bundle TestMachine = {
-    std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys,
+    std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys, copenssl.Sys,
     TestShared,
 }
 

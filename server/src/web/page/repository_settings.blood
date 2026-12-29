@@ -322,14 +322,16 @@ priv struct ActionsShape {
     trusted: Vec<bs.web.page.PersonShape>,
     /// How many days they stay, which the settings of the server say.
     artifact_days: i64, log_days: i64,
+    artifact_storage: bs.artifacts.Storage,
 }
 
 priv fn actions(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let on = saved(r)?.has_actions
     // In one that is archived nobody approves anything, so there is nobody to show either.
     let trusted = if on && h.repo.has.code && r.archived_at is .None { bs.web.runs.trusted(me.subject, r.id)? } else { [] }
+    let artifact_storage = bs.web.from_work(try bs.artifacts.Artifacts.storage(me.subject, r.id))?
     let (artifact_days, log_days) = bs.web.Front.days()
-    bs.web.page.reply(mut call, ActionsShape { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, on, trusted, artifact_days, log_days })?
+    bs.web.page.reply(mut call, ActionsShape { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, on, trusted, artifact_storage, artifact_days, log_days })?
 }
 
 // People

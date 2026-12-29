@@ -333,6 +333,14 @@ export type RunnersData = { machines: Machines; queue?: Queue } & SettingsOf;
 
 /** `/{owner}/{repo}/settings/actions` */
 export interface ActionsSettingsData extends OfRepo {
+  artifact_storage: {
+    mode: 'default' | 'local' | 's3';
+    default_mode: 'local' | 's3';
+    retained: { endpoint: string; region: string; bucket: string }[];
+    endpoint: string;
+    region: string;
+    bucket: string;
+  };
   on: boolean;
   /** People whose runs need no approval. */
   trusted: Someone[];

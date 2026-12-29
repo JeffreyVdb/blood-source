@@ -584,7 +584,7 @@ priv fn ssh_host(config: bs.config.Config) -> str {
 }
 
 /// Brings the record of pushes that a crash cut short up to date. Before anybody is served.
-priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secrets, bs.web.Shared } fails { Problem } {
+priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secrets, bs.web.Shared, bs.secrets.Vault } fails { Problem } {
     let done = provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
         bs.ops.Spaces.Live, bs.logs.Logs.On(bs.store.Layout.new(data)), bs.artifacts.Artifacts.On(bs.store.Layout.new(data), bs.artifacts.Rules {}),
@@ -649,7 +649,7 @@ priv bundle TaskMachine = {
 /// What the settings say about artifacts and logs.
 priv fn rules_of(config: bs.config.Config) -> bs.artifacts.Rules {
     let a = config.actions
-    bs.artifacts.Rules { artifact_days: a.artifact_days.to_i64(), log_days: a.log_days.to_i64(), total: a.artifacts_mb.to_i64() * 1_048_576 }
+    bs.artifacts.Rules { store: config.artifact_store.clone(), artifact_days: a.artifact_days.to_i64(), log_days: a.log_days.to_i64(), total: a.artifacts_mb.to_i64() * 1_048_576 }
 }
 
 /// One of the threads that do tasks.
@@ -658,7 +658,7 @@ priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, 
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
         bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(setup.public_url), bs.ops.Spaces.Live,
         bs.logs.Logs.On(l), bs.artifacts.Artifacts.On(l, rules),
-        bs.hooks.Payloads.On(db, l, setup), bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup), bs.tasks.Kinds.Live(db, l),
+        bs.hooks.Payloads.On(db, l, setup), bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup), bs.tasks.Kinds.Live(db, l, rules.store),
     } { bs.tasks.keep(thread, started) }
 }
 
@@ -667,6 +667,9 @@ priv fn begin_tasks(db: bs.store.Handle) needs { csqlite.Sys, std.sys.Clock, std
     provide { bs.store.Database(db) } {
         bs.tasks.begin(bs.tasks.known_kinds()) catch {
             p => fail Problem { what: "The list of tasks could not be brought up to date. ${p.message()}", next: "Correct this, then start the server again." },
+        }
+        bs.artifacts.resume() catch {
+            e => fail Problem { what: "Could not resume artifact transfers: $e.", next: "Correct this, then start the server again." },
         }
         bs.actions.begin() catch {
             e => fail Problem { what: "The jobs that were running could not be brought up to date: $e.", next: "Correct this, then start the server again." },

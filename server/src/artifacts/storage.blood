@@ -1,0 +1,138 @@
+/// A repository can inherit the server setting, stay local, or use its own S3 bucket.
+/// Only the destination goes to the page. A new setting must supply both credentials.
+namespace bs.artifacts
+
+@derive(std.Json)
+pub struct Storage {
+    pub mode: str,
+    pub default_mode: str,
+    pub endpoint: str = "",
+    pub r#region: str = "",
+    pub bucket: str = "",
+    pub retained: Vec<Bucket> = [],
+}
+
+/// A previous destination whose key the current owner can still rotate.
+@derive(std.Json)
+pub struct Bucket { pub endpoint: str, pub r#region: str, pub bucket: str }
+
+@derive(std.Json)
+pub struct StorageInput {
+    pub mode: Option<str>,
+    pub endpoint: Option<str> = .None,
+    pub r#region: Option<str> = .None,
+    pub bucket: Option<str> = .None,
+    pub key_id: Option<str> = .None,
+    pub secret: Option<str> = .None,
+}
+
+@derive(sql.Row)
+priv struct Choice { destination: Option<str>, owner_id: Option<i64> }
+
+priv fn choice(repository: i64) -> Option<Choice> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Choice>(sql"SELECT destination, owner_id FROM artifact_storage WHERE repository_id = $repository
+        AND (owner_id IS NULL OR owner_id = (SELECT owner_id FROM repositories WHERE id = $repository))")?
+}
+
+priv fn storage_of(who: bs.access.Subject, repository: i64, remote: bool) -> Storage needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, .SeeRepository)?
+    if !r.permission.includes(.Admin) { fail bs.work.Failure.Refused(.Permission) }
+    let default_mode = if remote { "s3" } else { "local" }
+    let out = Storage { mode: "default", default_mode }
+    let damaged = bs.work.Failure.Git { reason: "The artifact storage setting is damaged." }
+    if choice(repository)? is .Some(c) {
+        if c.destination is .Some(d) && c.owner_id == .Some(r.owner_id) {
+            let saved = bucket_at(d) ?? fail damaged
+            out.mode = "s3"
+            out.endpoint = saved.endpoint
+            out.r#region = saved.r#region
+            out.bucket = saved.bucket
+        } else { out.mode = "local" }
+    }
+    for old in bs.work.all<Retained>(retained(repository, r.owner_id))? {
+        out.retained.push(bucket_at(old.destination) ?? fail damaged)
+    }
+    out
+}
+
+@derive(sql.Row)
+priv struct Retained { destination: str }
+
+/// A transfer leaves earlier objects readable but gives no rights to manage the former owner's key.
+priv fn retained(repository: i64, owner: i64) -> sql.Query {
+    sql"SELECT destination FROM artifact_buckets b WHERE repository_id = $repository AND owner_id = $owner
+        AND NOT EXISTS (SELECT 1 FROM artifact_storage s WHERE s.repository_id = $repository AND s.owner_id = $owner AND s.destination = b.destination)
+        ORDER BY destination"
+}
+
+priv fn bucket_at(destination: str) -> Option<Bucket> {
+    let parts = destination.split("/")
+    if parts.len() != 5 || parts[0] != "https:" || parts[1] != "" { return .None }
+    .Some(Bucket { endpoint: "https://${parts[2]}", r#region: parts[4].clone(), bucket: parts[3].clone() })
+}
+
+priv fn bad_setting(field: str) -> bs.work.Failure { .Bad(.BadField { field: field.clone() }) }
+
+/// No per-repository CA file or exceptions for private networks. A name is checked after resolution on every request.
+priv fn repository_store(b: Bucket, key_id: str, secret: str) -> bs.config.S3 fails { bs.work.Failure } {
+    let p = bs.hooks.read_url(b.endpoint) ?? fail bad_setting("endpoint")
+    if !p.is_secure || p.target != "/" || p.host == "localhost" || p.host.ends_with(".localhost") { fail bad_setting("endpoint") }
+    if (try std.sys.IpAddr.parse(p.host)) is .Ok(ip) && bs.hooks.is_internal(ip) { fail bad_setting("endpoint") }
+    if b.bucket.len() < 3 || b.bucket.len() > 63 || !bs.config.s3_word(b.bucket, true) { fail bad_setting("bucket") }
+    if b.r#region.len() > 63 || !bs.config.s3_word(b.r#region, false) { fail bad_setting("region") }
+    if key_id.len() > 256 || !bs.config.s3_key_id(key_id) { fail bad_setting("key_id") }
+    if secret.len() > 4096 || !bs.config.s3_secret(secret) { fail bad_setting("secret") }
+    bs.config.S3 { host: p.host, port: p.port, bucket: b.bucket.clone(), region_name: b.r#region.clone(), key_id: key_id.clone(), secret: secret.clone() }
+}
+
+priv fn change_storage(who: bs.access.Subject, repository: i64, input: StorageInput) needs { sql.Db, bs.secrets.Vault, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write<()>({ tx => provide { sql.InTx(tx) } {
+        let owner = bs.work.allowed(who, repository, .AdminRepository)?.owner_id
+        let mode = input.mode ?? ""
+        if mode != "rotate" { let _ = bs.work.run(sql"DELETE FROM artifact_storage WHERE repository_id = $repository")? }
+        match mode {
+            "default" => {},
+            "local" => { let _ = bs.work.run(sql"INSERT INTO artifact_storage (repository_id) VALUES ($repository)")? },
+            "s3" | "rotate" => {
+                let b = Bucket { endpoint: input.endpoint.clone() ?? "", r#region: input.r#region.clone() ?? "", bucket: input.bucket.clone() ?? "" }
+                let s = repository_store(b, input.key_id ?? "", input.secret ?? "")?
+                save_keys(repository, owner, s, mode == "rotate")?
+            },
+            _ => fail bad_setting("mode"),
+        }
+    } })?
+}
+
+priv fn save_keys(repository: i64, owner: i64, s: bs.config.S3, rotate: bool) needs { sql.Db, bs.secrets.Vault, std.sys.Clock } fails { bs.work.Failure } {
+    let destination = s.destination()
+    let sealed = bs.secrets.Vault.seal("${s.key_id}\n${s.secret}", "artifact-bucket/$repository/$owner/$destination") catch { e => fail bs.work.Failure.Git { reason: e.reason } }
+    if rotate {
+        let old = retained(repository, owner)
+        let changed = bs.work.run(sql"UPDATE artifact_buckets SET sealed = $sealed WHERE repository_id = $repository AND owner_id = $owner
+            AND destination = $destination AND destination IN ($old)")?
+        if changed != 1 { fail bad_setting("bucket") }
+    } else {
+        let _ = bs.work.run(sql"INSERT INTO artifact_buckets (repository_id, owner_id, destination, sealed) VALUES ($repository, $owner, $destination, $sealed)
+            ON CONFLICT (repository_id, owner_id, destination) DO UPDATE SET sealed = excluded.sealed")?
+        let _ = bs.work.run(sql"INSERT INTO artifact_storage (repository_id, owner_id, destination) VALUES ($repository, $owner, $destination)")?
+    }
+    // Retry outstanding PUTs and DELETEs together, except work held back after a crash.
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE tasks SET due_at = $now, attempts = CASE WHEN state = 'failed' THEN 0 ELSE attempts END,
+        state = 'waiting', failed_at = NULL WHERE kind = $STORE AND state IN ('failed', 'waiting') AND cut_short = 0
+        AND subject IN (SELECT CAST(artifact_id AS TEXT) FROM artifact_objects WHERE store_repository = $repository AND store_owner = $owner AND destination = $destination)")?
+}
+
+/// The destination is fixed in the transaction that finalizes the artifact, never by the later PUT.
+priv fn choose_store(store: Option<bs.config.S3>, repository: i64, id: i64) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
+    let setting = from_work(try choice(repository))?
+    let destination = match setting {
+        .Some(c) => c.destination.clone() ?? return,
+        .None => if store is .Some(s) { s.destination() } else { return },
+    }
+    let source: Option<i64> = if setting.is_some() { .Some(repository) } else { .None }
+    let owner: Option<i64> = match setting { .Some(c) => c.owner_id, .None => .None }
+    let key = std.enc.hex_str(bs.secrets.Secrets.random(32))
+    let _ = run(sql"INSERT INTO artifact_objects (artifact_id, destination, object_key, store_repository, store_owner) VALUES ($id, $destination, $key, $source, $owner)")?
+    ask_to_store(id)?
+}

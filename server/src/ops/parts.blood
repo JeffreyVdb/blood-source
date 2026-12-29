@@ -53,13 +53,13 @@ priv fn part_of(path: str) -> Option<Part> {
 /// Copies the part from the data directory `from` into the backup at `to`, while a server may be
 /// writing, and checks the copy. Everything is on disk afterwards, except the entry of the part's
 /// directory in `to`.
-priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>, git: bs.vcs.EngineOptions) -> Copied needs { Machine } fails { Error } {
+priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>, git: bs.vcs.EngineOptions, store: Option<bs.config.S3>) -> Copied needs { Machine, copenssl.Sys } fails { Error } {
     match p {
         .Database => Copied { files: copy_database(from, to)? },
         .Key => copy_key(from, to)?,
         .Repositories => copy_repositories(from, to, older, git)?,
         .Logs => copy_logs(from, to, older)?,
-        .Artifacts => copy_artifacts(from, to, older)?,
+        .Artifacts => copy_artifacts(from, to, older, store)?,
         .LargeFiles => copy_large_files(from, to, older)?,
     }
 }

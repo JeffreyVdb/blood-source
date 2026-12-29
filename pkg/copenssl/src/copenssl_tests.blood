@@ -257,3 +257,17 @@ test "a response header cannot contain a bare line feed" {
     let head = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 200 OK\r\nX-Note: one\ntwo"))
     assert parse_head(head) is .None
 }
+
+test "a pinned connection can use a second checked address without resolving the host" {
+    provide { std.sys.Host, Sys } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0), .{ backlog: 1 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let req = Request {
+            secure: false, host: "unresolvable.invalid", port, target: "/",
+            address: .Some(std.sys.IpAddr.parse("127.0.0.2")?), alternatives: [std.sys.IpAddr.parse("127.0.0.1")?],
+        }
+        let handle = start_request(req, .None, Limits {})?
+        defer Sys.cos_close(handle)
+    }
+}

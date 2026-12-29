@@ -25,7 +25,7 @@ priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around
 }
 
 priv bundle SigninMachine = {
-    std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys,
+    std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys, copenssl.Sys,
     Pretend, bs.web.TestEngine, bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.web.NoCache, bs.browse.Answers.Nowhere,
     bs.previews.Previews.Nowhere, bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live, bs.web.TestWaiting, bs.web.Quiet, bs.logs.Memory.Live, bs.runners.Readings.Live,
     bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.TestWatching, bs.web.TestDownloads, bs.web.TestTraffic, bs.web.TestImageProxy,

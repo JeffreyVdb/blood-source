@@ -26,6 +26,10 @@ priv fn clean_all(l: bs.store.Layout, rules: Rules) -> Cleaned needs { sql.Db, s
     let old = aged(TRUST_LOGS)? - std.num.clamp(rules.log_days, 1, 36_500) * bs.db.DAY
     out.logs = all_of({ most => run(sql"UPDATE jobs SET log_gone_at = $now WHERE id IN (SELECT id FROM jobs WHERE state = 'done' AND finished_at <= $old AND log_gone_at IS NULL LIMIT $most)")? })?
     for d in rows<Doomed>(sql"SELECT kind, subject FROM job_file_removals ORDER BY created_at, kind, subject")? {
+        if d.kind == "artifact" && object_of(d.subject)?.is_some() {
+            ask_to_store(d.subject)?
+            continue
+        }
         match try remove_files(l, d) {
             .Ok(.Gone) => (),
             .Ok(.InUse) => { out.waiting += 1 },
@@ -84,14 +88,21 @@ priv fn remove_files(l: bs.store.Layout, d: Doomed) -> bs.repositories.Removal n
     done
 }
 
-priv fn remove_artifact(l: bs.store.Layout, id: i64) -> bs.repositories.Removal needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn removal_lock(l: bs.store.Layout) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = bs.repositories.open_maintenance_lock(l)?
-    // Closing it gives the lock back.
-    defer std.sys.Fs.close_quiet(move fd)
     match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
-        .Ok(_) => (),
-        .Err(e) => if e.kind is .WouldBlock { return .InUse } else { fail e },
+        .Ok(_) => .Some(move fd),
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            if e.kind is .WouldBlock { return .None }
+            fail e
+        },
     }
+}
+
+priv fn remove_artifact(l: bs.store.Layout, id: i64) -> bs.repositories.Removal needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(fd) = move removal_lock(l)? else { return .InUse }
+    defer std.sys.Fs.close_quiet(move fd)
     let path = l.artifact(id)
     match try std.sys.Fs.remove(path) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
     std.sys.Fs.remove_tree(l.unfinished(id))?
