@@ -391,6 +391,20 @@ test "circular CallQueue preserves FIFO across wraparound, growth, and push_fron
     }
 }
 
+test "a waiting download only makes room in the download lane" {
+    let config = Config { exchanges: 1, downloads: 1 }
+    let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
+    defer release_control(move control)
+    let lanes = new_lanes(config)
+    for i in 0..2u64 {
+        lanes_take(mut lanes, i, "client", 0, control)
+        control.with { c => c.meters.waited[i].store(SILENT_NS / 1_000_000, .Relaxed) }
+    }
+    lanes_wait(mut lanes, 7, .Download)
+    lanes_look(mut lanes, control, SILENT_NS)
+    assert control.with { c => c.meters.cut[0].load(.Relaxed) == 0 && c.meters.cut[1].load(.Relaxed) == 1 }
+}
+
 test "overflow inflight reservation spawns second worker even if first already dequeued" {
     provide { std.sys.Host, Io.Memory, TestSite } {
         let config = Config { workers: 8, exchanges: 1, downloads: 1, costly: 1 }

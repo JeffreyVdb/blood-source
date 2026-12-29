@@ -3,7 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import * as t from '#texts/runners';
 import { change } from '../../api/page';
 import { readText } from '../../api/session';
-import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
+import type { Machine, Machines, Queue, RunnersData } from '../../api/shapes-actions';
 import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
@@ -119,7 +119,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
       </Part>
       <Part title={t.add} about={t.addAbout({ version: props.data.machines.version })}>
         <Show when={!isArchived()} fallback={<NotOffered>{t.archived}</NotOffered>}>
-          <Add place={place()} site={props.data.machines.site} />
+          <Add place={place()} machines={props.data.machines} />
         </Show>
       </Part>
       <Show when={props.data.queue}>{(queue) => <Queued queue={queue()} />}</Show>
@@ -319,7 +319,7 @@ function Stands(props: { of: Machine }) {
 const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
 
 /** Paste the code at the prompt so it stays out of shell history and process lists. */
-function Add(props: { place: Place; site: string }) {
+function Add(props: { place: Place; machines: Machines }) {
   const { run, busy, error } = createAct();
   const [code, setCode] = createSignal<string>();
   const make = () => {
@@ -329,26 +329,30 @@ function Add(props: { place: Place; site: string }) {
       setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
     });
   };
-  const site = () => new URL(props.site || window.location.origin);
-  const local = () => ['localhost', '127.0.0.1', '[::1]'].includes(site().hostname);
   const command = () => {
-    const origin = site().origin;
-    const protocol = local() ? "--noproxy '*'" : "--proto '=https'";
-    return `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${origin}' --code-file /dev/tty`;
+    try {
+      const site = new URL(props.machines.site ?? window.location.origin);
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
+      if (site.protocol !== 'https:' && !(local && site.protocol === 'http:')) return;
+      const origin = site.origin;
+      if (origin.includes("'")) return;
+      const protocol = local ? "--noproxy '*'" : "--proto '=https'";
+      const source = props.machines.has_release_key === false ? ' --from-server' : '';
+      return `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner${source} --server '${origin}' --code-file /dev/tty`;
+    } catch {
+      return;
+    }
   };
   return (
     <>
-      <Show
-        when={site().protocol === 'https:' || local()}
-        fallback={<NotOffered>{t.needHttps}</NotOffered>}
-      >
+      <Show when={command()} fallback={<NotOffered>{t.needHttps}</NotOffered>}>
         <Show when={code()} keyed>
           {(code) => (
             <>
               <ShownOnce
                 title={t.pasteThis}
                 about={t.pasteAbout}
-                text={command()}
+                text={command() ?? ''}
                 copy={t.copyCommand}
               />
               <div class="shown-once-line">
