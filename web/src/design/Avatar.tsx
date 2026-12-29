@@ -34,10 +34,20 @@ export function Avatar(props: {
   /** What the initials come from. */
   name?: string;
   agent?: boolean;
+  /** Avatar version when already resolved (`""` means none; `undefined` asks `/avatars`). */
+  avatar?: string;
   large?: boolean;
 }) {
   const number = () => hash(props.account ?? props.name ?? '');
-  const picture = () => (props.agent || !props.account ? undefined : avatarOf(props.account));
+  const picture = () => {
+    if (props.agent || !props.account) return undefined;
+    if (props.avatar !== undefined) {
+      return props.avatar
+        ? `/avatars/${encodeURIComponent(props.account)}?v=${props.avatar}`
+        : undefined;
+    }
+    return avatarOf(props.account);
+  };
   return (
     <span
       class={[
@@ -60,7 +70,12 @@ export function Avatar(props: {
 export function Author(props: { of: Someone }) {
   return (
     <span class="author">
-      <Avatar account={props.of.account} name={props.of.name} agent={props.of.agent} />
+      <Avatar
+        account={props.of.account}
+        name={props.of.name}
+        agent={props.of.agent}
+        avatar={props.of.avatar}
+      />
       {props.of.account ? (
         <a href={`/${encodeURIComponent(props.of.account)}`}>{props.of.name}</a>
       ) : (

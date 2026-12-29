@@ -19,6 +19,7 @@ const brotliAsync = promisify(brotliCompress);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'web', 'dist');
+const earlyPath = join(root, 'build', 'web-early.json');
 const target = join(root, 'server', 'generated', 'web.inc');
 
 const TYPES = {
@@ -133,11 +134,26 @@ packed.forEach(({ path, type, plain, gz, br }, id) => {
   table.push(`  {"${path}", "${type}", ${immutable}, {${cells.join(', ')}}},`);
 });
 
+const earlyEntries = [];
+if (!empty && existsSync(earlyPath)) {
+  const manifest = JSON.parse(readFileSync(earlyPath, 'utf8'));
+  for (const name of Object.keys(manifest).sort()) {
+    const hrefs = manifest[name];
+    if (!Array.isArray(hrefs) || hrefs.length === 0) continue;
+    const links = hrefs.map((href) => `<${href}>; rel=modulepreload; crossorigin`).join(', ');
+    earlyEntries.push(`  {${JSON.stringify(name)}, ${JSON.stringify(links)}},`);
+  }
+}
+if (earlyEntries.length === 0) earlyEntries.push('  {0, 0},');
+
 mkdirSync(dirname(target), { recursive: true });
 const output = `/* Made by scripts/pack-web. Do not edit. */
 ${data.join('\n')}
 static const struct web_file web_files[] = {
 ${table.join('\n')}
+};
+static const struct web_early web_early[] = {
+${earlyEntries.join('\n')}
 };
 `;
 const changed = !existsSync(target) || readFileSync(target, 'utf8') !== output;

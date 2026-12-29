@@ -66,17 +66,31 @@ export default function Follow(props: { repo: Repo }) {
       if (now === last) setFailed(true);
     }
   };
+  /** Strangers already have counts from the page answer; signed-in visitors fetch their own state. */
+  const hasCounts = () => props.repo.stars !== undefined && props.repo.watchers !== undefined;
+  const shownState = createMemo<State | undefined>(() => {
+    const loaded = state();
+    if (loaded) return loaded;
+    if (!me() && hasCounts()) {
+      return { stars: props.repo.stars!, watchers: props.repo.watchers! };
+    }
+    return undefined;
+  });
   /** The page keeps this when it goes from one repository to the next. */
   const wanted = createMemo(() => ({
     id: props.repo.id,
-    path: me() ? mine() : session().state === 'nobody' ? `/api/v1/repos${at()}` : undefined,
+    path: me()
+      ? mine()
+      : session().state === 'nobody' && !hasCounts()
+        ? `/api/v1/repos${at()}`
+        : undefined,
     isMine: me() !== undefined,
   }));
   let shown: number | undefined;
   createEffect(wanted, ({ id, path, isMine }, before) => {
-    if (path === undefined || (before?.path === path && before.id === id)) return;
     if (shown !== id) setState(undefined);
     shown = id;
+    if (path === undefined || (before?.path === path && before.id === id)) return;
     void load(path, isMine);
   });
 
@@ -95,7 +109,7 @@ export default function Follow(props: { repo: Repo }) {
   return (
     <Show when={!otherReader()}>
       <Switch>
-        <Match when={state()}>
+        <Match when={shownState()}>
           {(state) => (
             <>
               <div class="follow-pair">

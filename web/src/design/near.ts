@@ -44,12 +44,16 @@ export function soon(run: () => void): () => void {
   waiting.add(run);
   return () => void waiting.delete(run);
 }
-function work() {
-  const [run] = waiting;
-  if (!run) return;
-  waiting.delete(run);
-  run();
+function work(deadline?: IdleDeadline) {
+  do {
+    const [run] = waiting;
+    if (!run) break;
+    waiting.delete(run);
+    run();
+  } while (waiting.size > 0 && deadline && deadline.timeRemaining() > 4);
   if (waiting.size > 0) idle(work);
 }
-const idle = (run: () => void) =>
-  typeof requestIdleCallback === 'undefined' ? setTimeout(run, 30) : requestIdleCallback(run);
+const idle = (run: (deadline?: IdleDeadline) => void) =>
+  typeof requestIdleCallback === 'undefined'
+    ? setTimeout(() => run(), 16)
+    : requestIdleCallback(run, { timeout: 100 });

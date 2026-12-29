@@ -15,6 +15,8 @@ export interface Image {
   height?: number;
   /** Only if the server does not have the file of Git LFS that it stands for. */
   pointer?: Pointer;
+  /** Blob hash for cache-busted public image URLs. */
+  version?: string;
 }
 
 export interface Readme {

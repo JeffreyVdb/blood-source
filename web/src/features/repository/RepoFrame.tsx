@@ -5,15 +5,14 @@ import { fetchPage } from '../../api/page';
 import type { HomeData, OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
 import { accountAddress, pointAddress, repoAddress, repoPicture } from '../../app/addresses';
-import { Extra } from '../../app/Extra';
 import { RepoContext } from '../../app/repo';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { isPhone } from '../../design/media';
 import { Tabs, type Tab } from '../../design/Tabs';
+import { FollowBar } from '../following/FollowBar';
 
 const GoToFile = lazy(() => import('./GoToFile'));
-const Follow = lazy(() => import('../following/Follow'));
 
 /**
  * What all pages of a repository have around them: its name, who can see it, and the ways to its
@@ -258,9 +257,7 @@ function Name(props: { repo: Repo; atHome: boolean }) {
       </Show>
       {/* Its place is kept, and on a phone it is only on the first page. */}
       <div class={['follow', { 'wide-only': !props.atHome }]}>
-        <Extra>
-          <Follow repo={props.repo} />
-        </Extra>
+        <FollowBar repo={props.repo} />
       </div>
     </div>
   );

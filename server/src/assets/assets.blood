@@ -45,6 +45,7 @@ pub shareable extern service Packed {
     fn hash(id: u64, form: u64, mut out: [u8]) -> u64 = "bs_web_hash"
     fn installer_len() -> u64 = "bs_web_installer_len"
     fn installer_read(at: u64, mut out: [u8]) -> u64 = "bs_web_installer_read"
+    fn early(name: [u8], mut out: [u8]) -> u64 = "bs_web_early"
 }
 
 /// One pre-validated form of an immutable embedded asset.
@@ -182,6 +183,16 @@ pub fn installer_bytes() -> std.bytes.Bytes needs { Packed } {
     }
     out.truncate(at)
     out
+}
+
+/// Pre-formatted `Link` modulepreload entries for a route group (`start`, `repo`, `file`, `commits`, `commit`, `blame`, ...).
+pub fn early_links(kind: str) -> str needs { Packed } {
+    if kind == "" { return "" }
+    let buf = std.bytes.Bytes.zeroed(2048)
+    let len = Packed.early(kind, mut buf)
+    if len == 0 { return "" }
+    buf.resize(std.num.min(len, 2048), 0)
+    buf.to_str() ?? ""
 }
 
 /// The files that `scripts/pack-web` put in the binary.

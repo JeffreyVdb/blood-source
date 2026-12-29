@@ -207,6 +207,20 @@ function readPage(json: unknown): object {
 
 /** In the order in which they were last used. */
 const entries = new Map<string, PageEntry>();
+let initialFetch: Promise<PageState> | undefined;
+
+/** Begins fetching the page of the initial document URL before the router and lazy chunks load. */
+export function startInitialPage(address: string): void {
+  const entry = entryFor(address);
+  initialFetch = entry.ask();
+}
+
+/** Returns and clears the initial page fetch started by `main.tsx`, if any. */
+export function takeInitialPage(): Promise<PageState> | undefined {
+  const pending = initialFetch;
+  initialFetch = undefined;
+  return pending;
+}
 
 function entryFor(address: string): PageEntry {
   const entry = entries.get(address) ?? new PageEntry(address);
@@ -315,4 +329,5 @@ export async function change<T = undefined>(
 /** For tests: as after a load of the page. */
 export function forgetAllAtOnce() {
   entries.clear();
+  initialFetch = undefined;
 }

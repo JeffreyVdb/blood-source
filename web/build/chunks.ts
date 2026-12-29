@@ -9,7 +9,10 @@ export function withImports(
   const chunks = Object.values(bundle).filter((file) => file.type === 'chunk');
   const found = new Set(chunks.filter((chunk) => chunk.isEntry));
   for (const module of modules) {
-    const own = chunks.find((chunk) => chunk.facadeModuleId?.endsWith(module));
+    const own = chunks.find(
+      (chunk) =>
+        chunk.facadeModuleId?.endsWith(module) || chunk.moduleIds.some((id) => id.endsWith(module)),
+    );
     if (!own) fail(`No chunk of its own for ${module}. Update vite.config.ts.`);
     found.add(own);
   }

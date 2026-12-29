@@ -96,17 +96,19 @@ export function Entries(props: { tree: Tree; path: string }) {
 /** Pieces that wait for a quiet moment, in their order. */
 const later: (() => void)[] = [];
 let isWorking = false;
-const quiet: (then: () => void) => void =
+const quiet: (then: (deadline?: IdleDeadline) => void) => void =
   typeof requestIdleCallback === 'function'
-    ? (then) => requestIdleCallback(then, { timeout: 500 })
-    : (then) => setTimeout(then, 16);
+    ? (then) => requestIdleCallback(then, { timeout: 100 })
+    : (then) => setTimeout(() => then(), 0);
 
 function whenQuiet(then: () => void) {
   later.push(then);
   if (isWorking) return;
   isWorking = true;
-  const work = () => {
-    later.shift()?.();
+  const work = (deadline?: IdleDeadline) => {
+    do {
+      later.shift()?.();
+    } while (later.length > 0 && deadline && deadline.timeRemaining() > 4);
     if (later.length > 0) quiet(work);
     else isWorking = false;
   };

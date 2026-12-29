@@ -24,6 +24,8 @@ export interface Repo {
   clone_ssh: string;
   branches: number;
   tags: number;
+  stars?: number;
+  watchers?: number;
   /** Those that are published. */
   releases: number;
   may_write_releases: boolean;
@@ -85,6 +87,8 @@ export interface Someone {
   name: string;
   account: string | null;
   agent: boolean;
+  /** Avatar version when already resolved by the server (`""` if known to have none). */
+  avatar?: string;
 }
 
 export interface CommitLine {

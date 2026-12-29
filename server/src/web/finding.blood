@@ -27,7 +27,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         FILES => files(mut call)?,
         REFS => refs(mut call)?,
         COUNT => {
-            let (place, commit) = commit_in_query(call)?
+            let (place, commit, _) = commit_in_query(call)?
             bs.web.reply_json(mut call, 200, Count { commit: commit.hex(), commits: bs.web.from_git(try bs.browse.count_commits(place, commit, PATIENT_MS))? })?
         },
         REPOSITORIES => repositories(mut call)?,
@@ -46,20 +46,21 @@ priv const PATIENT_MS: u64 = 10_000
 @derive(std.Json)
 priv struct Count { commit: str, commits: Option<u64> }
 
-/// The repository, and the commit whose full id is in `commit`.
-priv fn commit_in_query(call: httpd.Call) -> (bs.browse.Place, bs.vcs.ObjectId) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+/// The repository, and the commit whose full id is in `commit`, plus whether the repository is private.
+priv fn commit_in_query(call: httpd.Call) -> (bs.browse.Place, bs.vcs.ObjectId, bool) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .ReadRepository)?
     let place = at.place()
     let id = at.object(call.query("commit") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Commit })
     let commit = bs.web.from_git(try bs.browse.commit_of(place, id))?
-    (place, commit)
+    (place, commit, at.it.is_private)
 }
 
 priv fn files(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let (place, commit) = commit_in_query(call)?
+    let (place, commit, is_private) = commit_in_query(call)?
     let packs = bs.web.takes_gzip(mut call)
     // A commit never changes, so its id says everything about the list.
     if bs.web.is_known(mut call, if packs { "${commit.hex()}-gz" } else { commit.hex() })? { return }
+    if !is_private { let _ = call.set_header("Cache-Control", "private, max-age=600") }
     let packed = bs.web.from_git(try bs.browse.paths(place, commit))?
     if packs { return bs.web.reply_bytes(mut call, 200, packed, true)? }
     let plain = std.compress.gzip.decompress(packed, 2 * bs.vcs.MOST_PATH_BYTES + 1_048_576) catch { e => fail bs.web.broken("the list of paths cannot be unpacked: $e") }

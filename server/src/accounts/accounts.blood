@@ -112,8 +112,8 @@ pub service Accounts {
     /// Whose commits those with this address are, as everybody may see the account. Only for
     /// confirmed addresses.
     fn account_for_email(address: str) -> Option<Account> fails { Problem };
-    /// Batched version of `account_for_email`. Returns `(email_key, Account)` pairs for matches.
-    fn accounts_for_emails(addresses: Vec<str>) -> Vec<(str, Account)> fails { Problem };
+    /// Batched version of `account_for_email`. Returns `(email_key, Account, avatar_version)` triples for matches.
+    fn accounts_for_emails(addresses: Vec<str>) -> Vec<(str, Account, Option<str>)> fails { Problem };
     /// How a person or agent signs the commits that the server makes for them. It asks nobody for
     /// permission: only for the account that sent the request, whatever its token may read.
     fn signature(id: i64) -> Signature fails { Problem };
@@ -197,7 +197,7 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
             WHERE e.address_key = $key AND e.verified_at IS NOT NULL AND a.deleted_at IS NULL")?
         if move found is .Some(account) { .Some(show(.Stranger, account)?) } else { .None }
     }
-    fn accounts_for_emails(addresses: Vec<str>) -> Vec<(str, Account)> fails { Problem } {
+    fn accounts_for_emails(addresses: Vec<str>) -> Vec<(str, Account, Option<str>)> fails { Problem } {
         accounts_by_emails(addresses)?
     }
     fn signature(id: i64) -> Signature fails { Problem } {
@@ -228,9 +228,10 @@ priv struct EmailAccountRow {
     created_at: i64,
     updated_at: i64,
     disabled_at: Option<i64>,
+    avatar: Option<str>,
 }
 
-priv fn accounts_by_emails(addresses: Vec<str>) -> Vec<(str, Account)> needs { sql.Db } fails { Problem } {
+priv fn accounts_by_emails(addresses: Vec<str>) -> Vec<(str, Account, Option<str>)> needs { sql.Db } fails { Problem } {
     if addresses.is_empty() { return [] }
     let keys: Vec<str> = []
     let seen: std.Set<str> = std.Set.new()
@@ -238,20 +239,22 @@ priv fn accounts_by_emails(addresses: Vec<str>) -> Vec<(str, Account)> needs { s
         let k = email_key(a)
         if seen.insert(k.clone()) { keys.push(k) }
     }
-    let rows = bs.db.all<EmailAccountRow>(sql"SELECT e.address_key, ${columns()}
+    let rows = bs.db.all<EmailAccountRow>(sql"SELECT e.address_key, ${columns()}, p.version AS avatar
         FROM json_each(${std.json.encode(keys)}) j
         JOIN emails e ON e.address_key = j.value
         JOIN accounts a ON a.id = e.account_id
+        LEFT JOIN avatars p ON p.account_id = a.id
         WHERE e.verified_at IS NOT NULL AND a.deleted_at IS NULL")?
-    let out: Vec<(str, Account)> = []
+    let out: Vec<(str, Account, Option<str>)> = []
     for r in move rows {
         let key = r.address_key
+        let avatar = r.avatar
         let acc = Account {
             id: r.id, kind: r.kind, name: r.name, full_name: r.full_name, description: r.description,
             website: r.website, location: r.location, owner_id: r.owner_id, is_admin: r.is_admin,
             is_private: r.is_private, created_at: r.created_at, updated_at: r.updated_at, disabled_at: r.disabled_at,
         }
-        out.push((key, show(.Stranger, move acc)?))
+        out.push((key, show(.Stranger, move acc)?, avatar))
     }
     out
 }

@@ -25,18 +25,47 @@ pub fn reply_interface(mut call: httpd.Call) needs { Services } fails { httpd.Er
     if is_page && is_plain_address(call) {
         let parts = parts_of(call.raw_path())
         // What is hidden answers exactly as what is not there: without a header that names it.
-        if is_missing(call, parts) { if status == 200 { status = 404 } } else if has_data(parts) { let _ = headers.push("Link", fetch_early(call)) }
+        if is_missing(call, parts) { if status == 200 { status = 404 } } else if has_data(parts) { let _ = headers.push("Link", fetch_early(call, parts)) }
     }
     call.start_sized(status, headers, length)?
     a.each_part { part => call.write(part)? }?
 }
 
-/// Tells the browser to fetch what the page shows before any script runs: its data, and who is signed
-/// in. The questions are exactly those of `web/src/api`, or the browser would ask twice.
-priv fn fetch_early(call: httpd.Call) -> str {
+/// Tells the browser to fetch what the page shows before any script runs: its data, its route chunks,
+/// and (only when a session cookie is present) who is signed in.
+priv fn fetch_early(call: httpd.Call, parts: Vec<str>) -> str needs { bs.assets.Packed, Front } {
     let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
     let how = "rel=preload; as=fetch; crossorigin"
-    "<${bs.web.page.BASE}${call.raw_path()}$query>; $how, </api/blood-source/v1/session>; $how"
+    let out = "<${bs.web.page.BASE}${call.raw_path()}$query>; $how"
+    if read_cookie(call, SESSION) is .Some(_) {
+        out.push(", </api/blood-source/v1/session>; $how")
+    }
+    let chunks = bs.assets.early_links(early_group(parts))
+    if chunks != "" {
+        out.push(", ")
+        out.push(chunks)
+    }
+    out
+}
+
+/// Maps a URL path to its Vite route chunk group for `Link` modulepreload.
+priv fn early_group(parts: Vec<str>) -> str {
+    let first = parts.get(0) ?? return "start"
+    if bs.names.is_reserved(bs.names.key(first)) { return "" }
+    if parts.len() < 2 { return "" }
+    let section = parts.get(2) ?? return "repo"
+    match section {
+        "src" => {
+            let last = parts.get(parts.len() - 1) ?? ""
+            if parts.len() > 5 && last.contains(".") { "file" } else { "dir" }
+        },
+        "commits" | "graph" => "commits",
+        "commit" | "compare" => "commit",
+        "blame" => "blame",
+        "issues" | "board" | "projects" => "issues",
+        "pulls" => "pulls",
+        _ => "repo",
+    }
 }
 
 /// Whether the address can stand in a header and in a pattern of the router as it is. A `%2F` would

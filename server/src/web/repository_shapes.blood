@@ -446,7 +446,7 @@ priv fn verification(c: bs.vcs.Commit, verdict: bs.signing.Verdict) -> Verificat
 /// Whose commits those with an address are. Remembers whom it asked for.
 pub struct Authors {
     priv site: str,
-    priv known: Map<str, Option<bs.accounts.Account>>,
+    priv known: Map<str, Option<(bs.accounts.Account, Option<str>)>>,
     priv verdicts: Map<str, bs.signing.Verdict>,
 }
 
@@ -483,9 +483,10 @@ pub fn Authors.prefetch(mut a: Authors, emails: [str]) needs { bs.accounts.Accou
         if seen.insert(key.clone()) { missing.push(key) }
     }
     if missing.is_empty() { return }
-    let by_key: Map<str, bs.accounts.Account> = Map.new()
-    for (k, acc) in bs.accounts.Accounts.accounts_for_emails(missing)? {
-        by_key.insert(k.clone(), acc.clone())
+    let by_key: Map<str, (bs.accounts.Account, Option<str>)> = Map.new()
+    for (k, acc, av) in bs.accounts.Accounts.accounts_for_emails(missing)? {
+        let ver = if av is .Some(v) { v.clone() } else { "" }
+        by_key.insert(k.clone(), (acc.clone(), .Some(ver)))
     }
     for email in emails {
         if a.known.contains(email) || email.ends_with(end) { continue }
@@ -494,13 +495,30 @@ pub fn Authors.prefetch(mut a: Authors, emails: [str]) needs { bs.accounts.Accou
     }
 }
 
-/// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
-pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+/// The account with this confirmed address, and its avatar version (`Some("")` when known to have none,
+/// `None` when not looked up).
+pub fn Authors.account_with_avatar(mut a: Authors, email: str) -> Option<(bs.accounts.Account, Option<str>)> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     if a.known.lookup(email) is .Some(found) { return found.clone() }
     let end = "@noreply.${host_of(a.site)}"
-    let account = if email.ends_with(end) { account_named(email[0..email.len() - end.len()].clone())? } else { bs.accounts.Accounts.account_for_email(email)? }
-    a.known.insert(email.clone(), account.clone())
-    account
+    let resolved: Option<(bs.accounts.Account, Option<str>)> = if email.ends_with(end) {
+        if account_named(email[0..email.len() - end.len()].clone())? is .Some(acc) { .Some((acc, .None)) } else { .None }
+    } else {
+        let matched = bs.accounts.Accounts.accounts_for_emails([email.clone()])?
+        let out: Option<(bs.accounts.Account, Option<str>)> = .None
+        for (_, acc, av) in matched {
+            let ver = if av is .Some(v) { v.clone() } else { "" }
+            out = .Some((acc.clone(), .Some(ver)))
+            break
+        }
+        out
+    }
+    a.known.insert(email.clone(), resolved.clone())
+    resolved
+}
+
+/// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
+pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if a.account_with_avatar(email)? is .Some((acc, _)) { .Some(acc) } else { .None }
 }
 
 /// One email-to-account mapping observed while rendering, used to fingerprint cache keys from the
@@ -508,6 +526,7 @@ pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account
 pub struct AuthorSeen {
     pub email: str,
     pub account: Option<(str, bool)>,
+    pub avatar: Option<str> = .None,
 }
 
 /// The distinct email addresses looked up through this table, sorted for deterministic cache keys.
@@ -522,12 +541,12 @@ pub fn Authors.emails(a: Authors) -> Vec<str> {
 pub fn Authors.snapshot(a: Authors) -> Vec<AuthorSeen> {
     let out: Vec<AuthorSeen> = []
     a.known.for_each { email, found =>
-        let mapped: Option<(str, bool)> = if found is .Some(acc) {
-            .Some((acc.name.clone(), acc.kind is .Agent))
+        let (mapped, avatar): (Option<(str, bool)>, Option<str>) = if found is .Some((acc, av)) {
+            (.Some((acc.name.clone(), acc.kind is .Agent)), av.clone())
         } else {
-            .None
+            (.None, .None)
         }
-        out.push(AuthorSeen { email: email.clone(), account: mapped })
+        out.push(AuthorSeen { email: email.clone(), account: mapped, avatar })
     }
     out.sort_by({ x, y => x.email.cmp(y.email) })
     out

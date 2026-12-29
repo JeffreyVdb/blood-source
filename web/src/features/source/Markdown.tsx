@@ -1,6 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import * as t from '#texts/source';
-import { createEffect, getOwner, runWithOwner, Show } from 'solid-js';
+import { createEffect, createMemo, getOwner, runWithOwner, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
 import type { Image, Readme as ReadmeData } from '../../api/shapes-source';
 import { encodePath, repoAddress } from '../../app/addresses';
@@ -22,28 +22,26 @@ export function Markdown(props: { html: string; images?: Image[] }) {
   const location = useLocation();
   const owner = getOwner();
   let box: HTMLElement | undefined;
-  createEffect(
-    () => props.html,
-    () => {
-      if (!box) return;
-      for (const link of box.querySelectorAll('a'))
-        if (FILES.test(link.getAttribute('href') ?? '')) link.rel = 'external';
-      if (!box.querySelector('pre.code')) return;
-      const target = box;
-      let cancelled = false;
-      let stop: (() => void) | undefined;
-      void import('./codeCopy').then(({ addCopyButtons }) => {
-        if (!cancelled) stop = runWithOwner(owner, () => addCopyButtons(target));
-      });
-      return () => {
-        cancelled = true;
-        stop?.();
-      };
-    },
-  );
+  const html = createMemo(() => withImageVersions(props.html, props.images));
+  createEffect(html, () => {
+    if (!box) return;
+    for (const link of box.querySelectorAll('a'))
+      if (FILES.test(link.getAttribute('href') ?? '')) link.rel = 'external';
+    if (!box.querySelector('pre.code')) return;
+    const target = box;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void import('./codeCopy').then(({ addCopyButtons }) => {
+      if (!cancelled) stop = runWithOwner(owner, () => addCopyButtons(target));
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  });
   // Before the page is drawn, so nothing moves.
   createEffect(
-    () => ({ html: props.html, images: props.images ?? [] }),
+    () => ({ html: html(), images: props.images ?? [] }),
     ({ images }) => {
       if (!box) return;
       prepare(box, images);
@@ -73,16 +71,33 @@ export function Markdown(props: { html: string; images?: Image[] }) {
         );
       }}
     >
-      <Rendered html={props.html} />
+      <Rendered html={html()} />
     </div>
   );
+}
+
+/** Appends `?v=<blob-hash>` to repository image `src` attributes before the HTML is inserted. */
+function withImageVersions(html: string, images?: Image[]): string {
+  if (!images || images.length === 0) return html;
+  const versions = new Map<string, string>();
+  for (const image of images) {
+    if (image.version && !image.pointer) versions.set(image.src, image.version);
+  }
+  if (versions.size === 0) return html;
+  return html.replace(/<img src="([^"]+)"/g, (whole, raw: string) => {
+    const src = raw.replaceAll('&amp;', '&');
+    const version = versions.get(src);
+    if (!version || src.includes('?')) return whole;
+    return `<img src="${raw}?v=${version}"`;
+  });
 }
 
 function prepare(box: HTMLElement, images: Image[]) {
   const known = new Map(images.map((image) => [image.src, image]));
   for (const img of box.querySelectorAll('img')) {
     img.decoding = 'async';
-    const image = known.get(img.getAttribute('src') ?? '');
+    const raw = img.getAttribute('src') ?? '';
+    const image = known.get(raw) ?? known.get(raw.split('?')[0] ?? '');
     if (!image) continue;
     const { width, height, pointer } = image;
     if (pointer) putLink(img, IN_LFS);
@@ -146,10 +161,11 @@ function putLink(img: HTMLImageElement, why: Why) {
       words.href = external;
       words.rel = 'nofollow noopener noreferrer';
     } else {
-      const [, before, rest] = /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(src) ?? [];
+      const plain = src.split('?')[0] ?? src;
+      const [, before, rest] = /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(plain) ?? [];
       if (before && rest) words.href = `${before}src${rest}`;
-      else if (/^\/[^/]+\/[^/]+\/wiki\/raw\/.+$/.test(src)) {
-        words.href = src;
+      else if (/^\/[^/]+\/[^/]+\/wiki\/raw\/.+$/.test(plain)) {
+        words.href = plain;
         words.rel = 'external';
       }
     }

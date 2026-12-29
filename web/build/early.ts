@@ -1,29 +1,30 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { withImports } from './chunks.ts';
 
 /**
- * Lets the browser fetch the code of the pages that most people open together with the entry, and
- * not only when the entry has run and knows which page it is. That saves one trip to the server.
+ * Writes `build/web-early.json`, mapping route families to the non-entry JS chunks they need so the
+ * server can emit route-specific `Link: rel=modulepreload` headers instead of forcing every URL to
+ * preload repository home chunks.
  */
-export function early(modules: string[]): Plugin {
+export function early(groups: Record<string, string[]>, target: URL): Plugin {
   return {
     name: 'early',
     apply: 'build',
-    transformIndexHtml: {
-      order: 'post',
-      handler(html, { bundle }) {
-        if (!bundle) return [];
-        const chunks = withImports(bundle, modules, (missing) => {
-          throw new Error(missing);
-        });
-        return chunks
+    writeBundle(_options, bundle) {
+      const manifest: Record<string, string[]> = {};
+      for (const [name, modules] of Object.entries(groups)) {
+        const chunks = withImports(bundle, modules, (missing) => this.error(missing));
+        manifest[name] = chunks
+          .filter((chunk) => !chunk.isEntry && chunk.code.trim().length > 0)
           .map((chunk) => `/${chunk.fileName}`)
-          .filter((address) => !html.includes(address))
-          .map((href) => ({
-            tag: 'link',
-            attrs: { rel: 'modulepreload', crossorigin: true, href },
-          }));
-      },
+          .sort();
+      }
+      const path = fileURLToPath(target);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
     },
   };
 }

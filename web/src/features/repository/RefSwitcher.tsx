@@ -1,13 +1,12 @@
 import * as t from '#texts/repository';
-import { createSignal, lazy, Loading, onSettled, Show } from 'solid-js';
+import { createSignal, lazy, Loading, Show } from 'solid-js';
 import type { Point, PointKind, Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
 import { pointName } from '../../app/addresses';
 import { Icon } from '../../design/Icon';
 import { ahead } from '../../design/ahead';
-import { soon } from '../../design/near';
 
-/** Not needed to draw a page, so it comes when the browser has time, or when it is opened. */
+/** Not needed to draw a page, so it loads when somebody points at or opens it. */
 const loadSwitch = () => import('./SwitchRef');
 const SwitchRef = lazy(loadSwitch);
 
@@ -50,7 +49,6 @@ export function RefSwitcher(props: SwitcherProps) {
     if (props.about) return props.about[point?.kind ?? 'other']({ name });
     return point ? SWITCH[point.kind]({ name }) : t.switchFromAll;
   };
-  onSettled(() => soon(() => ahead(loadSwitch)));
   useActions(() => [
     {
       words: props.label ?? t.switchRef,
@@ -68,6 +66,8 @@ export function RefSwitcher(props: SwitcherProps) {
         aria-haspopup="dialog"
         aria-label={about()}
         title={props.label ?? about()}
+        onPointerEnter={() => ahead(loadSwitch)}
+        onFocus={() => ahead(loadSwitch)}
         onClick={() => setOpen(true)}
       >
         <Icon name={ICONS[props.point?.kind ?? 'branch']} />

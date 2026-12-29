@@ -57,15 +57,29 @@ let shown: string | undefined;
 const [otherReader, setOtherReader] = createSignal(false);
 export { otherReader };
 let onOther: (error: ApiError) => void = () => {};
+let onFirstAccount: ((whom: string) => void) | undefined;
 
 /** `then` hears of each answer that is for somebody else. Such an answer never reaches a page. */
 export function watchAccount(then: typeof onOther) {
   onOther = then;
 }
 
+/** Calls `then` once with the `Blood-Source-Account` header of the first answer (`"0"` for nobody). */
+export function watchFirstAccount(then: (whom: string) => void): () => void {
+  if (shown !== undefined) {
+    then(shown);
+    return () => {};
+  }
+  onFirstAccount = then;
+  return () => {
+    if (onFirstAccount === then) onFirstAccount = undefined;
+  };
+}
+
 /** For tests: as after a load of the page. */
 export function forgetAccount() {
   shown = undefined;
+  onFirstAccount = undefined;
   setOtherReader(false);
 }
 
@@ -142,12 +156,18 @@ async function understand<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const whom = response.headers?.get(FOR_WHOM);
+  const wasUnknown = shown === undefined;
   const json = parse(text);
   if ((whom && whom !== (shown ??= whom)) || codeOf(json) === OTHER) {
     setOtherReader(true);
     const error = await otherAccount(response.status);
     onOther(error);
     throw error;
+  }
+  if (wasUnknown && whom) {
+    const tell = onFirstAccount;
+    onFirstAccount = undefined;
+    tell?.(whom);
   }
 
   if (!response.ok) {

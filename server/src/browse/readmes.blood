@@ -128,6 +128,9 @@ pub struct Image {
     /// A file of Git LFS. For the page only if the server does not have it, so that there is no image to show.
     @std.Json(omit_empty)
     pub pointer: Option<bs.files.Pointer> = .None,
+    /// Blob hash for cache-busted public image URLs (`?v=...`).
+    @std.Json(omit_empty)
+    pub version: Option<str> = .None,
 }
 
 /// So many images of one page are looked at. The others come without a size.
@@ -241,7 +244,13 @@ pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_ti
                 image
             },
         }
-        out.push(Image { src: item.src.clone(), width: known.width, height: known.height, pointer: known.pointer.clone() })
+        out.push(Image {
+            src: item.src.clone(),
+            width: known.width,
+            height: known.height,
+            pointer: known.pointer.clone(),
+            version: if known.pointer is .None { .Some(item.id.hex()) } else { .None },
+        })
     }
     out
 }

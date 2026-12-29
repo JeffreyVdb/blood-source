@@ -25,6 +25,8 @@ export function Menu(props: {
   children: JSX.Element | ((close: () => void) => JSX.Element);
   /** Called before it opens and after it has closed, to load what it shows or to forget it. */
   onToggle?: (open: boolean) => void;
+  /** Called on hover/focus of the trigger to preload lazy menu content on demand. */
+  onWarm?: () => void;
 }) {
   const id = createUniqueId();
   let button: HTMLButtonElement | undefined;
@@ -78,6 +80,8 @@ export function Menu(props: {
         popovertarget={id}
         aria-label={props.label}
         title={props.title}
+        onPointerEnter={() => props.onWarm?.()}
+        onFocus={() => props.onWarm?.()}
         onKeyDown={openByArrow}
       >
         {props.button}

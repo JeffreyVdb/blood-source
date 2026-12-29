@@ -228,6 +228,14 @@ pub fn page_cache_key_from(
             buf.push_u64(name.len())
             buf.push_byte(':')
             buf.push_str(name)
+            if item.avatar is .Some(av) {
+                buf.push_byte('V')
+                buf.push_u64(av.len())
+                buf.push_byte(':')
+                buf.push_str(av)
+            } else {
+                buf.push_byte('U')
+            }
         } else {
             buf.push_byte('N')
         }
@@ -251,12 +259,12 @@ pub fn page_cache_key(
         let faces = Faces.new(call)
         faces.authors.prefetch(emails)?
         for email in emails {
-            let mapped: Option<(str, bool)> = if faces.authors.account(email)? is .Some(a) {
-                .Some((a.name.clone(), a.kind is .Agent))
+            let (mapped, avatar): (Option<(str, bool)>, Option<str>) = if faces.authors.account_with_avatar(email)? is .Some((a, av)) {
+                (.Some((a.name.clone(), a.kind is .Agent)), av)
             } else {
-                .None
+                (.None, .None)
             }
-            seen.push(bs.web.AuthorSeen { email: email.clone(), account: mapped })
+            seen.push(bs.web.AuthorSeen { email: email.clone(), account: mapped, avatar })
         }
     }
     page_cache_key_from(place, kind, repo, point_key, extra, seen)
@@ -283,6 +291,8 @@ pub struct RepoShape {
     pub clone_ssh: str,
     pub branches: i64,
     pub tags: i64,
+    pub stars: i64 = 0,
+    pub watchers: i64 = 0,
     /// Published ones. 0 if they are switched off.
     pub releases: i64,
     pub may_write_releases: bool,
@@ -347,7 +357,14 @@ pub struct PointShape {
 
 /// `Person` of docs/WEB.md.
 @derive(std.Json)
-pub struct PersonShape { pub name: str, pub account: Option<str>, pub agent: bool }
+pub struct PersonShape {
+    pub name: str,
+    pub account: Option<str>,
+    pub agent: bool,
+    /// Avatar version if already resolved (`""` when known to have no picture; omitted when not checked).
+    @std.Json(omit_empty)
+    pub avatar: Option<str> = .None,
+}
 
 /// `CommitLine` of docs/WEB.md.
 @derive(std.Json)
@@ -384,6 +401,7 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
         object_format: if has.code { r.object_format.name() } else { "" }, permission: permission_word(r.permission),
         clone_http: if has.code { "${bs.web.page_url(site, r)}.git" } else { "" }, clone_ssh: if has.code { bs.web.ssh_url(site, r) } else { "" },
         branches: if has.code { summary.branches } else { 0 }, tags: if has.code { summary.tags } else { 0 },
+        stars: summary.stars, watchers: summary.watchers,
         releases: if has.releases { summary.releases } else { 0 }, topics: summary.topics.clone(),
         may_write_releases: has.releases && at.may(.WriteReleases),
         pushed_at, mirror: if has.code { mirror_of(at)? } else { .None }, has, open, picture: summary.picture.clone(),
@@ -535,10 +553,10 @@ pub fn Faces.emails(f: Faces) -> Vec<str> { f.authors.emails() }
 pub fn Faces.snapshot(f: Faces) -> Vec<bs.web.AuthorSeen> { f.authors.snapshot() }
 
 pub fn Faces.person(mut f: Faces, s: bs.browse.Signature) -> PersonShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    let found = f.authors.account(s.email)?
-    PersonShape {
-        name: s.name.clone(), account: if found is .Some(a) { .Some(a.name.clone()) } else { .None },
-        agent: if found is .Some(a) { a.kind is .Agent } else { false },
+    let found = f.authors.account_with_avatar(s.email)?
+    match found {
+        .Some((a, av)) => PersonShape { name: s.name.clone(), account: .Some(a.name.clone()), agent: a.kind is .Agent, avatar: av },
+        .None => PersonShape { name: s.name.clone(), account: .None, agent: false, avatar: .None },
     }
 }
 

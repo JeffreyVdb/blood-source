@@ -102,6 +102,10 @@ pub fn reply_file(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, 
         }
         if small(mut call, at, .Git { repository: at.git.clone(), id }, start, name.bytes())? { return }
         if bs.web.is_known(mut call, entry.id)? { return }
+        // A content-addressed public blob never changes, so browsers can reuse it without revalidating.
+        if !at.it.is_private && call.query("v") == .Some(entry.id.clone()) {
+            let _ = call.set_header("Cache-Control", "private, max-age=31536000, immutable")
+        }
     }
     let sent = shown(start, name)
     bs.web.leave_pages(mut call, .Some(start.size))?

@@ -17,6 +17,11 @@ struct web_file {
   struct web_form forms[3]; /* plain, gzip, brotli; no bytes when that form is not there */
 };
 
+struct web_early {
+  const char *name;
+  const char *links;
+};
+
 #if !__has_include("web.inc")
 #error "server/generated/web.inc is missing. Run scripts/pack-web, or scripts/pack-web --empty without the web interface."
 #endif
@@ -85,4 +90,17 @@ uint64_t bs_web_installer_len(void) { return installer_len; }
 /* Copies bytes of the embedded install.sh from `at` on, and returns how many. 0 at the end. */
 uint64_t bs_web_installer_read(uint64_t at, uint8_t *out, size_t room) {
   return copy(installer_bytes, installer_len, at, out, room);
+}
+
+#define WEB_EARLY_COUNT (sizeof web_early / sizeof web_early[0])
+
+/* Copies pre-formatted Link preload entries for a route group, or returns 0 when unknown. */
+uint64_t bs_web_early(const uint8_t *name, size_t len, uint8_t *out, size_t room) {
+  for (size_t i = 0; i < WEB_EARLY_COUNT; i++) {
+    if (!web_early[i].name) continue;
+    if (strlen(web_early[i].name) == len && (len == 0 || memcmp(web_early[i].name, name, len) == 0)) {
+      return copy(web_early[i].links, strlen(web_early[i].links), 0, out, room);
+    }
+  }
+  return 0;
 }

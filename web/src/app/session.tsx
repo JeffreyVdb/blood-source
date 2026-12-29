@@ -1,6 +1,6 @@
 import { createContext, createSignal, onSettled, useContext, type ParentProps } from 'solid-js';
-import { watchAccount } from '../api/client';
-import { doubtShown } from '../api/page';
+import { watchAccount, watchFirstAccount } from '../api/client';
+import { doubtShown, takeInitialPage } from '../api/page';
 import { getSession, type Person } from '../api/session';
 import { loadAnew } from './leave';
 
@@ -63,7 +63,21 @@ export function SessionProvider(props: ParentProps) {
     const comeBack = () => {
       if (document.visibilityState === 'visible') void ask();
     };
-    void ask();
+    const initial = takeInitialPage();
+    if (initial) {
+      let settled = false;
+      const stop = watchFirstAccount((whom) => {
+        settled = true;
+        if (whom === '0') setSession({ state: 'nobody' });
+        else void ask();
+      });
+      void initial.finally(() => {
+        stop();
+        if (!settled && !signal.aborted) void ask();
+      });
+    } else {
+      void ask();
+    }
     window.addEventListener('focus', comeBack, { signal });
     document.addEventListener('visibilitychange', comeBack, { signal });
     return () => left.abort();
