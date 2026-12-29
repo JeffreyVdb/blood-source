@@ -15,9 +15,12 @@ import hashlib
 import json
 import re
 import os
+import resource
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -246,6 +249,44 @@ class Words(unittest.TestCase):
 
     def ask(self, *words):
         return command([str(BINARY), "runner", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_probe_with_fewer_descriptors_than_places(self):
+        def check(places, reset=None):
+            task = dict(places=places, own=[], port=0, sign="", paths=[], uid=1, first=1, count=1, processes=0, memory=0)
+            with subprocess.Popen([BINARY, "runner", "probe", json.dumps(task)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))) as limited:
+                if reset:
+                    for _ in range(2):
+                        if reset not in select.select([reset, limited.stdout], [], [], 10)[0]:
+                            break
+                        with reset.accept()[0] as link:
+                            link.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                text, errors = limited.communicate(timeout=20)
+                self.assertEqual(limited.returncode, 0, errors)
+                return json.loads(text)["checks"][0]
+
+        # A bound socket without listen refuses every connection. A listener
+        # beyond the descriptor limit must still be found.
+        with socket.socket() as closed, socket.create_server(("127.0.0.1", 0)) as opened:
+            closed.bind(("127.0.0.1", 0))
+            places = [f"127.0.0.1@{closed.getsockname()[1]}"] * 72
+            self.assertTrue(check(places)["good"])
+            port = opened.getsockname()[1]
+            result = check([*places, f"127.0.0.1@{port}"])
+            self.assertFalse(result["good"])
+            self.assertIn(f"127.0.0.1 port {port} stayed open", result["what"])
+            # Reset the first connection while the probe opens the remaining
+            # sockets. A reset counts as an opening in both rounds.
+            with socket.create_server(("127.0.0.1", 0)) as reset:
+                port = reset.getsockname()[1]
+                result = check([f"127.0.0.1@{port}", *places], reset)
+                self.assertFalse(result["good"])
+                self.assertIn(f"127.0.0.1 port {port} opened twice", result["what"])
+            # Fill the accept queue. The next connections get no answer, so
+            # the last batch starts only once the first has had its full wait.
+            closed.listen(0)
+            with socket.create_connection(closed.getsockname(), timeout=5):
+                self.assertTrue(check(places)["good"])
 
     @unittest.skipIf(os.geteuid() == 0, "this is root")
     def test_only_root_can_do_it(self):
@@ -803,6 +844,12 @@ class DataDirectory(Machine):
         self.cut_setup(setup, "staged sign")
         runner("remove", "--yes", check=True)
         self.assertEqual(sudo("ls", "-A", data, check=True).stdout, "")
+        # Removal can give up the sign before setup finished recording its ID.
+        self.cut_setup(setup, "storage signed")
+        self.cut_setup(["remove"], "disks removed")
+        self.assertTrue(json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["storage_released"])
+        runner("remove", "--yes", check=True)
+        self.assertEqual(sudo("ls", "-A", data, check=True).stdout, "")
         for path in ("root.new", "home.disk.new", "state.disk.new", "program.new"):
             self.cut_setup(setup, f"created {data}/{path}")
         self.interrupted("join", *setup, "--code", CODE)
@@ -867,6 +914,9 @@ class DataDirectory(Machine):
                 self.assertIn("missing", refused.stderr)
             self.assertEqual(sudo("cat", mark, check=True).stdout, record)
 
+        # After systemd unmounts the inner disks, the kernel can still have
+        # their backing files open until the last loop-device user goes away.
+        self.until(lambda: all(not sudo("losetup", "--associated", data / f"{name}.disk", check=True).stdout for name in ("home", "state")))
         sudo("umount", drive, check=True)
         missing()
         self.assertEqual(sudo("ls", "-A", drive, check=True).stdout, "")
@@ -888,7 +938,16 @@ class DataDirectory(Machine):
         extra = data / "other"
         sudo("touch", extra, check=True)
         self.addCleanup(sudo, "unlink", extra, check=True)
+        # Failed starts can leave the holder running. Stop it, then apply the fence's
+        # stop action to an empty slice so the next start has to create launch while frozen.
+        sudo("systemctl", "stop", f"{NAME}-jobs", check=True)
+        sudo("systemctl", "start", f"{TABLE}.slice", check=True)
+        runner("fence", "--hold", check=True)
+        sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch", check=True)
+        self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "1")
         sudo("systemctl", "start", NAME, check=True)
+        self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "0")
+        self.assertEqual(sudo("systemctl", "is-active", NAME, check=True).stdout.strip(), "active")
         runner("setup", "--yes", "--no-wait", check=True)
         removed = runner("remove", "--yes", check=True)
         self.assertIn(str(extra), removed.stderr)

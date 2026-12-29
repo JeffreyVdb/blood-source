@@ -67,6 +67,8 @@ Inside the service only the program and the two disks appear at their usual path
 
 **Restoring storage.** Setup puts a random installation ID in both `setup.json` and `made-by-blood-source-runner-setup` in the data directory. Setup adds it to older installations on the next run. A restored disk image can have a different device number or file system UUID. Keep both files together with the original disks and directory structure. Removal checks the recorded parts individually and names any other files left in the directory.
 
+Before disconnecting a drive by hand, stop the runner, jobs, fence and both mount units, wait until `sudo losetup --associated` with each of the two disk file paths prints nothing, then unmount the drive. Removal waits for the loop devices to release both files and reports any that stay busy.
+
 **Moving to another disk.** Setup remembers the path in `setup.json`. You can leave `--data-dir` out on subsequent runs. Setup refuses to move the files or resize the disk for jobs. Wait for jobs to finish and logs to reach the server. Keep a copy of the program outside the directory, run `sudo blood-source runner remove`, then set up and register a new runner. Removal discards both disks and leaves a directory that was there before setup.
 
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
@@ -115,6 +117,8 @@ Jobs run in containers without rights, of an account without rights. These are t
 `blood-source runner check` tests what a container can reach on the machine and in private networks, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open. The rules between jobs are set up separately for each job.
 
 A note that a connection closed without a byte and did not open again means the container saw it open once. One possible cause is that the program connecting the container to the network accepted it while the machine refused it. The check names the address and port so you can look into it. If even one byte arrives, the connection stays open for a quarter of a second, or a second connection opens, the check fails and says which happened.
+
+If a socket error prevents the check from finishing, the runner refuses to start. Look for the address, port, operation and system error in `journalctl -u blood-source-runner`. On an installed runner, systemd tries again after two seconds and increases the delay to at most two minutes if the failure persists. During initial setup, an exit status of 8 after successful checks is expected. The service waits for setup to register the runner before it takes jobs.
 
 ## What does not
 
