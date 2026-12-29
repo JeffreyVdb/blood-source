@@ -1,0 +1,479 @@
+/// `blood-source release`: releases on a server and their files, for people, agents and workflows.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum ReleaseArguments {
+    @cli.Command(help: "List releases, the newest first. Drafts are there for those who may write")
+    List(ReleaseListArguments),
+    @cli.Command(help: "Show a release with its notes and files, or the latest one without TAG")
+    Show(ReleaseShowArguments),
+    @cli.Command(help: r#"Make a release, with its tag if that is not there
+
+With --file it is a draft until all files have arrived, so nobody ever sees half a release."#)
+    Create(ReleaseCreateArguments),
+    @cli.Command(help: "Change the name or the notes of a release")
+    Edit(ReleaseEditArguments),
+    @cli.Command(help: "Publish a draft")
+    Publish(ReleaseTagArguments),
+    @cli.Command(help: "Add files to a release")
+    Upload(ReleaseUploadArguments),
+    @cli.Command(help: r#"Get the files of a release, or of the latest one without TAG
+
+Nothing that is there is overwritten."#)
+    Download(ReleaseDownloadArguments),
+    @cli.Command(help: "Delete a release. Its tag stays, and for 30 days it can come back")
+    Delete(ReleaseTagArguments),
+    @cli.Command(help: "Bring back a deleted release with its files")
+    Undelete(ReleaseUndeleteArguments),
+}
+
+@derive(cli.Command)
+pub struct ReleaseListArguments {
+    @cli.Command(help: "Those that were deleted and can come back, the last one first. For those who may write")
+    pub deleted: bool,
+    @cli.Command(value_name: "N", help: "How many at once, up to 50 [default: 30]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page [default: 1]")
+    pub page: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseShowArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag [default: the latest release]")
+    pub tag: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseTagArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag")
+    pub tag: str,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseUndeleteArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag. Of several, the one that was deleted last comes back")
+    pub tag: str,
+    @cli.Command(value_name: "ID", help: "Another one of this tag, with the number that \"release list --deleted\" shows")
+    pub id: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseCreateArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag. If there is none, publishing makes it")
+    pub tag: str,
+    @cli.Command(value_name: "TEXT", help: "What it is called [default: its tag]")
+    pub title: Option<str>,
+    pub words: Words,
+    @cli.Command(value_name: "REF", help: "Where a new tag is made: a branch or a commit [default: the default branch]")
+    pub target: Option<str>,
+    @cli.Command(value_name: "TEXT", help: "The message of a new tag, which is an annotated one then")
+    pub tag_message: Option<str>,
+    @cli.Command(value_name: "FILE", help: "A file for people to download. Can be there several times")
+    pub file: Vec<str>,
+    @cli.Command(help: "Do not publish it yet")
+    pub draft: bool,
+    @cli.Command(help: "It is for trying out, and never the latest")
+    pub prerelease: bool,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseEditArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag")
+    pub tag: str,
+    @cli.Command(value_name: "TEXT", help: "What it is called")
+    pub title: Option<str>,
+    pub words: Words,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseUploadArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag")
+    pub tag: str,
+    @cli.Command(positional: true, value_name: "FILE", help: "The files")
+    pub files: Vec<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ReleaseDownloadArguments {
+    @cli.Command(positional: true, value_name: "TAG", help: "Its tag [default: the latest release]")
+    pub tag: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only the file with this name. Can be there several times")
+    pub name: Vec<str>,
+    @cli.Command(value_name: "DIR", help: "Where to write them [default: the current directory]")
+    pub to: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+/// The fields of the API that these commands use. Only our own addresses say `version`, `lost_files` and `sha256`.
+@derive(std.Json)
+priv struct SeenRelease {
+    id: i64, tag_name: str, name: str, body: str, draft: bool, prerelease: bool, published_at: Option<str>, created_at: str, html_url: str, assets: Vec<SeenAsset>,
+    version: Option<i64>, lost_files: Option<i64>,
+}
+@derive(std.Json)
+priv struct SeenAsset { name: str, size: i64, download_count: i64, browser_download_url: str, sha256: Option<str> }
+
+@derive(std.Json)
+priv struct ReleaseFile { name: str, size: i64, downloads: i64, url: str }
+
+@derive(std.Json)
+priv struct ShownRelease {
+    repository: str,
+    tag: str,
+    name: str,
+    /// `draft`, `prerelease` or `published`.
+    state: str,
+    at: str,
+    url: str,
+    notes: str,
+    files: Vec<ReleaseFile>,
+    /// How many files that the notes name were gone when the tag was made at last.
+    lost_files: i64,
+}
+
+priv fn shown(d: Desk, r: SeenRelease) -> ShownRelease {
+    ShownRelease {
+        repository: "${d.owner}/${d.name}", tag: safe(r.tag_name), name: safe(if r.name == "" { r.tag_name } else { r.name }.replace("\n", " ")),
+        state: if r.draft { "draft" } else if r.prerelease { "prerelease" } else { "published" }, at: safe(r.published_at ?? r.created_at), url: safe(r.html_url), notes: safe(r.body),
+        files: [ReleaseFile { name: safe(a.name), size: a.size, downloads: a.download_count, url: safe(a.browser_download_url) } for a in r.assets],
+        lost_files: r.lost_files ?? 0,
+    }
+}
+
+priv fn counted(n: i64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+priv fn file_lines(files: Vec<ReleaseFile>) -> str {
+    let rows: Vec<Vec<str>> = []
+    for f in files { rows.push([f.name.clone(), "${f.size} bytes", counted(f.downloads, "download")]) }
+    columns(rows)
+}
+
+impl Answer for ShownRelease {
+    fn words(a: Self) -> str {
+        let notes = a.notes.trim()
+        let lost = if a.lost_files == 0 { "" } else { "\n\nThe notes name ${counted(a.lost_files, "file")} that had been deleted for good when it was published. Upload what is missing and edit the notes." }
+        "${a.name} (${a.tag}), ${a.state} ${bs.system.beginning(a.at, 10)}. ${a.url}${if notes == "" { "" } else { "\n\n$notes" }}${if a.files.is_empty() { "" } else { "\n\n${file_lines(a.files)}" }}$lost"
+    }
+}
+
+@derive(std.Json)
+priv struct ListedReleases { repository: str, total: i64, page: i64, items: Vec<ShownRelease> }
+
+impl Answer for ListedReleases {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return nothing_there(a.repository, "releases", a.total, a.page) }
+        let rows: Vec<Vec<str>> = []
+        for r in a.items { rows.push([r.tag.clone(), cut_title(r.name), r.state.clone(), bs.system.beginning(r.at, 10), counted(r.files.len().to_i64(), "file")]) }
+        "${columns(rows)}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
+
+/// What was done with a release.
+@derive(std.Json)
+priv struct ReleaseChanged { repository: str, tag: str, done: str, url: str }
+
+impl Answer for ReleaseChanged {
+    fn words(a: Self) -> str { "Release ${a.tag} of ${a.repository} ${a.done}.${if a.url == "" { "" } else { " ${a.url}" }}" }
+}
+
+@derive(std.Json)
+priv struct ReleaseUploaded { repository: str, tag: str, files: Vec<ReleaseFile> }
+
+impl Answer for ReleaseUploaded {
+    fn words(a: Self) -> str { std.text.join(["${f.name} added, ${f.size} bytes. ${f.url}" for f in a.files], "\n") }
+}
+
+@derive(std.Json)
+priv struct AllGot { files: Vec<Got> }
+
+impl Answer for AllGot {
+    fn words(a: Self) -> str { std.text.join(["${f.file} written, ${f.size} bytes." for f in a.files], "\n") }
+}
+
+@derive(std.Json)
+priv struct NewRelease { tag: str, title: str, body: str, target: Option<str>, tag_message: Option<str>, draft: bool, prerelease: bool }
+
+@derive(std.Json)
+priv struct EditedRelease {
+    @std.Json(omit_empty)
+    title: Option<str>,
+    @std.Json(omit_empty)
+    body: Option<str>,
+    @std.Json(omit_empty)
+    draft: Option<bool>,
+    /// What this was decided about.
+    version: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct DeletedOne { id: i64, tag_name: str, name: str, draft: bool, deleted_at: str, purge_after: str }
+
+@derive(std.Json)
+priv struct DeletedLine { id: i64, tag: str, name: str, draft: bool, deleted_at: str, gone_after: str }
+
+@derive(std.Json)
+priv struct DeletedReleases { repository: str, total: i64, page: i64, items: Vec<DeletedLine> }
+
+impl Answer for DeletedReleases {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return nothing_there(a.repository, "deleted releases", a.total, a.page) }
+        let rows: Vec<Vec<str>> = []
+        for r in a.items { rows.push(["${r.id}", r.tag.clone(), cut_title(r.name), if r.draft { "draft" } else { "" }, "deleted ${bs.system.beginning(r.deleted_at, 10)}, gone after ${bs.system.beginning(r.gone_after, 10)}"]) }
+        "${columns(rows)}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
+
+priv fn releases(d: Desk) -> str { "/api/v1${d.path()}/releases" }
+priv fn our_releases(d: Desk) -> str { "$OUR_API${d.path()}/releases" }
+
+/// The release with this tag, or the latest one.
+priv fn release_at(d: Desk, tag: Option<str>) -> SeenRelease needs { Machine } fails { Problem } {
+    let path = if tag is .Some(t) { "tags/${escaped(t)}" } else { "latest" }
+    understood<SeenRelease>(d.forge.ask(.Get, "${our_releases(d)}/$path", "")?.body)?
+}
+
+priv fn outdated_release(tag: str) -> Problem {
+    Problem {
+        what: "Somebody else changed the release ${bs.system.quoted(safe(tag))} or its files after this command read it, or is publishing it.",
+        next: "Look at it with \"release show\", and run the command again if it is still right.", exit: .NotNow, code: "outdated",
+    }
+}
+
+/// Changes a release if it is still the one that this command read, so that it never publishes or replaces what somebody else wrote.
+priv fn change_release(d: Desk, r: SeenRelease, e: EditedRelease) -> SeenRelease needs { Machine } fails { Problem } {
+    if r.version is .None { fail outdated_release(r.tag_name) }
+    let sent = EditedRelease { version: r.version, ..e.clone() }
+    let reply = d.forge.ask(.Patch, "${our_releases(d)}/${r.id}", std.json.encode(sent)) catch {
+        p => if p.code == "outdated" { fail outdated_release(r.tag_name) } else { fail p },
+    }
+    understood<SeenRelease>(reply.body)?
+}
+
+/// A file that was sent, as it was then.
+priv struct SentFile { name: str, size: i64, sha256: str }
+
+/// The name that the server gives a file.
+priv fn name_there(path: str) -> str { bs.system.drop_hazards(std.path.file_name(path) ?? "file").trim().clone() }
+
+/// Uploads the file at `path` into the release with this id. `sent` gets what goes out, before it does.
+priv fn add_file(d: Desk, release: i64, path: str, mut sent: Vec<SentFile>) -> ReleaseFile needs { Machine } fails { Problem } {
+    let bytes = read_whole(path)?
+    let called = name_there(path)
+    sent.push(SentFile { name: called.clone(), size: bytes.len().to_i64(), sha256: std.enc.hex_str(std.crypto.sha256(bytes)) })
+    let reply = exchange(d.forge, .Post, "${releases(d)}/$release/assets?name=${escaped(called)}", "", bytes, MOST_ANSWER)?
+    let a = understood<SeenAsset>(std.text.from_utf8_lossy(reply.body))?
+    ReleaseFile { name: safe(a.name), size: a.size, downloads: a.download_count, url: safe(a.browser_download_url) }
+}
+
+priv fn release_changed(d: Desk, r: SeenRelease, how: str, output: Output) -> Exit needs { Machine } fails { Problem } {
+    answer(ReleaseChanged { repository: "${d.owner}/${d.name}", tag: safe(r.tag_name), done: how.clone(), url: safe(r.html_url) }, output)?
+    .Fine
+}
+
+priv fn release(a: ReleaseArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let part = paging(l.limit, l.page)?
+            let d = reach_repository(l.far)?
+            if l.deleted {
+                let reply = d.forge.ask(.Get, "$OUR_API${d.path()}/releases/deleted?$part", "")?
+                let items = [DeletedLine { id: r.id, tag: safe(r.tag_name), name: safe(r.name.replace("\n", " ")), draft: r.draft, deleted_at: safe(r.deleted_at), gone_after: safe(r.purge_after) }
+                    for r in understood<Vec<DeletedOne>>(reply.body)?]
+                answer(DeletedReleases { repository: "${d.owner}/${d.name}", total: reply.total, page: l.page ?? 1, items }, l.output)?
+                return .Fine
+            }
+            let reply = d.forge.ask(.Get, "${releases(d)}?$part", "")?
+            let items = [shown(d, r) for r in understood<Vec<SeenRelease>>(reply.body)?]
+            answer(ListedReleases { repository: "${d.owner}/${d.name}", total: reply.total, page: l.page ?? 1, items }, l.output)?
+        },
+        .Show(s) => {
+            let d = reach_repository(s.far)?
+            answer(shown(d, release_at(d, s.tag)?), s.output)?
+        },
+        .Create(c) => return create_release(c)?,
+        .Edit(e) => {
+            let d = reach_repository(e.far)?
+            let body = text_with_files(d, e.words, e.far.token_stdin)?
+            if e.title is .None && body is .None { fail Problem { what: "There is nothing to change.", next: "Use --title, --body, --body-file or --attach.", exit: .Misused } }
+            let r = release_at(d, .Some(e.tag.clone()))?
+            return release_changed(d, change_release(d, r, EditedRelease { title: e.title.clone(), body, draft: .None, version: .None })?, "changed", e.output)?
+        },
+        .Publish(p) => {
+            let d = reach_repository(p.far)?
+            let r = release_at(d, .Some(p.tag.clone()))?
+            if !r.draft { fail Problem { what: "The release ${bs.system.quoted(p.tag)} is published already.", next: "Nothing is left to do.", exit: .NotNow } }
+            return release_changed(d, publish_release(d, r)?, "published", p.output)?
+        },
+        .Upload(u) => {
+            if u.files.is_empty() { fail Problem { what: "There is no file to upload.", next: "Name one.", exit: .Misused } }
+            let d = reach_repository(u.far)?
+            let r = release_at(d, .Some(u.tag.clone()))?
+            let sent: Vec<SentFile> = []
+            let files = [add_file(d, r.id, path, mut sent)? for path in u.files]
+            answer(ReleaseUploaded { repository: "${d.owner}/${d.name}", tag: safe(r.tag_name), files }, u.output)?
+        },
+        .Download(g) => download_release(g)?,
+        .Delete(x) => {
+            let d = reach_repository(x.far)?
+            let r = release_at(d, .Some(x.tag.clone()))?
+            let _ = d.forge.ask(.Delete, "${releases(d)}/${r.id}", "")?
+            answer(ReleaseChanged { repository: "${d.owner}/${d.name}", tag: safe(r.tag_name), done: "deleted. Its tag is still there", url: "" }, x.output)?
+        },
+        .Undelete(x) => {
+            let d = reach_repository(x.far)?
+            let page: i64 = 1
+            loop {
+                // Of several, the one that was deleted last, which the server names first.
+                let some = understood<Vec<DeletedOne>>(d.forge.ask(.Get, "$OUR_API${d.path()}/releases/deleted?tag=${escaped(x.tag)}&limit=50&page=$page", "")?.body)?
+                for one in some {
+                    if one.tag_name != x.tag || (x.id is .Some(id) && id != one.id) { continue }
+                    let back = d.forge.ask(.Post, "$OUR_API${d.path()}/releases/${one.id}/undelete", "")?
+                    return release_changed(d, understood<SeenRelease>(back.body)?, "brought back", x.output)?
+                }
+                if some.is_empty() { break }
+                page += 1
+            }
+            let which = if x.id is .Some(id) { "${bs.system.quoted(x.tag)} with the number $id" } else { bs.system.quoted(x.tag) }
+            fail Problem { what: "There is no deleted release $which.", next: "\"release list --deleted\" shows those that can come back. They are kept for 30 days.", exit: .NotThere }
+        },
+    }
+    .Fine
+}
+
+priv fn publish_release(d: Desk, r: SeenRelease) -> SeenRelease needs { Machine } fails { Problem } {
+    change_release(d, r, EditedRelease { title: .None, body: .None, draft: .Some(false), version: .None })?
+}
+
+priv fn create_release(c: ReleaseCreateArguments) -> Exit needs { Machine } fails { Problem } {
+    let d = reach_repository(c.far)?
+    let body = text_with_files(d, c.words, c.far.token_stdin)? ?? ""
+    let sent = NewRelease {
+        tag: c.tag.clone(), title: (c.title ?? "").clone(), body, target: c.target.clone(), tag_message: c.tag_message.clone(), draft: c.draft || !c.file.is_empty(), prerelease: c.prerelease,
+    }
+    let made = understood<SeenRelease>(d.forge.ask(.Post, our_releases(d), std.json.encode(sent))?.body)?
+    if c.file.is_empty() { return release_changed(d, made, if c.draft { "saved as a draft" } else { "published" }, c.output)? }
+    let sent: Vec<SentFile> = []
+    try {
+        for path in c.file { let _ = add_file(d, made.id, path, mut sent)? }
+        let now = if c.draft { made.clone() } else {
+            // Each upload raised the version once. Check the files too, and publish only that version.
+            let before = made.version ?? fail outdated_release(c.tag)
+            let expected = before.checked_add(sent.len().to_i64()) ?? fail outdated_release(c.tag)
+            let draft = understood<SeenRelease>(d.forge.ask(.Get, "${our_releases(d)}/${made.id}", "")?.body)?
+            if !draft.draft || draft.version != .Some(expected) || draft.assets.len() != sent.len()
+                || arrived(c.file, sent, draft.assets).there.len() != sent.len() { fail outdated_release(c.tag) }
+            publish_release(d, draft)?
+        }
+        release_changed(d, now, if c.draft { "saved as a draft" } else { "published" }, c.output)?
+    } catch {
+        p => fail left_halfway(d, c, made.id, sent, p),
+    }
+}
+
+/// What became of the files that a command was to add, by their names.
+priv struct Arrived {
+    there: Vec<str>,
+    missing: Vec<str>,
+    /// The release has a file of this name, and it is another one.
+    other: Vec<str>,
+    /// The release has a file of this name, and nobody can say whether it is the right one.
+    unsure: Vec<str>,
+}
+
+/// Compares the files at `paths` with those of the release. A name alone says nothing: somebody else can have added a file meanwhile.
+priv fn arrived(paths: [str], sent: [SentFile], there: Vec<SeenAsset>) -> Arrived {
+    let out = Arrived { there: [], missing: [], other: [], unsure: [] }
+    for i in 0..paths.len() {
+        let name = name_there(paths[i])
+        let .Some(a) = there.find({ a => a.name == name }) else { out.missing.push(name); continue }
+        // They were sent in this order, and the first failure ended it.
+        if i >= sent.len() { out.other.push(name); continue }
+        let s = sent[i]
+        if a.size != s.size { out.other.push(name) } else {
+            match a.sha256 {
+                .Some(hash) => if hash == s.sha256 { out.there.push(name) } else { out.other.push(name) },
+                .None => out.unsure.push(name),
+            }
+        }
+    }
+    out
+}
+
+priv fn named(names: [str]) -> str { std.text.join([bs.system.quoted(safe(n)) for n in names], ", ") }
+
+/// What to say when something failed after the release was made. An answer can have been lost behind something that worked, so the server is
+/// asked how far it came, and nothing is said that nobody knows.
+priv fn left_halfway(d: Desk, c: ReleaseCreateArguments, id: i64, sent: [SentFile], p: Problem) -> Problem needs { Machine } {
+    let now: Option<SeenRelease> = (try { understood<SeenRelease>(d.forge.ask(.Get, "${our_releases(d)}/$id", "")?.body)? }).ok()
+    let .Some(r) = now else {
+        return Problem { what: "${p.what} How far the release came is not known.", details: p.details.clone(), next: "${p.next} Then look with \"release show\".", exit: p.exit }
+    }
+    let f = arrived(c.file, sent, r.assets)
+    let details = p.details.clone()
+    if !f.missing.is_empty() { details.push("Not there: ${named(f.missing)}.") }
+    if !f.other.is_empty() { details.push("There under this name, but not the file of this command: ${named(f.other)}.") }
+    if !f.unsure.is_empty() { details.push("There with the right name and size, but the server did not confirm the content: ${named(f.unsure)}.") }
+    let steps: Vec<str> = []
+    if !f.other.is_empty() || !f.unsure.is_empty() { steps.push("Look at the files named above with \"release download\", and delete a wrong one in the browser.") }
+    if !f.missing.is_empty() || !f.other.is_empty() { steps.push("Then add what is missing with \"release upload\".") }
+    if r.draft && !c.draft { steps.push("Then use \"release publish\".") }
+    if steps.is_empty() { steps.push("Nothing is missing.") }
+    let state = if r.draft { "saved as a draft" } else { "published" }
+    Problem {
+        what: "${p.what} The release is $state, with ${counted(f.there.len().to_i64(), "file")} of ${c.file.len()}.", details, next: "${p.next} ${std.text.join(steps, " ")}", exit: p.exit,
+    }
+}
+
+test "a file has arrived only if its name, its size and its content are the same" {
+    let sent: Vec<SentFile> = []
+    for (name, size) in [("a", 1i64), ("b", 2), ("c", 3), ("d", 4)] { sent.push(SentFile { name: name.clone(), size, sha256: "$name$name" }) }
+    let there: Vec<SeenAsset> = []
+    for (name, size, hash) in [("a", 1i64, "aa"), ("b", 2, "other"), ("c", 30, ""), ("d", 4, ""), ("f", 6, "ff"), ("g", 1, "aa")] {
+        there.push(SeenAsset { name: name.clone(), size, download_count: 0, browser_download_url: "", sha256: if hash == "" { .None } else { .Some(hash.clone()) } })
+    }
+    let f = arrived(["x/a", "b", "c", "d", "e", "f"], sent, there)
+    assert f.there == ["a"] && f.other == ["b", "c", "f"] && f.unsure == ["d"] && f.missing == ["e"]
+}
+
+priv fn download_release(g: ReleaseDownloadArguments) needs { Machine } fails { Problem } {
+    let d = reach_repository(g.far)?
+    let r = release_at(d, g.tag)?
+    let wanted = [a.name.clone() for a in r.assets if g.name.is_empty() || g.name.contains(a.name)]
+    for name in g.name {
+        if !wanted.contains(name) {
+            fail Problem { what: "The release ${bs.system.quoted(safe(r.tag_name))} has no file ${bs.system.quoted(name)}.", next: "\"release show\" lists its files.", exit: .NotThere }
+        }
+    }
+    if wanted.is_empty() { fail Problem { what: "The release ${bs.system.quoted(safe(r.tag_name))} has no files.", next: "\"release list\" shows how many each has.", exit: .NotThere } }
+    let dir = g.to ?? "."
+    let files: Vec<Got> = []
+    for name in wanted {
+        let local = local_name(name, .None, "") ?? fail Problem { what: "The file ${bs.system.quoted(safe(name))} has no name that can be used here.", next: "Download it in a browser, or use its URL from \"release show\".", exit: .Misused }
+        let to = if g.to is .None { local.clone() } else { std.path.join(dir, local) }
+        let reply = exchange(d.forge, .Get, "/${d.owner}/${d.name}/releases/download/${escaped(r.tag_name)}/${escaped(name)}", "", [], MOST_FILE)?
+        try {
+            let fd = std.sys.Fs.open(to, .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, reply.body)?
+        } catch {
+            e => if e.kind is .Exists { fail Problem { what: "${bs.system.quoted(to)} is there already.", next: "Move it away, or choose a directory with --to DIR.", exit: .Misused } } else { fail not_written(bs.system.quoted(to), e) },
+        }
+        files.push(Got { file: to, size: reply.body.len(), content_type: safe(reply.header("content-type") ?? "") })
+    }
+    answer(AllGot { files }, g.output)?
+}

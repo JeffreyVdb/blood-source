@@ -177,11 +177,14 @@ textarea.input{line-height:1.5;resize:vertical}
 .last-subject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .last-when{display:flex;gap:var(--s3);flex:none;color:var(--muted)}
 
-/* People as cells: no pictures, but the same form and ink for the same account */
+/* People as cells, with their picture if they have one: the same form and ink for the same account */
 .cell{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:53% 47% 58% 42%/48% 56% 44% 52%;background:var(--cell);color:var(--cell-ink);font:700 .6875rem/1 var(--sans);letter-spacing:-.02em;text-transform:uppercase}
 .cell[data-initials]::before{content:attr(data-initials)}
 .cell.large{width:72px;height:72px;font-size:1.5rem}
 .cell .icon{width:66%;height:66%}
+/* The picture lies over the initials, on paper if something shows through it */
+.cell[data-initials]::before,.cell img{grid-area:1/1}
+.cell img{width:100%;height:100%;object-fit:cover;border-radius:inherit;background:var(--paper)}
 .shape-1{border-radius:46% 54% 44% 56%/56% 46% 54% 44%}.shape-2{border-radius:58% 42% 46% 54%/44% 52% 48% 56%}
 .shape-3{border-radius:44% 56% 55% 45%/52% 42% 58% 48%}.shape-4{border-radius:50% 50% 42% 58%/58% 48% 52% 42%}
 .shape-5{border-radius:56% 44% 50% 50%/42% 58% 46% 54%}
@@ -263,6 +266,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .page:has(.repo-head){max-width:1480px}
 .repo-head{display:grid;gap:var(--s2);min-width:0}
 .repo-name{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font-size:var(--t-title)}
+.repo-picture{flex:none;width:28px;height:28px;object-fit:cover;border-radius:6px;box-shadow:0 0 0 1px var(--control-edge)}
 .repo-name p{min-width:0;overflow-wrap:anywhere}
 .repo-name a{color:var(--ink);text-decoration:none}
 .repo-name a:hover{text-decoration:underline}

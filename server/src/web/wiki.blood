@@ -1,0 +1,309 @@
+/// Wikis: the API of Forgejo and Gitea, files of a wiki as they are, and at addresses of our own what neither has.
+///
+///     DELETE /api/blood-source/v1/repos/{owner}/{repo}/wiki                          the whole wiki, for 30 days
+///     GET    /api/blood-source/v1/repos/{owner}/{repo}/deleted-wikis                 [{"id", "deleted_at", "purge_after"}]
+///     POST   /api/blood-source/v1/repos/{owner}/{repo}/deleted-wikis/{id}/undelete
+///     POST   /api/blood-source/v1/repos/{owner}/{repo}/wiki/rendered                 {"text"} becomes {"html"}
+///
+/// `bs.repositories` decides who may, and `bs.wiki` knows what a page is. docs/WIKI.md describes both.
+namespace bs.web.wiki
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const CHANGE: u32 = 4
+priv const DELETE: u32 = 5
+priv const REVISIONS: u32 = 6
+priv const RAW: u32 = 7
+priv const DELETE_ALL: u32 = 8
+priv const DELETED: u32 = 9
+priv const UNDELETE: u32 = 10
+priv const RENDERED: u32 = 11
+
+/// The largest request with a page: Base64 makes a third more of it, and there is a message.
+priv const MOST_IN_REQUEST: u64 = 2_097_152
+/// In JSON, a character can take six times as much. More than this is not worth a preview.
+priv const MOST_TO_RENDER: u64 = 2_097_152
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let api = "/api/v1/repos/{owner}/{repo}/wiki"
+    let own = "/api/blood-source/v1/repos/{owner}/{repo}"
+    let page = http.RoutePolicy { max_body: .Some(MOST_IN_REQUEST) }
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "$api/pages", id: LIST },
+        bs.web.Route { method: .Post, path: "$api/new", id: CREATE, policy: page },
+        bs.web.Route { method: .Get, path: "/{owner}/{repo}/wiki/raw/*filepath", id: RAW },
+        bs.web.Route { method: .Delete, path: "$own/wiki", id: DELETE_ALL },
+        bs.web.Route { method: .Get, path: "$own/deleted-wikis", id: DELETED },
+        bs.web.Route { method: .Post, path: "$own/deleted-wikis/{id}/undelete", id: UNDELETE },
+        bs.web.Route { method: .Post, path: "$own/wiki/rendered", id: RENDERED, policy: http.RoutePolicy { max_body: .Some(MOST_TO_RENDER) } },
+    ]
+    let wide: Vec<(http.Method, str, u32, Option<u64>)> = [
+        (.Get, "page", GET, .None), (.Patch, "page", CHANGE, .Some(MOST_IN_REQUEST)), (.Delete, "page", DELETE, .None), (.Get, "revisions", REVISIONS, .None),
+    ]
+    for (method, place, id, most) in wide {
+        for r in bs.web.wide_routes(method, "$api/$place", "pageName", id, most) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    let at = bs.web.repository_at(call, match id {
+        LIST | GET | REVISIONS | RAW => .ReadWiki,
+        CREATE | CHANGE | DELETE | RENDERED => .WriteWiki,
+        // Administrators can still recover a wiki that is switched off. The service checks administration.
+        _ => .SeeRepository,
+    })?
+    if !at.it.rights.wiki.includes(.Read) { fail bs.web.missing() }
+    match id {
+        LIST => list(mut call, at)?,
+        CREATE => create(mut call, at)?,
+        GET => whole(mut call, 200, at, opened(at)?, .None)?,
+        CHANGE => change(mut call, at)?,
+        DELETE => delete(mut call, at)?,
+        REVISIONS => revisions(mut call, at)?,
+        RAW => raw(mut call, at)?,
+        DELETE_ALL => {
+            bs.web.from_repositories(try bs.repositories.Repositories.delete_wiki(at.who, at.it.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        DELETED => bs.web.reply_json(mut call, 200, deleted_of(at.who, at.it.id)?)?,
+        UNDELETE => {
+            bs.web.from_repositories(try bs.repositories.Repositories.restore_wiki(at.who, at.it.id, bs.web.number(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        RENDERED => {
+            let text = bs.web.read_large_json<TextSent>(mut call, MOST_TO_RENDER)?.text
+            if text.len() > bs.wiki.MOST_PAGE { fail bs.web.refuse(422, .PageTooLarge { most: bs.wiki.MOST_PAGE }) }
+            bs.web.reply_json(mut call, 200, Rendered { html: bs.browse.draft(text, base_of(at.it)) })?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+pub struct Deleted { pub id: i64, pub deleted_at: str, pub purge_after: str }
+
+/// The wikis of the repository that can still come back.
+pub fn deleted_of(who: bs.access.Subject, id: i64) -> Vec<Deleted> needs { bs.repositories.Repositories } fails { bs.web.Refusal } {
+    let all = bs.web.from_repositories(try bs.repositories.Repositories.deleted_wikis(who, id))?
+    [Deleted { id: w.id, deleted_at: bs.web.time_text(w.deleted_at), purge_after: bs.web.time_text(w.purge_after) } for w in all]
+}
+
+@derive(std.Json)
+priv struct TextSent { text: str }
+@derive(std.Json)
+priv struct Rendered { html: str }
+
+/// Where links and pictures in the pages of the wiki of `r` lead.
+pub fn base_of(r: bs.repositories.Repository) -> bs.browse.Base {
+    let start = "/${r.owner}/${r.name}/wiki"
+    bs.browse.Base { links: "$start/", images: "$start/raw/", is_wiki: true }
+}
+
+/// The wiki of the repository, or the answer that there is no such page.
+pub fn opened(at: bs.web.At) -> bs.wiki.Wiki needs { bs.web.Services } fails { bs.web.Refusal } {
+    from(try bs.wiki.open(at.who, at.it.id))? ?? fail bs.web.refuse(404, .NoSuchPage)
+}
+
+pub fn from<T>(move r: Result<T, bs.wiki.Problem>) -> T fails { bs.web.Refusal } { match move r { .Ok(value) => value, .Err(p) => fail refusal_of(p) } }
+
+priv fn refusal_of(p: bs.wiki.Problem) -> bs.web.Refusal {
+    match p {
+        .NoPage => bs.web.refuse(404, .NoSuchPage),
+        // Both servers answer 400 to these three.
+        .Exists => bs.web.refuse(400, .PageExists),
+        .Title(.Reserved) => bs.web.refuse(400, .ReservedPageTitle),
+        .Title(.TooLong) => bs.web.refuse(422, .LongPageTitle),
+        .Title(_) => bs.web.refuse(400, .BadPageTitle),
+        .TooLarge { most } => bs.web.refuse(422, .PageTooLarge { most }),
+        .Repository(f) => bs.web.refusal_of_repository(f),
+        .Git(e) => bs.web.refusal_of_git(e),
+        .Edit(.Edit(.Changed { .. })) => bs.web.refuse(409, .Outdated { what: .Page }),
+        .Edit(e) => bs.web.contents.refusal_of(e),
+    }
+}
+
+/// The same request about the repository of the wiki itself, for what reads repositories.
+pub fn inside(at: bs.web.At, w: bs.wiki.Wiki) -> bs.web.At { bs.web.At { it: w.it.clone(), git: w.git.clone(), ..at.clone() } }
+
+/// `WikiCommit`. Its field is spelled so in the API of both.
+@derive(std.Json)
+priv struct Commit { sha: str, author: bs.web.CommitUser, commiter: bs.web.CommitUser, message: str }
+
+/// `WikiPageMetaData`.
+@derive(std.Json)
+priv struct Meta { title: str, html_url: str, sub_url: str, last_commit: Option<Commit> }
+
+/// `WikiPage`, with the `sha` of its text as files have it in `/contents`. Sent back with a change, nobody undoes the work
+/// of somebody else.
+@derive(std.Json)
+priv struct Shape {
+    title: str, html_url: str, sub_url: str, last_commit: Option<Commit>, content_base64: str, commit_count: u64, sidebar: str, footer: str, sha: str,
+}
+
+/// `WikiCommitList`.
+@derive(std.Json)
+priv struct Commits { commits: Vec<Commit>, count: u64 }
+
+priv fn commit_of(c: bs.vcs.Commit) -> Commit {
+    Commit { sha: c.id.hex(), author: bs.web.commit_user(c.author), commiter: bs.web.commit_user(c.committer), message: c.message.lossy() }
+}
+
+/// How the address of a page ends.
+pub fn sub_url(p: bs.wiki.Page) -> str {
+    let out = ""
+    std.url.encode_component(mut out, p.link())
+    out
+}
+
+priv fn name_in(call: httpd.Call) -> str fails { bs.web.Refusal } {
+    (try std.bytes.to_str(bs.web.unescape(call.request().param(2) ?? ""))).ok() ?? fail bs.web.refuse(404, .NoSuchPage)
+}
+
+/// How long the list may look for the last commits.
+priv const LOOK_MS: u64 = 5000
+
+priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let w = opened(at)?
+    let commit = w.commit ?? fail bs.web.refuse(404, .NoSuchPage)
+    let all = from(try w.pages())?
+    let page = bs.web.wanted_page(call)
+    let shown = bs.web.on_page(all, page)
+    let touched = bs.web.from_git(try bs.browse.last_commits(w.place(), commit, bs.vcs.TreePath.top(), LOOK_MS))?
+    let last: Map<str, str> = Map.new()
+    if touched is .Some(t) { for one in t.found { if one.link is .None { last.insert(one.name.clone(), one.commit.clone()) } } }
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for p in shown { if last.lookup(p.file) is .Some(id) && bs.vcs.ObjectId.parse(id) is .Some(one) { ids.push(one) } }
+    let commits = bs.web.read_commits(inside(at, w), ids)?
+    let start = "${bs.web.page_url(bs.web.site_url(call), at.it)}/wiki/"
+    let out: Vec<Meta> = []
+    for p in shown {
+        let c: Option<Commit> = if last.lookup(p.file) is .Some(id) && commits.lookup(id) is .Some(found) { .Some(commit_of(found)) } else { .None }
+        out.push(Meta { title: p.title.clone(), html_url: "$start${sub_url(p)}", sub_url: sub_url(p), last_commit: c })
+    }
+    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// The page that the address names, or `saved`, with everything that the API says about one.
+priv fn whole(mut call: httpd.Call, status: u16, at: bs.web.At, w: bs.wiki.Wiki, saved: Option<bs.wiki.Page>)
+    needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let p = if saved is .Some(one) { one.clone() } else { from(try w.page(name_in(call)?))? }
+    let commit = w.commit ?? fail bs.web.refuse(404, .NoSuchPage)
+    if p.size > MOST_READ { fail bs.web.refuse(422, .TooLargeForJson) }
+    let sidebar = part(w, bs.wiki.SIDEBAR)?
+    let footer = part(w, bs.wiki.FOOTER)?
+    let last = bs.web.from_git(try bs.vcs.VersionControl.history(w.git, bs.vcs.HistoryQuery { from: commit, path: .Some(p.path()), limit: 1 }))?
+    let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(w.git, commit, .None, .Some(p.path()), MOST_COUNTED))?
+    let sub = sub_url(p)
+    // A saved page is at most 1 MiB. If all places are busy, answer with just that page.
+    let large = bs.web.enter_large(p.size + size_of(sidebar) + size_of(footer)) catch {
+        e => {
+            if saved is .None { fail e }
+            sidebar = .None
+            footer = .None
+            false
+        },
+    }
+    defer { if large { bs.web.Large.leave() } }
+    let answer = Shape {
+        title: p.title.clone(), html_url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/wiki/$sub", sub_url: sub,
+        last_commit: if last.steps.get_view(0) is .Some(s) { .Some(commit_of(s.commit)) } else { .None },
+        content_base64: text_of(w, .Some(p.clone()))?, commit_count: count.number, sidebar: text_of(w, sidebar)?,
+        footer: text_of(w, footer)?, sha: p.id.hex(),
+    }
+    bs.web.reply_json(mut call, status, answer)?
+}
+
+priv fn part(w: bs.wiki.Wiki, title: str) -> Option<bs.wiki.Page> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = from(try w.part(title))?
+    if size_of(found) > MOST_READ { .None } else { found }
+}
+
+priv fn size_of(p: Option<bs.wiki.Page>) -> u64 {
+    if p is .Some(one) { one.size } else { 0 }
+}
+
+/// Git looks into every commit to count those of a page.
+priv const MOST_COUNTED: u64 = 1000
+/// Somebody can push a page of any size, and three of them are in one answer.
+priv const MOST_READ: u64 = 10_485_760
+
+/// The text of a page in Base64, or nothing.
+priv fn text_of(w: bs.wiki.Wiki, p: Option<bs.wiki.Page>) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+    let .Some(one) = p else { return "" }
+    std.enc.base64_str(bs.web.from_git(try bs.files.read(w.git, one.id, MOST_READ))?.bytes, .Standard)
+}
+
+priv fn revisions(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let w = opened(at)?
+    let p = from(try w.page(name_in(call)?))?
+    let commit = w.commit ?? fail bs.web.refuse(404, .NoSuchPage)
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_git(try bs.vcs.VersionControl.history(w.git, bs.vcs.HistoryQuery { from: commit, path: .Some(p.path()), skip: page.offset(), limit: page.size() }))?
+    let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(w.git, commit, .None, .Some(p.path()), MOST_COUNTED))?
+    bs.web.commits.set_counts(mut call, page, count, found.more)
+    bs.web.reply_json(mut call, 200, Commits { commits: [commit_of(s.commit) for s in found.steps], count: count.number })?
+}
+
+/// `CreateWikiPageOptions`, which is for changes too.
+@derive(std.Json)
+priv struct Options { title: Option<str>, content_base64: Option<str>, message: Option<str>, sha: Option<str> }
+
+/// A message above this is no message.
+priv const MOST_MESSAGE: u64 = 65_536
+
+priv fn draft(at: bs.web.At, o: Options, title: str, site: str) -> bs.wiki.Draft needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let message = o.message.clone() ?? ""
+    if message.contains("\0") { fail bs.web.refuse(422, .NulInMessage) }
+    if message.len() > MOST_MESSAGE { fail bs.web.refuse(422, .BadField { field: "message" }) }
+    let plain = [b for b in std.bytes.of_str(o.content_base64.clone() ?? "") if b != '\n' && b != '\r']
+    let text = std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(400, .NotBase64)
+    bs.wiki.Draft { title: title.clone(), text, message, by: bs.web.signature_of(at.signed_in()?, site)? }
+}
+
+priv fn sha_in(text: Option<str>) -> Option<bs.vcs.ObjectId> fails { bs.web.Refusal } {
+    let given = text ?? return .None
+    if given == "" { return .None }
+    .Some(bs.vcs.ObjectId.parse(given) ?? fail bs.web.refuse(422, .BadId { of: .Sha }))
+}
+
+priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
+    let d = draft(at, o, o.title.clone() ?? "", bs.web.site_url(call))?
+    let saved = from(try bs.wiki.create(at.who, at.it.id, d))?
+    whole(mut call, 201, at, saved.wiki, .Some(saved.page.clone()))?
+}
+
+/// Without a title the page keeps its own, and without a text too.
+priv fn change(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let name = name_in(call)?
+    let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
+    let before = sha_in(o.sha)?
+    let p = from(try opened(at)?.page(name))?
+    let d = draft(at, o, if (o.title.clone() ?? "") == "" { p.title.clone() } else { o.title.clone() ?? "" }, bs.web.site_url(call))?
+    if o.content_base64 is .None {
+        // The text that this renames is the one that was read here, and no later one.
+        before = .Some(before ?? p.id)
+        let now = opened(at)?
+        d.text = bs.web.from_git(try bs.files.read(now.git, p.id, bs.wiki.MOST_PAGE + 1))?.bytes.clone()
+    }
+    let saved = from(try bs.wiki.change(at.who, at.it.id, name, before, d))?
+    whole(mut call, 200, at, saved.wiki, .Some(saved.page.clone()))?
+}
+
+priv fn delete(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let by = bs.web.signature_of(at.signed_in()?, bs.web.site_url(call))?
+    from(try bs.wiki.delete(at.who, at.it.id, name_in(call)?, sha_in(call.query("sha"))?, by, ""))?
+    bs.web.reply_nothing(mut call)?
+}
+
+/// A file of the wiki as it is, such as a picture in a page.
+priv fn raw(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let path = bs.web.path_at(call)?
+    let w = from(try bs.wiki.open(at.who, at.it.id))? ?? fail bs.web.missing()
+    let commit = w.commit ?? fail bs.web.missing()
+    bs.web.raw.reply_file(mut call, inside(at, w), commit, path, true)?
+}

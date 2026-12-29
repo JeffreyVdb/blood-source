@@ -20,6 +20,8 @@ pub struct NewCommit {
     pub author: Person,
     pub committer: Person,
     pub message: str,
+    /// Whether the server signs it. Only if it knows that the committer is whoever asked for this.
+    pub signs: bool = false,
 }
 
 @derive(Eq, Show)
@@ -76,15 +78,35 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
     Written { commit, tree }
 }
 
-priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) -> ObjectId needs { Machine } fails { Error } {
-    let parents: Vec<ObjectId> = if new.parent is .Some(id) { [id] } else { [] }
-    commit_tree(repo, tree, parents, new.author, new.committer, new.message)?
+/// Writes only what differs, while Git reads the rest in `from`. Then one pack brings all that the commit has, and the last
+/// question makes sure that nothing is left which only `from` has.
+priv fn write_beginning(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId needs { Machine } fails { Error, EditProblem } {
+    if new.parent is .Some(_) { fail invalid("The first commit has no parent.") }
+    if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
+    let both = Repository { dir: into.dir.clone(), beside: .Some(from.dir.clone()), until: into.until }
+    let trees = Trees { repo: both.clone(), dirs: [], places: std.Map.new(), wrote: [] }
+    let old = read_commits(from, [commit])?
+    trees.open_top(old[0].tree)?
+    for e in new.edits { trees.apply(e)? }
+    let made = write_commit_object(both, trees.write()?, new)?
+    let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset", "--revs", "${into.dir}/objects/pack/pack"]
+    let _ = ask(both, Command { args, settings: pack_limits(), limit_ms: COPY_MS, slot: .Long }, std.bytes.of_str("${made.hex()}\n"))?
+    if !leads_to_all(into, [made])? { fail .Damaged { detail: "not every file of a template was copied" } }
+    update_refs(into, [RefChange { name: branch.clone(), before: .Missing, after: .Some(made) }], "created from a template") catch {
+        // Nobody else knows of the repository, so nobody else can have changed a ref in it.
+        RefProblem.Changed { .. } => fail invalid("The first branch of a new repository was changed."),
+        RefProblem.Exists { .. } => fail invalid("The new repository has a branch already."),
+        RefProblem.Conflict { reason, .. } => fail invalid(reason),
+        RefProblem.Locked { .. } => fail .Busy,
+        RefProblem.BadTarget { .. } => fail .Damaged { detail: "the first commit of a new repository is missing" },
+        e => fail e,
+    }
+    made
 }
 
-priv fn person_vars(role: str, p: Person) -> Vec<str> {
-    let zone = zone_text(p.zone)
-    let email = p.email.lossy().replace("\n", "").replace("\0", "")
-    ["GIT_${role}_NAME=${usable_name(p.name)}", "GIT_${role}_EMAIL=$email", "GIT_${role}_DATE=@${std.num.max<i64>(p.seconds, 0)} $zone"]
+priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) -> ObjectId needs { Machine } fails { Error } {
+    let parents: Vec<ObjectId> = if new.parent is .Some(id) { [id] } else { [] }
+    commit_tree(repo, tree, parents, new.author, new.committer, new.message, new.signs)?
 }
 
 /// `+0130`
@@ -295,10 +317,8 @@ priv fn write_tag_object(repo: Repository, new: NewTag) -> ObjectId needs { Mach
     if !(new.name.kind() is .Tag) { fail invalid("Only a tag can be called this.") }
     if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
     let kind = match new.kind { .Commit => "commit", .Tree => "tree", .Blob => "blob", .Tag => "tag" }
-    let email = without_marks(new.tagger.email.lossy())
-    let who = "${without_marks(usable_name(new.tagger.name)).trim()} <$email> ${std.num.max<i64>(new.tagger.seconds, 0)} ${zone_text(new.tagger.zone)}"
     let end = if new.message.ends_with("\n") { "" } else { "\n" }
-    let text = "object ${new.target.hex()}\ntype $kind\ntag ${new.name.short()}\ntagger $who\n\n${new.message}$end"
+    let text = "object ${new.target.hex()}\ntype $kind\ntag ${new.name.short()}\ntagger ${person_line(new.tagger)}\n\n${new.message}$end"
     let id = id_said(ask(repo, Command { args: ["mktag"] }, std.bytes.of_str(text))?)?
     sync_loose(repo, [id])?
     id

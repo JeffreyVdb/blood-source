@@ -1,0 +1,38 @@
+/// Where images may come from. Podman also takes them from files and directories of the machine, and a Dockerfile can ask for
+/// that in ways that no look at its text finds, such as a name that is put together from variables. Podman 4.9 then does it.
+/// So every command that takes images gets a policy that allows registries only, see [[Podman.program]].
+namespace bs.runner
+
+/// `theirs` is the policy of the administrator, or nothing. What it says about registries stays, everything else is refused.
+pub fn policy_text(theirs: str) -> str fails { Trouble } {
+    let v = if theirs.trim() == "" { workflow.Value.Null } else { workflow.from_json(theirs) catch { m => fail Trouble { what: "The policy for images of this machine cannot be read: ${m.what}" } } }
+    let usual = v.get("default") ?? workflow.Value.List([.Map([("type", workflow.Value.Text("insecureAcceptAnything"))])])
+    let docker: Vec<(str, workflow.Value)> = []
+    if v.get("transports") is .Some(all) && all.get("docker") is .Some(.Map(known)) { for (scope, rule) in known { docker.push((scope.clone(), rule.clone())) } }
+    // For every registry that has no rule of its own.
+    if !docker.any({ one => one.0 == "" }) { docker.push(("", usual)) }
+    let refused = workflow.Value.List([.Map([("type", workflow.Value.Text("reject"))])])
+    workflow.to_json(.Map([("default", refused), ("transports", .Map([("docker", .Map(docker))]))]))
+}
+
+/// The policy that Podman would take by itself, with the environment that it gets.
+priv fn policy_of_machine(env: Vec<str>) -> str needs { Host } fails { Trouble } {
+    let places: Vec<str> = []
+    for (name, below) in [("XDG_CONFIG_HOME=", ""), ("HOME=", "/.config")] {
+        // slice: behind the beginning that is there.
+        for e in env { if e.starts_with(name) { places.push("${e[name.len()..e.len()]}$below/containers/policy.json") } }
+    }
+    for place in ["/etc/containers/policy.json", "/usr/share/containers/policy.json"] { places.push(place.clone()) }
+    for place in places {
+        if !(std.sys.Fs.exists(place) ?? false) { continue }
+        return std.sys.Fs.read_text(place) catch { _ => fail Trouble { what: "The policy for images of this machine, $place, cannot be read" } }
+    }
+    ""
+}
+
+/// Writes the policy for a job into its directory, and gives it to everything that `p` starts from now on.
+pub fn Podman.keep_to_registries(mut p: Podman, place: str) needs { Host } fails { Trouble } {
+    let path = "$place/policy.json"
+    write_durable(path, policy_text(policy_of_machine(p.env)?)?)?
+    p.policy = path
+}

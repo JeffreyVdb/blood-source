@@ -1,0 +1,45 @@
+/// Making a repository from a template. docs/ISSUES-AND-MERGE-REQUESTS.md says what is copied.
+namespace bs.web.generating
+
+priv const GENERATE: u32 = 1
+
+pub fn routes() -> Vec<bs.web.Route> { [bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/generate", id: GENERATE }] }
+
+/// `GenerateRepoOption`. There are no topics and no avatars yet, so a template has none to give.
+@derive(std.Json)
+priv struct Wanted {
+    owner: Option<str>,
+    name: str,
+    description: Option<str>,
+    private: Option<bool>,
+    default_branch: Option<str>,
+    git_content: Option<bool>,
+    labels: Option<bool>,
+    protected_branch: Option<bool>,
+    webhooks: Option<bool>,
+    git_hooks: Option<bool>,
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .SeeRepository)?
+    // No word of `permissions:` makes a repository.
+    if at.who.job() is .Some(_) { fail bs.accounts.Problem.Refused(.Permission) }
+    let me = at.signed_in()?
+    let w = bs.web.read_json<Wanted>(mut call)?
+    if w.git_hooks == .Some(true) { fail bs.web.refuse(422, .NoGitHooks) }
+    let site = bs.web.site_url(call)
+    let ssh = bs.web.ssh_url(site, at.it)
+    let path = "${at.it.owner}/${at.it.name}.git"
+    let made = bs.web.from_repositories(try bs.forks.Forks.begin(at.who, at.it.id, bs.repositories.FromTemplate {
+        owner: if w.owner == .Some("") { .None } else { w.owner.clone() }, name: w.name.clone(), description: w.description.clone() ?? "",
+        // Who does not say it may not know that it would be public.
+        is_private: w.private ?? true, default_branch: w.default_branch.clone(),
+        copied: bs.repositories.Copied {
+            files: w.git_content ?? false, labels: w.labels ?? false, webhooks: w.webhooks ?? false, rules: w.protected_branch ?? false,
+        },
+        author: bs.web.signature_of(me, site)?, https_base: "$site/",
+        // slice: the address ends with the path, which was put there from the same names
+        ssh_base: ssh[0..ssh.len() - path.len()].clone(),
+    }))?
+    bs.web.reply_json(mut call, 201, bs.web.show_repository(call, at.who, made)?)?
+}

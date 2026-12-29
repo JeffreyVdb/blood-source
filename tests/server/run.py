@@ -349,7 +349,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "tasks") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "signing", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))

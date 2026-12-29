@@ -1,0 +1,14 @@
+.topics {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.topics a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.topics a:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}

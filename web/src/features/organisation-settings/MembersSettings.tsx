@@ -25,7 +25,7 @@ const memberPath = (organisation: string, name: string) =>
   `/api/blood-source/v1/organisations/${encodeURIComponent(organisation)}/members/${encodeURIComponent(name)}`;
 
 /** Said after somebody got another role. */
-const NOW = { owner: t.isOwner, writer: t.isWriter, reader: t.isReader };
+const NOW = { owner: t.isOwner, writer: t.isWriter, reader: t.isReader, member: t.isMember };
 
 /** Who is in an organisation and with which role, and adding somebody. */
 export function MembersSettings(props: {

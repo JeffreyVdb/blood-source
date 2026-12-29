@@ -1,0 +1,296 @@
+/// Teams of an organisation: who is in them, which repositories they are for, and what they give for each part
+/// of those. What that comes to for somebody is decided in `bs.access`, like everything else.
+///
+/// The owners, writers and readers of an organisation are roles and no teams here, though the API of other
+/// forges shows them as such: see `bs.web.teams`.
+namespace bs.organisations
+
+/// More than anybody can keep apart, and few enough that all of them fit on a page.
+pub const MOST_TEAMS: u64 = 100
+priv const MOST_IN_NAME: u64 = 100
+priv const MOST_IN_DESCRIPTION: u64 = 255
+
+@derive(Eq, Show)
+pub struct Team {
+    pub id: i64,
+    pub organisation_id: i64,
+    pub name: str,
+    pub description: str,
+    /// For all repositories of the organisation, also those that come later.
+    pub all_repositories: bool,
+    pub rights: bs.access.Rights,
+    /// How many members it has.
+    pub members: i64,
+    /// For how many repositories it is, as far as whoever asks may know of them.
+    pub repositories: i64,
+}
+
+pub struct NewTeam {
+    pub name: str,
+    pub description: str = "",
+    pub all_repositories: bool = false,
+    pub rights: bs.access.Rights,
+}
+
+/// What to change. `None` leaves something as it is.
+pub struct TeamChange {
+    pub name: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub all_repositories: Option<bool> = .None,
+    pub rights: Option<bs.access.Rights> = .None,
+}
+
+/// Which teams a list has.
+@derive(Copy, Eq, Show)
+pub enum Those {
+    /// All of an organisation.
+    Of(i64),
+    /// Those that the account is in, everywhere.
+    With(i64),
+    /// Those of an organisation that have this repository.
+    For { organisation: i64, repository: i64 },
+}
+
+/// Members of an organisation see its teams, and its owners change them. For others there are none.
+pub service Teams {
+    fn list(who: bs.access.Subject, those: Those, text: str, page: bs.db.Page) -> bs.db.Listed<Team> fails { bs.accounts.Problem };
+    fn get(who: bs.access.Subject, id: i64) -> Team fails { bs.accounts.Problem };
+    fn create(who: bs.access.Subject, organisation: i64, new: NewTeam) -> Team fails { bs.accounts.Problem };
+    fn change(who: bs.access.Subject, id: i64, change: TeamChange) -> Team fails { bs.accounts.Problem };
+    fn delete(who: bs.access.Subject, id: i64) fails { bs.accounts.Problem };
+    fn members(who: bs.access.Subject, id: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem };
+    /// Whether the account is in the team, as far as whoever asks may know.
+    fn has(who: bs.access.Subject, id: i64, account: i64) -> bool fails { bs.accounts.Problem };
+    /// Somebody who is not in the organisation yet becomes a member that has only what teams give. Fine if they are
+    /// in the team already.
+    fn add(who: bs.access.Subject, id: i64, account: i64) fails { bs.accounts.Problem };
+    /// They stay in the organisation. Everybody may leave a team.
+    fn remove(who: bs.access.Subject, id: i64, account: i64) fails { bs.accounts.Problem };
+    /// Only a repository of the organisation. Fine if the team has it already.
+    fn give(who: bs.access.Subject, id: i64, repository: i64) fails { bs.accounts.Problem };
+    fn take(who: bs.access.Subject, id: i64, repository: i64) fails { bs.accounts.Problem };
+}
+
+pub layer Teams.Live: Teams needs { sql.Db, std.sys.Clock } {
+    fn list(who: bs.access.Subject, those: Those, text: str, page: bs.db.Page) -> bs.db.Listed<Team> fails { bs.accounts.Problem } { list_teams(who, those, text, page)? }
+    fn get(who: bs.access.Subject, id: i64) -> Team fails { bs.accounts.Problem } { one_team(who, id)? }
+    fn create(who: bs.access.Subject, organisation: i64, new: NewTeam) -> Team fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Team { provide { sql.InTx(tx) } { create_team(who, organisation, new)? } })?
+    }
+    fn change(who: bs.access.Subject, id: i64, change: TeamChange) -> Team fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Team { provide { sql.InTx(tx) } { change_team(who, id, change)? } })?
+    }
+    fn delete(who: bs.access.Subject, id: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { delete_team(who, id)? } })?
+    }
+    fn members(who: bs.access.Subject, id: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem } { members_of_team(who, id, page)? }
+    fn has(who: bs.access.Subject, id: i64, account: i64) -> bool fails { bs.accounts.Problem } {
+        let _ = one_team(who, id)?
+        is_in_team(id, account)?
+    }
+    fn add(who: bs.access.Subject, id: i64, account: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { join_team(who, id, account)? } })?
+    }
+    fn remove(who: bs.access.Subject, id: i64, account: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { leave_team(who, id, account)? } })?
+    }
+    fn give(who: bs.access.Subject, id: i64, repository: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { give_repository(who, id, repository)? } })?
+    }
+    fn take(who: bs.access.Subject, id: i64, repository: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { take_repository(who, id, repository)? } })?
+    }
+}
+
+@derive(sql.Row)
+priv struct TeamRow {
+    id: i64, organisation_id: i64, name: str, description: str, all_repositories: bool,
+    code: i64, issues: i64, merges: i64, releases: i64, wiki: i64, projects: i64, packages: i64, actions: i64,
+    members: i64, repositories: i64,
+}
+
+/// Teams `t`. A `WHERE` follows it.
+priv fn teams_for(who: bs.access.Subject) -> sql.Query {
+    sql"SELECT t.id, t.organisation_id, t.name, t.description, t.all_repositories, t.code, t.issues, t.merges, t.releases, t.wiki, t.projects, t.packages, t.actions,
+            (SELECT count(*) FROM team_members m JOIN accounts a ON a.id = m.account_id WHERE m.team_id = t.id AND a.deleted_at IS NULL) AS members,
+            (SELECT count(*) FROM repositories r WHERE r.owner_id = t.organisation_id AND r.deleted_at IS NULL
+                AND (t.all_repositories = 1 OR EXISTS (SELECT 1 FROM team_repositories x WHERE x.team_id = t.id AND x.repository_id = r.id))
+                AND ${bs.access.known_repositories(who)}) AS repositories
+        FROM teams t"
+}
+
+priv fn team_of(r: TeamRow) -> Team {
+    let l: fn(i64) -> bs.access.Level = bs.access.level_numbered
+    Team {
+        id: r.id, organisation_id: r.organisation_id, name: r.name.clone(), description: r.description.clone(), all_repositories: r.all_repositories,
+        rights: bs.access.Rights {
+            code: l(r.code), issues: l(r.issues), merges: l(r.merges), releases: l(r.releases), wiki: l(r.wiki), projects: l(r.projects), packages: l(r.packages),
+            actions: l(r.actions),
+        },
+        members: r.members, repositories: r.repositories,
+    }
+}
+
+priv fn list_teams(who: bs.access.Subject, those: Those, text: str, page: bs.db.Page) -> bs.db.Listed<Team> needs { sql.Db } fails { bs.accounts.Problem } {
+    let which = match those {
+        .Of(organisation) => {
+            bs.accounts.require(who, .ReadMembers, load(who, organisation)?)?
+            sql"t.organisation_id = $organisation"
+        },
+        .With(account) => {
+            let a = bs.accounts.load_user(account)?
+            bs.accounts.require(who, .ReadOwnAccount, .Account { id: a.id, belongs_to: a.owner_id })?
+            sql"EXISTS (SELECT 1 FROM team_members m JOIN accounts o ON o.id = m.organisation_id WHERE m.team_id = t.id AND m.account_id = $account AND o.deleted_at IS NULL)"
+        },
+        .For { organisation, repository } => {
+            bs.accounts.require(who, .ReadMembers, load(who, organisation)?)?
+            sql"t.organisation_id = $organisation AND (t.all_repositories = 1
+                OR EXISTS (SELECT 1 FROM team_repositories x WHERE x.team_id = t.id AND x.repository_id = $repository))"
+        },
+    }
+    let part = bs.db.containing(bs.names.key(text))
+    let wanted = sql"$which AND t.name_key LIKE $part ESCAPE '\\'"
+    let total = bs.db.number(sql"SELECT count(*) FROM teams t WHERE $wanted")?
+    let rows = bs.db.all<TeamRow>(sql"${teams_for(who)} WHERE $wanted ORDER BY t.name_key, t.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items: [team_of(r) for r in rows], total }
+}
+
+/// The team, if `who` may know of it.
+priv fn one_team(who: bs.access.Subject, id: i64) -> Team needs { sql.Db } fails { bs.accounts.Problem } {
+    let found = bs.db.first<TeamRow>(sql"${teams_for(who)} WHERE t.id = $id")?
+    let .Some(row) = move found else { fail bs.accounts.Problem.NotFound }
+    // To an outsider the number of a team says nothing, not even that there is one.
+    if !bs.accounts.may(who, .ReadMembers, load(who, row.organisation_id)?) { fail bs.accounts.Problem.NotFound }
+    team_of(row)
+}
+
+/// The team, if `who` may change it.
+priv fn own_team(who: bs.access.Subject, id: i64) -> Team needs { sql.Db } fails { bs.accounts.Problem } {
+    let team = one_team(who, id)?
+    bs.accounts.require(who, .AdminOrganisation, load(who, team.organisation_id)?)?
+    team
+}
+
+/// The name as it is kept. The names of the roles are taken, because the API shows them as teams.
+priv fn name_of_team(name: str) -> str fails { bs.accounts.Problem } {
+    let tidy = name.trim()
+    if tidy == "" { fail bs.accounts.Problem.BadTeamName { most: MOST_IN_NAME } }
+    bs.accounts.check_text(.TeamName, tidy, MOST_IN_NAME) catch { _ => fail bs.accounts.Problem.BadTeamName { most: MOST_IN_NAME } }
+    match bs.names.key(tidy) { "owners" | "writers" | "readers" => fail bs.accounts.Problem.TeamNameTaken, _ => () }
+    tidy
+}
+
+@derive(std.Json)
+priv struct AboutTeam { organisation: i64, team: i64, name: str, account: Option<i64>, repository: Option<i64>, rights: Option<str>, all_repositories: Option<bool> }
+
+/// What happened to a team, for the log of the server.
+priv fn note(kind: str, who: bs.access.Subject, t: Team, account: Option<i64>, repository: Option<i64>, is_whole: bool) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let rights: Option<str> = if is_whole { .Some(digits_of(t.rights)) } else { .None }
+    let all_repositories: Option<bool> = if is_whole { .Some(t.all_repositories) } else { .None }
+    let detail = std.json.encode(AboutTeam { organisation: t.organisation_id, team: t.id, name: t.name.clone(), account, repository, rights, all_repositories })
+    bs.db.record(kind, who.account_id(), detail)?
+}
+
+/// As [[bs.access.team_rights]] reads them.
+priv fn digits_of(r: bs.access.Rights) -> str {
+    let out = ""
+    for part in bs.access.all_parts() { out = "$out${r.of(part).number()}" }
+    out
+}
+
+priv fn create_team(who: bs.access.Subject, organisation: i64, n: NewTeam) -> Team needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.accounts.require(who, .AdminOrganisation, load(who, organisation)?)?
+    let name = name_of_team(n.name)?
+    bs.accounts.check_text(.Description, n.description, MOST_IN_DESCRIPTION)?
+    let has = bs.db.number(sql"SELECT count(*) FROM teams WHERE organisation_id = $organisation")?
+    if has >= MOST_TEAMS.to_i64() { fail bs.accounts.Problem.TooMany { what: .Teams, most: MOST_TEAMS } }
+    let r = n.rights
+    let id = bs.db.insert(sql"INSERT INTO teams (organisation_id, name, name_key, description, all_repositories, code, issues, merges, releases, wiki, projects, packages, actions, created_at)
+        VALUES ($organisation, $name, ${bs.names.key(name)}, ${n.description}, ${n.all_repositories}, ${r.code.number()}, ${r.issues.number()}, ${r.merges.number()},
+            ${r.releases.number()}, ${r.wiki.number()}, ${r.projects.number()}, ${r.packages.number()}, ${r.actions.number()}, ${bs.db.now()}) RETURNING id", .TeamNameTaken)?
+    let made = one_team(who, id)?
+    note("team.created", who, made, .None, .None, true)?
+    made
+}
+
+priv fn change_team(who: bs.access.Subject, id: i64, c: TeamChange) -> Team needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let had = own_team(who, id)?
+    let name = if c.name is .Some(n) { name_of_team(n)? } else { had.name.clone() }
+    let description = c.description ?? had.description.clone()
+    bs.accounts.check_text(.Description, description, MOST_IN_DESCRIPTION)?
+    let r = c.rights ?? had.rights
+    let _ = bs.db.run_unique(sql"UPDATE teams SET name = $name, name_key = ${bs.names.key(name)}, description = $description,
+            all_repositories = ${c.all_repositories ?? had.all_repositories}, code = ${r.code.number()}, issues = ${r.issues.number()}, merges = ${r.merges.number()},
+            releases = ${r.releases.number()}, wiki = ${r.wiki.number()}, projects = ${r.projects.number()}, packages = ${r.packages.number()}, actions = ${r.actions.number()}
+        WHERE id = $id", .TeamNameTaken)?
+    let now = one_team(who, id)?
+    if now != had { note("team.changed", who, now, .None, .None, true)? }
+    now
+}
+
+priv fn delete_team(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let had = own_team(who, id)?
+    let _ = bs.db.run(sql"DELETE FROM teams WHERE id = $id")?
+    note("team.deleted", who, had, .None, .None, true)?
+}
+
+priv fn members_of_team(who: bs.access.Subject, id: i64, page: bs.db.Page) -> bs.db.Listed<Member> needs { sql.Db } fails { bs.accounts.Problem } {
+    let team = one_team(who, id)?
+    let wanted = sql"FROM team_members t JOIN organisation_members m ON m.organisation_id = t.organisation_id AND m.account_id = t.account_id
+        JOIN accounts a ON a.id = t.account_id WHERE t.team_id = ${team.id} AND a.deleted_at IS NULL"
+    let total = bs.db.number(sql"SELECT count(*) $wanted")?
+    let items = bs.db.all<Member>(sql"SELECT ${member_columns()} $wanted ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn is_in_team(id: i64, account: i64) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT count(*) FROM team_members m JOIN accounts a ON a.id = m.account_id WHERE m.team_id = $id AND m.account_id = $account AND a.deleted_at IS NULL")? > 0
+}
+
+/// An agent can be in a team without its person: it has what both have, and that is decided when it asks.
+priv fn join_team(who: bs.access.Subject, id: i64, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let team = own_team(who, id)?
+    let organisation = team.organisation_id
+    let a = bs.accounts.load_user(account)?
+    if role_of(organisation, account)? is .None {
+        check_agent(organisation, a, .Member)?
+        insert_member(organisation, account, .Member)?
+        record("organisation.member_added", who, organisation, account, .Member)?
+    }
+    let added = bs.db.run(sql"INSERT INTO team_members (organisation_id, account_id, team_id, created_at) VALUES ($organisation, $account, $id, ${bs.db.now()})
+        ON CONFLICT DO NOTHING")?
+    if added > 0 { note("team.member_added", who, team, .Some(account), .None, false)? }
+}
+
+priv fn leave_team(who: bs.access.Subject, id: i64, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let team = one_team(who, id)?
+    let target = load(who, team.organisation_id)?
+    let a = bs.accounts.load_user(account)?
+    if !bs.accounts.may(who, .AdminOrganisation, target) {
+        let itself = bs.access.Target.Account { id: a.id, belongs_to: a.owner_id }
+        if !bs.accounts.may(who, .WriteOwnAccount, itself) { bs.accounts.require(who, .AdminOrganisation, target)? }
+    }
+    let gone = bs.db.run(sql"DELETE FROM team_members WHERE team_id = $id AND account_id = $account")?
+    if gone == 0 { fail bs.accounts.Problem.NotFound }
+    note("team.member_removed", who, team, .Some(account), .None, false)?
+}
+
+/// That the repository belongs to the organisation. Whoever owns that may know of all of them.
+priv fn require_repository(organisation: i64, repository: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let there = bs.db.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND owner_id = $organisation AND deleted_at IS NULL")?
+    if there == 0 { fail bs.accounts.Problem.NotFound }
+}
+
+priv fn give_repository(who: bs.access.Subject, id: i64, repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let team = own_team(who, id)?
+    require_repository(team.organisation_id, repository)?
+    let added = bs.db.run(sql"INSERT INTO team_repositories (team_id, repository_id, created_at) VALUES ($id, $repository, ${bs.db.now()}) ON CONFLICT DO NOTHING")?
+    if added > 0 { note("team.repository_added", who, team, .None, .Some(repository), false)? }
+}
+
+priv fn take_repository(who: bs.access.Subject, id: i64, repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let team = own_team(who, id)?
+    require_repository(team.organisation_id, repository)?
+    let gone = bs.db.run(sql"DELETE FROM team_repositories WHERE team_id = $id AND repository_id = $repository")?
+    if gone > 0 { note("team.repository_removed", who, team, .None, .Some(repository), false)? }
+}

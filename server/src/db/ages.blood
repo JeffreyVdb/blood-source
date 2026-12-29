@@ -86,6 +86,15 @@ priv fn last_seen(s: Seen) -> i64 {
 
 priv fn aged_at(s: Seen, now: i64, grace: i64) -> i64 { if std.i64.saturating_sub(now, settled(s, now)) >= grace { now } else { 0 } }
 
+/// Whether an offer made at `from` can still be accepted. A jump can postpone deletion, but it cannot
+/// extend the authority to move somebody's repository. Check both ends of the interval on the same reading.
+pub fn within_offer(from: i64, until: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let at = now()
+    if !is_a_time(from) || !is_a_time(until) || at < from || at >= until { return false }
+    let .Some(s) = sql"SELECT seen_at, settled_at, wait_from FROM clock WHERE id = 1".query_opt<Seen>()? else { return false }
+    last_seen(s) <= at && settled(s, at) <= from
+}
+
 /// Writes down what the clock says. The server does it at its start before anything else, and each minute. Answers by how much the clock
 /// went ahead if it jumped, and writes only if there is a reason. `ahead` is what [[ahead_by]] says of the time since the server started or
 /// the last jump, or 0 if nobody knows.

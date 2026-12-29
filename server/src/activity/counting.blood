@@ -48,7 +48,7 @@ priv fn states(condition: sql.Query) -> Vec<State> needs { sql.Db } fails { bs.a
         LEFT JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/' || r.default_branch
         LEFT JOIN commit_tallies t ON t.repository_id = r.id
         LEFT JOIN commit_count_work w ON w.repository_id = r.id
-        WHERE r.deleted_at IS NULL AND $condition ORDER BY r.id")?
+        WHERE r.deleted_at IS NULL AND r.wiki_of IS NULL AND $condition ORDER BY r.id")?
 }
 
 /// Repositories whose counts are not those of their default branch, whatever the reason: never counted,

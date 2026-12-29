@@ -39,7 +39,7 @@ priv fn is_place(path: str) -> bool {
 priv fn readable(own: i64, owner: str, name: str) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
     let (o, n) = (std.text.lower(owner), std.text.lower(name))
     let found = bs.work.ids(sql"SELECT r.id FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE a.name_key = $o AND r.name_key = $n
-        AND a.deleted_at IS NULL AND r.deleted_at IS NULL")?
+        AND a.deleted_at IS NULL AND r.wiki_of IS NULL AND r.deleted_at IS NULL")?
     if found.is_empty() { return .None }
     let id = found[0]
     if id == own { return .Some(id) }

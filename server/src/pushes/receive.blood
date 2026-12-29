@@ -19,7 +19,7 @@ pub layer HookPlace.In(data: str): HookPlace {
 /// requests, see [[bs.merges.may_push_to_head]]. The push itself is checked once more, with its branches.
 pub fn find_for_heads(who: bs.access.Subject, owner: str, name: str) -> Option<bs.repositories.Found> needs { Pushes, bs.repositories.Repositories } {
     // Whoever asks has a refusal already, and gives that if there is none.
-    match try bs.repositories.Repositories.find(who, owner, name, .ReadRepository) {
+    match try bs.repositories.Repositories.for_git(who, owner, name, false) {
         .Ok(found) => if (try Pushes.undecided(who, found.repository.id)).is_ok() { .Some(found) } else { .None },
         .Err(_) => .None,
     }

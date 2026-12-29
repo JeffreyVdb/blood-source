@@ -138,6 +138,10 @@ your merge requests with changes asked for or failed checks."#)
 
 It talks to a server over HTTP, with a token."#)
     File(FileArguments),
+    @cli.Command(help: r#"Make releases on a server, and get their files
+
+A release is a tag with notes and files. The server is found as for "issue"."#)
+    Release(ReleaseArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -208,6 +212,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Workflow(a) => workflow_command(a)?,
         .Waiting(a) => waiting(a)?,
         .File(a) => file(a)?,
+        .Release(a) => release(a)?,
         .Ssh(a) => ssh(a)?,
         .Preview(a) => preview(a)?,
         .LfsFilter(a) => lfs_filter(a)?,

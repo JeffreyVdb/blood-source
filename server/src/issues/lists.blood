@@ -19,12 +19,12 @@ priv fn find_all(who: bs.access.Subject, f: Filter) -> bs.db.Listed<Issue> needs
     let part = sql"ORDER BY ${order(f, words)} LIMIT ${f.page.size()} OFFSET ${f.page.offset()}"
     if words.is_empty() && f.mentioned is .None {
         let total = bs.work.number(sql"SELECT count(*) $rest")?
-        return bs.db.Listed { items: load_many(bs.work.ids(sql"SELECT i.id $rest $part")?)?, total }
+        return bs.db.Listed { items: load_for(who, bs.work.ids(sql"SELECT i.id $rest $part")?)?, total }
     }
     // Reading all texts takes the time, so counting and listing do it once together.
     let hits = bs.work.all<Hit>(sql"SELECT i.id, count(*) OVER () AS total $rest $part")?
     let total = if hits.get_view(0) is .Some(h) { h.total } else if f.page.page <= 1 { 0 } else { bs.work.number(sql"SELECT count(*) $rest")? }
-    bs.db.Listed { items: load_many([h.id for h in hits])?, total }
+    bs.db.Listed { items: load_for(who, [h.id for h in hits])?, total }
 }
 
 @derive(sql.Row, Copy)
@@ -41,7 +41,7 @@ priv fn survey_all(who: bs.access.Subject, f: Filter) -> Survey needs { sql.Db }
     let (open, closed) = if counted is .Some(s) { (s.open, s.closed) } else { (0i64, 0i64) }
     let total = match f.state { .Open => open, .Closed => closed, .All => open + closed }
     let ids: Vec<i64> = if f.page.offset().to_i64() >= total { [] } else { bs.work.ids(sql"SELECT i.id $rest AND $state $part")? }
-    Survey { items: load_many(ids)?, total, open, closed }
+    Survey { items: load_for(who, ids)?, total, open, closed }
 }
 
 /// Where to look, and the conditions for all but the state.
@@ -99,7 +99,7 @@ priv fn in_one(who: bs.access.Subject, repository: i64, f: Filter) -> (sql.Query
 /// ignoring it, as in one repository, would tell whether a hidden repository has it.
 priv fn everywhere(who: bs.access.Subject, f: Filter) -> (sql.Query, Vec<sql.Query>) fails { bs.work.Failure } {
     bs.work.require(bs.access.may_list_issues(who))?
-    let all: Vec<sql.Query> = [bs.access.repositories_with_visible_issues(who), kinds_anywhere()]
+    let all: Vec<sql.Query> = [bs.access.visible_conversations(who), kinds_anywhere()]
     if f.is_merge is .Some(yes) { all.push(sql"i.is_merge = $yes") }
     if f.owner != "" { all.push(sql"o.name_key = ${bs.names.key(f.owner)} AND o.deleted_at IS NULL") }
     if !f.labels.is_empty() {

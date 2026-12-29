@@ -54,7 +54,9 @@ pub fn read_url(url: str) -> Option<Place> {
     }
     let number: u64 = if is_secure { 443 } else { 80 }
     if port.len() > 1 {
-        number = (try std.num.parse_u64(port[1..port.len()].clone())).ok()?
+        let digits = port[1..port.len()].clone()
+        if !is_digits(digits) { return .None }
+        number = (try std.num.parse_u64(digits)).ok()?
         if number == 0 || number > 65_535 { return .None }
     }
     let rest = url[end..url.len()].clone()

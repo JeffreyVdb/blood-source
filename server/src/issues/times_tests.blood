@@ -1,0 +1,179 @@
+/// Who spent how much time on what, on the people and repositories of issues_tests.blood and a clock that the test moves.
+namespace bs.issues
+
+priv fn wait_for(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+
+/// `(account, seconds)` of everything on the issue that `who` sees.
+priv fn spent(who: bs.access.Subject, repository: i64, number: i64) -> Vec<(i64, i64)> needs { Issues } fails { bs.work.Failure } {
+    [(t.account_id, t.seconds) for t in Issues.times(who, TimeFilter { repository: .Some(repository), number: .Some(number) }, bs.db.Page {})?.items]
+}
+
+priv fn of(f: TimeFilter) -> i64 needs { Issues } fails { bs.work.Failure } { Issues.times(ann(), f, bs.db.Page {})?.total }
+
+priv fn turn(who: bs.access.Subject, number: i64, to: Turn) needs { Issues } fails { bs.work.Failure } { Issues.turn_stopwatch(who, 1, number, to, .None)? }
+
+test "time is written down, summed up and taken away again" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            for title in ["one", "two"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            let first = Issues.add_time(bob(), 1, 1, 60, .None, .None)?
+            assert (first.account_id, first.seconds, first.spent_at) == (2, 60, bs.db.now())
+            let _ = Issues.add_time(bob(), 1, 1, MOST_SECONDS, .Some(5_000), .None)?
+            // One's own name is no other person.
+            let _ = Issues.add_time(bob(), 1, 1, 1, .None, .Some("bob"))?
+            assert Issues.add_time(ann(), 1, 1, 7, .None, .Some("Bob"))?.account_id == 2
+            let _ = Issues.add_time(ann(), 1, 2, 9, .None, .None)?
+            assert spent(ann(), 1, 1)? == [(2, 60), (2, MOST_SECONDS), (2, 1), (2, 7)]
+            assert Issues.time_sums(bob(), 1, 1)? == [Share { account_id: 2, seconds: MOST_SECONDS + 68 }]
+
+            for seconds in [0i64, -5, MOST_SECONDS + 1, 9_223_372_036_854_775_807] {
+                assert refused(try Issues.add_time(bob(), 1, 1, seconds, .None, .None)) == .Bad(.BadTime { most: MOST_SECONDS })
+            }
+            for at in [-1i64, bs.db.now() + bs.db.DAY + 1, 9_223_372_036_854_775_807] { assert refused(try Issues.add_time(bob(), 1, 1, 5, .Some(at), .None)) == .Bad(.BadDate) }
+            assert refused(try Issues.add_time(bob(), 1, 1, 5, .None, .Some("ann"))) == .Refused(.Permission)
+            assert refused(try Issues.add_time(ann(), 1, 1, 5, .None, .Some("nobody"))) == .Bad(.NoSuchAccount)
+            // Eve cannot even read there, and nobody is told that she exists by it.
+            assert refused(try Issues.add_time(ann(), 1, 1, 5, .None, .Some("eve"))) == .Bad(.NotAssignable)
+
+            assert of(TimeFilter { repository: .Some(1) })? == 5 && of(TimeFilter { repository: .Some(1), account: .Some(1) })? == 1
+            assert of(TimeFilter { repository: .Some(1), before: .Some(5_000) })? == 1 && of(TimeFilter { repository: .Some(1), since: .Some(5_001) })? == 4
+            assert of(TimeFilter { account: .Some(1) })? == 1 && of(TimeFilter {})? == 5
+
+            // One's own, or any as an administrator.
+            let hers = Issues.add_time(ann(), 1, 1, 11, .None, .None)?
+            assert refused(try Issues.remove_time(bob(), 1, 1, hers.id)) == .Refused(.Permission)
+            assert refused(try Issues.remove_time(ann(), 1, 2, hers.id)) == .NotFound
+            Issues.remove_time(bob(), 1, 1, first.id)?
+            assert refused(try Issues.remove_time(bob(), 1, 1, first.id)) == .NotFound
+            Issues.remove_own_times(bob(), 1, 1)?
+            assert spent(ann(), 1, 1)? == [(1, 11)]
+            assert refused(try Issues.remove_own_times(bob(), 1, 1)) == .NotFound
+            let last = Issues.timeline(ann(), 1, 1, .None, .None, bs.db.Page {})?.items
+            assert last[last.len() - 1].kind == "time-removed" && number_in(last[last.len() - 1].detail, "seconds") == .Some(MOST_SECONDS + 8)
+            assert !events()?.any({ e => e.contains("time") })
+        }
+    }
+}
+
+test "a person has one stopwatch" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            for title in ["one", "two"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            for to in [Turn.Stop, .Cancel] { assert refused(try turn(bob(), 1, to)) == .Conflict(.NoStopwatch) }
+            turn(bob(), 1, .Start)?
+            turn(ann(), 1, .Start)?
+            assert refused(try turn(bob(), 1, .Start)) == .Conflict(.StopwatchRuns)
+            assert refused(try turn(bob(), 2, .Stop)) == .Conflict(.NoStopwatch)
+            wait_for(90)
+            turn(bob(), 2, .Start)?
+            assert spent(ann(), 1, 1)? == [(2, 90)] && Issues.stopwatch(bob())? is .Some(w) && w.started_at == bs.db.now()
+            turn(bob(), 2, .Stop)?
+            // It shows a second at least.
+            assert spent(ann(), 1, 2)? == [(2, 1)] && Issues.stopwatch(bob())? is .None
+            turn(bob(), 2, .Start)?
+            turn(bob(), 2, .Cancel)?
+            assert spent(ann(), 1, 2)? == [(2, 1)]
+
+            // Whoever closes is done, and the others go on.
+            turn(bob(), 1, .Start)?
+            wait_for(30)
+            let _ = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?
+            assert spent(ann(), 1, 1)? == [(2, 90), (2, 30)] && Issues.stopwatch(ann())? is .Some(_)
+            // Somebody forgot it for years.
+            wait_for(3 * MOST_SECONDS)
+            turn(ann(), 1, .Stop)?
+            assert Issues.time_sums(ann(), 1, 1)? == [Share { account_id: 1, seconds: MOST_SECONDS }, Share { account_id: 2, seconds: 120 }]
+            assert kinds_of(bob(), 1, 2)? == ["time-added"]
+        }
+    }
+}
+
+test "a stopwatch does not outlive the right to have it" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            let _ = Issues.open(ann(), 1, New { title: "hidden" })?
+            let _ = Issues.open(ann(), 3, New { title: "shared" })?
+            turn(bob(), 1, .Start)?
+            wait_for(60)
+            let _ = sql"DELETE FROM collaborators WHERE repository_id = 1".exec()?
+            // It says nothing of what cannot be read any more, and is in nobody's way.
+            assert Issues.stopwatch(bob())? is .None
+            assert refused(try turn(bob(), 1, .Stop)) == .NotFound
+            Issues.turn_stopwatch(bob(), 3, 1, .Start, .None)?
+            assert spent(ann(), 1, 1)?.is_empty() && Issues.stopwatch(bob())? is .Some(_)
+
+            // Time that was spent stays, also of somebody who left.
+            wait_for(60)
+            Issues.turn_stopwatch(bob(), 3, 1, .Stop, .None)?
+            assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1
+            let _ = Issues.add_time(ann(), 1, 1, 5, .None, .None)?
+            assert Issues.times(bob(), TimeFilter {}, bs.db.Page {})?.total == 1 && Issues.times(eve(), TimeFilter {}, bs.db.Page {})?.total == 0
+        }
+    }
+}
+
+test "a database that fails takes nobody's time away" {
+    provide { std.sys.Clock.Test, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        wait_for(1_790_000_000)
+        provide { Issues.Live } {
+            for title in ["one", "two"] { let _ = Issues.open(ann(), 1, New { title: title.clone() })? }
+            turn(bob(), 1, .Start)?
+            wait_for(60)
+            // Only the question for the rights of the account needs this column.
+            let _ = sql"ALTER TABLE accounts RENAME COLUMN disabled_at TO gone".exec()?
+            assert refused(try Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })) is .Database(_)
+            let _ = sql"ALTER TABLE accounts RENAME COLUMN gone TO disabled_at".exec()?
+            assert Issues.get(bob(), 1, 1)?.closed_at is .None && Issues.stopwatch(bob())? is .Some(_)
+            let _ = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?
+            assert spent(ann(), 1, 1)? == [(2, 60)] && Issues.stopwatch(bob())? is .None
+        }
+    }
+}
+
+test "who writes down time, and where nobody does" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let public = Issues.open(eve(), 2, New { title: "public" })?.id
+            assert !Issues.may_track(eve(), public)? && Issues.may_track(ann(), public)?
+            // Eve wrote it, and still does not manage it.
+            for who in [eve(), bob()] { assert refused(try Issues.add_time(who, 2, 1, 5, .None, .None)) == .Refused(.Permission) }
+            assert refused(try Issues.add_time(.Stranger, 2, 1, 5, .None, .None)) == .Refused(.SignIn)
+            assert refused(try Issues.turn_stopwatch(eve(), 2, 1, .Start, .None)) == .Refused(.Permission)
+            assert refused(try Issues.add_time(eve(), 1, 1, 5, .None, .None)) == .NotFound
+
+            let _ = bs.settings.change_in(ann(), 2, bs.settings.Change { only_writers_track: .Some(false) })?
+            assert Issues.may_track(eve(), public)?
+            let hers = Issues.add_time(eve(), 2, 1, 5, .None, .None)?
+            Issues.turn_stopwatch(eve(), 2, 1, .Start, .None)?
+            assert refused(try Issues.add_time(eve(), 2, 1, 5, .None, .Some("ann"))) == .Refused(.Permission)
+            for who in [bob(), bs.access.Subject.Stranger] { assert spent(who, 2, 1)? == [(3, 5)] }
+            assert refused(try Issues.remove_time(bob(), 2, 1, hers.id)) == .Refused(.Permission)
+            // An estimate is for who manages the issue.
+            assert refused(try Issues.change(bob(), 2, 1, Change { estimate: .Some(5) })) == .Refused(.Permission)
+            for bad in [-1i64, MOST_SECONDS + 1] { assert refused(try Issues.change(ann(), 2, 1, Change { estimate: .Some(bad) })) == .Bad(.BadTime { most: MOST_SECONDS }) }
+            assert Issues.change(ann(), 2, 1, Change { estimate: .Some(3_600) })?.estimate == 3_600
+            let _ = Issues.change(ann(), 2, 1, Change { estimate: .Some(3_600) })?
+            assert kinds_of(ann(), 2, 1)? == ["time-added", "estimate"]
+
+            let _ = bs.settings.change_in(ann(), 2, bs.settings.Change { tracks_time: .Some(false) })?
+            assert !Issues.may_track(ann(), public)?
+            for f in [
+                refused(try Issues.add_time(ann(), 2, 1, 5, .None, .None)), refused(try Issues.times(ann(), TimeFilter { repository: .Some(2) }, bs.db.Page {})),
+                refused(try Issues.time_sums(ann(), 2, 1)), refused(try Issues.remove_time(ann(), 2, 1, hers.id)), refused(try Issues.turn_stopwatch(eve(), 2, 1, .Stop, .None)),
+                refused(try Issues.change(ann(), 2, 1, Change { estimate: .Some(5) })),
+            ] { assert f == .NotFound }
+            assert Issues.times(eve(), TimeFilter {}, bs.db.Page {})?.total == 0 && Issues.stopwatch(eve())? is .None
+            // It was only put away.
+            let _ = bs.settings.change_in(ann(), 2, bs.settings.Change { tracks_time: .Some(true) })?
+            assert spent(eve(), 2, 1)? == [(3, 5)] && Issues.stopwatch(eve())? is .Some(_)
+        }
+    }
+}

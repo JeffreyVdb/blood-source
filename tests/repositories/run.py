@@ -41,7 +41,7 @@ def run_and_kill(binary, data, threads, goal):
         for raw in p.stdout:
             if raw.endswith(b"\n"):
                 lines.append(raw.decode(errors="replace").rstrip("\n"))
-                if len(lines) >= goal:
+                if len(lines) >= goal and (goal < 50 or set("CARDPOT") <= {line[0] for line in lines}):
                     ready.set()
 
     reader = threading.Thread(target=read)
@@ -51,9 +51,10 @@ def run_and_kill(binary, data, threads, goal):
     finally:
         os.killpg(p.pid, signal.SIGKILL)
     p.wait()
+    assert p.returncode == -signal.SIGKILL, (p.returncode, lines[-3:])
     reader.join()
     p.stdout.close()
-    wrong = [line for line in lines if not re.match(r"ready$|[CARDPd] ", line)]
+    wrong = [line for line in lines if not re.match(r"ready$|[CARDPOTd] ", line)]
     assert not wrong, wrong[:3]
     return lines
 
@@ -89,6 +90,13 @@ def check(data, acked, doomed):
             assert now.get(ref) == old, (i, ref)
             now[ref] = new
         assert {k: v for k, v in now.items() if v} == table, i
+    # A transfer is there with all that belongs to it, or not at all. One that is offered changed nothing.
+    offered = {i for i, in db.execute("SELECT repository_id FROM transfers")}
+    owners = dict(db.execute("SELECT id, owner_id FROM repositories"))
+    moved = {i for i, in db.execute("SELECT repository_id FROM events WHERE kind = 'repository.transferred'")}
+    led = {i for i, in db.execute("SELECT repository_id FROM repository_redirects WHERE owner_id = 1 AND name_key LIKE '%-done'")}
+    assert {i for i, owner in owners.items() if owner == 2} == moved & rows.keys() == led & rows.keys()
+    assert not offered & moved
     pushed = {}
     for push, ref, new in db.execute("SELECT push_id, c.name, new_target FROM ref_changes c JOIN events e ON e.id = event_id"):
         assert (push, ref) not in pushed, "recorded twice"
@@ -102,6 +110,10 @@ def check(data, acked, doomed):
             assert i in doomed or formats[i] == "sha256", line
         if kind == "R":
             assert i in doomed or rows[i][1].endswith("-done"), line
+        if kind == "O":
+            assert i in doomed or i in offered or owners[i] == 2, line
+        if kind == "T":
+            assert i in doomed or owners[i] == 2, line
         if kind == "D":
             assert i not in rows, line
         for change in rest[1:]:
@@ -122,7 +134,7 @@ def torment(binary, top, number):
         lines = run_and_kill(binary, data, 3, goal)
         kills += 1
         doomed |= {int(line.split(" ")[1]) for line in lines if line.startswith("d ")}
-        acked += [line for line in lines if line[0] in "CARDP"]
+        acked += [line for line in lines if line[0] in "CARDPOT"]
         done = subprocess.run([binary, "settle", data], capture_output=True, text=True, timeout=60)
         assert (done.returncode, done.stdout) == (0, "ready\n"), done.stdout + done.stderr
         left = check(data, acked, doomed)
@@ -137,7 +149,7 @@ def main():
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             results = list(pool.map(lambda n: torment(binary, top, n), range(SIDE_BY_SIDE)))
-        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CAPRD"}
+        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CAPRDOT"}
         assert min(kinds.values()) > 0, f"too little happened to prove anything: {kinds}"
         print(f"ok      {sum(r[0] for r in results)} kills, acknowledged {kinds}, {sum(r[2] for r in results)} directories without a row")
     except BaseException:

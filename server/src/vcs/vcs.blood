@@ -14,6 +14,8 @@ pub shareable service VersionControl {
 
     /// Makes an empty repository in `dir`, which has to be missing or empty.
     fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error };
+    /// As `create`, for a part of a longer piece of work.
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error };
     /// The branch that a clone checks out. It does not need to exist. `None` if there is none.
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error };
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error };
@@ -71,6 +73,12 @@ pub shareable service VersionControl {
 
     /// These commits in this order, at most [[MAX_COMMITS]].
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    /// Whether and by which key these commits are signed, in this order, at most [[MAX_COMMITS]].
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error };
+    /// Checks every commit or fails, returning the proofs and the bytes left for the next batch.
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error };
+    /// The commits that led to `from`, itself included, and not to any of `without`. `None` if there are more than `most`.
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error };
     /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
     /// fits more than one object. For references in texts.
     fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error };
@@ -150,6 +158,9 @@ pub shareable service VersionControl {
     /// Copies all branches and tags into the empty repository `into`, which nobody uses yet, and answers
     /// them. The caller syncs all of it.
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error };
+    /// Makes the first commit of the empty repository `into`, which nobody uses yet: the files of `commit` in `from` with these
+    /// edits, and nothing of its history. `branch` leads to it. The caller syncs all of `into`.
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem };
     /// Copies what `branch` leads to. Durable, but no ref leads to it. `NotFound` if `commit` is not in it.
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error };
     /// How many commits only `mine` has, and how many only `theirs`, which is in another repository.
@@ -272,7 +283,10 @@ priv fn require_held(repo: Repository) needs { Engine } fails { Error } {
 
 /// Does it with the program `git`.
 pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
-    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash)? }
+    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash, .None)? }
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error } {
+        make_repository(dir, default_branch, hash, .Some(effort.until))?
+    }
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error } { read_default_branch(repo)? }
     fn tip(repo: Repository, effort: Effort) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try tip_of_head(r, effort) })? }
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }
@@ -319,6 +333,16 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
 
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { in_room(repo, { r => try read_annotated_tag(r, id) })? }
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error } {
+        let (proofs, _) = in_room(repo, { r => try read_proofs(r, ids, .None) })?
+        proofs
+    }
+    fn required_proofs(repo: Repository, ids: Vec<ObjectId>, left: u64) -> (Vec<Proof>, u64) fails { Error } {
+        in_room(repo, { r => try read_proofs(r, ids, .Some(left)) })?
+    }
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error } {
+        in_room(repo, { r => try list_only_in(r, from, without, most) })?
+    }
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { in_room(repo, { r => try read_history(r, query) })? }
     fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { in_room(repo, { r => try walk_nodes(r, query) })? }
     fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_entry_of(r, trunk, tip, limit_ms) })? }
@@ -366,6 +390,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem } {
+        write_beginning(from, commit, into, branch, new)?
+    }
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { require_held(into)?; copy_branch(from, into, branch, commit)? }
     fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { in_room(repo, { r => try distance_between(r, mine, other, theirs) })? }
     fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { in_room(repo, { r => try paths_between(r, old, new) })? }

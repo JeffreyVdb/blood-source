@@ -1,6 +1,6 @@
 # copenssl
 
-The system's OpenSSL for Blood: random bytes, SHA-256, HMAC, AES-256-GCM, scrypt, signatures by public keys, and requests over HTTPS and HTTP.
+The system's OpenSSL for Blood: random bytes, SHA-256, SHA-512, HMAC, AES-256-GCM, scrypt, checking signatures by public keys, signing with Ed25519, and requests over HTTPS and HTTP.
 
 ```blood
 provide { copenssl.Sys } {
