@@ -50,6 +50,7 @@ priv fn letter(v: Verdict) -> str {
         .Refuse(.SignIn) => "S",
         .Refuse(.TokenScope { .. }) => "T",
         .Refuse(.InPerson) => "P",
+        .Refuse(.Mirror) => "M",
         .Refuse(.Archived) => "A",
     }
 }
@@ -284,7 +285,7 @@ test "the site" {
 
 test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
-        .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
+        .ReadRepository, .WriteRepository, .ChangeRefs, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
         .ReadDrafts, .ReadActions, .WriteActions, .ApproveRuns, .SeeRepository, .ReadProjects, .WriteProjects,
         .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages,
@@ -301,7 +302,7 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [26, 4, 5, 2]
+    assert allowed == [27, 4, 5, 2]
 }
 
 test "the wiki is a part of the repository, and its Git shows nothing else" {

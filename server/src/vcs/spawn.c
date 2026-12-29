@@ -2,8 +2,8 @@
  *
  * In C because arguments are bytes: a file in a repository can have a name that is not UTF-8, and a
  * `str` of Blood cannot hold one. It also closes every other descriptor of the server in the child,
- * so that no child keeps the lock of the data directory or somebody's connection open. Two are passed
- * on deliberately: see leash.blood, and the claim of a job in bs.worker. */
+ * so that no child keeps the lock of the data directory or somebody's connection open. Three can be passed
+ * on deliberately: see leash.blood, and the claim of a job in bs.worker, and a mirror sign-in. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
+#include <sys/statvfs.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -32,7 +34,7 @@ static void close_pair(int pair[2]) {
 /* What a child gets before its program runs. */
 struct plan {
     char **argv, **envp;
-    int in, out, err, keep, claim;
+    int in, out, err, keep, claim, secret;
     /* The most memory of its own and the most seconds of the processor, for it and for each process
      * that it starts. 0 for no limit. */
     uint64_t memory, seconds;
@@ -89,6 +91,7 @@ static int become(const struct plan *p) {
     if (p->keep >= 0 && (failed = place(p->keep, 3))) return failed;
     /* Its number is 10 or more, so nothing was copied over it. */
     if (p->claim >= 0 && (failed = place(p->claim, 4))) return failed;
+    if (p->secret >= 0 && (failed = place(p->secret, 5))) return failed;
     if (chdir("/") != 0) return errno;
     /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. A server that hides
      * from others of its user (see bs_worker_hide) may not do it here, and does it in start. */
@@ -253,10 +256,10 @@ static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars,
  * of all that it starts, unless it is -1. So does `claim`, which is above 9 and becomes 4. `memory` is in bytes, `seconds` are
  * of the processor and `file` is the most bytes of one file, each for one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
  * zero. */
-int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, uint64_t memory,
+int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, int32_t secret, uint64_t memory,
                      uint64_t seconds, uint64_t file, int32_t score, int32_t scores_itself, int32_t *ends, size_t count) {
     if (count != 4) return -EINVAL;
-    if (claim >= 0 && claim < 10) return -EINVAL;
+    if ((claim >= 0 && claim < 10) || (secret >= 0 && secret < 10)) return -EINVAL;
     char **list = NULL;
     int failed = split(words, len, args, vars, &list);
     if (failed) return -failed;
@@ -272,7 +275,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     keep_descriptors_here();
     if (!failed) {
         struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
-                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds, .file = file, .scores_itself = scores_itself};
+                            .keep = keep, .claim = claim, .secret = secret, .memory = memory, .seconds = seconds, .file = file, .scores_itself = scores_itself};
         set_score(&plan, score);
         failed = start(&pid, &plan);
     }
@@ -307,7 +310,7 @@ int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uin
     if (in < 0) failed = errno;
     keep_descriptors_here();
     if (!failed) {
-        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1, .claim = -1, .scores_itself = worker};
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1, .claim = -1, .secret = -1, .scores_itself = worker};
         /* A server that is under pressure can do without it. */
         set_score(&plan, 200);
         failed = start(&pid, &plan);
@@ -316,6 +319,32 @@ int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uin
     if (nothing >= 0) close(nothing);
     free(list);
     return failed ? -failed : pid;
+}
+
+int32_t bs_vcs_secret_file(const uint8_t *text, size_t len) {
+    int fd = memfd_create("secret", MFD_CLOEXEC);
+    if (fd < 0) return -errno;
+    /* ssh takes no key that others could read. */
+    int failed = fchmod(fd, 0600) != 0 ? errno : 0;
+    for (size_t at = 0; !failed && at < len;) {
+        ssize_t n = write(fd, text + at, len - at);
+        if (n > 0) at += (size_t)n;
+        else if (n == 0 || errno != EINTR) failed = n == 0 ? EIO : errno;
+    }
+    if (!failed) {
+        int copy = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+        if (copy >= 0) { close(fd); return copy; }
+        failed = errno;
+    }
+    close(fd);
+    return -failed;
+}
+
+/* How many bytes are free where `path`, which ends with NUL, is. All there could be if the system does not say. */
+uint64_t bs_vcs_free(const uint8_t *path, size_t len) {
+    struct statvfs st;
+    if (len == 0 || path[len - 1] != 0 || statvfs((const char *)path, &st) != 0) return UINT64_MAX;
+    return (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
 }
 
 /* The numbers of linux/ioprio.h, which not every system has. */

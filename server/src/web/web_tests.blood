@@ -336,6 +336,7 @@ priv layer SiteDown: httpd.Site needs {
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.signing.Signatures.Live, bs.statuses.Statuses.Live,
             bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live, NoVault, NoWire, NoPayloads, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
+            bs.mirrors.Mirrors.Live(bs.mirrors.Limits {}),
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,

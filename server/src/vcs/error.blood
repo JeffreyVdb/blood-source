@@ -42,6 +42,9 @@ pub enum Error {
     /// Git failed for another reason. `detail` is what it said, for the log: it can name directories
     /// of the server and hold text from a repository.
     Git { command: str, code: u32, detail: str },
+    /// The other side of a mirror did not do what it was asked, or sent what is not taken. The reason is for the people
+    /// who set the mirror up. What the other server said is in it, cleaned.
+    Mirror { reason: str },
     /// The system refused something. `doing` completes "Could not ...".
     System { doing: str, reason: std.sys.IoError },
 }
@@ -69,6 +72,7 @@ pub fn Error.what(e: Error) -> str {
         .NoRoom => "Git needs more memory than it may use here.",
         .Damaged { detail } => "It is damaged. Git says: $detail.",
         .Git { command, detail, .. } => "git $command failed. Git says: $detail.",
+        .Mirror { reason } => reason.clone(),
         .System { doing, reason } => "Could not $doing: ${bs.store.describe_system(doing, reason)}.",
     }
 }

@@ -287,6 +287,9 @@ pub struct RepoShape {
     pub may_write_releases: bool,
     pub topics: Vec<str>,
     pub pushed_at: Option<str>,
+    /// If it follows a repository on another server.
+    @std.Json(omit_empty)
+    pub mirror: Option<MirrorShape>,
     /// Which parts are turned on.
     pub has: PartsShape,
     /// Where its wiki is, if that is not here.
@@ -297,6 +300,25 @@ pub struct RepoShape {
     pub picture: Option<str>,
     /// How many are open, for the navigation.
     pub open: OpenShape,
+}
+
+/// What every reader may know about a pull mirror. Where it comes from is only for those who administer it.
+@derive(std.Json)
+pub struct MirrorShape { pub synced_at: Option<str>, pub source: Option<SourceShape> }
+
+@derive(std.Json)
+pub struct SourceShape {
+    pub address: str,
+    /// It ends by itself once everything is here.
+    pub once: bool,
+    pub active: bool,
+    /// `running`, `waiting`, or nothing.
+    pub state: str,
+    pub tried_at: Option<str>,
+    pub failures: i64,
+    pub problem: str,
+    /// The other server showed another SSH key, which somebody has to confirm.
+    pub key_changed: bool,
 }
 
 @derive(std.Json)
@@ -363,7 +385,7 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
         clone_http: if has.code { "${bs.web.page_url(site, r)}.git" } else { "" }, clone_ssh: if has.code { bs.web.ssh_url(site, r) } else { "" },
         branches: count.branches, tags: count.tags, releases: if has.releases { summary.releases } else { 0 }, topics: summary.topics.clone(),
         may_write_releases: has.releases && at.may(.WriteReleases),
-        pushed_at, has, open, picture: summary.picture.clone(),
+        pushed_at, mirror: if has.code { mirror_of(at)? } else { .None }, has, open, picture: summary.picture.clone(),
         wiki_address: if has.wiki { summary.settings.wiki_address.clone() } else { .None },
     }
     Shown { place: at.place(), repo, at }
@@ -374,6 +396,27 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
 pub fn pieces_of(s: Shown, texts: Vec<str>) -> Vec<Option<Vec<bs.references.Piece>>> needs { bs.references.References } fails { bs.web.Refusal } {
     if s.repo.has.tracker is .None { return [Option<Vec<bs.references.Piece>>.None for _ in texts] }
     bs.web.from_work(try bs.references.References.outside(s.at.who, s.at.it.id, texts))?
+}
+
+priv fn mirror_of(at: bs.web.At) -> Option<MirrorShape> needs { bs.mirrors.Mirrors } fails { bs.web.Refusal } {
+    if at.it.mirror_interval is .None { return .None }
+    let source: Option<SourceShape> = .None
+    if at.it.permission.includes(.Admin) {
+        // A token of an administrator can lack the right to the settings.
+        let all = match try bs.mirrors.Mirrors.list(at.who, at.it.id) {
+            .Ok(found) => found.clone(),
+            .Err(.Refused(_)) | .Err(.NotFound) => [],
+            .Err(e) => fail bs.web.refusal_of_work(e),
+        }
+        for m in all {
+            if m.direction != bs.mirrors.PULL { continue }
+            source = .Some(SourceShape {
+                address: m.address.clone(), once: m.is_once, active: m.is_active, state: m.state.clone(), tried_at: bs.web.time_or_none(m.tried_at), failures: m.failures,
+                problem: m.last_error.clone(), key_changed: m.offered_key != "",
+            })
+        }
+    }
+    .Some(MirrorShape { synced_at: bs.web.time_or_none(at.it.mirrored_at), source })
 }
 
 priv fn summary_of(at: bs.web.At) -> bs.settings.Summary needs { bs.settings.Settings } fails { bs.web.Refusal } {

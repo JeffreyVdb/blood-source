@@ -36,7 +36,7 @@ MemoryMax=25%
 # If the machine runs out of memory, the kernel ends the work before the server, whose number is 0. A Git of the
 # worker has a higher one still.
 OOMScoreAdjust=300
-# Threads and processes. There are few: one Git at a time, with a thread for each processor.
+# Threads and processes for up to three jobs and their Git helpers.
 TasksMax=2048
 
 # The server and everybody else come first. These count only while there is not enough for all. 100 is what others have.
@@ -105,6 +105,8 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 # Every Git gets the lowest priority, and limits of its own.
 SystemCallFilter=setpriority ioprio_set prlimit64
+# A mirror passes its sign-in to Git in an anonymous file.
+SystemCallFilter=memfd_create
 SystemCallErrorNumber=EPERM
 
 [Install]

@@ -110,7 +110,7 @@ jobs:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
         httpd link oidc ops import compare_import ssh store runner crash merges logs
-        hooks packing worker repositories whole runner_setup issues clients
+        hooks packing worker mirrors repositories whole runner_setup issues clients
         signin forks accounts server protection keys scripts reviews
         agents actions setup install lfs attachments releases wiki avatars actions_whole
       PODMAN: required

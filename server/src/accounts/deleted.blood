@@ -119,11 +119,11 @@ priv fn staying() -> Vec<str> {
         "import_accounts.history_id", "import_accounts.account_id", "import_accounts.owner_id", "import_accounts.approved_owner", "import_references.actor",
         // History, for which the row of the account stays.
         "invitations.created_by", "invitations.accepted_by", "repositories.created_by", "repositories.deleted_by",
-        "repository_redirects.owner_id", "pushes.account_id",
+        "repository_redirects.owner_id", "pushes.account_id", "pushes.answered_by", "runs.answered_by",
         "issues.author_id", "issues.closed_by", "issues.deleted_by", "timeline.actor_id", "timeline.deleted_by", "revisions.edited_by",
         "issue_references.actor_id", "issue_dependencies.created_by", "spent_times.account_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
-        "commit_statuses.creator_id", "webhooks.created_by", "deploy_keys.created_by", "lfs_files.added_by",
+        "commit_statuses.creator_id", "webhooks.created_by", "deploy_keys.created_by", "mirrors.created_by", "lfs_files.added_by",
         "releases.author_id", "releases.deleted_by", "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
         // Nobody sees it while the account is gone.
         "stopwatches.account_id",

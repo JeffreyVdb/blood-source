@@ -20,7 +20,7 @@ priv fn samples() -> Vec<Code> {
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .DeployKeyTaken, .DeployKeyExists, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
         .OfferOver, .OfferedAlready, .NoSuchTeam, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
-        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoMirrors, .YearOrDay, .BadDay,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
@@ -108,6 +108,11 @@ priv fn samples() -> Vec<Code> {
         Code.BadValueName { most: 255 }, .BadValue { most: 65_536 }, .EmptySecret, .ValuesFull { most: 1_048_576 }, .BadRunnerLabels { most: 20 }, .BadRunnerCode,
         .RunnerNotApproved, .RunnerNotWaiting, .NoShortRunners, .NoSuchSecret, .NoSuchVariable,
     ] { all.push(code.clone()) }
+    // Mirrors
+    for code in [
+        Code.IsMirror, .NotMirror, .MirrorOff, .BadMirrorAddress { most: 2048 }, .MirrorAddressSignIn, .MirrorHttp, .MirrorSignIn { most: 1000 }, .MirrorSshOnly,
+        .MirrorHttpOnly, .BadMirrorInterval { least: 10 }, .BadMirrorFilter, .MirrorHostKey, .MirrorHostKeyOther, .MirrorPullOnly, .MirrorPushOnly,
+    ] { all.push(code.clone()) }
     // Protected branches
     for code in [Code.RuleExists, .BadPattern, .BadTagPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
     all.push(.NotEnforced { field: "require_signed_commits" })
@@ -123,14 +128,14 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
-        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Names, .Assets, .Topics, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
+        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Mirrors, .PushMirrors, .Attachments, .LooseAttachments, .Names, .Assets, .Topics, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
         .TemplatePatterns, .TemplateFiles, .TemplatePointers, .TemplateSteps,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead, .Release, .Page] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits,
-        .MergeUpdateOff, .SquashTexts, .TeamsCreating,
+        .ImportedIssues, .LargeFileMirrors, .MergeUpdateOff, .SquashTexts, .TeamsCreating,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {

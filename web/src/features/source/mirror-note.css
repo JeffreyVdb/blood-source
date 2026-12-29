@@ -1,0 +1,54 @@
+/* What a mirror says about itself, on its first page. */
+.mirror-note {
+  display: flex;
+  gap: var(--s2);
+  max-width: 76ch;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mirror-note > .icon {
+  margin-top: 0.125em;
+}
+.mirror-note > div {
+  min-width: 0;
+}
+.mirror-note-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.mirror-note .state {
+  color: var(--ink);
+}
+/* The first sync of a new repository. */
+.filling {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--s3);
+  max-width: 760px;
+  padding: var(--s5);
+  overflow-wrap: anywhere;
+}
+.filling > [role='status'],
+.filling > .notice {
+  width: 100%;
+}
+.filling > :empty {
+  display: none;
+}
+.filling-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.filling-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.filling .state {
+  white-space: normal;
+}

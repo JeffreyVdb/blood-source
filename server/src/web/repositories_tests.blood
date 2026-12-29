@@ -410,6 +410,21 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
         ("POST /hooks/{id}/deliveries/{uuid}/repeat", 401, 403, 403, 404),
 
+        // Mirrors. This repository follows nobody and pushes nowhere.
+        ("POST /convert", 401, 403, 403, 400),
+        ("POST /mirror-sync", 401, 403, 403, 400),
+        ("GET /push_mirrors", 401, 403, 403, 200),
+        ("POST /push_mirrors", 401, 403, 403, 422),
+        ("GET /push_mirrors/{remote}", 401, 403, 403, 404),
+        ("DELETE /push_mirrors/{remote}", 401, 403, 403, 404),
+        ("POST /push_mirrors-sync", 401, 403, 403, 200),
+        ("GET /mirrors", 401, 403, 403, 200),
+        ("POST /mirrors", 401, 403, 403, 422),
+        ("PATCH /mirrors/{id}", 401, 403, 403, 404),
+        ("DELETE /mirrors/{id}", 401, 403, 403, 404),
+        ("POST /mirrors/{id}/sync", 401, 403, 403, 404),
+        ("POST /mirrors/{id}/host-key", 401, 403, 403, 404),
+
         // Deploy keys. There is none, and the body has no key.
         ("GET /keys", 401, 403, 403, 200),
         ("POST /keys", 401, 403, 403, 422),
@@ -537,6 +552,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /settings/{section}", 401, 403, 403, 200),
         // There is no webhook.
         ("PAGE /settings/hooks/{id}", 401, 403, 403, 404),
+        ("PAGE /settings/mirrors/{id}", 401, 403, 403, 404),
         ("PAGE /settings/hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
     ]
 }
@@ -581,6 +597,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{id}" => if r.id / IDS == RELEASES { "999999" } else { FILE.clone() },
         "{artifact}" => "out",
         "{attachment_id}" => "1",
+        "{remote}" => "remote_mirror_x",
         "{topic}" => "tools",
         "{comment}" => "1000000000001",
         "{section}" => "people",

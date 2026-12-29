@@ -60,6 +60,10 @@ bad-job-report {} This report of a job is not valid. Check the result, the outpu
 bad-label-color {} Enter the colour as six digits or letters from a to f, such as #1a2b3c.
 bad-merge-method {} A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged.
 bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only.
+bad-mirror-address {"most":2048} The address of a mirror has to look like https://git.example.com/name/project.git or ssh://git@git.example.com/name/project.git, with at most 2048 characters, only plain letters, digits and signs, and without ? and #.
+bad-mirror-filter {} This is no list of branches. Write names with commas between them. * stands for anything.
+bad-mirror-interval {"least":10} The time between two syncs is written like 8h0m0s. It has to be at least 10 minutes and at most a year, or 0 for never by itself.
+bad-mirror-sign-in {"most":1000} The user name, and the password or token, of a mirror can have at most 1000 characters each, in one line. A user name has no colon.
 bad-object-format {} The object format can be sha1 or sha256.
 bad-operation {} An operation can be create, update or delete.
 bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
@@ -222,6 +226,15 @@ merge-request-merged {} The merge request is merged already.
 merge-too-large {} These branches differ in too much to be merged here. Merge them with your own Git.
 merged-stays {} This merge request was merged. It cannot be closed, opened again or deleted.
 method-not-allowed {} This HTTP method is not allowed for this address.
+mirror-address-with-sign-in {} Leave the user name and the password out of the address. They have fields of their own.
+mirror-host-key-changed {} The other server has another SSH key than before. Nothing is sent or fetched until somebody confirms the new one.
+mirror-host-key-outdated {} This is not the SSH key that the other server showed last. Look at the new one and confirm that.
+mirror-key-needs-ssh {} A mirror signs in with an SSH key only if its address begins with ssh://.
+mirror-off {} This mirror is switched off. Switch it on first.
+mirror-over-http {} Mirrors may not use http://, because everybody on the way could read and change what is sent. Use https:// or ssh://. An administrator can allow it with mirrors.allow_http.
+mirror-password-needs-https {} A mirror over SSH signs in with a key that the server makes for it, and with no password or token.
+mirror-pull-only {} This is only possible for a mirror that follows another repository.
+mirror-push-only {} This is only possible for a mirror that this repository is pushed to.
 name-characters {} A name can have the letters a to z, digits, and the characters - _ and . only.
 name-ending {} A name cannot end in .git, .wiki, .atom, .rss or .lock.
 name-marks {} A name has to begin and end with a letter or a digit, without two of - _ and . in a row.
@@ -249,7 +262,6 @@ no-line-comments-here {} Lines of this file cannot be commented on, because it i
 no-linked-assets {} A release can only hold files uploaded to this server, not links to external addresses.
 no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
-no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
 no-organisation-email {} An organisation has no email address here. You can write one into the description.
 no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
 no-patch {} Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead.
@@ -281,6 +293,7 @@ no-teams-here {} Only organisations have teams.
 no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
+not-a-mirror {} This repository is not a mirror.
 not-a-picture {} No picture could be read from this file. Use a PNG, GIF or WebP of up to 40 million pixels, or a JPEG of up to 200 million. SVG is not supported.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
 not-a-template {} This repository is not a template. Somebody who administers it can make it one in its settings.
@@ -296,7 +309,9 @@ not-locked {} The conversation is not locked.
 not-pinned {} This is not pinned.
 not-possible-yet {"what":"attachments"} Blood Source does not have attachments yet.
 not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
+not-possible-yet {"what":"imported-issues"} Blood Source does not have a way to copy issues, merge requests, releases and wikis from another server yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
+not-possible-yet {"what":"large-file-mirrors"} Blood Source does not have mirrors of the files of Git LFS yet.
 not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
 not-possible-yet {"what":"own-times"} Blood Source does not have times that a client chooses yet.
 not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
@@ -360,6 +375,7 @@ ref-reserved {} Only the server itself changes refs of this name.
 release-exists {} There is a release or a draft for this tag already.
 repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
+repository-is-mirror {} This repository is a mirror: it follows one on another server, and takes no other changes. Push there, or turn it into a normal repository in its settings.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
 reserved-page-title {} The wiki uses the names _pages, _new and raw itself. Choose another title.
@@ -442,10 +458,12 @@ too-many {"what":"deploy-keys","most":50} There can be at most 50 deploy keys in
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
+too-many {"what":"mirrors","most":50} There can be at most 50 mirrors that belong to one owner or that one person set up.
 too-many {"what":"names","most":50} One request can have at most 50 names.
 too-many {"what":"offers","most":50} There can be at most 50 offered repositories that wait for an answer.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
+too-many {"what":"push-mirrors","most":50} There can be at most 50 mirrors that one repository is pushed to.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
 too-many {"what":"runners","most":50} There can be at most 50 runners in one place.
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
