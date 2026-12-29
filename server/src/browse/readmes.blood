@@ -13,6 +13,8 @@ pub struct Base {
     pub images: str,
     /// The files are pages of a wiki, where `[[Page]]` is a link.
     pub is_wiki: bool = false,
+    /// Optional external image proxy configuration for Markdown rendering.
+    pub proxy: Option<markdown.ImageProxy> = .None,
 }
 
 @derive(std.Json)
@@ -21,14 +23,22 @@ priv struct Html { html: str }
 /// The file `id`, which is Markdown in the directory `folder`, as HTML that is safe to put into our page.
 /// `None` if it is too large or no text.
 pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.ObjectId, is_markdown: bool) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
-    let key = "${key_of(p, if base.is_wiki { "wiki" } else if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links}"
+    let proxy_mark = match base.proxy {
+        .Some(px) => {
+            let tag = std.enc.hex_str(markdown.hmac_sha256(px.key, std.bytes.of_str(px.prefix)))
+            // slice: 64-byte ASCII hex HMAC-SHA256 digest.
+            "p1:${tag[0..16]}"
+        },
+        .None => "p0",
+    }
+    let key = "${key_of(p, if base.is_wiki { "wiki" } else if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links} $proxy_mark"
     if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
     let part = bs.files.read(p.git, id, MOST_README)?
     // The text of a pointer is not what anybody wrote.
     if part.size > MOST_README || part.pointer is .Some(_) { return .None }
     let bs.files.Content { bytes, .. } = move part
     let Decoded { text, .. } = decode(move bytes)?
-    let place = markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy(), is_wiki: base.is_wiki }
+    let place = markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy(), is_wiki: base.is_wiki, proxy: base.proxy.clone() }
     let html = if is_markdown { markdown.render(text, place) } else { markdown.plain_readme(text) }
     Cache.put(key, std.bytes.of_str(html))
     .Some(html)
@@ -36,7 +46,7 @@ pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.Object
 
 /// A text that is in no file yet, as [[rendered]] would show it at the top.
 pub fn draft(text: str, base: Base) -> str {
-    markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: "", is_wiki: base.is_wiki })
+    markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: "", is_wiki: base.is_wiki, proxy: base.proxy.clone() })
 }
 
 /// The README of a directory.

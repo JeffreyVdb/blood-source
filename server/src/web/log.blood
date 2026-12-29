@@ -15,6 +15,27 @@ priv fn new_request_id() -> str needs { std.sys.Random } {
     std.bytes.Bytes.into_str(move out) ?? ""
 }
 
+/// Redacts signed image proxy paths (including malformed or percent-encoded spellings) so neither
+/// signatures nor target URLs appear in access logs.
+priv fn logged_path(raw: str, route: str) -> str {
+    if route == bs.web.images.ROUTE || raw.starts_with(bs.images.PREFIX) || has_image_proxy_path(raw) {
+        return "${bs.images.PREFIX}[redacted]"
+    }
+    raw.clone()
+}
+
+priv fn has_image_proxy_path(raw: str) -> bool {
+    let low = std.text.ascii_lower_str(raw)
+    if low.contains("/v1/image") { return true }
+    if low.contains("%") {
+        if (try std.enc.percent_decode_bytes(std.bytes.of_str(raw))) is .Ok(decoded) {
+            let text = std.text.ascii_lower_str(std.text.from_utf8_lossy(decoded))
+            if text.contains("/v1/image") { return true }
+        }
+    }
+    false
+}
+
 priv fn log_request(call: httpd.Call, done: httpd.Done) needs { std.Log } {
     let route = call.route_view()
     let routine = route == "/healthz" || route == "/readyz"
@@ -22,7 +43,7 @@ priv fn log_request(call: httpd.Call, done: httpd.Done) needs { std.Log } {
     if !std.Log.enabled(level, "http") { return }
     bs.system.log_access(bs.system.Access {
         method: http.method_name(call.method()),
-        path: call.raw_path(),
+        path: logged_path(call.raw_path(), route),
         route,
         status: done.status,
         bytes: done.sent,

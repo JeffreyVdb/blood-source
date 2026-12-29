@@ -34,12 +34,13 @@ priv struct Holder {
 
 priv struct Lanes {
     /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, those up to `loads` to the uploads, those up to
-    /// `costly` to the costly ones, and the others to those that wait.
+    /// `costly` to the costly ones, those up to `waiting_end` to those that wait, and the rest to image proxy fetches.
     priv holders: Vec<Option<Holder>>,
     priv exchanges: u64,
     priv long: u64,
     priv loads: u64,
     priv costly: u64,
+    priv waiting_end: u64,
     /// The slots of those who wait for a place and the lane each needs.
     priv waiting: Vec<(u64, Lane)> = [],
     /// Somebody new waits, or a place is free.
@@ -51,13 +52,14 @@ priv fn new_lanes(config: Config) -> Lanes {
     for _ in 0..places_of(config) { holders.push(.None) }
     let long = config.exchanges + config.downloads
     let loads = long + config.uploads
-    Lanes { holders, exchanges: config.exchanges, long, loads, costly: loads + config.costly }
+    let costly = loads + config.costly
+    Lanes { holders, exchanges: config.exchanges, long, loads, costly, waiting_end: costly + config.waiting }
 }
 
 /// How many threads the lanes need besides the workers.
 priv fn places_of(config: Config) -> u64 {
     let all: u64 = 0
-    for n in [config.exchanges, config.downloads, config.uploads, config.costly, config.waiting] { all = std.u64.saturating_add(all, n) }
+    for n in [config.exchanges, config.downloads, config.uploads, config.costly, config.waiting, config.images] { all = std.u64.saturating_add(all, n) }
     all
 }
 
@@ -68,7 +70,8 @@ priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
         .Download => (l.exchanges, l.long),
         .Upload => (l.long, l.loads),
         .Costly => (l.loads, l.costly),
-        .Waiting => (l.costly, l.holders.len()),
+        .Waiting => (l.costly, l.waiting_end),
+        .Image => (l.waiting_end, l.holders.len()),
     }
 }
 
