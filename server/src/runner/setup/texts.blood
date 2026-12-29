@@ -17,6 +17,8 @@ Requires=JOBS
 Wants=FENCE
 After=JOBS FENCE
 RequiresMountsFor=BASE/home BASE/state
+AssertPathExists=BASE/home.disk
+AssertPathExists=BASE/state.disk
 # Check the sources before systemd sets up the mounts, also on the first start after an upgrade.
 AssertPathIsSymbolicLink=!BASE/home/tmp
 AssertPathIsSymbolicLink=!BASE/state/run
@@ -153,6 +155,8 @@ Wants=network-online.target
 After=network-online.target nftables.service firewalld.service ufw.service JOBS
 ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
 RequiresMountsFor=BASE/state
+AssertPathExists=BASE/home.disk
+AssertPathExists=BASE/state.disk
 StartLimitIntervalSec=0
 
 [Service]
@@ -179,13 +183,40 @@ LimitCORE=0
         .replace("PROTECT", if n.base().starts_with("/home/") { "read-only" } else { "yes" }).replace("BASE", n.base())
 }
 
+/// Run before systemd can create either mount point. Use only programs on the
+/// system disk, even if the drive with the runner program is missing.
+pub fn storage_text(n: Names, w: Wanted) -> str {
+    let out = r#"# Written by "blood-source runner setup". Verify both disks before mounting either.
+
+[Unit]
+Description=Check the disks of NAME
+DefaultDependencies=no
+After=local-fs-pre.target
+RequiresMountsFor=BASE
+
+[Service]
+Type=oneshot
+ExecStart=:/bin/sh -ec 'test "$(/usr/bin/stat -f -c %%i BASE)" = "FILESYSTEM"'
+"#.replace("NAME", n.name).replace("FILESYSTEM", w.filesystem).replace("BASE", n.base())
+    for m in n.mounts() {
+        out.push("ExecStart=/usr/bin/test ! -L ${m.disk}\nExecStart=/usr/bin/test -f ${m.disk}\n")
+        if w.part("data", m.disk) is .Some(p) {
+            out.push(r#"ExecStart=:/bin/sh -ec 'test "$(/usr/bin/stat -c %%i DISK)" = "INODE"'
+"#.replace("INODE", p.detail).replace("DISK", m.disk))
+        }
+    }
+    out
+}
+
 /// A disk from a file of fixed size.
-pub fn mount_text(m: Mount) -> str {
+pub fn mount_text(m: Mount, storage: str) -> str {
     "# Written by \"blood-source runner setup\". The runner writes here and nowhere else, so that it cannot fill the disk of this machine.
 
 [Unit]
 Description=Disk for Blood Source: ${m.directory}
 RequiresMountsFor=${m.disk}
+Requires=$storage
+After=$storage
 
 [Mount]
 What=${m.disk}

@@ -26,6 +26,9 @@ pub struct Wanted {
     pub jobs: u64 = 1,
     /// Host path only. An empty path keeps the layout of older installations.
     pub data_dir: str = "",
+    /// Stable file system ID from statfs, also when the device number changes on boot.
+    pub filesystem: str = "",
+    pub forget_data: bool = false,
     /// The operator provided an existing directory. Never change its mode or remove it.
     pub keep_base: bool = false,
     /// The size of the disk in a file.

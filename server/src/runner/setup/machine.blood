@@ -222,17 +222,93 @@ priv fn require_parent(path: str, may_be_missing: bool) needs { std.os.Libc } fa
     }
 }
 
+priv fn missing_drive(n: Names) -> Trouble {
+    Trouble { what: "The recorded disk or runner files at ${n.base()} are missing", next: "Mount the original drive and restore the recorded files before continuing. Nothing was changed." }
+}
+
+/// Only a local disk can be trusted to enforce the ownership checks below.
+priv fn local_disk(path: str, mounts: str, executable: bool) fails { Trouble } {
+    let (length, kind, options) = (0u64, "", "")
+    for line in mounts.split("\n") {
+        let words = line.split(" ")
+        if words.len() < 4 { continue }
+        let at = words[1].clone()
+        if at.len() < length || !(at == "/" || path == at || path.starts_with("$at/")) { continue }
+        length = at.len()
+        kind = words[2].clone()
+        options = words[3].clone()
+    }
+    if kind != "ext4" && kind != "xfs" && kind != "btrfs" {
+        fail Trouble { what: "Unsupported file system at $path: $kind", next: "Use a local ext4, XFS or Btrfs disk." }
+    }
+    if executable {
+        for flag in ["noexec", "nosuid"] {
+            if options.split(",").contains(flag) { fail Trouble { what: "$path is mounted with $flag", next: "Choose a disk on which the runner and its helpers can run." } }
+        }
+    }
+}
+
+priv fn filesystem_of(path: str) -> str needs { bs.system.Programs } fails { Trouble } {
+    let id = call("Cannot identify the file system at $path", ["/usr/bin/stat", "-f", "-c", "%i", path.clone()])?.trim().clone()
+    if id == "" || id == "0" { fail Trouble { what: "No file system ID at $path" } }
+    id
+}
+
+priv fn separate_directory(n: Names) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let entries = std.sys.Fs.list("/etc") catch { e => fail trouble_of("Cannot check other runners", e) }
+    for entry in entries {
+        // The record may have been saved under another name in /etc.
+        let other = Names { name: entry.name.clone() }
+        if n.name == other.name || (try require_parent(other.etc(), false)).is_err() { continue }
+        let record = read_mark(other) ?? continue
+        let path = other.with_dir(record.data_dir).base()
+        if path == n.base() || path.starts_with("${n.base()}/") || n.base().starts_with("$path/") {
+            fail Trouble { what: "--data-dir overlaps the directory of ${other.name} at $path", next: "Choose a separate directory for each runner." }
+        }
+    }
+}
+
+/// A marked service still identifies the disks after loss of the record. It does
+/// not prove which files can be deleted. Keep all evidence for the operator.
+priv fn check_lost_record(n: Names) needs { std.sys.Fs } fails { Trouble } {
+    for file in [n.unit_file(), n.fence_file(), n.storage_file()] {
+        if !is_plain(file) { continue }
+        let text = text_of(file)
+        if !text.starts_with(SIGNS[0]) { continue }
+        for line in text.split("\n") {
+            if !line.starts_with("RequiresMountsFor=") { continue }
+            let target = line.replace("RequiresMountsFor=", "").split(" ")[0].clone()
+            let path = if file == n.storage_file() { target.clone() } else { parent_dir(target) }
+            if path != n.base() {
+                fail Trouble { what: "${n.mark()} is missing or damaged. $file identifies runner data at $path", next: "Restore the setup record before removing this runner. The disks, mounts and services are still in place." }
+            }
+        }
+    }
+    // A kill can leave the account before the first service file is published.
+    for line in lines_of("/etc/passwd", n.name) {
+        let fields = line.split(":")
+        if fields.len() != 7 || fields[4] != COMMENT || fields[5] == n.home() || !fields[5].ends_with("/home") { continue }
+        fail Trouble { what: "${n.mark()} is missing or damaged. The account ${n.name} identifies runner data at ${parent_dir(fields[5])}", next: "Restore the setup record before continuing. Nothing was changed." }
+    }
+}
+
+/// The fence runs in a private mount namespace where systemd itself sets
+/// nosuid. Check execution flags on the host before entering that namespace.
+@derive(Copy, Eq)
+pub enum HostUse { Inspect, Setup, Fence, Forget }
+
 /// Read the host path only from the record in /etc or an explicit first setup.
 /// Never look through a component before checking it, even on repair or removal.
-pub fn host_names(n: Names, requested: Option<str> = .None) -> Names needs { std.os.Libc, std.sys.Fs } fails { Trouble } {
+pub fn host_names(n: Names, use_for: HostUse = .Inspect, requested: Option<str> = .None) -> Names needs { std.os.Libc, std.sys.Fs, bs.system.Programs } fails { Trouble } {
     let old = read_mark(n)
+    if old is .None { check_lost_record(n)? }
     let given = if old is .Some(w) { w.data_dir.clone() } else { "" }
     let host = n.with_dir(given)
     if given != "" && clean_data_dir(given) != .Ok(given.clone()) {
         fail Trouble { what: "${n.mark()} has an invalid data_dir", next: "Restore the original record before continuing." }
     }
     if requested is .Some(raw) {
-        let path = match clean_data_dir(raw) {
+        let path = match clean_data_dir(raw, n.base()) {
             .Ok(dir) => dir,
             .Err(why) => fail Trouble { what: "--data-dir is not valid", details: [why], next: "Choose an absolute path such as /mnt/ci/runner." },
         }
@@ -242,17 +318,46 @@ pub fn host_names(n: Names, requested: Option<str> = .None) -> Names needs { std
         }
         if path != n.base() { host.dir = path }
     }
+    if old is .Some(w) && given != "" && (w.version != VERSION || w.part("directory", host.base()) is .None) {
+        fail Trouble { what: "${n.mark()} does not identify this data directory", next: "Restore the original record before continuing." }
+    }
+    if use_for == .Forget {
+        if !(old is .Some(w) && w.version == VERSION && w.part("directory", host.base()) is .Some(_)) {
+            fail Trouble { what: "--forget-data needs an intact setup record" }
+        }
+        host.forget_data = true
+        return host
+    }
+    if old is .Some(w) && w.forget_data { fail Trouble { what: "Finish removal with --forget-data. The data at ${host.base()} will stay." } }
     let at = "/"
+    let mounts = text_of("/proc/self/mounts")
     require_parent(at, false)?
     for part in host.base().split("/") {
         if part == "" { continue }
-        at = std.path.join(at, part)
-        require_parent(at, at == host.base())?
-    }
-    if old is .Some(w) {
-        if given != "" && (w.version != VERSION || w.part("directory", host.base()) is .None) {
-            fail Trouble { what: "${n.mark()} does not identify this data directory", next: "Restore the original record before continuing." }
+        if use_for == .Setup && is_there(std.path.join(at, SIGN_FILE)) {
+            fail Trouble { what: "--data-dir is inside another runner at $at", next: "Choose a separate directory for each runner." }
         }
+        at = std.path.join(at, part)
+        local_disk(at, mounts, use_for != .Fence && at == host.base())?
+        if (try require_parent(at, at == host.base())) is .Err(t) {
+            if old is .Some(_) && !is_there(at) { fail missing_drive(host) }
+            fail t
+        }
+    }
+    let exists = is_there(host.base())
+    if use_for == .Setup {
+        separate_directory(host)?
+        if old is .None && host.dir != "" && exists && !occupied(host, true).is_empty() {
+            fail Trouble { what: "--data-dir ${host.base()} must be empty for a new runner", next: "Choose an empty directory or a new one." }
+        }
+    }
+    local_disk("${host.base()}/program", mounts, use_for != .Fence)?
+    let source = if exists { host.base() } else { parent_dir(host.base()) }
+    host.filesystem = filesystem_of(source)?
+    if old is .Some(w) {
+        if w.filesystem != "" && host.filesystem != w.filesystem { fail missing_drive(host) }
+        if !w.is_leaving && w.is_done && (!exists || !is_plain(host.disk()) || !is_plain(host.state_disk())) { fail missing_drive(host) }
+        if given != "" && !w.is_leaving && w.part("directory", host.base()) is .Some(p) && p.is_made && !is_plain("${host.base()}/$SIGN_FILE") { fail missing_drive(host) }
         check_data(host, w)?
     }
     host

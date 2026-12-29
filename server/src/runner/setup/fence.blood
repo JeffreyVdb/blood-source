@@ -26,7 +26,7 @@ priv fn count_handles(text: str) -> u64 { text.split("# handle ").len() - 1 }
 /// Reads the state of the machine and replaces the table, then lets jobs go on. Only for root. Answers the table as it is now,
 /// and what has to be said about it.
 pub fn raise(base: Names) -> (str, Vec<str>) needs { Host, std.os.Libc, copenssl.Sys } fails { Trouble } {
-    let n = host_names(base)?
+    let n = host_names(base, .Fence)?
     require_parent("${n.base()}/program", false)?
     if !is_plain(n.state_disk()) { fail foreign(n.state_disk()) }
     let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing or cannot be read, so there is no runner called ${n.name} here" }

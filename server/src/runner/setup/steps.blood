@@ -103,10 +103,10 @@ priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 
 /// On a custom disk, record the identity before giving a new file or directory
 /// its final name. After an interruption either name still has that identity.
-priv fn remember_data(n: Names, mut w: Wanted, path: str, staged: str) needs { Change } fails { Trouble } {
-    let detail = data_identity(staged)
-    if detail == "" { fail foreign(staged) }
-    let part = Part { kind: "data", name: path.clone(), detail, is_made: true }
+priv fn record_data(n: Names, mut w: Wanted, path: str, staged: str = "") needs { Change } fails { Trouble } {
+    let detail = if staged == "" { "" } else { data_identity(staged) }
+    if staged != "" && detail == "" { fail foreign(staged) }
+    let part = Part { kind: "data", name: path.clone(), detail, is_made: staged != "" }
     if w.part("data", path) is .Some(_) {
         let at = place_of(w, "data", path)?
         w.parts[at] = part
@@ -121,9 +121,11 @@ priv fn prepare_directory(n: Names, mut w: Wanted, path: str) needs { Change } f
     }
     let staged = "$path.new"
     if is_there(staged) { std.sys.Fs.remove(staged) catch { _ => fail foreign(staged) } }
+    record_data(n, mut w, path)?
     std.sys.Fs.create_dir_mode(staged, 493) catch { e => fail trouble_of("A directory cannot be made", e) }
+    Progress.reached("created $staged")
     give(staged, 0, 0, 493)?
-    remember_data(n, mut w, path, staged)?
+    record_data(n, mut w, path, staged)?
     publish_new(staged, path)?
 }
 
@@ -154,7 +156,7 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
         make_disk(n, mut w, m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state())?
         // Nobody can write here while nothing is mounted.
         if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
-        place(n, mut w, m.file, mount_text(m), 420)?
+        place(n, mut w, m.file, mount_text(m, n.storage()), 420)?
     }
 
     say("Configuration in ${n.etc()}")
@@ -164,6 +166,7 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     write_config(n, mut w, account)?
 
     say("The service ${n.unit()}")
+    place(n, mut w, n.storage_file(), storage_text(n, w), 420)?
     place(n, mut w, n.slice_file(), slice_text(n, w), 420)?
     place(n, mut w, n.jobs_file(), jobs_text(n), 420)?
     place(n, mut w, n.fence_file(), fence_unit_text(n), 420)?
@@ -288,7 +291,10 @@ priv fn make_base(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
     if w.keep_base {
         if waiting_for_sign(w, n) {
             for path in occupied(n, false) { fail foreign(path) }
-            write_file("${n.base()}/$SIGN_FILE", "$COMMENT\n", 420, 0, 0, "", false)?
+            let sign = "${n.base()}/$SIGN_FILE"
+            stage(staged_for(sign), "$COMMENT\n", 420, 0, 0)?
+            Progress.reached("staged sign")
+            publish_new(staged_for(sign), sign)?
         }
         if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
     } else if w.parts[at].is_there() {
@@ -325,9 +331,11 @@ priv fn make_disk(n: Names, mut w: Wanted, m: Mount, size: u64, is_reserved: boo
     }
     let staged = "${m.disk}.new"
     let _ = try std.sys.Fs.remove(staged)
+    if n.dir != "" { record_data(n, mut w, m.disk)? }
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, 384) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
     std.sys.Fs.close_quiet(move fd)
-    if n.dir != "" { remember_data(n, mut w, m.disk, staged)? }
+    Progress.reached("created $staged")
+    if n.dir != "" { record_data(n, mut w, m.disk, staged)? }
     // On btrfs a file that is written all over is slow with copies on write. Elsewhere this fails, which is fine.
     let _ = does(["chattr", "+C", staged.clone()])
     let _ = call("The file for the disk cannot be made", ["truncate", "--size=$size", staged.clone()])?
@@ -662,10 +670,11 @@ pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble 
         fail Trouble { what: "The group ${n.name} could go with the account, and nothing says that setup made it. Nothing was removed", next: "Look at the group and give it another name before removing the runner." }
     }
     for m in n.mounts() {
+        if n.forget_data && is_mounted(m.directory) { fail Trouble { what: "${m.directory} is mounted. Unmount it before using --forget-data." } }
         if is_mounted(m.directory) && !is_free(w, m.file) { fail Trouble { what: "${m.directory} is mounted, and the unit for that, ${m.file}, is not from setup. Nothing was removed", next: "Stop what uses it and unmount it: sudo umount ${m.directory}" } }
     }
     let staged = staged_for(n.base())
-    if !w.keep_base && w.part("directory", n.base()) is .Some(_) && is_there(staged) {
+    if !n.forget_data && !w.keep_base && w.part("directory", n.base()) is .Some(_) && is_there(staged) {
         if !is_directory(staged) { fail foreign(staged) }
         let all = std.sys.Fs.list(staged) catch { _ => fail foreign(staged) }
         if all.any({ e => e.name != SIGN_FILE && e.name != staged_for(SIGN_FILE) }) { fail foreign(staged) }
@@ -691,7 +700,11 @@ priv fn note_removal(n: Names) needs { Change } fails { Trouble } {
     let w = known_parts(n)
     sign_base(n, mut w)?
     w.is_leaving = true
-    for i in 0..w.parts.len() { if w.parts[i].is_marked() { w.parts[i].is_made = false } }
+    w.forget_data = n.forget_data
+    for i in 0..w.parts.len() {
+        if n.forget_data && (w.parts[i].kind == "directory" || w.parts[i].kind == "data") { continue }
+        if w.parts[i].is_marked() { w.parts[i].is_made = false }
+    }
     write_mark(n, w)?
     Progress.reached("removal noted")
 }
@@ -731,6 +744,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
         drop_file(w, m.file)?
         let _ = does(["systemctl", "reset-failed", m.unit.clone()])
     }
+    drop_file(w, n.storage_file())?
     let ours = is_free(w, n.slice_file())
     if ours {
         let _ = does(["systemctl", "stop", n.slice()])
@@ -738,7 +752,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     }
     let _ = does(["systemctl", "daemon-reload"])
     if ours {
-        for u in [n.unit(), n.jobs(), n.fence(), n.slice()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
+        for u in [n.unit(), n.jobs(), n.fence(), n.storage(), n.slice()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
     }
 
     // Only now: until here there could have been a job.
@@ -757,7 +771,13 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     Progress.reached("rules removed")
 
     say("Removing the disks with images, workspaces, caches and logs")
-    if w.part("directory", n.base()) is .Some(p) {
+    if !n.forget_data && w.part("directory", n.base()) is .Some(p) {
+        if waiting_for_sign(w, n) {
+            let staged = staged_for("${n.base()}/$SIGN_FILE")
+            if is_plain(staged) && "$COMMENT\n".starts_with(text_of(staged)) {
+                std.sys.Fs.remove(staged) catch { e => fail trouble_of("The staged sign cannot be removed", e) }
+            }
+        }
         if p.is_ours() { drop_base(n, w.keep_base)? }
         if !w.keep_base { clear_staged_base(n)? }
     }
@@ -779,6 +799,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
 
     let left: Vec<str> = []
     for p in parts_of(n, false) {
+        if p.kind == "directory" && n.forget_data { continue }
         if p.kind == "directory" && w.keep_base && !is_there("${n.base()}/$SIGN_FILE") { continue }
         if p.is_there() { left.push(p.for_person()) }
     }

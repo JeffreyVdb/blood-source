@@ -1720,14 +1720,16 @@ run_interactive() {
 # Only the record in /etc can tell us to run an installed copy elsewhere.
 # In particular, never execute a file found under a proposed --data-dir.
 runner_program() {
-    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here=
+    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here= filesystem= record
     local -a parts
     mark=/etc/$name/setup.json
     check_path "/etc/$name"
     check_path "$mark"
     data=
     if [ -f "$mark" ]; then
-        data=$(json_text data_dir "$(head -c 65536 < "$mark")") || data=
+        record=$(head -c 65536 < "$mark")
+        data=$(json_text data_dir "$record") || data=
+        filesystem=$(json_text filesystem "$record") || filesystem=
     fi
     data=${data:-/var/lib/$name}
     [[ $data =~ ^(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+$ ]] || die "Invalid data directory in $mark."
@@ -1735,6 +1737,11 @@ runner_program() {
     for part in "${parts[@]}"; do
         here=$here/$part
         check_path "$here"
+        if [ "$here" = "$data" ] && [ -n "$filesystem" ]; then
+            local source=$data
+            [ -d "$source" ] || source=$(dirname -- "$source")
+            [ "$(stat -f -c %i -- "$source")" = "$filesystem" ] || die "The recorded disk at $data is missing. Mount it before continuing."
+        fi
     done
     printf '%s\n' "$here"
 }

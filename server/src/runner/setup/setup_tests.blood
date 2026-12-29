@@ -230,7 +230,7 @@ test "units name what belongs to this installation only" {
     let slice = slice_text(n, w)
     for line in ["MemoryMax=4294967296", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=9216"] { assert slice.contains("\n$line\n") }
     assert jobs_text(n).contains("Delegate=yes") && jobs_text(n).contains("/sys/fs/cgroup/some_runner.slice/some-runner-jobs.service/launch")
-    for m in n.mounts() { assert mount_text(m).contains("Options=loop,nosuid,nodev,noatime") && mount_text(m).contains("Where=${m.directory}\n") }
+    for m in n.mounts() { assert mount_text(m, n.storage()).contains("Options=loop,nosuid,nodev,noatime") && mount_text(m, n.storage()).contains("Where=${m.directory}\n") }
     assert containers_text(true).contains("pasta") && !containers_text(false).contains("pasta")
 }
 
@@ -303,7 +303,7 @@ test "the data directory moves only the sources of the service's mounts" {
         assert unit.contains("$path/home:/var/lib/some-runner/home") && unit.contains("$path/state/run:/run/some-runner")
         assert unit.contains("RootDirectory=$path/root") && unit.contains("AssertPathIsSymbolicLink=!$path/home/tmp")
         assert fence_unit_text(n).contains("ExecStart=$path/program/blood-source runner fence")
-        for m in n.mounts() { assert mount_text(m).contains("What=${m.disk}\nWhere=${m.directory}\n") }
+        for m in n.mounts() { assert mount_text(m, n.storage()).contains("What=${m.disk}\nWhere=${m.directory}\n") }
     }
     let n = names().with_dir("/mnt/ci-1")
     assert n.mounts()[1].unit == "mnt-ci\\x2d1-state.mount"

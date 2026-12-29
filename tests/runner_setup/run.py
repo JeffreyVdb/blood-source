@@ -530,7 +530,7 @@ class Installed(Machine):
         self.until(lambda: not sudo("ls", "-A", f"{state}/runner/jobs", check=True).stdout)
         sudo("systemctl", "stop", NAME, f"{NAME}-jobs", check=True)
         sudo("systemctl", "stop", f"{NAME}-fence", f"{TABLE}.slice", check=True)
-        sudo("rm", f"{BASE}/made-by-blood-source-runner-setup", f"{units}/{NAME}-fence.service", check=True)
+        sudo("rm", f"{BASE}/made-by-blood-source-runner-setup", f"{units}/{NAME}-fence.service", f"{units}/{NAME}-storage.service", check=True)
         sudo("install", "-m644", fixture / "runner.service", f"{units}/{NAME}.service", check=True)
         sudo("systemctl", "daemon-reload", check=True)
         record = (fixture / "setup.json").read_text().replace("SERVER", self.server.url).replace("UUID", self.server.runners[registration]["uuid"])
@@ -749,25 +749,63 @@ class DataDirectory(Machine):
             self.assertIn(why, said.stderr)
             self.assertEqual(left(), [])
 
+    def cut_setup(self, setup, point):
+        trial = self.directory / "setup_trial"
+        if not trial.exists():
+            shutil.copyfile(os.environ.get("BLOOD_SOURCE_TEST_PROGRAMS", ROOT / "build/helpers/test_programs"), trial)
+            trial.chmod(0o755)
+        said = sudo("env", f"BS_TEST_STEP={point}", trial, "runner", *setup, "--yes", "--as-name", NAME)
+        self.assertIn(f"Reached: {point}", said.stderr.splitlines(), said.stderr)
+        self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
+
     def test_custom_directory(self):
-        # In a part of the host that must remain invisible, even from the service itself.
-        data = Path(sudo("mktemp", "-d", f"/home/{NAME}-XXXXXX", check=True).stdout.strip())
+        # A separate disk in a part of the host that must remain invisible to the service.
+        drive = Path(sudo("mktemp", "-d", "/home/ci-XXXXXX", check=True).stdout.strip())
+        self.addCleanup(sudo, "rmdir", drive, check=True)
+        disk = self.directory / "data.ext4"
+        command(["truncate", "-s", "7G", disk], check=True)
+        command(["mkfs.ext4", "-q", "-m0", "-E", "root_owner=0:0", disk], check=True)
+        mount = ("mount", "-o", "loop", disk, drive)
+        sudo(*mount, check=True)
+        self.addCleanup(sudo, "umount", drive, check=True)
+        data = drive / "ci-runner"
+        sudo("mkdir", "-m700", data, check=True)
         self.addCleanup(sudo, "rmdir", data, check=True)
+        before = sudo("stat", "-c%i %a %u %g", data, check=True).stdout
+        self.addCleanup(self.clear)
+        setup = ["setup", "--server", self.server.url, "--disk", "3g", "--data-dir", str(data), "--memory", "all", "--cpus", "all", "--no-wait"]
+        self.cut_setup(setup, "staged sign")
+        runner("remove", "--yes", check=True)
+        self.assertEqual(sudo("ls", "-A", data, check=True).stdout, "")
+        for path in ("root.new", "home.disk.new", "state.disk.new", "program.new"):
+            self.cut_setup(setup, f"created {data}/{path}")
+        self.interrupted("join", *setup, "--code", CODE)
         sentinel = data / "keep"
         sudo("install", "-m644", "/etc/os-release", sentinel, check=True)
         self.addCleanup(sudo, "unlink", sentinel, check=True)
-        self.addCleanup(self.clear)
-        before = sudo("stat", "-c%i %a %u %g", data, sentinel, check=True).stdout
-        setup = ["setup", "--server", self.server.url, "--disk", "3g", "--data-dir", str(data), "--memory", "all", "--cpus", "all", "--no-wait"]
-        self.interrupted("join", *setup, "--code", CODE)
         runner("setup", "--yes", "--no-wait", check=True)
+        nested = sudo(BINARY, "runner", "setup", "--as-name", "bs-ci-second", "--data-dir", data / "root/second", "--yes", "--server", self.server.url)
+        self.assertEqual(nested.returncode, 2, nested.stderr)
+        self.assertIn("another runner", nested.stderr)
+        sudo("test", "!", "-e", data / "root/second", check=True)
+        mark = Path(ETC) / "setup.json"
+        saved = mark.with_suffix(".saved")
+        sudo("mv", mark, saved, check=True)
+        try:
+            refused = runner("remove", "--yes")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(str(data), refused.stderr)
+        finally:
+            sudo("mv", saved, mark, check=True)
         self.assertFalse(os.path.lexists(BASE))
         refused = runner("setup", "--yes", "--data-dir", f"/srv/{NAME}")
         self.assertEqual(refused.returncode, 2, refused.stderr)
         self.assertIn("runner remove", refused.stderr)
+        units = []
         for name in ("home", "state"):
             target = data / name
             unit = command(["systemd-escape", "--path", "--suffix=mount", str(target)], capture_output=True, text=True, check=True).stdout.strip()
+            units.append(unit)
             self.assertEqual(sudo("systemctl", "is-active", unit, check=True).stdout.strip(), "active")
             self.assertEqual(sudo("stat", "-c%U:%G %a", target, target / "runner", check=True).stdout.splitlines(), ["root:root 755", f"{NAME}:{NAME} 700"])
         self.assertTrue(json.loads(runner("check", "--json", check=True).stdout)["good"])
@@ -789,10 +827,24 @@ class DataDirectory(Machine):
             sudo("rmdir", program, check=True)
         finally:
             sudo("mv", "-T", saved, program, check=True)
+        sudo("systemctl", "stop", NAME, f"{NAME}-jobs", f"{NAME}-fence", *units, check=True)
+        sudo("umount", drive, check=True)
+        try:
+            self.assertNotEqual(sudo("systemctl", "start", NAME).returncode, 0)
+            for name in (NAME, f"{NAME}-fence", *units):
+                self.assertNotEqual(sudo("systemctl", "is-active", name).returncode, 0, name)
+            for action in ("setup", "remove"):
+                refused = runner(action, "--yes")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("missing", refused.stderr)
+            self.assertEqual(sudo("ls", "-A", drive, check=True).stdout, "")
+            sudo("test", "-f", mark, check=True)
+        finally:
+            sudo(*mount, check=True)
         runner("remove", "--yes", check=True)
         self.assertEqual((left(), self.server.runners), ([], {}))
         self.assertEqual(sudo("ls", "-A", data, check=True).stdout.splitlines(), ["keep"])
-        self.assertEqual(sudo("stat", "-c%i %a %u %g", data, sentinel, check=True).stdout, before)
+        self.assertEqual(sudo("stat", "-c%i %a %u %g", data, check=True).stdout, before)
         sudo("cmp", "/etc/os-release", sentinel, check=True)
 
 

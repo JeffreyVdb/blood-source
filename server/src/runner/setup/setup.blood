@@ -48,12 +48,12 @@ pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.
 pub const USUAL_NAME: str = "blood-source-runner"
 
 /// Everything that belongs to one installation has its name. What of it setup made is in the record: [[Names.mark]].
-pub struct Names { pub name: str, pub dir: str = "" }
+pub struct Names { pub name: str, pub dir: str = "", pub filesystem: str = "", pub forget_data: bool = false }
 
 /// Reserved or conflicting system directories that `--data-dir` may never be or live inside.
-priv const RESERVED_DATA_DIRS: [str; 16] = [
+priv const RESERVED_DATA_DIRS: [str; 20] = [
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root",
-    "/run", "/sbin", "/sys", "/tmp", "/usr", "/var/tmp", "/var/run",
+    "/run", "/sbin", "/sys", "/tmp", "/usr", "/var/tmp", "/var/run", "/var/lib", "/var/log", "/var/cache", "/var/spool",
 ]
 
 /// Names go into units, rules and file names as they are.
@@ -70,7 +70,7 @@ pub fn Names.with_dir(n: Names, dir: str) -> Names { Names { name: n.name.clone(
 
 /// Validates and normalizes `--data-dir`, rejecting relative paths, special characters, traversal,
 /// overly long systemd mount unit names, and reserved system directories.
-pub fn clean_data_dir(text: str) -> Result<str, str> {
+pub fn clean_data_dir(text: str, usual: str = "") -> Result<str, str> {
     if text == "" { return .Err("The path is empty.") }
     if !text.starts_with("/") { return .Err("The path has to start with /.") }
     let clean = if text.len() > 1 && text.ends_with("/") {
@@ -79,7 +79,11 @@ pub fn clean_data_dir(text: str) -> Result<str, str> {
     } else {
         text.clone()
     }
-    if clean == "/" || clean == "/home" { return .Err("Choose a directory below / or /home.") }
+    if clean == usual { return .Ok(clean) }
+    let shared: Vec<str> = ["/", "/home", "/var", "/mnt", "/opt", "/srv", "/media"]
+    if shared.contains(clean) {
+        return .Err("Choose a directory of its own below $clean.")
+    }
     if clean.len() > 180 { return .Err("The path is longer than 180 characters.") }
     // slice: behind the leading slash checked above.
     for part in clean[1..clean.len()].clone().split("/") {
@@ -141,6 +145,8 @@ pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 pub fn Names.root(n: Names) -> str { "${n.base()}/root" }
 /// What the last self-test found. The account writes it.
 pub fn Names.found(n: Names) -> str { "${n.base()}/state/runner/check.json" }
+pub fn Names.storage(n: Names) -> str { "${n.name}-storage.service" }
+pub fn Names.storage_file(n: Names) -> str { "/etc/systemd/system/${n.storage()}" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.

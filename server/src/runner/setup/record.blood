@@ -139,7 +139,7 @@ pub fn Part.for_person(p: Part) -> str {
         "table" => "the table \"inet ${p.name}\" of nftables (sudo nft delete table inet ${p.name})",
         // The record says that setup made it, and it does not look like that any more.
         "file" if p.is_made => "${p.name}, which setup made and which is another file now (if somebody needs it, move it away. If it is only damaged, delete it: setup writes a new one)",
-        "directory" if p.is_made => "${p.name}, which setup made and which is without its file $SIGN_FILE now (if it is still the one of the runner: echo '$COMMENT' | sudo tee ${p.name}/$SIGN_FILE. Otherwise move it away)",
+        "directory" if p.is_made => "${p.name}, which is missing its original $SIGN_FILE (check the mount and restore the original files)",
         _ => p.name.clone(),
     }
 }
@@ -159,7 +159,7 @@ pub fn parts_of(n: Names, has_ca: bool) -> Vec<Part> {
 /// The files of systemd, in the order in which they are written.
 pub fn Names.unit_files(n: Names) -> Vec<str> {
     let out = [m.file.clone() for m in n.mounts()]
-    for path in [n.slice_file(), n.jobs_file(), n.fence_file(), n.unit_file()] { out.push(path.clone()) }
+    for path in [n.storage_file(), n.slice_file(), n.jobs_file(), n.fence_file(), n.unit_file()] { out.push(path.clone()) }
     out
 }
 
@@ -178,7 +178,7 @@ pub fn with_parts(n: Names, w: Wanted) -> Wanted needs { bs.system.Programs, std
     let account = account_of(n)
     let range = range_of(n)
     for p in parts_of(n, w.has_ca) {
-        if !p.is_there() || p.name == n.fence_file() { continue }
+        if !p.is_there() || p.name == n.fence_file() || p.name == n.storage_file() { continue }
         let detail = match p.kind {
             "group" | "account" => if account is .Some(a) { if p.kind == "group" { "${a.gid}" } else { "${a.uid}:${a.gid}" } } else { continue },
             "subuid" | "subgid" => if range is .Some(r) { if r.count != RANGE { continue } else { "${r.first}:${r.count}" } } else { continue },
@@ -239,7 +239,7 @@ priv fn data_identity(path: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
-    if n.dir == "" { return }
+    if n.dir == "" || n.forget_data { return }
     for path in [n.home(), n.state()] {
         if is_there(path) && !is_directory(path) { fail foreign(path) }
     }
@@ -247,9 +247,16 @@ priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
         let staged = "$path.new"
         let found = is_there(path)
         if found && is_there(staged) { fail foreign(staged) }
-        if !found && !is_there(staged) { continue }
+        if !found && !is_there(staged) {
+            if !w.is_leaving && w.part("data", path) is .Some(p) && p.is_made { fail missing_drive(n) }
+            continue
+        }
         let current = if found { path.clone() } else { staged.clone() }
         let p = w.part("data", path) ?? fail foreign(current)
+        if !found && !p.is_made && p.detail == "" && data_identity(staged) != "" {
+            let st = std.sys.Fs.lstat(staged) catch { _ => fail foreign(staged) }
+            if st.kind == .Dir || st.len == 0 { continue }
+        }
         if p.detail == "" || p.detail != data_identity(current) { fail foreign(current) }
     }
 }
@@ -257,11 +264,14 @@ priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
 /// Nothing that setup will use may already be in a directory provided by the operator.
 /// Until the sign is in place a kill can leave only the plan and an unfinished sign.
 priv fn occupied(n: Names, first: bool) -> Vec<str> needs { std.sys.Fs } {
-    let paths = data_paths(n)
-    paths.push("${n.base()}/$SIGN_FILE")
-    let staged = staged_for("${n.base()}/$SIGN_FILE")
-    if first || !is_plain(staged) || !"$COMMENT\n".starts_with(text_of(staged)) { paths.push(staged) }
-    [path.clone() for path in paths if is_there(path)]
+    let entries = std.sys.Fs.list(n.base()) ?? return [n.base()]
+    let out: Vec<str> = []
+    for entry in entries {
+        let path = "${n.base()}/${entry.name}"
+        if !first && entry.name == staged_for(SIGN_FILE) && is_plain(path) && "$COMMENT\n".starts_with(text_of(path)) { continue }
+        out.push(path)
+    }
+    out
 }
 
 priv fn data_paths(n: Names) -> Vec<str> {
