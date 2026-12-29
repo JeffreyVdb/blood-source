@@ -320,7 +320,7 @@ priv fn attend(mut child: Child, mut output: std.bytes.Bytes, place: str, r: Rem
     }
 }
 
-/// Git writes loose refs and lock files under this prefix. Include locks while it is still running.
+/// While Git is running, a ref and its temporary lock may both be present.
 /// The exact list, with the final names and object ids, is checked again after Git exits.
 priv fn check_incoming(place: str) needs { std.sys.Fs } fails { Error } {
     let root = "${inner(place).dir}/refs/new"
@@ -335,11 +335,12 @@ priv fn check_incoming(place: str) needs { std.sys.Fs } fails { Error } {
                 if directory_bytes > TIP_BYTES || item.len() > root.len() + MAX_REF { fail Error.Mirror { reason: TOO_LONG.clone() } }
                 paths.push(item)
             } else {
+                if e.name.ends_with(".lock") { continue }
                 files += 1
                 if files > MOST_TIPS { fail Error.Mirror { reason: TOO_MANY.clone() } }
                 let length = (std.sys.Fs.stat(item) ?? continue).len
-                // The path below new/ lacks "refs/". A lock also has ".lock".
-                let name = item.len() - root.len() - 1 + if e.name.ends_with(".lock") { 0 } else { 5 }
+                // The path below new/ lacks "refs/".
+                let name = item.len() - root.len() - 1 + 5
                 bytes = std.u64.saturating_add(bytes + name + 1, length)
                 if bytes > TIP_BYTES { fail Error.Mirror { reason: TOO_LONG.clone() } }
             }
