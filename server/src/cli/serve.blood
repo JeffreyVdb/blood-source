@@ -308,7 +308,7 @@ priv fn keep_secret_key(db: bs.store.Handle, l: bs.store.Layout) needs { Machine
         return
     }
     if bs.store.key_problem(l, names) is .Some(reason) {
-        std.Log.log(.Error, "secrets", "webhooks with a secret are not sent", [.Str("reason", reason)])
+        std.Log.log(.Error, "secrets", "webhooks with a secret are not sent, and mirrors and Actions cannot use their secrets", [.Str("reason", reason)])
     }
 }
 

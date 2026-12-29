@@ -9,7 +9,7 @@
 | [Command line only](#command-line-only) | Just the `blood-source` program for a user or script, without systemd or root |
 | [Runners](#runners) | A Linux machine with Podman that runs Actions jobs |
 
-Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks and Actions.
+Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks, mirrors and Actions.
 
 ## Memory
 
