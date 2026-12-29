@@ -103,8 +103,8 @@ priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.ac
 
 priv struct Ready { key: str, refs: str, wiki: str, pages: str }
 
-priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants) needs {
-    sql.Db, std.sys.Clock,
+priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants, picture: Vec<u8>, variables: Vec<OldVariable>) needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
     let Ready { key, refs, wiki, pages } = ready
     let owner = local_owner(source, r.owner)?
@@ -114,10 +114,11 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
     let created = creation(r.created)?
     let updated = creation(r.updated)?
     let archived: Option<i64> = if r.archived { .Some(creation(r.archived_at)?) } else { .None }
+    let settings = r.options.settings ?? fail bad_input()
     let id = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,description,is_private,default_branch,
         object_format,created_at,updated_at,archived_at,is_template,has_code,has_actions,import_hold,stays_private,fork_of)
         VALUES($key,$owner,${r.target},${bs.names.key(r.target)},${r.description},${r.private},${r.branch},
-            ${r.format},$created,$updated,$archived,${r.template},1,0,1,${r.fork != 0},
+            ${r.format},$created,$updated,$archived,${r.template},${settings.code},0,1,${r.fork != 0},
             (SELECT p.id FROM import_repositories m JOIN repositories p ON p.id=m.repository_id
                 WHERE m.source=$source AND m.old_id=${r.fork} AND p.deleted_at IS NULL AND p.object_format=${r.format})) RETURNING id", .NameTaken)?
     publish_refs(id, refs)?
@@ -134,10 +135,10 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
             SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key AND sha256=${file.oid} ON CONFLICT DO NOTHING")?
         if added != 1 { fail mismatch() }
     }
-    if r.board_off || r.wiki_off {
-        let _ = bs.db.run(sql"INSERT INTO repository_settings(repository_id,has_board,has_wiki) VALUES($id,${!r.board_off},${!r.wiki_off})")?
-    }
+    if !picture.is_empty() { publish_picture(.None, .Some(id), picture, now)? }
+    publish_settings(source, r, id, rights, now)?
     publish_rights(source, r, id, owner, rights, now)?
+    publish_variables(source, r, id, owner, variables, now)?
     publish_discussion(source, r, key, id)?
     let local = local_digest(id, links, old)?
     if local == "" { fail mismatch() }
@@ -184,6 +185,9 @@ priv fn local_digest(id: i64, links: str, original: str) -> str needs { sql.Db }
         WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
     if rows.is_empty() || rows.len() > 2 { return "" }
     for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }
+    let settings = settings_digest(id)?
+    if settings == "" { return "" }
+    digest.update(std.bytes.of_str(settings))
     digest.update(std.bytes.of_str(original))
     digest.update(std.bytes.of_str(links))
     std.enc.hex_str(digest.finish())

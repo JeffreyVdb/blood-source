@@ -15,13 +15,30 @@ priv fn missing_in(table: str, fields: str) -> str needs { sql.Db } fails { sql.
     ""
 }
 
-priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
+priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error } {
     let forgejo = sql"SELECT count(*) FROM sqlite_schema WHERE name='forgejo_version'".scalar<i64>()? > 0
     let access = missing_in("repo_unit", if forgejo { "default_permissions" } else { "anonymous_access_mode everyone_access_mode" })?
     if access != "" { return access }
     let pins = if forgejo { missing_in("issue", "pin_order")? } else { missing_in("issue_pin", "id issue_id repo_id pin_order")? }
     if pins != "" { return pins }
+    if forgejo {
+        let admins = missing_in("protected_branch", "apply_to_admins")?
+        if admins != "" { return admins }
+        let hidden = missing_in("release", "hide_archive_links")?
+        if hidden != "" { return hidden }
+    }
+    if product.starts_with("Gitea 28") {
+        let published = missing_in("release", "published_unix")?
+        if published != "" { return published }
+        let owners = missing_in("protected_branch", "block_on_codeowner_reviews")?
+        if owners != "" { return owners }
+    }
     if !forgejo {
+        for columns in ["priority can_force_push enable_force_push_allowlist force_push_allowlist_user_i_ds force_push_allowlist_team_i_ds",
+            "force_push_allowlist_deploy_keys enable_bypass_allowlist bypass_allowlist_user_i_ds bypass_allowlist_team_i_ds block_admin_merge_override"] {
+            let flags = missing_in("protected_branch", columns)?
+            if flags != "" { return flags }
+        }
         let estimate = missing_in("issue", "time_estimate")?
         if estimate != "" { return estimate }
     }
@@ -29,14 +46,18 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
         let missing = missing_in(table, "")?
         if missing != "" { return missing }
     }
+    if sql"SELECT EXISTS(SELECT 1 FROM action_variable)".scalar<i64>()? != 0 {
+        let missing = missing_in("action_variable", "id repo_id owner_id name data")?
+        if missing != "" { return missing }
+    }
     for (table, fields) in [
-        ("user", "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description use_custom_avatar"),
+        ("user", "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description use_custom_avatar avatar"),
         ("user_redirect", "lower_name redirect_user_id"), ("repo_redirect", "owner_id lower_name redirect_repo_id"),
         ("team", "id org_id name description authorize includes_all_repositories"),
         ("team_repo", "org_id team_id repo_id"), ("team_unit", "org_id team_id type access_mode"), ("collaboration", "repo_id user_id mode"),
         ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
-        ("secret", "repo_id owner_id name"), ("repo_unit", "repo_id type"),
-        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id avatar original_url original_service_type"),
+        ("secret", "repo_id owner_id name"), ("repo_unit", "repo_id type config"),
+        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id avatar website original_url original_service_type"),
         ("issue", "id repo_id is_pull is_closed poster_id index name content milestone_id deadline_unix created_unix updated_unix closed_unix is_locked original_author"),
         ("issue_index", "group_id max_index"),
         ("pull_request", "id issue_id has_merged merge_base merged_commit_id head_repo_id base_repo_id head_branch base_branch merger_id merged_unix allow_maintainer_edit"),
@@ -57,8 +78,15 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
         ("tracked_time", "id issue_id user_id time deleted created_unix"),
         ("reaction", "id issue_id comment_id user_id type created_unix original_author"),
         ("commit_status", "id repo_id state sha context description creator_id created_unix target_url"),
-        ("release", "id repo_id is_tag is_draft tag_name"), ("protected_branch", "id repo_id branch_name require_signed_commits"),
-        ("protected_tag", "id repo_id name_pattern"),
+        ("release", "id repo_id publisher_id tag_name original_author target title sha1 note is_tag is_draft is_prerelease created_unix"), ("protected_branch", "id repo_id branch_name require_signed_commits can_push enable_whitelist enable_merge_whitelist enable_status_check status_check_contexts"),
+        ("protected_branch", "enable_approvals_whitelist required_approvals block_on_rejected_reviews block_on_official_review_requests block_on_outdated_branch dismiss_stale_approvals ignore_stale_approvals"),
+        ("protected_branch", "whitelist_user_i_ds whitelist_team_i_ds whitelist_deploy_keys merge_whitelist_user_i_ds merge_whitelist_team_i_ds"),
+        ("protected_branch", "approvals_whitelist_user_i_ds approvals_whitelist_team_i_ds"),
+        ("protected_branch", "protected_file_patterns unprotected_file_patterns created_unix updated_unix"),
+        ("webhook", "id repo_id owner_id is_system_webhook http_method content_type events type created_unix updated_unix"),
+        ("deploy_key", "id key_id repo_id name mode created_unix"), ("public_key", "id type content"),
+        ("topic", "id name"), ("repo_topic", "repo_id topic_id"), ("mirror", "repo_id"), ("push_mirror", "repo_id"),
+        ("protected_tag", "id repo_id name_pattern allowlist_user_i_ds allowlist_team_i_ds created_unix updated_unix"),
         ("lfs_meta_object", "repository_id oid size"),
     ] {
         let missing = missing_in(table, fields)?
@@ -118,7 +146,7 @@ priv fn old_version() -> Result<str, str> needs { sql.Db } fails { sql.Error } {
 }
 
 @derive(sql.Row)
-priv struct OldPerson { id: i64, name: str, kind: i64, created: i64, updated: i64, title: str, description: str }
+priv struct OldPerson { id: i64, was_public: bool, name: str, kind: i64, created: i64, updated: i64, title: str, description: str }
 
 @derive(sql.Row)
 priv struct OldProject {
@@ -130,6 +158,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
     let people = sql"SELECT CASE WHEN typeof(id)='integer' THEN id ELSE -1 END AS id,
         CASE WHEN typeof(name)='text' AND length(CAST(name AS blob)) <= 256
             AND instr(name,char(0))=0 AND name NOT GLOB '*[^a-zA-Z0-9._-]*' THEN name ELSE '' END AS name,
+        CASE WHEN type=1 AND visibility=0 THEN 1 ELSE 0 END AS was_public,
         CASE WHEN typeof(type)='integer' THEN type ELSE -1 END AS kind,
         CASE WHEN typeof(created_unix)='integer' THEN created_unix ELSE 0 END AS created,
         CASE WHEN type=1 AND typeof(updated_unix)='integer' THEN updated_unix ELSE 0 END AS updated,
@@ -149,6 +178,9 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             import_problem(mut plan, "Account ${p.id} needs a supported name and kind.")
             "Review manually"
         } else if p.kind == 0 { "Keep as a name unless explicitly joined" } else { "Review organisation visibility and rights" }
+        if p.was_public {
+            plan.changes.push("${bs.system.visible_line(p.name)}: public organisation imported privately. Its owner can set visibility to public with PATCH /api/v1/orgs/{org} under the new name.")
+        }
         plan.accounts.push(OldAccount { id: p.id, name: bs.system.visible_line(p.name), kind, decision,
             created: p.created, updated: p.updated, title: p.title.clone(), description: p.description.clone() })
     }
@@ -238,9 +270,16 @@ priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error }
     for (kind, table) in count_tables() {
         plan.counts.push(ImportCount { kind: kind.clone(), count: sql"SELECT count(*) FROM ${sql.ident(table)}".scalar<i64>()? })
     }
+    let variables = sql"SELECT count(*) FROM action_variable".scalar<i64>()?
+    if variables > 10000 { fail sql.Error.Internal }
+    if variables > 0 {
+        let other = sql"SELECT count(*) FROM action_variable WHERE owner_id IS NOT 0 OR repo_id IS NULL OR repo_id<=0".scalar<i64>()?
+        plan.counts.push(ImportCount { kind: "Site and account variables", count: other })
+    }
     let parts: Vec<(str, sql.Query)> = [
         ("Read markers", sql"SELECT count(*) FROM issue_user WHERE is_read=1"),
         ("Mention markers", sql"SELECT count(*) FROM issue_user WHERE is_mentioned=1"),
+        ("Site and account webhooks", sql"SELECT count(*) FROM webhook WHERE repo_id=0 OR is_system_webhook=1"),
         ("Repository origins", sql"SELECT count(*) FROM repository WHERE original_service_type!=0 OR length(cast(original_url AS blob))>0"),
         ("Account pictures", sql"SELECT count(*) FROM user WHERE use_custom_avatar=1"),
         ("Repository pictures", sql"SELECT count(*) FROM repository WHERE avatar!=''"),

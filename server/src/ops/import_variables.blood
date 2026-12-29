@@ -1,0 +1,128 @@
+/// Values travel only on the local operator socket. Before sending, check
+/// the reviewed names and digest. Verify the readers again in publication.
+namespace bs.ops
+
+@derive(std.Json)
+priv struct OldVariable { name: str, value: str, description: str }
+
+@derive(sql.Row)
+priv struct VariableRow { id: i64, name: str, data: Option<str>, description: Option<str> }
+
+@derive(Copy, sql.Row)
+priv struct Reader { id: i64 }
+
+priv fn read_variables(id: i64, mut losses: Vec<str>) -> Vec<OldVariable> needs { sql.Db } fails { sql.Error } {
+    let values: Vec<OldVariable> = []
+    let description = if missing_in("action_variable", "description")? == "" {
+        sql"CASE WHEN description IS NULL THEN '' WHEN typeof(description)='text' AND instr(description,char(0))=0
+            AND length(cast(description AS blob))<=65536 THEN description END"
+    } else { sql"''" }
+    let size: i64 = 0
+    let after: i64 = 0
+    loop {
+        let page = sql"SELECT id,$description AS description,CASE WHEN typeof(name)='text' AND instr(name,char(0))=0 THEN substr(name,1,257) ELSE '' END AS name,
+            CASE WHEN typeof(data)='text' AND length(cast(data AS blob))<=${bs.values.MOST_VALUE.to_i64()} AND instr(data,char(0))=0 THEN data END AS data
+            FROM action_variable WHERE owner_id=0 AND repo_id=$id AND id>$after ORDER BY id LIMIT 16".query_as<VariableRow>()?
+        for v in page {
+            if v.id <= after { fail sql.Error.Internal }
+            after = v.id
+            let name = std.text.ascii_upper_str(v.name)
+            let reason = "Actions variable ${bs.system.visible_line(v.name)} (${v.id}): invalid, duplicate or over the limit. Left out."
+            let .Some(value) = v.data else { losses.push(reason); continue }
+            if !bs.values.is_name(name) || values.len() >= bs.values.MOST_VALUES || values.any({ x => x.name == name })
+                || value.len().to_i64() > bs.values.MOST_TOGETHER - size { losses.push(reason); continue }
+            size += value.len().to_i64()
+            let text = ""
+            if v.description is .Some(d) && (try bs.values.checked_description(d)) is .Ok(valid) { text = valid.clone() }
+            else { losses.push("Actions variable $name: invalid or overlong description omitted.") }
+            values.push(OldVariable { name, value: value.clone(), description: text })
+        }
+        if page.len() < 16 { break }
+    }
+    values
+}
+
+priv fn variable_options(r: OldRepository, mut o: Options) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM action_variable".scalar<i64>()? == 0 { return }
+    let values = read_variables(r.id, mut o.losses)?
+    if values.is_empty() { return }
+    o.variables = [v.name.clone() for v in values]
+    o.variable_digest = fingerprint(std.json.encode(values))
+    // Gitea releases with the same database version disagreed on
+    // repository administrators. Use only readers common to both.
+    let readers = sql"SELECT id FROM user WHERE type=0 AND is_active=1 AND prohibit_login=0 AND is_restricted=0
+        AND (is_admin=1 OR id=${r.owner} OR id IN (SELECT u.uid FROM team_user u JOIN team t ON t.id=u.team_id
+            WHERE t.authorize=4 AND t.org_id=${r.owner} AND u.org_id=t.org_id)) ORDER BY id LIMIT 10001".query_as<Reader>()?
+    if readers.len() > 10000 { fail sql.Error.Internal }
+    o.readers = [a.id for a in readers]
+}
+
+priv fn variable_refusal(r: OldRepository, accounts: Vec<OldAccount>, owner: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let readers: std.Set<i64> = std.Set.new()
+    for person in r.options.readers { readers.insert(person) }
+    let joined: std.Set<i64> = std.Set.new()
+    let approved: i64 = 0
+    for a in accounts {
+        if a.id == r.owner { approved = a.owner_id }
+        if a.joined_id > 0 && readers.contains(a.id) { joined.insert(a.joined_id) }
+    }
+    if !joined.contains(approved) { return "The selected owner has no qualifying join." }
+    for g in r.grants {
+        if g.team == 0 && g.level == 3 && !readers.contains(g.person) {
+            return "Source user ${g.person} would have repository administration here without verified access to these variables."
+        }
+    }
+    let local = sql"SELECT id FROM accounts WHERE is_admin=1 AND deleted_at IS NULL
+        UNION SELECT account_id FROM organisation_members WHERE organisation_id=$owner AND role='owner' LIMIT 10001".query_as<Reader>()?
+    if local.len() > 10000 { return "Too many administrators to check." }
+    for a in local { if !joined.contains(a.id) { return "Local administrator or organisation owner ${a.id} has no qualifying join." } }
+    ""
+}
+
+priv fn variable_message(r: OldRepository) -> str needs { sql.Db } fails { Error } {
+    let losses: Vec<str> = []
+    let values = read_variables(r.id, mut losses) catch { _ => fail cannot_send() }
+    let message = std.json.encode(values)
+    if fingerprint(message) != r.options.variable_digest { fail cannot_send() }
+    message
+}
+
+priv fn receive_variables(s: bs.link.Stream, r: OldRepository) -> Vec<OldVariable> needs { bs.link.Wire } fails { bs.link.NotNow } {
+    if !r.copy_variables { return [] }
+    let message = note_from(s, IMPORT_MESSAGE)? ?? fail bad_input()
+    if fingerprint(message) != r.options.variable_digest { fail bad_input() }
+    let values = std.json.decode<Vec<OldVariable>>(message) catch { _ => fail bad_input() }
+    if values.len() > bs.values.MOST_VALUES || values.len() != r.options.variables.len() { fail bad_input() }
+    let size: i64 = 0
+    for i in 0..values.len() {
+        let v = values[i]
+        if v.name != r.options.variables[i] || !bs.values.is_name(v.name) || v.name != std.text.ascii_upper_str(v.name)
+            || v.value.len() > bs.values.MOST_VALUE || v.value.contains("\0") { fail bad_input() }
+        let checked = bs.values.checked_description(v.description) catch { _ => fail bad_input() }
+        if checked != v.description { fail bad_input() }
+        size += v.value.len().to_i64()
+    }
+    if size > bs.values.MOST_TOGETHER { fail bad_input() }
+    values
+}
+
+priv fn publish_variables(source: str, r: OldRepository, id: i64, owner: i64, values: Vec<OldVariable>, now: i64) needs {
+    sql.Db,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    if values.is_empty() { return }
+    // Only explicit joins count. Recheck all current administrators after
+    // grants have been written, while nobody else can change membership.
+    let readers = std.json.encode(r.options.readers)
+    if bs.db.number(sql"WITH actual AS (
+            SELECT id FROM accounts WHERE (is_admin=1 OR (kind='person' AND id=$owner)) AND deleted_at IS NULL
+            UNION SELECT account_id FROM organisation_members WHERE organisation_id=$owner AND role='owner'
+            UNION SELECT account_id FROM collaborators WHERE repository_id=$id AND permission='admin')
+        SELECT count(*) FROM actual WHERE id NOT IN (SELECT account_id FROM import_accounts
+            WHERE source=$source AND kind='person' AND account_id IS NOT NULL AND old_id IN (SELECT value FROM json_each($readers)))")? > 0 {
+        fail decline("Actions variable readers changed. Make a new plan.")
+    }
+    for v in values {
+        let _ = bs.db.run(sql"INSERT INTO action_values(repository_id,kind,name,value,description,created_at,updated_at)
+            VALUES($id,'variable',${v.name},${v.value},${v.description},$now,$now)")?
+    }
+}

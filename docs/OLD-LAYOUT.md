@@ -25,8 +25,10 @@ see also [Forgejo's settings](https://forgejo.org/docs/latest/admin/config-cheat
 `--save` refreshes four small JSON files next to the script. They contain selected
 values and counts for these examples, under the MIT licence of Blood Source.
 They include synthetic discussion texts, short patch excerpts and commit
-ids. The selection excludes credentials, hashes of passwords, email addresses,
-settings, Git objects and every value of a secret. The UUIDs of our uploads change on
+ids, repository switches, event selections and the public part of a new
+test deploy key with a made-up comment. The selection excludes credentials,
+password hashes, account email fields, server configuration, Git objects and
+every secret value. The UUIDs of our uploads change on
 each run. Background work can change such counts as watches and schedules.
 These examples are observations, insufficient to reconstruct a server.
 
@@ -298,6 +300,27 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
 * A tag alone can produce a `release` row with `is_tag` set. The actual
   releases had it clear. Check tag_name, title, note, publisher, target,
   commit, is_draft and is_prerelease. Our v2 was a draft and a pre-release.
+  Publisher and commit are publisher_id and sha1. All four stored
+  created_unix. Only Gitea 28 had published_unix. Only Forgejo had
+  hide_archive_links. Release files join by release.id, not tag name.
+* I uploaded a generated PNG for Ada and Red.Cell and compared the
+  directory entries with user.avatar and repository.avatar. The complete
+  hex name, without extension or subdirectory, is the file name. Check
+  use_custom_avatar on user. The organisation also had a picture.
+* I compared the switches returned over HTTP with repo_unit.config.
+  Type 2 contained EnableDependencies, EnableTimetracker and
+  AllowOnlyContributorsToTrackTime. Type 3 contained the allowed merge
+  methods, DefaultMergeStyle and DefaultUpdateStyle. A missing unit
+  differs from a present unit with no options. Topic links use
+  repo_topic.topic_id and topic.id.
+* In the signed main rule, protected_branch.branch_name was main,
+  required_approvals and require_signed_commits were 1 and can_push was 0.
+  The tag rule stored v* in name_pattern and [1] as JSON text in
+  allowlist_user_i_ds. The team list was the text null.
+  Our read-only deployment key had deploy_key.mode 1 with key_id
+  pointing to public_key.id of type 2. The disabled push hook had
+  http_method POST and content_type 1. Its events JSON contained a
+  branch_filter and an events object with individual switches.
 * The three `attachment` rows named an issue, a comment and a release.
   Look at repo_id, issue_id, comment_id and release_id, with zero for an
   absent relation. For UUID `ab…` the local file was
@@ -316,3 +339,68 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   `package_version`. No runner or package registry client took part.
   These experiments do not establish layouts for external storage,
   non-SQLite databases, federation or older upgrades.
+
+## Actions variables
+
+I used four more local containers of the versions above. Bo created a
+private repository. Through `POST /api/v1/repos/Bo/Maple/actions/variables/SAMPLE`
+I supplied a made-up name and value. I checked for that value in
+`GET /api/v1/repos/Bo/Maple/actions/variables` under each account, then
+repeated with Cy added through the collaborators API as an administrator
+(`collaboration.mode` 3). In a separate run Bo created the repository in a
+private organisation Bo owned. I checked the corresponding organisation
+repository path the same way.
+
+| Reader | Forgejo 17.0.5 and 16.0.7 | Gitea 28.5.0 | Gitea 1.27.3 |
+|---|---|---|---|
+| Owner, organisation owner or site administrator | value | value | value |
+| Repository administrator | 403 | value | 403 |
+| Unrelated person | 404 | 404 | 404 |
+
+I repeated the personal repository trial on Gitea 28.0.0 through
+28.4.0. The owner and site administrator could read the value throughout.
+The repository administrator got 403 through 28.3.0 and could read the
+value from 28.4.0. Database version 358 covers both results.
+
+All four stored the repository variable as text in `action_variable.data`
+with `owner_id` zero, `repo_id` the repository number and `name` the variable
+name. Gitea 28 also had a description column. The organisation owner
+was a member of its team with `authorize` 4. These checks cover direct API
+access. No runner took part. Avoid printing values or dumping the table.
+
+## What the protection rules allowed
+
+On each of the four versions above I made a separate repository on a
+fresh server, read its /swagger.v1.json, set rules through the API and
+pushed over HTTP as a writer. I compared the result with the rule read
+back through the API and the corresponding row of protected_branch or
+protected_tag. These observations concern the forms tried here.
+
+* With pushes off for `release/*`, a writer could update release/deep/a
+  but could not update release/a. A later rule for `**` covered both
+  a single name and a name containing slashes. When it allowed pushes,
+  release/a still took the first rule. An exact release/exact allowing
+  pushes, created after the first pattern, won on both Forgejo versions.
+  On both Gitea versions the earlier pattern had a smaller priority and
+  won. The API returned that priority. Forgejo had no priority column.
+* With enable_push and an enabled push list, whitelist_user_i_ds stored
+  [2] for Bo. Other lists used the same JSON text convention, with a
+  team number in whitelist_team_i_ds for Readers. The API field for the
+  list of approvers was approvals_whitelist_username, singular, taking
+  an array. A force push back to a parent succeeded for the listed
+  writer on both Giteas. Neither Forgejo offered force push options.
+* I tried to force a merge with two approvals outstanding as a repository
+  administrator without site rights. All four refused when apply_to_admins
+  (Forgejo) or block_admin_merge_override (Gitea) was set and allowed it
+  with the default. With the block and an explicit bypass for that person
+  both Giteas allowed the merge. A separate site administrator on Forgejo
+  could override even with apply_to_admins set.
+* I tried both protected and unprotected paths. `docs/*` matched
+  docs/first but did not match docs/deep/second. `docs/**` matched the
+  latter. For a required status, `build/*` accepted a success on either
+  build/example or build/deep/example. A success only on other did not
+  suffice. A matching failure, even in a subdirectory and alongside a
+  matching success, stopped the merge. `build/**` accepted the deep name.
+* A tag rule `v*` excluded the writer even on v/a. In two overlapping
+  pairs of tag rules I put the writer on the exact name in one pair and
+  on the wildcard in the other. Both allowed the matching exact name.

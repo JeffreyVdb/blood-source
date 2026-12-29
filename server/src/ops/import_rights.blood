@@ -2,7 +2,9 @@
 /// individual repositories. An old blanket grant cannot cover future work.
 namespace bs.ops
 
-priv fn choose_rights(mut plan: ImportPlan) {
+priv fn choose_rights(mut plan: ImportPlan) fails { Error } {
+    let rules = rule_people(plan)
+    let used: u64 = 0
     let people: std.Set<i64> = std.Set.new()
     let teams: std.Map<i64, i64> = std.Map.new()
     let names: std.Map<i64, str> = std.Map.new()
@@ -29,12 +31,13 @@ priv fn choose_rights(mut plan: ImportPlan) {
             plan.losses.push("Team ${u.team}, unit ${u.part}: permission ${u.level} omitted without --with-rights.")
             continue
         }
-        if u.part<1 || u.part>10 || u.part==6 || u.part==7 || u.level<0 || u.level>3 {
+        if u.part < 1 || u.part > 10 || u.part == 6 || u.part == 7 || u.level < 0 || u.level > 3 {
             plan.losses.push("Team ${u.team}, unit ${u.part}: unsupported right, no grant.")
         } else if u.level == 3 { plan.losses.push("Team ${u.team}, unit ${u.part}: using write for admin.") }
     }
     for i in 0..plan.repositories.len() {
         let r = plan.repositories[i].clone()
+        choose_exceptions(mut r, rules, plan.choices.with_rights, mut plan.losses, mut used)?
         let grants: Vec<OldGrant> = []
         let skipped: u64 = 0
         for g in r.grants {
@@ -51,7 +54,8 @@ priv fn choose_rights(mut plan: ImportPlan) {
             grants.push(g)
         }
         if skipped > 0 { plan.losses.push("${r.name}: $skipped repository grants omitted without --with-rights.") }
-        plan.repositories[i].grants = grants
+        r.grants = grants
+        plan.repositories[i] = r
     }
 }
 
@@ -70,7 +74,7 @@ priv fn approved_rights(begin: Introduction) -> Grants fails { bs.link.NotNow } 
     for u in begin.roster.units {
         if grants.teams.lookup(u.team) != .Some(u.org) || u.part < 1 || u.part > 10 { continue }
         if !seen.insert("${u.team}/${u.part}") { fail bad_input() }
-        let levels: Vec<i64> = grants.levels.lookup(u.team) ?? [0,0,0,0,0,0,0,0,0,0,0]
+        let levels: Vec<i64> = grants.levels.lookup(u.team) ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         if u.level >= 1 && u.level <= 3 { levels[u.part.to_u64()] = std.num.min(u.level, 2) }
         grants.levels.insert(u.team, levels)
     }
@@ -91,7 +95,7 @@ priv fn team_state(team: i64) -> str needs { sql.Db } fails { bs.accounts.Proble
 priv fn publish_rights(source: str, r: OldRepository, id: i64, owner: i64, rights: Grants, now: i64) needs {
     sql.Db,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
-    if r.grants.len()>10000 { fail bad_input() }
+    if r.grants.len() > 10000 { fail bad_input() }
     for grant in r.grants {
         if grant.team == 0 {
             let person = rights.people.lookup(grant.person) ?? fail bad_input()
@@ -106,7 +110,7 @@ priv fn publish_rights(source: str, r: OldRepository, id: i64, owner: i64, right
             WHERE m.source=$source AND m.old_id=${grant.team} AND t.organisation_id=$owner")? else { fail mismatch() }
         let team = saved.id
         if saved.digest != team_state(team)? { fail mismatch() }
-        let p: Vec<i64> = rights.levels.lookup(grant.team) ?? [0,0,0,0,0,0,0,0,0,0,0]
+        let p: Vec<i64> = rights.levels.lookup(grant.team) ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         let _ = bs.db.run(sql"UPDATE teams SET code=${p[1]},issues=${p[2]},merges=${p[3]},releases=${p[4]},wiki=${p[5]},
             projects=${p[8]},packages=${p[9]},actions=${p[10]} WHERE id=$team")?
         let _ = bs.db.run(sql"INSERT INTO team_repositories(team_id,repository_id,created_at) VALUES($team,$id,$now)")?
