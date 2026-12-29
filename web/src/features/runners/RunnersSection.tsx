@@ -3,7 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import * as t from '#texts/runners';
 import { change } from '../../api/page';
 import { readText } from '../../api/session';
-import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
+import type { Machine, Machines, Queue, RunnersData } from '../../api/shapes-actions';
 import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
@@ -129,7 +129,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
       </Part>
       <Part title={t.add} about={t.addAbout({ version: props.data.machines.version })}>
         <Show when={!isArchived()} fallback={<NotOffered>{t.archived}</NotOffered>}>
-          <Add place={place()} site={props.data.machines.site} />
+          <Add place={place()} machines={props.data.machines} />
         </Show>
       </Part>
       <Show when={props.data.queue}>{(queue) => <Queued queue={queue()} />}</Show>
@@ -328,8 +328,8 @@ function Stands(props: { of: Machine }) {
 /** Assumes blood-source is installed on PATH; standalone installs use <data-dir>/program/blood-source. */
 const REMOVE = 'sudo blood-source runner remove';
 
-/** Lets people pick resources, mints a one-time code, and shows the command live. */
-function Add(props: { place: Place; site: string }) {
+/** Paste the code at the prompt so it stays out of shell history and process lists. */
+function Add(props: { place: Place; machines: Machines }) {
   const { run, busy, error } = createAct();
   const [values, setValues] = createSignal<SetupValues>(defaultSetupValues('add'));
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
@@ -339,8 +339,12 @@ function Add(props: { place: Place; site: string }) {
 
   const errors = () => validateSetup(values(), 'add');
   const invalid = () => hasErrors(errors());
-  const site = () => new URL(props.site || window.location.origin);
-  const local = () => ['localhost', '127.0.0.1', '[::1]'].includes(site().hostname);
+  const command = () =>
+    buildAddCommand(
+      props.machines.site ?? window.location.origin,
+      props.machines.has_release_key,
+      values(),
+    );
 
   const make = () => {
     const first = firstErrorField(errors());
@@ -364,10 +368,7 @@ function Add(props: { place: Place; site: string }) {
     error() || ((showErrors() || Boolean(code())) && invalid() ? t.fixOptions : undefined);
 
   return (
-    <Show
-      when={site().protocol === 'https:' || local()}
-      fallback={<NotOffered>{t.needHttps}</NotOffered>}
-    >
+    <Show when={command()} fallback={<NotOffered>{t.needHttps}</NotOffered>}>
       <div class="runner-add">
         <SetupOptions
           mode="add"
@@ -385,7 +386,7 @@ function Add(props: { place: Place; site: string }) {
               <ShownOnce
                 title={t.pasteThis}
                 about={t.pasteAbout}
-                text={buildAddCommand(site().origin, local(), values())}
+                text={command() ?? ''}
                 copy={t.copyCommand}
               />
               <div class="shown-once-line">

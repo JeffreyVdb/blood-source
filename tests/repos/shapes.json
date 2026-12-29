@@ -38,12 +38,15 @@
     "RepoCollaboratorPermission": {"permission": "string", "role_name": "string", "user": "User"},
     "User": {"active": "boolean", "avatar_url": "string", "created": "string", "description": "string", "email": "string", "followers_count": "integer", "following_count": "integer", "full_name": "string", "html_url": "string", "id": "integer", "is_admin": "boolean", "language": "string", "last_login": "string", "location": "string", "login": "string", "login_name": "string", "prohibit_login": "boolean", "pronouns": "string", "restricted": "boolean", "source_id": "integer", "starred_repos_count": "integer", "visibility": "string", "website": "string", "type": "string"},
     "TopicName": {"topics": ["string"]},
+    "ExternalTracker": {"external_tracker_format": "string", "external_tracker_regexp_pattern": "string", "external_tracker_style": "string", "external_tracker_url": "string"},
     "InternalTracker": {"allow_only_contributors_to_track_time": "boolean", "creation_restriction": "string", "enable_issue_dependencies": "boolean", "enable_time_tracker": "boolean"},
     "Issue": {"assets": ["Attachment"], "assignee": "User", "assignees": ["User"], "body": "string", "closed_at": "string", "comments": "integer", "content_version": "integer", "created_at": "string", "due_date": "string", "html_url": "string", "id": "integer", "is_locked": "boolean", "labels": ["Label"], "milestone": "Milestone", "number": "integer", "original_author": "string", "original_author_id": "integer", "pin_order": "integer", "projects": ["Project"], "pull_request": "PullRequestMeta", "ref": "string", "repository": "RepositoryMeta", "state": "string", "time_estimate": "integer", "title": "string", "updated_at": "string", "url": "string", "user": "User"},
     "PullRequestMeta": {"draft": "boolean", "html_url": "string", "merged": "boolean", "merged_at": "string"},
     "RepositoryMeta": {"full_name": "string", "id": "integer", "name": "string", "owner": "string"},
     "Comment": {"assets": ["Attachment"], "body": "string", "created_at": "string", "html_url": "string", "id": "integer", "issue_url": "string", "original_author": "string", "original_author_id": "integer", "pull_request_url": "string", "updated_at": "string", "user": "User"},
     "TimelineComment": {"assignee": "User", "assignee_team": "Team", "body": "string", "created_at": "string", "dependent_issue": "Issue", "html_url": "string", "id": "integer", "issue_url": "string", "label": "Label", "milestone": "Milestone", "new_ref": "string", "new_title": "string", "old_milestone": "Milestone", "old_project_id": "integer", "old_ref": "string", "old_title": "string", "project_id": "integer", "pull_request_url": "string", "ref_action": "string", "ref_comment": "Comment", "ref_commit_sha": "string", "ref_issue": "Issue", "removed_assignee": "boolean", "resolve_doer": "User", "review_id": "integer", "tracked_time": "TrackedTime", "type": "string", "updated_at": "string", "user": "User"},
+    "TrackedTime": {"created": "string", "id": "integer", "issue": "Issue", "issue_id": "integer", "time": "integer", "user_id": "integer", "user_name": "string"},
+    "StopWatch": {"created": "string", "duration": "string", "issue_index": "integer", "issue_title": "string", "repo_name": "string", "repo_owner_name": "string", "seconds": "integer"},
     "Attachment": {"browser_download_url": "string", "created_at": "string", "download_count": "integer", "id": "integer", "name": "string", "size": "integer", "type": "string", "uuid": "string"},
     "Label": {"color": "string", "description": "string", "exclusive": "boolean", "id": "integer", "is_archived": "boolean", "name": "string", "url": "string"},
     "Milestone": {"closed_at": "string", "closed_issues": "integer", "created_at": "string", "description": "string", "due_on": "string", "id": "integer", "open_issues": "integer", "state": "string", "title": "string", "updated_at": "string"},
@@ -66,6 +69,10 @@
     "ActionJobsResponse": {"jobs": ["ActionJob"], "total_count": "integer"},
     "ActionStep": {"completed_at": "string", "conclusion": "string", "name": "string", "number": "integer", "started": "string", "started_at": "string", "status": "string", "stopped": "string"},
     "ActionWorkflow": {"badge_url": "string", "created_at": "string", "deleted_at": "string", "html_url": "string", "id": "string", "name": "string", "path": "string", "state": "string", "updated_at": "string", "url": "string"},
-    "ActionWorkflowResponse": {"total_count": "integer", "workflows": ["ActionWorkflow"]}
+    "ActionWorkflowResponse": {"total_count": "integer", "workflows": ["ActionWorkflow"]},
+    "Release": {"archive_download_count": "TagArchiveDownloadCount", "assets": ["Attachment"], "author": "User", "body": "string", "created_at": "string", "draft": "boolean", "hide_archive_links": "boolean", "html_url": "string", "id": "integer", "name": "string", "prerelease": "boolean", "published_at": "string", "tag_name": "string", "tarball_url": "string", "target_commitish": "string", "upload_url": "string", "url": "string", "zipball_url": "string"},
+    "TagArchiveDownloadCount": {"tar_gz": "integer", "zip": "integer"},
+    "TopicName": {"topics": ["string"]},
+    "TopicResponse": {"created": "string", "id": "integer", "repo_count": "integer", "topic_name": "string", "updated": "string"}
   }
 }

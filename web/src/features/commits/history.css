@@ -114,6 +114,16 @@
   min-width: 0;
   color: var(--muted);
 }
+.commit-author {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+.commit-signed {
+  display: flex;
+  flex: none;
+}
 .commit-who .author {
   color: var(--ink);
   font-weight: 500;

@@ -22,10 +22,14 @@ pub struct Event {
 
 /// Writes down that something happened, and answers its number. Call it in the transaction of the
 /// change itself, so that one is never there without the other.
+///
+/// What happens to the wiki of a repository gets `wiki.` in front, such as `wiki.push`. So nobody who follows pushes takes one to
+/// a wiki for a push to a repository: it starts no workflow and closes no issue. Webhooks have an event of their own for it.
 pub fn record(kind: str, repository: Option<i64>, account: Option<i64>, push: Option<i64>, detail: str) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = std.sys.Clock.wall().ns / 1_000_000
     sql"INSERT INTO events (kind, repository_id, account_id, push_id, happened_at, detail)
-        VALUES ($kind, $repository, $account, $push, $now, $detail) RETURNING id AS n".returning_one<Number>()?.n
+        VALUES (CASE WHEN EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND wiki_of IS NOT NULL) THEN 'wiki.' || $kind ELSE $kind END,
+            $repository, $account, $push, $now, $detail) RETURNING id AS n".returning_one<Number>()?.n
 }
 
 @derive(Copy, sql.Row)

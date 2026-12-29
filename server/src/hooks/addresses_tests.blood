@@ -41,6 +41,7 @@ test "addresses of webhooks" {
 }
 
 test "events by their name, their group, and all reviews" {
+    assert is_wanted(["wiki"], "wiki") && !is_wanted(["push"], "wiki")
     assert is_wanted(["push"], "push") && !is_wanted(["push"], "create") && !is_wanted([], "push")
     assert is_wanted(["issues"], "issue_label") && is_wanted(["issue_label"], "issue_label") && !is_wanted(["issue_label"], "issues")
     assert is_wanted(["pull_request"], "pull_request_sync") && is_wanted(["pull_request"], "pull_request_review_approved")
@@ -50,7 +51,7 @@ test "events by their name, their group, and all reviews" {
     for e in ["pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment"] { assert is_wanted(["pull_request_review"], e) }
     assert !is_wanted(["pull_request_review"], "pull_request_review_request") && !is_wanted(["pull_request_comment"], "pull_request_review_comment")
     for t in TYPES { assert is_event(t) && (["pull_request_review", "issues_only", "pull_request_only"].any({ only => only == t }) || is_wanted([t.clone()], t)) }
-    assert !is_event("wiki") && !is_event("pull_request_approved") && !is_event("")
+    assert !is_event("package") && !is_event("pull_request_approved") && !is_event("")
 }
 
 test "what an answer says that a webhook asked for" {

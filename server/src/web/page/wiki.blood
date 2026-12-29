@@ -1,0 +1,214 @@
+/// The pages of a wiki. All of them have the same answer, [[Answer]], and `view` says what it is about. docs/WEB.md has the
+/// addresses, which are those of Forgejo and Gitea.
+namespace bs.web.page.wiki
+
+priv const HOME: u32 = 1
+priv const PAGE: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/wiki", HOME),
+        bs.web.page.page_at("/{owner}/{repo}/wiki/*rest", PAGE),
+    ]
+}
+
+/// The list beside a page names so many. `/wiki/_pages` has all.
+priv const MOST_BESIDE: u64 = 500
+
+@derive(std.Json)
+priv struct Title { title: str, link: str }
+
+/// A page with who changed it last, for the list of all.
+@derive(std.Json)
+priv struct Listed { title: str, link: str, last: Option<bs.web.page.CommitLine> }
+
+/// The page itself.
+@derive(std.Json)
+priv struct Shape {
+    title: str,
+    /// How its address ends.
+    link: str,
+    /// Its text, for whoever changes it.
+    sha: str,
+    size: u64,
+    /// `None` if it is too large to be shown, or no text.
+    html: Option<str>,
+    last: Option<bs.web.page.CommitLine>,
+}
+
+/// A commit that changed a page, and how its address ended then.
+@derive(std.Json)
+priv struct Past { @std.Json(flatten) line: bs.web.page.CommitLine, link: str }
+
+@derive(std.Json)
+priv struct History { commits: Vec<Past>, next: Option<u64>, complete: bool }
+
+@derive(std.Json)
+priv struct Answer {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    /// `page`, `pages`, `history`, `edit`, `new`, `file` for a file that is no page, `missing`, or `empty` if there are no pages at all.
+    view: str,
+    /// What the address asks for, as a title.
+    name: str,
+    may_write: bool,
+    clone_http: str,
+    clone_ssh: str,
+    /// Set if this is an earlier version: its commit.
+    @std.Json(omit_empty)
+    at: Option<str>,
+    @std.Json(omit_empty)
+    shown: Option<Shape>,
+    /// The text of the page, to be changed.
+    @std.Json(omit_empty)
+    text: Option<str>,
+    @std.Json(omit_empty)
+    history: Option<History>,
+    @std.Json(omit_empty)
+    list: Option<Vec<Listed>>,
+    /// The first pages by name, and how many there are.
+    titles: Vec<Title>,
+    total: u64,
+    @std.Json(omit_empty)
+    sidebar: Option<str>,
+    @std.Json(omit_empty)
+    footer: Option<str>,
+    @std.Json(omit_empty)
+    images: Vec<bs.browse.Image>,
+    /// How the address of the file ends, behind `/wiki/raw/`.
+    @std.Json(omit_empty)
+    file: Option<str>,
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadWiki)?
+    let raw = if id == HOME { "" } else { call.request().param(2) ?? "" }
+    let name = (try std.bytes.to_str(bs.web.unescape(raw))).ok() ?? fail bs.web.missing()
+    let view: str = match (name, call.query("action") ?? "") {
+        ("_pages", _) | (_, "_pages") => "pages",
+        ("_new", _) | (_, "_new") => "new",
+        (_, "_edit") => "edit",
+        (_, "_revision") => "history",
+        _ => "page",
+    }
+    if name == "_pages" || name == "_new" { name = "" }
+    let may_write = s.at.may(.WriteWiki)
+    if (view == "new" || view == "edit") && !may_write {
+        // The same answer that saving would give.
+        let _ = bs.web.repository_at(call, .WriteWiki)?
+    }
+    let site = bs.web.site_url(call)
+    let answer = Answer {
+        page: "wiki", repo: s.repo, view: view.clone(), name: "", may_write, clone_http: "${bs.web.page_url(site, s.at.it)}.wiki.git",
+        clone_ssh: bs.web.ssh_url(site, bs.repositories.Repository { name: "${s.at.it.name}${bs.repositories.WIKI}", ..s.at.it.clone() }),
+        at: .None, shown: .None, text: .None, history: .None, list: .None, titles: [], total: 0, sidebar: .None, footer: .None, images: [], file: .None,
+    }
+    let wanted = if name == "" { bs.wiki.HOME.clone() } else { name.clone() }
+    answer.name = bs.wiki.title_in(wanted)
+    if bs.web.wiki.from(try bs.wiki.open(s.at.who, s.at.it.id))? is .Some(w) && w.commit is .Some(tip) { fill(mut call, s.at, w, tip, wanted, name == "", mut answer)? }
+    else if view != "new" && view != "edit" { answer.view = "empty" }
+    // Whoever reads learns the title of a page that is not there from the address only.
+    bs.web.page.reply(mut call, answer)?
+}
+
+priv fn fill(mut call: httpd.Call, outer: bs.web.At, now: bs.wiki.Wiki, tip: bs.vcs.ObjectId, wanted: str, is_home: bool, mut a: Answer)
+needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.wiki.inside(outer, now)
+    let faces = bs.web.page.Faces.new(call)
+    let all = bs.web.wiki.from(try now.pages())?
+    let named = [p.clone() for p in all if p.title != bs.wiki.SIDEBAR && p.title != bs.wiki.FOOTER]
+    a.total = named.len()
+    // slice: a list, and at most all of it.
+    a.titles = [title_of(p) for p in named[0..std.num.min(named.len(), MOST_BESIDE)]]
+    if a.view == "pages" {
+        a.list = .Some(list(call, now, tip, all, mut faces)?)
+        return
+    }
+    if a.view == "new" { return }
+    // An earlier version, with the pages beside it that it had.
+    let w = now.clone()
+    let commit = tip
+    if (call.query("rev") ?? "") != "" {
+        let id = at.object(call.query("rev") ?? "") ?? fail bs.web.missing()
+        commit = bs.web.from_git(try bs.browse.commit_of(at.place(), id))?
+        w = now.at(commit)
+        a.at = .Some(commit.hex())
+    }
+    let p = match bs.web.wiki.from(try w.find(wanted))? {
+        .Page(p) => p.clone(),
+        // A wiki without a page that begins it begins with its first one.
+        .Nothing if is_home && a.view == "page" && named.len() > 0 => named[0].clone(),
+        .File(path) => {
+            if a.view != "page" { fail bs.web.missing() }
+            a.view = "file"
+            a.file = .Some(bs.web.path_text(path.bytes()))
+            return
+        },
+        _ => {
+            if a.view != "history" { a.view = "missing"; return }
+            // What a page was that somebody deleted stays to be found.
+            let path = bs.vcs.TreePath.of(bs.wiki.file_of(a.name)) ?? return
+            let h = history(call, at, commit, path, mut faces)?
+            if !h.commits.is_empty() { a.history = .Some(h) } else { a.view = "missing" }
+            return
+        },
+    }
+    a.name = p.title.clone()
+    let base = bs.web.wiki.base_of(outer.it)
+    let shape = Shape { title: p.title.clone(), link: bs.web.wiki.sub_url(p), sha: p.id.hex(), size: p.size, html: .None, last: .None }
+    if a.view == "history" { a.history = .Some(history(call, at, commit, p.path(), mut faces)?) }
+    if a.view == "edit" {
+        if p.size <= bs.wiki.MOST_PAGE { a.text = (try std.bytes.to_str(bs.web.from_git(try bs.files.read(at.git, p.id, bs.wiki.MOST_PAGE))?.bytes)).ok() }
+    }
+    if a.view == "page" {
+        shape.html = html_of(at, base, p)?
+        if bs.web.from_git(try bs.browse.last_change(at.place(), commit, p.path(), bs.web.page.time_for(call)))? is .Some(id) {
+            if bs.web.from_git(try bs.browse.lines_of(at.place(), [id]))?.lookup(id.hex()) is .Some(l) { shape.last = .Some(faces.line(l)?) }
+        }
+        if p.title != bs.wiki.SIDEBAR && bs.web.wiki.from(try w.part(bs.wiki.SIDEBAR))? is .Some(one) { a.sidebar = html_of(at, base, one)? }
+        if p.title != bs.wiki.FOOTER && bs.web.wiki.from(try w.part(bs.wiki.FOOTER))? is .Some(one) { a.footer = html_of(at, base, one)? }
+        let together = "${shape.html ?? ""}${a.sidebar ?? ""}${a.footer ?? ""}"
+        a.images = bs.web.page.browse.images_checked(call, at, commit, base, together)?.0
+    }
+    a.shown = .Some(shape)
+}
+
+priv fn title_of(p: bs.wiki.Page) -> Title { Title { title: p.title.clone(), link: bs.web.wiki.sub_url(p) } }
+
+priv fn html_of(at: bs.web.At, base: bs.browse.Base, p: bs.wiki.Page) -> Option<str> needs { bs.web.Services } fails { bs.web.Refusal } {
+    bs.web.from_git(try bs.browse.rendered(at.place(), base, bs.vcs.TreePath.top(), p.id, true))?
+}
+
+/// `?skip=` goes on. The names that a page had before are followed.
+priv fn history(call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, mut faces: bs.web.page.Faces) -> History
+    needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let skip = std.num.min(std.num.parse_u64(call.query("skip") ?? "0") ?? 0, 1_000_000) / bs.browse.PAGE_COMMITS * bs.browse.PAGE_COMMITS
+    let found = bs.web.from_git(try bs.browse.steps(at.place(), bs.browse.Trail { tips: [commit], path: path.clone(), follow: true }, skip, .Some(.Date), bs.web.page.is_patient(call)))?
+    let lines = bs.web.from_git(try bs.browse.lines_of(at.place(), [id for t in found.steps if bs.vcs.ObjectId.parse(t.id) is .Some(id)]))?
+    let out: Vec<Past> = []
+    for t in found.steps {
+        let .Some(l) = lines.lookup(t.id) else { continue }
+        let file = t.path.clone() ?? path.lossy()
+        let then = bs.wiki.Page { title: bs.wiki.title_of(file) ?? file.clone(), file, id: commit, size: 0 }
+        out.push(Past { line: faces.line(l)?, link: bs.web.wiki.sub_url(then) })
+    }
+    History { commits: out, next: if found.more { .Some(skip + bs.browse.PAGE_COMMITS) } else { .None }, complete: !found.is_cut }
+}
+
+priv fn list(call: httpd.Call, w: bs.wiki.Wiki, tip: bs.vcs.ObjectId, all: Vec<bs.wiki.Page>, mut faces: bs.web.page.Faces) -> Vec<Listed>
+    needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let touched = bs.web.from_git(try bs.browse.last_commits(w.place(), tip, bs.vcs.TreePath.top(), bs.web.page.time_for(call)))?
+    let last: Map<str, str> = Map.new()
+    if touched is .Some(t) { for one in t.found { if one.link is .None { last.insert(one.name.clone(), one.commit.clone()) } } }
+    let once: std.Set<str> = std.Set.new()
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for p in all { if last.lookup(p.file) is .Some(c) && once.insert(c.clone()) && bs.vcs.ObjectId.parse(c) is .Some(id) { ids.push(id) } }
+    let lines = bs.web.from_git(try bs.browse.lines_of(w.place(), ids))?
+    let out: Vec<Listed> = []
+    for p in all {
+        let line: Option<bs.web.page.CommitLine> = .None
+        if last.lookup(p.file) is .Some(c) && lines.lookup(c) is .Some(l) { line = .Some(faces.line(l)?) }
+        out.push(Listed { title: p.title.clone(), link: bs.web.wiki.sub_url(p), last: line })
+    }
+    out
+}

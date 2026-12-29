@@ -755,14 +755,19 @@ def copying_goes_one_way(w):
                 found.append((str(file.relative_to(root)), "pass(" in line))
         # Large files count from the moment that their rows are there, so this has to be asked in the same transaction.
         text = file.read_text(encoding="utf-8")
-        for call in re.finditer(r"bs\.lfs\.(share_all|bring_files)\(", text):
+        for call in re.finditer(r"bs\.lfs\.(share_all|bring_files|begin_with)\(", text):
             before = text[:call.start()]
             begun = before.rfind("sql.InTx(tx)")
             files.append((str(file.relative_to(root)), begun >= 0 and re.search(r"\badmit(ted)?\(", before[begun:]) is not None))
     # Making a fork, asking Git about two repositories without copying anything, and the two that pass.
     assert found == [("forks/forks.blood", True), ("merges/opening.blood", False), ("merges/passing.blood", True), ("repositories/forking.blood", False)], found
-    # Making a fork is its own transaction, which reads anew who may see the original.
-    assert files == [("forks/forks.blood", True), ("merges/passing.blood", True), ("repositories/forking.blood", False)], files
+    # Making a fork and filling a repository from a template are transactions of their own, which read anew who may see the original.
+    assert files == [("forks/forks.blood", True), ("merges/passing.blood", True), ("repositories/forking.blood", False), ("repositories/generating.blood", False)], files
+    for name, function, asks, brings in (("forking", "insert_fork", "allowed(who, copied.id, .ReadRepository)", "bs.lfs.share_all("),
+                                         ("generating", "insert_made", "usable_template(who, copied.id, w)", "bs.lfs.begin_with(")):
+        text = (root / "repositories" / f"{name}.blood").read_text(encoding="utf-8")
+        body = text.split(f"priv fn {function}(")[1].split("\n}\n")[0]
+        assert 0 <= body.find(asks) < body.find(brings), (name, "brings large files without asking anew")
 
 
 # At the same moment

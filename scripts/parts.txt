@@ -77,6 +77,9 @@ required file tests/attachments/run.py
 required file tests/actions/run.py
 required file tests/actions_whole/run.py
 required file tests/lfs/run.py
+required file tests/releases/run.py
+required file tests/releases/kills.py
+required file tests/releases/full_disk.py
 required file tests/lfs/world.py
 required file tests/lfs/kills.py
 required file tests/lfs/full_disk.py
@@ -84,6 +87,11 @@ required file tests/lfs/previews.py
 required file tests/lfs/pages.py
 required file tests/lfs/keeping_small.py
 required file tests/lfs/pictures.py
+required file tests/wiki/run.py
+required file tests/wiki/kills.py
+required file tests/wiki/full_disk.py
+required file tests/avatars/run.py
+required file tests/avatars/full_disk.py
 required file tests/clients/run.py
 required file tests/clients/steps.py
 required file tests/clients/world.py

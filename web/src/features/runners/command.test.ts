@@ -15,7 +15,7 @@ import {
 } from './command';
 
 const SITE = 'https://git.example.com';
-const INSTALL = `curl -qfsS --proto '=https' '${SITE}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${SITE}' --code-file /dev/tty`;
+const INSTALL = `curl -qfsS --proto '=https' '${SITE}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --from-server --server '${SITE}' --code-file /dev/tty`;
 
 function withValues(mode: 'add' | 'edit', overrides: Partial<SetupValues>): SetupValues {
   return { ...defaultSetupValues(mode), ...overrides };
@@ -39,6 +39,19 @@ describe('shellQuote', () => {
 describe('buildAddCommand', () => {
   it('produces the exact minimal command when all options stay at default', () => {
     expect(buildAddCommand(SITE, false, defaultSetupValues('add'))).toBe(INSTALL);
+  });
+
+  it('only offers the installer over HTTPS or loopback HTTP and uses the origin', () => {
+    const values = defaultSetupValues('add');
+    for (const address of [
+      'http://git.example.com',
+      'ftp://localhost',
+      "https://a'b.example",
+      'relative',
+    ]) {
+      expect(buildAddCommand(address, false, values)).toBeUndefined();
+    }
+    expect(buildAddCommand(SITE + '/path?query', false, values)).toBe(INSTALL);
   });
 
   it('bypasses proxies on loopback and reads the code from the terminal', () => {

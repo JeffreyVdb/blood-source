@@ -151,6 +151,9 @@ _Static_assert(API_NEVER_CHECK_SUBJECT == X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, "
     F(int, EVP_PKEY_public_check, (EVP_PKEY_CTX *)) \
     F(EVP_PKEY *, EVP_PKEY_new_raw_public_key_ex, (OSSL_LIB_CTX *, const char *, const char *, \
         const unsigned char *, size_t)) \
+    F(EVP_PKEY *, EVP_PKEY_new_raw_private_key_ex, (OSSL_LIB_CTX *, const char *, const char *, \
+        const unsigned char *, size_t)) \
+    F(int, EVP_PKEY_get_raw_public_key, (const EVP_PKEY *, unsigned char *, size_t *)) \
     F(int, EVP_PKEY_get_bits, (const EVP_PKEY *)) \
     F(void, EVP_PKEY_free, (EVP_PKEY *)) \
     F(EVP_MD_CTX *, EVP_MD_CTX_new, (void)) \
@@ -158,6 +161,9 @@ _Static_assert(API_NEVER_CHECK_SUBJECT == X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, "
     F(int, EVP_DigestVerifyInit_ex, (EVP_MD_CTX *, EVP_PKEY_CTX **, const char *, OSSL_LIB_CTX *, \
         const char *, EVP_PKEY *, const OSSL_PARAM *)) \
     F(int, EVP_DigestVerify, (EVP_MD_CTX *, const unsigned char *, size_t, const unsigned char *, size_t)) \
+    F(int, EVP_DigestSignInit_ex, (EVP_MD_CTX *, EVP_PKEY_CTX **, const char *, OSSL_LIB_CTX *, \
+        const char *, EVP_PKEY *, const OSSL_PARAM *)) \
+    F(int, EVP_DigestSign, (EVP_MD_CTX *, unsigned char *, size_t *, const unsigned char *, size_t)) \
     F(int, EVP_PKEY_CTX_set_rsa_padding, (EVP_PKEY_CTX *, int)) \
     F(int, EVP_PKEY_CTX_set_rsa_pss_saltlen, (EVP_PKEY_CTX *, int)) \
     F(int, EVP_PKEY_CTX_set_rsa_mgf1_md_name, (EVP_PKEY_CTX *, const char *, const char *)) \

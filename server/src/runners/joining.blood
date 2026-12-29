@@ -102,13 +102,22 @@ priv fn take_code(code: str, now: i64) -> Scope needs { sql.Db, std.sys.Clock, b
     s
 }
 
-/// Whether `code` is currently valid, without consuming it.
-priv fn check_code_in(code: str, now: i64) -> bool needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
-    if !bs.secrets.is_secret(code, CODE_PREFIX) { return false }
-    let found = bs.work.first<Scope>(sql"SELECT account_id, repository_id, created_by FROM runner_codes
-        WHERE code_hash = ${bs.secrets.stored(code)} AND expires_at > $now")?
-    let .Some(s) = found else { return false }
-    code_maker_allowed(s)?
+/// Count codes by the owner of the jobs and the person who made the code, as for an approved runner.
+@derive(sql.Row)
+pub struct CodeOwner {
+    pub owner: i64, pub person: i64, pub digest: str,
+    account_id: Option<i64>, repository_id: Option<i64>, created_by: Option<i64>,
+}
+
+priv fn check_code_in(code: str, now: i64) -> Option<CodeOwner> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    if !bs.secrets.is_secret(code, CODE_PREFIX) { return .None }
+    let found = bs.work.first<CodeOwner>(sql"SELECT COALESCE(c.account_id, r.owner_id, 0) AS owner, COALESCE(p.owner_id, p.id, 0) AS person,
+        hex(c.code_hash) AS digest, c.account_id, c.repository_id, c.created_by FROM runner_codes c
+        LEFT JOIN repositories r ON r.id = c.repository_id LEFT JOIN accounts p ON p.id = c.created_by
+        WHERE c.code_hash = ${bs.secrets.stored(code)} AND c.expires_at > $now")?
+    let .Some(s) = found else { return .None }
+    if !code_maker_allowed(Scope { account_id: s.account_id, repository_id: s.repository_id, created_by: s.created_by })? { return .None }
+    found
 }
 
 priv fn make_code_in(who: bs.access.Subject, home: Home) -> NewCode needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {

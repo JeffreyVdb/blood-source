@@ -85,7 +85,7 @@ priv fn troubled(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> 
     let rest = sql"FROM issues i JOIN merge_requests m ON m.issue_id = i.id JOIN repositories r ON r.id = i.repository_id
         LEFT JOIN repository_settings s ON s.repository_id = r.id
         WHERE i.author_id = $me AND i.closed_at IS NULL AND i.deleted_at IS NULL AND COALESCE(s.has_merge_requests, 1) = 1
-            AND ${bs.access.visible_repositories(who)} AND $has"
+            AND ${bs.access.repositories_with_visible_merges(who)} AND $has"
     let total = bs.work.number(sql"SELECT count(*) $rest")?
     bs.db.Listed { items: bs.work.ids(sql"SELECT i.id $rest ORDER BY i.updated_at DESC, i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
 }

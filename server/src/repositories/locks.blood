@@ -1,4 +1,4 @@
-/// One at a time for each repository, inside this process.
+/// One at a time for each repository, and for each person who uses a template, inside this process.
 namespace bs.repositories
 
 /// Held for the short steps that change the database and Git together, or compare them. Nobody
@@ -7,19 +7,68 @@ pub shareable service Locks {
     /// Waits until nobody else is in `repository`. Then call `leave`, also after a failure.
     fn enter(repository: i64);
     fn leave(repository: i64);
+    /// Before `person` makes a repository from a template. `false` if they are making one already, if too many others wait,
+    /// or if no place is free by `until`, on the clock of [[bs.vcs.Effort]]. Then call `end_making`, but only after `true`.
+    fn begin_making(person: i64, until: u64) -> bool;
+    fn end_making(person: i64);
 }
+
+/// So many repositories are made from templates at the same time. Each can keep some 200 MB in memory.
+pub const MOST_MAKING: u64 = 2
+/// So many people wait for that. Each keeps a request waiting, and pages need some that are free.
+pub const MOST_WAITING: u64 = 8
 
 priv const PAUSE_MS: i64 = 1
 
 /// One set of locks. The whole server shares it.
 pub layer Locks.Live: Locks needs { std.sys.Clock } {
-    let taken: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_taken()
+    let taken: std.sync.Shared<std.sync.Mutex<Taken>> = new_taken()
     defer drop_taken(move taken)
 
     fn enter(repository: i64) {
-        while !taken.with_mutex({ mut ids => take(mut ids, repository) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
+        while !taken.with_mutex({ mut t => take(mut t.repositories, repository) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
     }
-    fn leave(repository: i64) { taken.with_mutex({ mut ids => ids.retain({ id => id != repository }) }) }
+    fn leave(repository: i64) { taken.with_mutex({ mut t => t.repositories.retain({ id => id != repository }) }) }
+    fn begin_making(person: i64, until: u64) -> bool {
+        if taken.with_mutex({ mut t => t.is_known(person) }) { return false }
+        loop {
+            let (has_place, may_wait) = taken.with_mutex({ mut t => t.ask(person) })
+            if has_place || !may_wait { return has_place }
+            if std.perf.now_ns() >= until {
+                taken.with_mutex({ mut t => t.waiting.retain({ id => id != person }) })
+                return false
+            }
+            std.time.sleep(std.time.millis(20))
+        }
+    }
+    fn end_making(person: i64) { taken.with_mutex({ mut t => t.making.retain({ id => id != person }) }) }
+}
+
+priv struct Taken {
+    priv repositories: Vec<i64> = [],
+    /// The people who are making one from a template, and those who wait for it, in their order.
+    priv making: Vec<i64> = [],
+    priv waiting: Vec<i64> = [],
+}
+
+/// Notes that somebody waits, unless they do already or have a place.
+priv fn Taken.is_known(mut t: Taken, person: i64) -> bool {
+    if t.making.contains(person) || t.waiting.contains(person) { return true }
+    t.waiting.push(person)
+    false
+}
+
+/// Whether somebody who waits has a place now, and else whether they may go on waiting.
+priv fn Taken.ask(mut t: Taken, person: i64) -> (bool, bool) {
+    let at = t.waiting.index_of(person) ?? 0
+    if at < MOST_MAKING - std.num.min(t.making.len(), MOST_MAKING) {
+        t.waiting.retain({ id => id != person })
+        t.making.push(person)
+        return (true, false)
+    }
+    if at < MOST_WAITING { return (false, true) }
+    t.waiting.retain({ id => id != person })
+    (false, false)
 }
 
 priv fn take(mut ids: Vec<i64>, repository: i64) -> bool {
@@ -28,5 +77,5 @@ priv fn take(mut ids: Vec<i64>, repository: i64) -> bool {
     true
 }
 
-priv fn new_taken() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
-priv fn drop_taken(move t: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move t) }
+priv fn new_taken() -> std.sync.Shared<std.sync.Mutex<Taken>> { std.sync.Shared.new_mutex<Taken>(Taken {}) }
+priv fn drop_taken(move t: std.sync.Shared<std.sync.Mutex<Taken>>) { std.sync.Shared.release_mutex(move t) }

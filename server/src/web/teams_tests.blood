@@ -1,0 +1,208 @@
+/// Teams in the API, and what each address of a repository is for somebody who has only one part of it.
+namespace bs.web
+
+/// Carol is in the team `parts` of `acme`, which has the private repository `vault` and gives these rights. Answers the number of the team.
+priv fn parts_team(t: Town) -> str needs { Machine } fails { http.RouteConflict } {
+    let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/transfer", r#"{"new_owner":"acme"}"#, 202)?
+    // They would have a role in all parts.
+    let team = field(expect(t, t.bob, "POST", "/api/v1/orgs/acme/teams", r#"{"name":"parts","units_map":{"repo.code":"none"}}"#, 201)?, "id")
+    let _ = expect(t, t.bob, "PUT", "/api/v1/teams/$team/members/carol", "", 204)?
+    let _ = expect(t, t.bob, "PUT", "/api/v1/teams/$team/repos/acme/vault", "", 204)?
+    team
+}
+
+/// The parts of which one is enough to be told that an address is there. All that are named have to be given if there is a `+`, and nothing
+/// means that any right will do: what only administrators may do is refused to all others who know of the repository, in the same words.
+/// Written down by hand: a new address that is not about the code needs a line here.
+priv fn needed_at(line: str) -> str {
+    let place = if line.ends_with(" ") { "" } else { line.split(" ")[1].clone() }
+    let administers = ["/actions/secrets", "/actions/variables", "/actions/runners", "/runners"].any({ a => place.starts_with(a) })
+        || ["PUT /large-files", "DELETE /large-files/unused", "POST /large-files/history", "PAGE /issues/deleted"].any({ l => l == line })
+    if administers { return "" }
+    // It writes to the code, and that is asked first.
+    if line == "POST /pulls/{index}/merge" || place == "/pulls/{index}/branch" { return "code" }
+    // Number 1 is a merge request.
+    if place.starts_with("/issues/{index}/assets") || place == "/issues/{index}/mentions" { return "merges" }
+    // There is no offer.
+    match if place == "" { "" } else { place.split("/")[1].clone() } {
+        "" | "avatar" | "transfer" | "generate" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
+        "issues" => "issues",
+        // They belong to issues and merge requests alike.
+        "labels" | "milestones" | "attachments" | "rendered" => "issues merges",
+        "pulls" | "reviewers" => "merges",
+        // Cards are issues.
+        "board" | "projects" => "issues+projects",
+        "actions" => "actions",
+        "releases" => "releases",
+        "wiki" | "deleted-wikis" => "wiki",
+        _ => "code",
+    }
+}
+
+priv fn may_ask(line: str, given: Vec<str>) -> bool {
+    let parts = needed_at(line)
+    if given.is_empty() { return false }
+    // Templates are files, and for texts that one may read.
+    if line == "GET /templates" { return given.contains("code") && (given.contains("issues") || given.contains("merges")) }
+    if parts.contains("+") { return parts.split("+").all({ p => given.contains(p) }) }
+    parts == "" || parts.split(" ").any({ p => given.contains(p) })
+}
+
+priv fn all_with(t: Town, team: str, units: str, given: Vec<str>) -> Vec<str> needs { Machine } fails { http.RouteConflict } {
+    let wrong: Vec<str> = []
+    let _ = expect(t, t.bob, "PATCH", "/api/v1/teams/$team", "{\"units_map\":{$units}}", 200)?
+    let table = repository_decisions()
+    for line in wiki_decisions() { table.push(line.clone()) }
+    for r in all_routes() {
+        if !is_about_repository(r) || is_about_issues(r) { continue }
+        let name = line_of(r)
+        let method = http.method_name(r.method)
+        let path = place_of(t, "vault", r)?.replace("/bob/", "/acme/")
+        let got = send(t, t.carol, method, path, body_for(r))?
+        let never = send(t, t.carol, method, path.replace("/acme/vault", "/acme/never"), body_for(r))?
+        let is_missing = got.status == never.status && got.text() == never.text()
+        let may = may_ask(name, given)
+        let .Some((_, _, for_reader, _, _)) = table.find({ d => d.0 == name }) else { continue }
+        if !may && !is_missing { wrong.push("$units: $name is there, though ${needed_at(name)} is not given: ${got.status} ${bs.system.beginning(got.text(), 200)}") }
+        // Dave asks about his own rights in the table, and only an organisation has teams.
+        if name == "GET /collaborators/{collaborator}/permission" || name.contains(" /teams") { continue }
+        if may && is_missing && for_reader != 404 { wrong.push("$units: $name is missing, though one may ask") }
+        if may && !is_missing && got.status != for_reader { wrong.push("$units: $name answers ${got.status}, not $for_reader as a reader gets") }
+    }
+    wrong
+}
+
+/// Asks as Carol at every address of a private repository. The tests are several, because each asks some hundred times.
+priv fn check_parts(t: Town, units: str, given: Vec<str>) needs { Machine } fails { http.RouteConflict } {
+    let wrong = all_with(t, parts_team(t)?, units, given)?
+    if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+    assert wrong.is_empty()
+}
+
+test "a team with only issues gets no address of another part" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.issues\":\"read\"", ["issues"])?
+    }
+}
+
+test "a team with issues and the board gets no address of another part" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.issues\":\"read\",\"repo.projects\":\"read\"", ["issues", "projects"])?
+    }
+}
+
+test "a team with only code gets no address of another part" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.code\":\"read\"", ["code"])?
+    }
+}
+
+test "a team with only merge requests gets nothing, because they show code" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.pulls\":\"read\"", [])?
+    }
+}
+
+test "a team with code and merge requests gets no address of another part" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.code\":\"read\",\"repo.pulls\":\"read\"", ["code", "merges"])?
+    }
+}
+
+test "a team with actions gets no address of another part" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_parts(settle_village(store.handle(), tmp.join("data")?)?.town, "\"repo.actions\":\"read\"", ["actions"])?
+    }
+}
+
+test "a team that writes releases alone can publish at a tag but cannot create one" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let team = parts_team(t)?
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/teams/$team", r#"{"units_map":{"repo.releases":"write"}}"#, 200)?
+        let repo = "/api/v1/repos/acme/vault"
+        let _ = expect(t, t.carol, "POST", "$repo/releases", r#"{"tag_name":"rel/1"}"#, 201)?
+        let _ = expect(t, t.carol, "POST", "$repo/releases", r#"{"tag_name":"v2"}"#, 404)?
+        let _ = expect(t, t.bob, "GET", "$repo/tags/v2", "", 404)?
+    }
+}
+
+test "the teams of the API can be made, changed and given repositories, and nothing gives more than write" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/transfer", r#"{"new_owner":"acme"}"#, 202)?
+        let teams = "/api/v1/orgs/acme/teams"
+        // What cannot be, is said and not made into something else.
+        for refused in [
+            r#"{"name":"a","permission":"admin"}"#, r#"{"name":"a","units_map":{"repo.code":"owner"}}"#, r#"{"name":"a","units_map":{"repo.nothing":"read"}}"#,
+            r#"{"name":"a","permission":"read","can_create_org_repo":true}"#, r#"{"name":"","permission":"read"}"#,
+        ] { let _ = expect(t, t.bob, "POST", teams, refused, 422)? }
+        let made = expect(t, t.bob, "POST", teams, r#"{"name":"crew","permission":"write","units":["repo.code","repo.issues"]}"#, 201)?
+        assert made.contains("\"repo.code\":\"write\"") && made.contains("\"repo.issues\":\"write\"") && made.contains("\"repo.pulls\":\"none\"")
+        let _ = expect(t, t.bob, "POST", teams, r#"{"name":"CREW","permission":"read"}"#, 422)?
+        let id = field(made, "id")
+        let crew = "/api/v1/teams/$id"
+        // Only owners change teams. For all others there is none.
+        for (method, path) in [("PATCH", crew.clone()), ("DELETE", crew.clone()), ("PUT", "$crew/members/carol"), ("PUT", "$crew/repos/acme/vault")] {
+            let _ = expect(t, t.carol, method, path, r#"{"name":"x"}"#, 404)?
+        }
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault", "", 404)?
+        let _ = expect(t, t.bob, "PUT", "$crew/members/carol", "", 204)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault", "", 404)?
+        let _ = expect(t, t.bob, "PUT", "/api/v1/repos/acme/vault/teams/crew", "", 204)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault", "", 200)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault/pulls/1", "", 404)?
+        assert expect(t, t.carol, "GET", "/api/v1/user/teams", "", 200)?.contains("\"name\":\"crew\"")
+        assert expect(t, t.carol, "GET", "/api/v1/repos/acme/vault/teams", "", 200)?.contains("\"name\":\"crew\"")
+        assert expect(t, t.bob, "GET", "$teams/search?q=cre", "", 200)?.contains("\"name\":\"crew\"")
+        assert !expect(t, t.bob, "GET", "$teams/search?q=zebra", "", 200)?.contains("\"name\"")
+        // One who is in it still changes nothing of it.
+        let _ = expect(t, t.carol, "PATCH", crew, r#"{"permission":"write"}"#, 403)?
+        let _ = expect(t, t.carol, "PATCH", "/api/v1/repos/acme/vault", r#"{"private":false}"#, 403)?
+        // A repository of somebody else is not given.
+        let _ = expect(t, t.bob, "PUT", "$crew/repos/bob/shed", "", 404)?
+        // The roles are teams that stay as they are.
+        for team in ["owners", "writers", "readers"] { let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/acme/vault/teams/$team", "", 422)? }
+        // Without the right, nor the repository, nor the team, nothing is left.
+        let _ = expect(t, t.bob, "PATCH", crew, r#"{"units_map":{"repo.wiki":"read"}}"#, 200)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault/issues/2", "", 404)?
+        let _ = expect(t, t.bob, "PATCH", crew, r#"{"units_map":{"repo.issues":"read"}}"#, 200)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault/issues/2", "", 200)?
+        let _ = expect(t, t.bob, "DELETE", "$crew/repos/acme/vault", "", 204)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/repos/acme/vault/issues/2", "", 404)?
+        let _ = expect(t, t.bob, "DELETE", crew, "", 204)?
+        let _ = expect(t, t.bob, "GET", crew, "", 404)?
+    }
+}

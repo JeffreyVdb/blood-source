@@ -154,6 +154,7 @@ pub fn look_at_clock(ahead: i64) needs { sql.Db, std.sys.Clock, std.Log } fails 
     if bs.db.look_at_clock(ahead)? is .Some(by) {
         std.Log.log(.Warn, "tasks", "the clock went ahead, or the server was off for more than a day. Nothing is deleted for its age until its whole time has passed again", [.Int("minutes", by / bs.db.MINUTE)])
     }
+    bs.repositories.expire_offers() catch { e => fail bs.accounts.Problem.Database(e) }
 }
 
 priv fn log_failed(w: Work, reason: str) needs { std.Log } {

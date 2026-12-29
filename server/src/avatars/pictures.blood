@@ -1,0 +1,71 @@
+/// Work shared by all requests for pictures.
+namespace bs.avatars
+
+/// At most eight bodies of 14 MiB, of which four at a time may be decoded.
+priv const MOST_UPLOADS: u64 = 8
+priv const MOST_DECODING: u64 = 4
+pub const BODY_MS: u64 = 60_000
+
+pub shareable service Pictures {
+    /// The same request comes here twice, before and after the move to an upload worker.
+    fn begin(account: i64, request: u64, now: u64) -> bool;
+    fn end(request: u64);
+    fn enter_decoder() -> bool;
+    fn leave_decoder();
+    /// At most thirty different cells, each drawn on first use.
+    fn fallback(which: u32) -> Vec<u8>;
+}
+
+pub layer Pictures.Live: Pictures {
+    let writing: std.sync.Shared<std.sync.Mutex<Uploads>> = new_writing()
+    defer drop_writing(move writing)
+    let cells: std.sync.Shared<std.sync.Mutex<Cells>> = new_cells()
+    defer drop_cells(move cells)
+
+    fn begin(account: i64, request: u64, now: u64) -> bool {
+        writing.with_mutex({ mut w => w.begin(account, request, now) })
+    }
+    fn end(request: u64) { writing.with_mutex({ mut w => w.all.retain({ u => u.request != request }) }) }
+    fn enter_decoder() -> bool {
+        writing.with_mutex({ mut w =>
+            if w.decoding >= MOST_DECODING { false } else { w.decoding += 1; true }
+        })
+    }
+    fn leave_decoder() { writing.with_mutex({ mut w => w.decoding -= 1 }) }
+    fn fallback(which: u32) -> Vec<u8> {
+        cells.with_mutex({ mut c =>
+            let n = which % 30
+            if !c.png.contains(n) {
+                let made = cell(n)
+                if !made.is_empty() { c.png.insert(n, move made) }
+            }
+            c.png.get(n) ?? []
+        })
+    }
+}
+
+priv struct Uploads { all: Vec<Upload> = [], decoding: u64 = 0 }
+@derive(Copy)
+priv struct Upload { account: i64, request: u64, until_ns: u64 }
+
+priv fn Uploads.begin(mut w: Uploads, account: i64, request: u64, now: u64) -> bool {
+    // The poller may drop a connection without a reply under pressure. Its first pass can hold a place only until the deadline.
+    w.all.retain({ u => now < u.until_ns })
+    for i in 0..w.all.len() {
+        if w.all[i].request == request {
+            // The upload worker gives the place back itself, also on an error.
+            w.all[i].until_ns = std.u64.MAX
+            return w.all[i].account == account
+        }
+        if w.all[i].account == account { return false }
+    }
+    if w.all.len() >= MOST_UPLOADS { return false }
+    w.all.push(Upload { account, request, until_ns: std.u64.saturating_add(now, BODY_MS * 1_000_000) })
+    true
+}
+
+priv struct Cells { png: Map<u32, Vec<u8>> }
+priv fn new_cells() -> std.sync.Shared<std.sync.Mutex<Cells>> { std.sync.Shared.new_mutex<Cells>(Cells { png: Map.new() }) }
+priv fn drop_cells(move c: std.sync.Shared<std.sync.Mutex<Cells>>) { std.sync.Shared.release_mutex(move c) }
+priv fn new_writing() -> std.sync.Shared<std.sync.Mutex<Uploads>> { std.sync.Shared.new_mutex<Uploads>(Uploads {}) }
+priv fn drop_writing(move w: std.sync.Shared<std.sync.Mutex<Uploads>>) { std.sync.Shared.release_mutex(move w) }

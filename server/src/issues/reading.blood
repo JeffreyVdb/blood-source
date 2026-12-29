@@ -38,12 +38,12 @@ pub fn Place.has(p: Place, is_merge: bool) -> bool {
 pub struct Core {
     id: i64, repository_id: i64, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
     milestone_id: Option<i64>, due_at: Option<i64>, closed_at: Option<i64>, locked_at: Option<i64>, pinned: Option<i64>,
-    deleted_at: Option<i64>, merged_at: Option<i64>,
+    deleted_at: Option<i64>, merged_at: Option<i64>, estimate: i64,
 }
 
 priv fn cores() -> sql.Query {
     sql"SELECT i.id, i.repository_id, i.number, i.is_merge, i.title, i.body, i.version, i.author_id, i.milestone_id, i.due_at, i.closed_at, i.locked_at,
-        i.pinned, i.deleted_at, (SELECT m.merged_at FROM merge_requests m WHERE m.issue_id = i.id) AS merged_at FROM issues i"
+        i.pinned, i.deleted_at, i.estimate, (SELECT m.merged_at FROM merge_requests m WHERE m.issue_id = i.id) AS merged_at FROM issues i"
 }
 
 /// The issue with this number, deleted or not as `is_deleted` says.
@@ -67,7 +67,7 @@ priv struct Row {
     id: i64, repository_id: i64, owner: str, repository: str, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
     milestone_id: Option<i64>, due_at: Option<i64>, created_at: i64, updated_at: i64, edited_at: Option<i64>, closed_at: Option<i64>,
     closed_by: Option<i64>, close_reason: Option<str>, locked_at: Option<i64>, lock_reason: str, pinned: Option<i64>, comments: i64,
-    deleted_at: Option<i64>, purge_after: Option<i64>, merged_at: Option<i64>, is_draft: bool,
+    deleted_at: Option<i64>, purge_after: Option<i64>, merged_at: Option<i64>, is_draft: bool, estimate: i64,
 }
 
 @derive(sql.Row)
@@ -81,11 +81,16 @@ priv struct AssigneeOn { issue_id: i64, account_id: i64 }
 
 /// These issues with everything that belongs to them, in this order. Asks for no rights: for services
 /// that did. Numbers of rows that are gone are left out.
-pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
+pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } { loaded(.None, ids)? }
+
+/// The same, with milestones that count only what `who` may read.
+priv fn load_for(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } { loaded(.Some(who.clone()), ids)? }
+
+priv fn loaded(who: Option<bs.access.Subject>, ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
     if ids.is_empty() { return [] }
     let rows = bs.work.all<Row>(sql"SELECT i.id, i.repository_id, o.name AS owner, r.name AS repository, i.number, i.is_merge, i.title, i.body, i.version,
             i.author_id, i.milestone_id, i.due_at, i.created_at, i.updated_at, i.edited_at, i.closed_at, i.closed_by, i.close_reason, i.locked_at,
-            i.lock_reason, i.pinned, i.comments, i.deleted_at, i.purge_after, m.merged_at, COALESCE(m.is_draft, 0) AS is_draft
+            i.lock_reason, i.pinned, i.comments, i.deleted_at, i.purge_after, i.estimate, m.merged_at, COALESCE(m.is_draft, 0) AS is_draft
         FROM issues i JOIN repositories r ON r.id = i.repository_id JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN merge_requests m ON m.issue_id = i.id WHERE i.id IN ${among(ids)}")?
     let labels: Map<i64, Vec<Label>> = Map.new()
@@ -108,7 +113,7 @@ pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.F
     for r in rows { if r.milestone_id is .Some(m) { let _ = wanted.insert(m) } }
     let milestones: Map<i64, Milestone> = Map.new()
     if wanted.len() > 0 {
-        for m in bs.work.all<Milestone>(sql"${select_milestones()} WHERE m.id IN ${among(wanted.items_view())}")? { milestones.insert(m.id, m.clone()) }
+        for m in bs.work.all<Milestone>(sql"${select_milestones(who)} WHERE m.id IN ${among(wanted.items_view())}")? { milestones.insert(m.id, m.clone()) }
     }
     let known: Map<i64, Issue> = Map.new()
     for r in rows {
@@ -120,7 +125,7 @@ pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.F
             close_reason: reason_named(r.close_reason ?? ""), locked_at: r.locked_at, lock_reason: r.lock_reason.clone(), pinned: r.pinned,
             comments: r.comments, labels: labels.lookup(r.id) ?? [], assignees: assignees.lookup(r.id) ?? [],
             merge: if r.is_merge { .Some(Merge { merged_at: r.merged_at, is_draft: r.is_draft }) } else { .None },
-            deleted_at: r.deleted_at, purge_after: r.purge_after,
+            deleted_at: r.deleted_at, purge_after: r.purge_after, estimate: r.estimate,
         })
     }
     [i for id in ids if known.lookup(id) is .Some(i)]
@@ -132,20 +137,28 @@ pub fn load(issue: i64) -> Issue needs { sql.Db } fails { bs.work.Failure } {
     if found.get_view(0) is .Some(i) { i.to_owned() } else { fail bs.work.Failure.NotFound }
 }
 
-/// Milestones `m` with their counts. A `WHERE` follows it.
-priv fn select_milestones() -> sql.Query {
+/// One of them, as [[load_for]].
+pub fn load_seen(who: bs.access.Subject, issue: i64) -> Issue needs { sql.Db } fails { bs.work.Failure } {
+    let found = load_for(who, [issue])?
+    if found.get_view(0) is .Some(i) { i.to_owned() } else { fail bs.work.Failure.NotFound }
+}
+
+/// Milestones `m` with their counts, of what `who` may read, or of everything. A `WHERE` follows it.
+priv fn select_milestones(who: Option<bs.access.Subject>) -> sql.Query {
+    // The right is the same for all of a kind, so it is asked for the two kinds and not for each issue.
+    let seen = if who is .Some(one) { bs.access.visible_conversations(one) } else { sql"(1 = 1)" }
+    let count = sql"SELECT count(*) FROM (SELECT 0 AS is_merge UNION ALL SELECT 1) i CROSS JOIN issues n ON n.milestone_id = m.id AND n.is_merge = i.is_merge WHERE $seen AND n.deleted_at IS NULL"
     sql"SELECT m.id, m.repository_id, m.title, m.description, m.due_at, m.created_at, m.updated_at, m.closed_at,
-        (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NULL) AS open,
-        (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NOT NULL) AS closed FROM milestones m"
+        ($count AND n.closed_at IS NULL) AS open, ($count AND n.closed_at IS NOT NULL) AS closed FROM milestones m JOIN repositories r ON r.id = m.repository_id"
 }
 
 priv fn get_one(who: bs.access.Subject, repository: i64, number: i64) -> Issue needs { sql.Db } fails { bs.work.Failure } {
-    load(enter(who, repository)?.find(number, false)?.id)?
+    load_seen(who, enter(who, repository)?.find(number, false)?.id)?
 }
 
 priv fn list_pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
     if !enter(who, repository)?.has(is_merge) { fail bs.work.Failure.NotFound }
-    load_many(pinned_ids(repository, is_merge)?)?
+    load_for(who, pinned_ids(repository, is_merge)?)?
 }
 
 priv fn pinned_ids(repository: i64, is_merge: bool) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
@@ -159,7 +172,7 @@ priv fn list_deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) 
     let gone = sql"FROM issues i WHERE i.repository_id = $repository AND i.purge_after IS NOT NULL AND ${kinds(p)}"
     let total = bs.work.number(sql"SELECT count(*) $gone")?
     let ids = bs.work.ids(sql"SELECT i.id $gone ORDER BY i.deleted_at DESC, i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
-    bs.db.Listed { items: load_many(ids)?, total }
+    bs.db.Listed { items: load_for(who, ids)?, total }
 }
 
 /// That the repository has the kind of `i`, and `who` may read it.
@@ -178,7 +191,7 @@ priv fn kinds_anywhere() -> sql.Query {
 pub fn visible_among(who: bs.access.Subject, ids: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     if ids.is_empty() { return [] }
     bs.work.ids(sql"SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
-        WHERE i.id IN ${among(ids)} AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)}")?
+        WHERE i.id IN ${among(ids)} AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.visible_conversations(who)}")?
 }
 
 priv fn load_people(ids: Vec<i64>) -> Vec<bs.accounts.Account> needs { sql.Db } fails { bs.work.Failure } {
@@ -194,17 +207,23 @@ priv fn account_named(name: str) -> Option<i64> needs { sql.Db } fails { bs.work
     if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
 }
 
-/// Whether the account may write to the repository, so that it can work on issues there, as far as `asker` may know it.
-priv fn is_writer(asker: Option<i64>, account: i64, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+/// Whether the account may work on issues or merge requests there, as `about` says, as far as `asker` may know it.
+priv fn is_writer(asker: Option<i64>, account: i64, repository: i64, about: bs.access.About) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let found = bs.accounts.subject_for(asker, account) catch { bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e), _ => fail bs.work.Failure.NotFound }
     let .Some(them) = found else { return false }
     let there = bs.repositories.look_up(them, repository) catch { e => fail bs.work.Failure.Database(e) }
-    if there is .Some(k) { k.repository.permission.includes(.Write) } else { false }
+    if there is .Some(k) {
+        let rights = k.repository.rights
+        match about {
+            .Issue => rights.issues.includes(.Write), .Merge => rights.merges.includes(.Write),
+            .Either => rights.issues.includes(.Write) || rights.merges.includes(.Write),
+        }
+    } else { false }
 }
 
 priv fn is_assignable(who: bs.access.Subject, repository: i64, name: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
     enter(who, repository)?.require(.ManageIssues)?
-    if account_named(name)? is .Some(id) { is_writer(who.account_id(), id, repository)? } else { false }
+    if account_named(name)? is .Some(id) { is_writer(who.account_id(), id, repository, .Either)? } else { false }
 }
 
 /// Deletes for good what was deleted long enough ago, in small steps so that others can write in

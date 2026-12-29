@@ -371,14 +371,15 @@ function pushTrailingFlags(args: string[], values: SetupValues): void {
 /** Both forms use the same command. Read a new registration code from the terminal. */
 function setupCommand(
   values: SetupValues,
-  registration?: { site: string; local: boolean },
+  registration?: { origin: string; local: boolean; hasReleaseKey: boolean },
 ): string {
   const args: string[] = [];
   if (registration) {
     const protocol = registration.local ? "--noproxy '*'" : "--proto '=https'";
-    const origin = registration.site;
+    const { origin, hasReleaseKey } = registration;
+    const source = hasReleaseKey === false ? ' --from-server' : '';
     args.push(
-      `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${origin}' --code-file /dev/tty`,
+      `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner${source} --server '${origin}' --code-file /dev/tty`,
     );
     const name = values.name.trim();
     if (name) args.push('--name', shellQuote(name));
@@ -399,8 +400,22 @@ function setupCommand(
   return args.join(' ');
 }
 
-export function buildAddCommand(site: string, local: boolean, values: SetupValues): string {
-  return setupCommand(values, { site, local });
+export function buildAddCommand(
+  address: string,
+  hasReleaseKey: boolean,
+  values: SetupValues,
+): string | undefined {
+  let site: URL;
+  try {
+    site = new URL(address);
+  } catch {
+    return;
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
+  if (site.protocol !== 'https:' && !(local && site.protocol === 'http:')) return;
+  const origin = site.origin;
+  if (origin.includes("'")) return;
+  return setupCommand(values, { origin, local, hasReleaseKey });
 }
 
 export function buildUpdateCommand(values: SetupValues): string {

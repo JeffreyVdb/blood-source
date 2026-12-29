@@ -189,7 +189,7 @@ class Installer(accounts.Case):
         shutil.copy(BINARY, program)
         accounts.BINARY = program
         try:
-            server = self.serve()
+            server = self.serve(BLOOD_SOURCE_HTTP_DOWNLOADS="1")
         finally:
             accounts.BINARY = BINARY
         program.unlink()
@@ -201,13 +201,22 @@ class Installer(accounts.Case):
         info = server.ask("GET", base + "/binary", **headers)[1]
         target = info["targets"][0]["target"]
         self.assertEqual(server.ask("GET", base + "/binary/unknown", **headers)[0], 404)
+        # Leave the only download place occupied while we ask for headers and a second copy.
+        path = base + "/binary/" + target
+        with urllib.request.urlopen(urllib.request.Request(url + path, headers=headers), timeout=20) as first:
+            self.assertEqual(server.ask("HEAD", path, **headers)[0], 200)
+            self.assertEqual(server.ask("GET", path, **headers)[0], 503)
+            self.assertEqual(len(first.read()), info["targets"][0]["size"])
         with urllib.request.urlopen(url + base + "/install.sh", timeout=10) as response:
             installer = response.read()
         script = self.dir / "install.sh"
         script.write_bytes(installer)
         self.assertFalse(left())
         self.addCleanup(Machine.clear)
-        data = f"/mnt/{NAME}"
+        if b'\nRELEASE_KEY=""\n' in installer:
+            refused = sudo("bash", script, "--runner", "--server", url, "--as-name", NAME, "--yes")
+            self.assertTrue(refused.returncode and "--from-server" in refused.stderr, refused.stderr)
+        data = "/mnt/runner-store"
         self.assertFalse(os.path.lexists(data))
         args = ["sudo", "-n", "bash", str(script), "--runner", "--from-server", "--server", url, "--data-dir", data,
                 "--as-name", NAME, "--yes", "--no-wait", *Machine.options, "--code-file", "-"]
@@ -219,8 +228,14 @@ class Installer(accounts.Case):
         installed = f"{data}/program/blood-source"
         self.assertEqual(sudo("sha256sum", installed, check=True).stdout.split()[0], hashlib.sha256(BINARY.read_bytes()).hexdigest())
         # The approved machine can check for updates with its saved secret after the code is spent.
-        checked = sudo(installed, "update", "--check", "--json", "--from-server", url, "--as-name", NAME, check=True)
+        checked = sudo(installed, "update", "--check", "--json", "--from-server", url, check=True)
         self.assertFalse(json.loads(checked.stdout)["update_available"])
+        # The updater passes the same installation lock to setup, even when the path does not contain NAME.
+        updated = sudo(installed, "update", "--yes", "--force", "--json", "--from-server", url, check=True)
+        self.assertEqual(json.loads(updated.stdout)["mode"], "runner")
+        self.assertEqual(sudo("stat", "-c", "%a", f"/run/blood-source-update-{NAME}.lock", check=True).stdout.strip(), "600")
+        refused = sudo("bash", script, "--binary", "--uninstall", "--dir", f"{data}/program")
+        self.assertTrue(refused.returncode and "--runner" in refused.stderr, refused.stderr)
         sudo("bash", script, "--runner", "--uninstall", "--as-name", NAME, "--yes", check=True)
         self.assertFalse(os.path.lexists(data))
 

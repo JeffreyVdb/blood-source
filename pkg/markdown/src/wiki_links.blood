@@ -1,0 +1,101 @@
+/// Links as people write them in wikis: `[[Page]]`, `[[Text|Page]]`, `[[Page#section]]`, and `[[images/a.png|alt=Text]]`
+/// for a picture. Only a [[Place]] of a wiki has them. Whether there is such a page is not asked: a link to one that is
+/// missing leads to where it can be written.
+namespace markdown
+
+/// A longer one stays text.
+priv const MOST_WIKI_LINK: u64 = 512
+
+/// The next `[[...]]` in `s` at `start` or behind it, with its brackets. There are no other brackets and no line ends in one.
+priv fn next_wiki_link(s: [u8], start: u64) -> Option<(u64, u64)> {
+    let i = start
+    while i + 1 < s.len {
+        if s[i] != '[' || s[i + 1] != '[' { i += 1; continue }
+        // Of three brackets in a row the last two count.
+        if i + 2 < s.len && s[i + 2] == '[' { i += 1; continue }
+        let to = i + 2
+        while to < s.len && s[to] != '[' && s[to] != ']' && s[to] != '\n' { to += 1 }
+        if to + 1 < s.len && s[to] == ']' && s[to + 1] == ']' && to - i - 2 <= MOST_WIKI_LINK { return .Some((i, to + 2)) }
+        i = to
+    }
+    .None
+}
+
+/// Writes one, without its brackets. False if it means nothing, so that it stays text.
+priv fn put_wiki_link(mut p: Page, place: Place, inner: [u8]) -> bool {
+    if p.full || p.images > 0 { return false }
+    let bar = std.bytes.find_byte(inner, 0, inner.len, '|')
+    let first = trimmed(inner[0..bar])
+    // slice: the length is asked for in the same line.
+    let second = if bar < inner.len { trimmed(inner[bar + 1..inner.len]) } else { first }
+    if first.len == 0 || second.len == 0 { return false }
+    if names_picture(first) && !has_scheme(first) && (bar == inner.len || std.bytes.starts_with(second, b"alt=")) {
+        // slice: it begins with these four bytes, or there is none.
+        let alt = if bar < inner.len { trimmed(second[4..second.len]) } else { b"" }
+        p.out.push_str("<img src=\"")
+        p.out.push_str(place.images)
+        put_path("", plain_path(first).view_of(), mut p.out)
+        p.out.push_byte('"')
+        put_attr(mut p.out, "alt", alt)
+        p.out.push_str(" loading=\"lazy\">")
+        return true
+    }
+    let href = std.bytes.Bytes.new()
+    let reach: Reach = if has_scheme(second) { resolve(place, second, false, mut href) } else { put_page(place, second, mut href); .Inside }
+    if reach is .Nowhere { return false }
+    p.out.push_str("<a")
+    put_attr(mut p.out, "href", href.view_of())
+    if reach is .Outside { p.out.push_str(OUTSIDE) }
+    p.out.push_byte('>')
+    put_escaped(first, mut p.out)
+    p.out.push_str("</a>")
+    true
+}
+
+/// The address of a page by its title. A blank is a `-` there, unless the title has a `-` itself.
+priv fn put_page(place: Place, title: [u8], mut out: std.bytes.Bytes) {
+    let hash = std.bytes.find_byte(title, 0, title.len, '#')
+    // `C#` and `C# for beginners` are titles, and so is what begins with it.
+    let is_section = hash > 0 && hash + 1 < title.len && title[hash + 1] != ' ' && title[hash + 1] != '#'
+    let name = title[0..if is_section { hash } else { title.len }]
+    let has_dash = std.bytes.find_byte(name, 0, name.len, '-') < name.len
+    let path = std.bytes.Bytes.new()
+    for c in name { path.push_byte(if c == ' ' && !has_dash { '-' } else { c }) }
+    out.push_str(place.links)
+    // Keep a title from Git with empty or dot segments in one component. A browser would shorten the path.
+    if std.text.from_utf8_lossy(name).split("/").any({ part => part == "" || part == "." || part == ".." }) {
+        for c in path.view_of() {
+            if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) }
+            else { put_percent(c, mut out) }
+        }
+        if name == b"." || name == b".." { out.push_str(".md") }
+    } else { put_path("", plain_path(path.view_of()).view_of(), mut out) }
+    if is_section {
+        // slice: something is behind it, see above.
+        let slug = slug_of(std.text.from_utf8_lossy(title[hash + 1..title.len]))
+        out.push_str("#$PREFIX")
+        put_address(slug, false, mut out)
+    }
+}
+
+/// A name, in which these three mean themselves.
+priv fn plain_path(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    for c in s { if c == '%' || c == '?' || c == '#' { put_percent(c, mut out) } else { out.push_byte(c) } }
+    out
+}
+
+priv fn has_scheme(s: [u8]) -> bool { find(s, b"://") is .Some(_) || std.bytes.starts_with(s, b"mailto:") }
+
+priv fn names_picture(s: [u8]) -> bool {
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(s))
+    for ending in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".bmp", ".ico"] { if name.ends_with(ending) { return true } }
+    false
+}
+
+priv fn trimmed(s: [u8]) -> [u8] {
+    let (from, to) = (0u64, s.len)
+    while from < to && (s[from] == ' ' || s[from] == '\t') { from += 1 }
+    while to > from && (s[to - 1] == ' ' || s[to - 1] == '\t') { to -= 1 }
+    s[from..to]
+}

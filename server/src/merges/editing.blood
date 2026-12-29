@@ -96,7 +96,10 @@ priv fn change_all(
             milestone: if c.milestone is .Some(wanted) { .Some(if wanted > 0 { .Some(wanted) } else { .None }) } else { .None },
             due_at: c.due_at, assignees: c.assignees.clone(),
         })?
-        if c.is_open == .Some(false) { let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)? }
+        if c.is_open == .Some(false) {
+            if m.is_open() { bs.issues.check_ready(who, issue)? }
+            let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)?
+        }
     } })?
 }
 
@@ -167,6 +170,12 @@ priv fn end_asked(m: MergeRequest, by: Option<i64>, reason: str) -> bool needs {
     let gone = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = ${m.id}")?
     if gone > 0 { let _ = bs.issues.note(m.id, "auto-merge-ended", by, "{\"reason\":${json(reason)}}")? }
     gone > 0
+}
+
+/// Tries an order for a merge again, if there is one: what the merge request waits for changed. For `bs.issues`, in its
+/// transaction.
+pub fn look_again(issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM auto_merges WHERE issue_id = $issue)")? == 1 { add(AUTO, issue)? }
 }
 
 /// Ends the orders that came with the token `token`, in the transaction that revokes it.

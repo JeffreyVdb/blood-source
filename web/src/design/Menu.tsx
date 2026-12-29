@@ -13,6 +13,7 @@ const EDGE = 8;
 export function Menu(props: {
   /** The button: its words and icons, its class, and its name if the words are not enough. */
   button: JSX.Element;
+  disabled?: boolean;
   class?: string;
   label?: string;
   title?: string;
@@ -73,6 +74,7 @@ export function Menu(props: {
         ref={(element) => (button = element)}
         class={props.class ?? 'button quiet'}
         type="button"
+        disabled={props.disabled}
         popovertarget={id}
         aria-label={props.label}
         title={props.title}

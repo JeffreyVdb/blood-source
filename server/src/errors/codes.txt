@@ -4,6 +4,7 @@ account-disabled {} This account is disabled. Ask an administrator of this serve
 account-renamed {} The account has another name now.
 activity-always-shown {} Activity cannot be hidden here.
 agent-beyond-person {} An agent can only be where its person is a member, and with no higher role.
+agent-picture {} Agents cannot have pictures. They always show the icon for agents.
 already-forked {} There is a fork of this repository in this place already.
 already-locked {} The conversation is locked already.
 already-member {} The account is a member already.
@@ -15,6 +16,8 @@ answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 artifact-gone {} This artifact has expired and was deleted.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
+asset-exists {} The release has a file of this name already.
+assets-full {"most":50000000000} All releases in this owner's repositories can hold at most 50.0 GB of files together, and there is no room left. Deleted files still count for 30 days, so ask an administrator to raise the limit.
 attachment-in-text {} The text names this file. Take its address out of the text instead.
 attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
 attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
@@ -60,17 +63,17 @@ bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, sq
 bad-object-format {} The object format can be sha1 or sha256.
 bad-operation {} An operation can be create, update or delete.
 bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
+bad-page-title {} Use a title on one line with letters, digits or punctuation, without invisible characters.
 bad-password {} A password needs at least 12 characters, and at most 1024 bytes.
 bad-path {} No file can have this path.
 bad-pattern {} This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-permission {} The permission can be read, write or admin.
 bad-reaction {} A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes.
-bad-receiver {} A repository can be transferred to yourself or to an organisation.
 bad-ref-kind {} The parameter kind can be branch or tag.
 bad-ref-name {} This cannot be the name of a branch or tag.
 bad-return-address {} The address to return to has to be a path on this server.
 bad-reviewer {} There is no such account, or it cannot read this repository.
-bad-role {} The role can be owner, writer or reader.
+bad-role {} The role can be owner, writer, reader or member.
 bad-rule-order {} The order has to name rules of this repository, each once.
 bad-run-input {"name":"version"} The input version is missing, unknown, or has a value that it does not take.
 bad-runner-code {} This code is wrong, was used already, or is older than an hour. Make a new one and try again.
@@ -81,6 +84,7 @@ bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
 bad-tag-pattern {} This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \b, backreferences, lookahead or lookbehind. Its counts have no leading zeros. Neither can have characters that change the direction of writing.
+bad-team-name {"most":100} The name of a team has 1 to 100 characters that can be shown.
 bad-text {"what":"column-name","most":100} The name of a column has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"full-name","most":100} The full name has more than 100 characters, or characters that cannot be shown.
@@ -88,8 +92,15 @@ bad-text {"what":"label-name","most":100} The name of a label has more than 100 
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"lock-reason","most":100} The reason for locking has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"team-name","most":100} The name of a team has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400 (366 days).
+bad-topics {"names":"a"} Cannot be used as topics: a. A topic has at most 35 characters (a–z, 0–9, dots and hyphens) and begins with a letter or digit.
+bad-tracker-format {} The address of an issue has to begin with https:// or http:// and a host, and have {index} behind that.
+bad-tracker-pattern {"most":255} The pattern has to be a valid regular expression of 1 to 255 bytes, without lookaround or backreferences.
+bad-tracker-style {} The style of an external tracker can be numeric, alphanumeric or regexp.
+bad-tracker-url {} The address of an external tracker has to begin with https:// or http:// and a host, without blanks or quotes.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-upload {} Send the file whole, in the field "attachment" of a form, or as the body itself with its name in the parameter "name".
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
@@ -118,19 +129,23 @@ bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 b
 bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, only plain letters, digits and signs, and without a user name, a password or a #.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
+bad-wiki-address {"most":1024} The address must begin with https:// or http://, have at most 1024 bytes, no spaces and no @ in the host.
 bad-year {} The year has to be a number from 1970 to 2099.
 base-private {} The base is private, and more people can read the repository of the branch. They would see its commits, so nothing was copied.
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
+branch-protected {"from":"commits"} This branch only takes signed commits. Checking this push exceeds the limit of 1,000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Push them in smaller parts.
 branch-protected {"from":"create"} A rule protects branches of this name, and you may not create one. Choose another name.
 branch-protected {"from":"delete"} This branch is protected, and you may not delete it.
 branch-protected {"from":"files"} This branch is protected, and some of these files cannot be changed in it. Take those changes out first.
 branch-protected {"from":"force"} This branch is protected, and its history cannot be rewritten. Push without force.
 branch-protected {"from":"push"} This branch is protected, and you may not change it directly. Use another branch and open a merge request.
+branch-protected {"from":"unsigned"} This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address.
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+cannot-sign {} The base branch only takes signed commits, and the server has no key to sign the new commit. Fast-forward if you can, or ask an administrator to look at the server's log.
 cards-need-column {} The column still has cards. Choose another column for them.
 changes-asked {} Somebody asked for changes.
 check-of-server {} This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks.
@@ -139,12 +154,16 @@ closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
 commit-not-in-merge-request {} This commit does not belong to the merge request.
 commit-too-old {} This commit was there before the merge request. Give the one with which it was merged.
+commits-unsigned {"count":2} The base branch only takes signed commits. Commits that have no valid signature: 2. Sign them with an SSH key of the account that has the committer's confirmed or noreply address.
 conversation-locked {} The conversation is locked. Only those who may write to the repository can comment.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
 date-too-early {} A date cannot be before 1970.
 default-branch-missing {} There is no such branch. Push it first.
 default-branch-stays {} The default branch cannot be deleted. Make another one the default first.
+dependencies-open {"count":2} This waits for open issues or merge requests. Number of them: 2. Close those first.
+dependency-circle {} These would wait for each other, and nobody could close any of them.
+dependency-there {} One of these waits for the other already.
 deploy-key-exists {} This repository has this key already. Add the key of another machine, or change the one that is there.
 deploy-key-taken {} This key belongs to an account. A key that says who somebody is cannot be a deploy key. Make a new one.
 disk-full {} The disk of the server is full. Ask an administrator to make room, then try again.
@@ -159,7 +178,8 @@ fields-contradict {"one":"apply_to_admins","other":"block_admin_merge_override"}
 file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
-fork-stays-private {} This repository has commits of a private one, so it can never be public.
+fork-stays-private {} This repository has content of a private one, so it can never be public.
+form-is-no-file {} A body of the type application/x-www-form-urlencoded is a form, and no file. Send the file with the header "Content-Type: application/octet-stream", or in the field "attachment" of a form of the type multipart/form-data. curl uses the first type for --data-binary unless -H names another.
 head-not-followed {} The merge request does not follow its branch at the moment, because of who may read the two repositories.
 head-private {} The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits.
 head-stays-private {} The branch is in a fork of a private repository, so its commits cannot go to one that is public.
@@ -184,6 +204,7 @@ log-complete {} The log of this job is complete, so nothing can be added.
 log-full {} The log of this job has reached its largest size.
 log-gap {"want":120} Lines are missing before these. Continue with line 120.
 log-gone {} This log has expired and was deleted.
+long-page-title {} This title is too long for a file name. Shorten it. Punctuation and letters outside a to z take more room.
 may-not-merge {} The rules of the base branch do not let you merge into it.
 merge-asked {} This merge request is set to merge by itself already.
 merge-behind {} The base branch has new commits. Update the branch of this merge request first.
@@ -219,11 +240,13 @@ no-base-branch {} There is no such branch to merge into.
 no-checks {} Checks have to pass first, and there are none yet.
 no-common-history {} The two commits have no common history.
 no-ephemeral-runners {} Blood Source has no runners for one job only. Leave ephemeral out.
+no-git-hooks {} Git hooks run commands on the server, so they cannot be copied. Leave git_hooks out.
 no-head-branch {} There is no such branch to merge.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
 no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
+no-linked-assets {} A release can only hold files uploaded to this server, not links to external addresses.
 no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
@@ -239,6 +262,7 @@ no-read-only-keys {} Keys that can only read are not supported. Use a token with
 no-restricted-accounts {} Accounts cannot be restricted here. They can be disabled.
 no-roles-here {} Only the repository of an organisation can have teams in a rule: Owners, Writers or Readers.
 no-run-place {} There is no such branch or tag.
+no-stopwatch {} Your stopwatch is not running here.
 no-such-account {} There is no such account.
 no-such-address {} There is nothing at this address.
 no-such-branch {} There is no such branch.
@@ -246,16 +270,20 @@ no-such-file {} There is no such file.
 no-such-label {} There is no such label here.
 no-such-lock {} There is no such lock. Somebody may have removed it already.
 no-such-milestone {} There is no such milestone here.
+no-such-page {} This wiki has no such page.
 no-such-secret {} There is no such secret here.
+no-such-team {} The organisation has no team with this number.
 no-such-variable {} There is no such variable here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
-no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
+no-team-repositories {} Only the owners of an organisation can give a repository to its teams. Leave the teams out.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
-no-template-repositories {} There are no template repositories. Leave template out.
+no-teams-here {} Only organisations have teams.
 no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
+not-a-picture {} No picture could be read from this file. Use a PNG, GIF or WebP of up to 40 million pixels, or a JPEG of up to 200 million. SVG is not supported.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
+not-a-template {} This repository is not a template. Somebody who administers it can make it one in its settings.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
 not-by-hand {} This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below "on" to allow it.
@@ -269,29 +297,29 @@ not-pinned {} This is not pinned.
 not-possible-yet {"what":"attachments"} Blood Source does not have attachments yet.
 not-possible-yet {"what":"code-off"} Blood Source does not have repositories without code yet.
 not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
-not-possible-yet {"what":"dependencies"} Blood Source does not have dependencies between issues yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
 not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
-not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers and wikis yet.
 not-possible-yet {"what":"own-times"} Blood Source does not have times that a client chooses yet.
 not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
 not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.
 not-possible-yet {"what":"squash-texts"} Blood Source does not have a choice of messages for squashing yet.
 not-possible-yet {"what":"subscriptions"} Blood Source does not have subscriptions to issues yet.
-not-possible-yet {"what":"time-tracking"} Blood Source does not have time tracking yet.
+not-possible-yet {"what":"teams-creating"} Blood Source does not have teams that create repositories yet.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
 not-there-yet {"what":"merge-requests"} Blood Source does not have merge requests yet. Leave the field out.
 not-there-yet {"what":"packages"} Blood Source does not have packages yet. Leave the field out.
 not-there-yet {"what":"projects"} Blood Source does not have projects yet. Leave the field out.
 not-there-yet {"what":"releases"} Blood Source does not have releases yet. Leave the field out.
-not-there-yet {"what":"templates"} Blood Source does not have templates yet. Leave the field out.
 not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the field out.
 nothing-changed {} The files are like this already, so there is nothing to commit.
+nothing-to-copy {} Say what to take from the template: its files, labels, webhooks or rules for branches.
 nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
 nul-in-text {} A text cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+offer-over {} This offer is no longer available. Reload the page to see current offers.
+offered-already {} This repository is offered to somebody already. Take that back first.
 one-board {} A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one.
 original-private {} The original is private and this fork is public. Everybody would see the new commits, so nothing was copied.
 other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
@@ -304,13 +332,18 @@ outdated {"what":"file"} The file has changed: its sha is another one now. Look 
 outdated {"what":"line-comment"} Somebody changed the comment in the meantime. Look at it again and retry.
 outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
 outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
+outdated {"what":"page"} Somebody else has changed this page. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+outdated {"what":"release"} The release has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
+outdated {"what":"stopwatch"} This stopwatch was stopped, and another one is running now. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
 own-fetchexclude {"patterns":"a"} The file .lfsconfig already says what clones leave out: a. The setup does not change that. Edit the file to leave out everything.
 own-fork {} A fork cannot belong to the same account as the original. To work on your own repository, make a branch.
 own-merge-request {} Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
+page-exists {} A page with this title already exists. Choose another title or edit that page.
+page-too-large {"most":1048576} A page can have at most 1.0 MB here. Larger ones can be pushed with Git.
 path-missing {} The parameter path has to name a file.
 person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
 primary-email {} This is the main address. Make another one the main address first.
@@ -325,10 +358,12 @@ rebase-too-long {"most":500} The branch has more than 500 commits, too many to r
 ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
 ref-changed-twice {} One ref cannot be changed twice at once.
 ref-reserved {} Only the server itself changes refs of this name.
+release-exists {} There is a release or a draft for this tag already.
 repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
+reserved-page-title {} The wiki uses the names _pages, _new and raw itself. Choose another title.
 review-empty {} Write something, or comment on a line. Only an approval can do without.
 review-stays {} A submitted review cannot be deleted. It can be dismissed.
 review-submitted {} This review was submitted already.
@@ -356,12 +391,22 @@ setup-closed {} This server is already set up.
 several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
+stopwatch-elsewhere {} Your stopwatch is running somewhere that this token is not good for. Stop it there first.
+stopwatch-runs {} Your stopwatch is running here already.
 tag-exists {} There is a tag of this name already.
+tag-has-release {} A release or draft uses this tag. Delete it first.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 tag-protected {"from":"create"} A rule protects tags of this name, and you may not create one. Choose another name, or ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"delete"} This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"move"} This tag is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"too-many"} Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler.
+team-name-taken {} The organisation already has a team with this name, or the name belongs to a role.
+team-of-role {} Owners, writers and readers are roles of the organisation. Only who has them can be changed.
+team-right {} A team can give read or write for each part of a repository. Administration is for owners and for people invited to the repository.
+template-file-long {"path":"a/b","most":100} a/b has more than 100 bytes, and that is too long to fill in names.
+template-line {"line":3} Line 3 of .forgejo/template or .gitea/template is not a valid pattern for files.
+template-path {"path":"a/b"} With the names filled in, a/b is not a valid path, or there is a file already.
+template-too-slow {"seconds":60} Making a repository from this template took longer than 60 seconds, so nothing was made. Try again later, or make the template smaller.
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
 text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
@@ -388,13 +433,18 @@ token-scope-missing {"scope":"write:package"} The token needs the scope write:pa
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Larger ones need Git LFS, if it is on here.
+too-large-picture {"most":10000000} A picture can have at most 10 MB. Send a smaller file.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"assets","most":50} There can be at most 50 files in one release.
 too-many {"what":"attachments","most":50} There can be at most 50 files at one text.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
+too-many {"what":"dependencies","most":50} There can be at most 50 dependencies of one issue.
 too-many {"what":"deploy-keys","most":50} There can be at most 50 deploy keys in one repository.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
+too-many {"what":"names","most":50} One request can have at most 50 names.
+too-many {"what":"offers","most":50} There can be at most 50 offered repositories that wait for an answer.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
@@ -402,6 +452,13 @@ too-many {"what":"runners","most":50} There can be at most 50 runners in one pla
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
 too-many {"what":"tag-rules","most":50} There can be at most 50 rules for tags in one repository.
+too-many {"what":"teams","most":50} There can be at most 50 teams.
+too-many {"what":"template-files","most":50} There can be at most 50 files in the template that have to be read or filled in.
+too-many {"what":"template-patterns","most":50} There can be at most 50 patterns in the file of the template.
+too-many {"what":"template-pointers","most":50} There can be at most 50 distinct Git LFS pointers in a template.
+too-many {"what":"template-steps","most":50} There can be at most 50 steps to compare the files of the template with its patterns.
+too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
+too-many {"what":"topics","most":50} There can be at most 50 topics in one repository.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
@@ -410,14 +467,16 @@ too-many-checks {"most":1000} One commit can have at most 1000 different context
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
 too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.
+too-many-to-check {"most":1000} The base branch only takes signed commits. Checking this merge exceeds the limit of 1000 commits, 1 MiB each, 256 MiB in all or 30 seconds. Merge them in smaller parts.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
 values-full {"most":1048576} All secrets and variables here can have at most 1048576 bytes together. Delete or shorten one first.
-webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
+webhook-event-unknown {"event":"release"} Blood Source has no event release, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"irc"} Blood Source has no webhooks of the type irc. It has forgejo, gitea, gogs, slack, discord, telegram, msteams, matrix, dingtalk, feishu, wechatwork, packagist and sourcehut_builds.
 webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
+wiki-branch-off {} To choose a wiki branch, turn on the wiki and leave its external address empty.
 workflow-broken {"reason":"line 3: no such key"} This workflow cannot be used: line 3: no such key.
 workflow-off {} This workflow is switched off.
 wrong-account-kind {} This is not possible for this kind of account.

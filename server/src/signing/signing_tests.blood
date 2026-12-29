@@ -1,0 +1,92 @@
+/// Whose key a signature is by, and the key of the server.
+namespace bs.signing
+
+priv fn proof(key: str, email: str) -> bs.vcs.Proof { bs.vcs.Proof { kind: "SSH", state: .Good, key: key.clone(), email: email.clone() } }
+
+priv fn add_key(account: i64, fingerprint: str) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"INSERT INTO ssh_keys (account_id, title, kind, content, fingerprint, created_at) VALUES ($account, 'x', 'ssh-ed25519', 'AAAA', $fingerprint, 1)")?
+}
+
+priv fn add_email(account: i64, address: str, verified: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"INSERT INTO emails (account_id, address, address_key, verified_at, created_at) VALUES ($account, $address, lower($address), $verified, 1)")?
+}
+
+priv fn one(key: str, email: str) -> Verdict needs { sql.Db } fails { bs.work.Failure } { judge([proof(key, email)])?[0].clone() }
+
+test "a signature counts for the account that has the key and the address" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let (ada, bob) = (bs.fixtures.person("Ada")?, bs.fixtures.person("bob")?)
+        add_key(ada, "SHA256:a")?
+        add_key(bob, "SHA256:b")?
+        add_email(ada, "Ada@one.example", .Some(1))?
+        add_email(ada, "later@one.example", .None)?
+        add_email(bob, "bob@one.example", .Some(1))?
+        let is_ada = Verdict.Account { id: ada, name: "Ada" }
+        assert one("SHA256:a", "ada@ONE.example")? == is_ada && one("SHA256:a", "ADA@noreply.git.example")? == is_ada
+        // Not confirmed, of somebody else, of nobody, and nearly the address that the server gives.
+        for email in ["later@one.example", "bob@one.example", "eve@one.example", "", "ada@git.example", "bob@noreply.git.example", "x@ada@noreply.git.example", "ada"] {
+            assert (email.clone(), one("SHA256:a", email)?) == (email.clone(), Verdict.OtherAddress)
+        }
+        assert one("SHA256:c", "ada@one.example")? == .UnknownKey
+        // Only good ones are looked at, and the answers keep their order.
+        let odd = [bs.vcs.ProofState.Unsigned, .Wrong, .Unchecked]
+        let many: Vec<bs.vcs.Proof> = [bs.vcs.Proof { state, ..proof("SHA256:a", "ada@one.example") } for state in odd]
+        many.push(proof("SHA256:b", "bob@one.example"))
+        many.push(proof("SHA256:a", "ada@one.example"))
+        assert judge(many)? == [Verdict.Unsigned, .Wrong, .Unchecked, .Account { id: bob, name: "bob" }, is_ada.clone()]
+        let signed = [Signed { commit: "c${i}", proof: many[i].clone() } for i in 0..many.len()]
+        assert doubt_in(signed)? == .Some(Doubt { commit: "c0", why: .Unsigned, count: 3 }) && doubt_in([signed[4].clone()])? is .None && doubt_in([])? is .None
+
+        // What was taken away does not count any more.
+        let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = $ada")?
+        assert one("SHA256:a", "ada@one.example")? == .UnknownKey
+        let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = NULL WHERE id = $ada")?
+        let _ = bs.work.run(sql"DELETE FROM emails WHERE account_id = $ada")?
+        assert one("SHA256:a", "ada@one.example")? == .OtherAddress
+        let _ = bs.work.run(sql"DELETE FROM ssh_keys WHERE account_id = $ada")?
+        assert one("SHA256:a", "ada@noreply.git.example")? == .UnknownKey
+    }
+}
+
+/// A vault with a key that has this name.
+priv layer Room(name: str): bs.secrets.Vault {
+    fn seal(plain: str, what: str) -> Vec<u8> fails { bs.secrets.Sealed } {
+        if name == "" { fail bs.secrets.Sealed { reason: "gone" } }
+        std.bytes.of_str("$name|$what|$plain")
+    }
+    fn unseal(sealed: [u8], what: str) -> str fails { bs.secrets.Sealed } {
+        let text = std.text.from_utf8_slice(sealed) catch { _ => fail bs.secrets.Sealed { reason: "damaged" } }
+        let start = "$name|$what|"
+        if name == "" || !text.starts_with(start) { fail bs.secrets.Sealed { reason: "another key" } }
+        // slice: it was compared just now.
+        text[start.len()..text.len()].clone()
+    }
+}
+
+/// The name of the key that a server with this vault signs with.
+priv fn name_in(vault: str) -> str needs { sql.Db, std.sys.Clock, copenssl.Sys, std.Log } {
+    let key = provide { Room(vault) } { own_key() }
+    let .Some(k) = key else { return "" }
+    match try bs.vcs.public_line(k) { .Ok((_, name)) => name.clone(), .Err(_) => "broken" }
+}
+
+test "the server keeps its key, and makes another one when the first cannot be read" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), copenssl.Sys, std.Log.Null } {
+        bs.fixtures.prepare()?
+        // Without a key for secrets there is none, and nothing is written.
+        assert name_in("") == "" && public_keys()?.is_empty()
+        let first = name_in("one")
+        assert first.starts_with("SHA256:") && name_in("one") == first && public_keys()?.len() == 1
+        assert name_in("") == "" && public_keys()?.len() == 1
+        let second = name_in("two")
+        assert second != first && name_in("two") == second && public_keys()?.len() == 2
+        // What either of them signed is by this server, also if somebody has that key in their account.
+        let ada = bs.fixtures.person("ada")?
+        add_key(ada, first)?
+        assert one(first, "ada@noreply.git.example")? == .Server && one(second, "")? == .Server
+        // The old one is back: the newest that can be read counts.
+        assert name_in("one") == first && public_keys()?.len() == 2
+        assert bs.db.number(sql"SELECT count(*) FROM signing_keys WHERE public LIKE '%PRIVATE%'")? == 0
+    }
+}

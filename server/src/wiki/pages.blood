@@ -1,0 +1,243 @@
+/// The pages of a wiki: finding, reading and changing them. docs/WIKI.md explains the rules.
+///
+/// Whoever calls this has the wiki from `bs.repositories.Repositories`, which decides who may read and write it. Changes
+/// go through `bs.edits` as every commit made here does, and that asks again.
+namespace bs.wiki
+
+/// The largest page that can be saved here. A larger one can be pushed, and is shown as a file.
+pub const MOST_PAGE: u64 = bs.browse.MOST_README
+
+/// A wiki as it is now.
+pub struct Wiki {
+    pub it: bs.repositories.Repository,
+    pub git: bs.vcs.Repository,
+    /// The commit whose files are the pages. `None` if there are no pages yet.
+    pub commit: Option<bs.vcs.ObjectId>,
+}
+
+pub fn Wiki.place(w: Wiki) -> bs.browse.Place {
+    bs.browse.Place { git: w.git.clone(), key: w.it.storage_key.clone(), hash: w.it.object_format }
+}
+
+/// What opening one needs.
+pub bundle Pages = { bs.repositories.Repositories, bs.repositories.Places, bs.vcs.VersionControl, bs.browse.Cache, bs.browse.Answers }
+
+@derive(Show)
+pub enum Problem {
+    /// There is no such page, or whoever asks may not know of it.
+    NoPage,
+    Title(BadTitle),
+    /// Another page has this title.
+    Exists,
+    TooLarge { most: u64 },
+    Repository(bs.repositories.Failure),
+    Edit(bs.edits.Problem),
+    Git(bs.vcs.Error),
+}
+
+/// A page, and the file it is in.
+@derive(Eq, Show)
+pub struct Page {
+    pub title: str,
+    /// The name of its file, for addresses if it is no UTF-8.
+    pub file: str,
+    pub id: bs.vcs.ObjectId,
+    pub size: u64,
+}
+
+pub fn Page.path(p: Page) -> bs.vcs.TreePath { bs.vcs.TreePath.of(p.file) ?? bs.vcs.TreePath.top() }
+
+/// What an address below a wiki leads to.
+pub enum Found {
+    Page(Page),
+    /// No page, but a file with this path.
+    File(bs.vcs.TreePath),
+    Nothing,
+}
+
+/// The wiki of the repository `id`, or `None` if nobody has written in it yet. It fails unless `who` may read it.
+pub fn open(who: bs.access.Subject, id: i64) -> Option<Wiki> needs { Pages } fails { Problem } {
+    let .Some(it) = repository(try bs.repositories.Repositories.wiki(who, id, false))? else { return .None }
+    .Some(opened(it)?)
+}
+
+priv fn opened(it: bs.repositories.Repository) -> Wiki needs { Pages } fails { Problem } {
+    let place = repository(try bs.repositories.Places.of(it))?
+    let .Some(branch) = bs.vcs.RefName.branch(it.default_branch) else { return Wiki { it: it.clone(), git: place, commit: .None } }
+    let commit: Option<bs.vcs.ObjectId> = match git(try bs.vcs.VersionControl.read_ref(place, branch))? { .Some(r) => .Some(r.target), .None => .None }
+    Wiki { it: it.clone(), git: place, commit }
+}
+
+/// All pages in the order of their files. At most [[bs.browse.MOST_ENTRIES]] files are looked at.
+pub fn Wiki.pages(w: Wiki) -> Vec<Page> needs { Pages } fails { Problem } {
+    let out: Vec<Page> = []
+    let commit = w.commit ?? return out
+    for e in git(try bs.browse.directory(w.place(), commit, bs.vcs.TreePath.top()))?.entries {
+        if page_of(e) is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+priv fn page_of(e: bs.browse.Entry) -> Option<Page> {
+    // A name that is no UTF-8 cannot be a title. Links and directories are no pages.
+    if (e.kind != "file" && e.kind != "program") || e.link is .Some(_) { return .None }
+    .Some(Page { title: title_of(e.name)?, file: e.name.clone(), id: bs.vcs.ObjectId.parse(e.id)?, size: e.size ?? 0 })
+}
+
+/// The page that an address calls `name`: by its file, with or without its ending, then by its title, and then by
+/// what the servers make of a title in an address, so `My-Page`, `My Page` and `My-Page.md` are the same page.
+pub fn Wiki.find(w: Wiki, name: str) -> Found needs { Pages } fails { Problem } {
+    let commit = w.commit ?? return .Nothing
+    if name == "" { return .Nothing }
+    for file in [name.clone(), "$name$ENDING", file_of(name), file_of(title_in(name))] {
+        if w.file(commit, file)? is .Some(p) { return .Page(p) }
+    }
+    // Files that were not named here can have other names for the same title.
+    let all = w.pages()?
+    let shown = title_in(if name.ends_with(ENDING) { name[0..name.len() - ENDING.len()].clone() } else { name })
+    for wanted in [name.clone(), shown] {
+        for p in all { if p.title == wanted { return .Page(p.clone()) } }
+    }
+    let path = bs.vcs.TreePath.of(name) ?? return .Nothing
+    if path.is_top() { return .Nothing }
+    if git(try bs.browse.entry(w.place(), commit, path))? is .Some(e) && (e.kind == "file" || e.kind == "program") { return .File(path) }
+    .Nothing
+}
+
+/// The page in the file `file` at the top.
+priv fn Wiki.file(w: Wiki, commit: bs.vcs.ObjectId, file: str) -> Option<Page> needs { Pages } fails { Problem } {
+    if title_of(file) is .None { return .None }
+    let path = bs.vcs.TreePath.of(file) ?? return .None
+    if path.is_top() { return .None }
+    let e = git(try bs.browse.entry(w.place(), commit, path))? ?? return .None
+    page_of(bs.browse.Entry { name: file.clone(), ..e })
+}
+
+/// The page at an address, or [[Problem.NoPage]].
+pub fn Wiki.page(w: Wiki, name: str) -> Page needs { Pages } fails { Problem } {
+    match w.find(name)? { .Page(p) => p, _ => fail Problem.NoPage }
+}
+
+/// The text beside or below all pages, if there is one: [[SIDEBAR]] or [[FOOTER]].
+pub fn Wiki.part(w: Wiki, title: str) -> Option<Page> needs { Pages } fails { Problem } {
+    match w.commit { .Some(commit) => w.file(commit, file_of(title))?, .None => .None }
+}
+
+/// What somebody wants a page to be.
+pub struct Draft {
+    pub title: str,
+    pub text: Vec<u8>,
+    /// Empty for the usual one.
+    pub message: str,
+    pub by: bs.vcs.Person,
+}
+
+/// A page as it was saved.
+pub struct Saved {
+    pub wiki: Wiki,
+    pub page: Page,
+}
+
+/// What changing one needs.
+pub bundle Writing = { Pages, bs.pushes.Pushes }
+
+/// A new page. It makes the wiki if there is none.
+pub fn create(who: bs.access.Subject, id: i64, d: Draft) -> Saved needs { Writing } fails { Problem } {
+    let title = titled(try checked(d.title))?
+    check_size(d.text)?
+    let w = writable(who, id)?
+    if titled_so(w, title)? is .Some(_) {
+        // Git may have taken this very page when there was no more room to record its push.
+        bs.pushes.Pushes.reconcile_open(w.it.id) catch { e => fail Problem.Edit(.Push(e)) }
+        fail Problem.Exists
+    }
+    let path = path_of(title)
+    save(who, w, d, [bs.vcs.Edit.Create { path, content: d.text.clone(), kind: .File }], or_usual(d.message, "Add \"$title\""), title, file_of(title))?
+}
+
+/// Changes a page, and its title if that is another one. With `before`, only if its text is still that one: whoever wrote on
+/// an older one is told, and nothing is lost.
+pub fn change(who: bs.access.Subject, id: i64, name: str, before: Option<bs.vcs.ObjectId>, d: Draft) -> Saved needs { Writing } fails { Problem } {
+    check_size(d.text)?
+    let w = existing(who, id)?
+    let p = w.page(name)?
+    if before is .Some(b) && b != p.id { fail Problem.Edit(.Edit(.Changed { path: p.path() })) }
+    // A page whose title does not change keeps its file, whatever that is called.
+    if d.title == p.title {
+        let message = or_usual(d.message, "Update \"${p.title}\"")
+        let edit = bs.vcs.Edit.Update { path: p.path(), content: d.text.clone(), kind: .None, before }
+        return save(who, w, d, [edit], message, p.title, p.file) catch {
+            // There is nothing to do, and that is no mistake.
+            Problem.Edit(.Edit(.NothingChanged)) => Saved { wiki: w, page: p },
+            e => fail e,
+        }
+    }
+    let title = titled(try checked(d.title))?
+    if titled_so(w, title)? is .Some(other) && other.file != p.file { fail Problem.Exists }
+    let file = file_of(title)
+    // Two edits and not one that moves: this fails if somebody has written a page of the new title meanwhile.
+    let edits: Vec<bs.vcs.Edit> = if file == p.file { [.Update { path: p.path(), content: d.text.clone(), kind: .None, before }] } else {
+        [.Create { path: path_of(title), content: d.text.clone(), kind: .File }, .Delete { path: p.path(), before }]
+    }
+    save(who, w, d, edits, or_usual(d.message, "Update \"$title\""), title, file)?
+}
+
+/// Deletes a page. It stays in the history. `before` as in [[change]].
+pub fn delete(who: bs.access.Subject, id: i64, name: str, before: Option<bs.vcs.ObjectId>, by: bs.vcs.Person, message: str) needs { Writing } fails { Problem } {
+    let w = existing(who, id)?
+    let p = w.page(name)?
+    let _ = commit(who, w, [bs.vcs.Edit.Delete { path: p.path(), before }], by, or_usual(message, "Delete \"${p.title}\""))?
+}
+
+priv fn writable(who: bs.access.Subject, id: i64) -> Wiki needs { Pages } fails { Problem } {
+    opened(repository(try bs.repositories.Repositories.wiki_for_writing(who, id))?)?
+}
+
+/// The same without making one.
+priv fn existing(who: bs.access.Subject, id: i64) -> Wiki needs { Pages } fails { Problem } {
+    opened(repository(try bs.repositories.Repositories.wiki(who, id, true))? ?? fail Problem.NoPage)?
+}
+
+/// A page of exactly this title, whatever its file is called.
+priv fn titled_so(w: Wiki, title: str) -> Option<Page> needs { Pages } fails { Problem } {
+    let commit = w.commit ?? return .None
+    if w.file(commit, file_of(title))? is .Some(p) { return .Some(p) }
+    for p in w.pages()? { if p.title == title { return .Some(p.clone()) } }
+    .None
+}
+
+priv fn save(who: bs.access.Subject, w: Wiki, d: Draft, edits: Vec<bs.vcs.Edit>, message: str, title: str, file: str) -> Saved needs { Writing } fails { Problem } {
+    let done = commit(who, w, edits, d.by, message)?
+    let now = Wiki { commit: .Some(done), ..w.clone() }
+    let page = now.file(done, file)? ?? fail Problem.NoPage
+    Saved { wiki: now, page: Page { title: title.clone(), ..page } }
+}
+
+priv fn commit(who: bs.access.Subject, w: Wiki, edits: Vec<bs.vcs.Edit>, by: bs.vcs.Person, message: str) -> bs.vcs.ObjectId needs { Writing } fails { Problem } {
+    let wanted = bs.edits.Wanted { branch: w.it.default_branch.clone(), edits: edits.clone(), author: by.clone(), committer: by.clone(), message: message.clone(), signs: true }
+    match try bs.edits.make(who, w.it.id, w.git, wanted) {
+        .Ok(done) => done.commit,
+        .Err(.Edit(.Exists { .. })) => fail Problem.Exists,
+        .Err(.Edit(.Missing { .. })) => fail Problem.NoPage,
+        .Err(e) => fail Problem.Edit(e),
+    }
+}
+
+priv fn path_of(title: str) -> bs.vcs.TreePath { bs.vcs.TreePath.of(file_of(title)) ?? bs.vcs.TreePath.top() }
+
+priv fn check_size(text: [u8]) fails { Problem } { if text.len() > MOST_PAGE { fail Problem.TooLarge { most: MOST_PAGE } } }
+
+priv fn or_usual(text: str, usual: str) -> str { if text.trim() == "" { usual.clone() } else { text.clone() } }
+
+priv fn titled(r: Result<str, BadTitle>) -> str fails { Problem } { match r { .Ok(t) => t.clone(), .Err(bad) => fail Problem.Title(bad) } }
+
+priv fn git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Problem } { match move r { .Ok(value) => value, .Err(e) => fail Problem.Git(e) } }
+
+priv fn repository<T>(move r: Result<T, bs.repositories.Failure>) -> T fails { Problem } { match move r { .Ok(value) => value, .Err(e) => fail Problem.Repository(e) } }
+
+/// What addresses call a page, before they are encoded. A file that nobody here would have called so is called by its own
+/// name, because another file can have the same title.
+pub fn Page.link(p: Page) -> str { if !has_odd_part(p.title) && p.file == file_of(p.title) { link_of(p.title) } else { p.file.clone() } }
+
+/// The wiki as it was at `commit`, one of its own.
+pub fn Wiki.at(w: Wiki, commit: bs.vcs.ObjectId) -> Wiki { Wiki { commit: .Some(commit), ..w.clone() } }

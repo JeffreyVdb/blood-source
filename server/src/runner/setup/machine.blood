@@ -54,6 +54,21 @@ pub fn read_account(passwd: str, name: str) -> Option<Account> {
 
 pub fn account_of(n: Names) -> Option<Account> needs { std.sys.Fs } { read_account(text_of("/etc/passwd"), n.name) }
 
+/// A custom data directory need not contain the account name. Use the home in
+/// passwd to find a candidate, then check the program path against the record.
+pub fn runner_at(program: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = parent_dir(parent_dir(program))
+    for line in text_of("/etc/passwd").split("\n") {
+        let fields = line.split(":")
+        if fields.len() != 7 || fields[5] != "$dir/home" { continue }
+        let base = Names.new(fields[0]) ?? continue
+        let w = read_mark(base) ?? continue
+        let n = base.with_dir(w.data_dir)
+        if program == n.program() { return .Some(n.name.clone()) }
+    }
+    .None
+}
+
 /// The range that both files give to the account.
 pub fn range_of(n: Names) -> Option<Range> needs { std.sys.Fs } {
     let users = [r.1 for r in read_ranges(text_of("/etc/subuid")) if r.0 == n.name]

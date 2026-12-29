@@ -17,10 +17,10 @@ These answers are for our own interface and can change with it. Programs use `/a
 An answer is an object with `page`, the name of its kind, and what that kind needs. Every page of a repository has `repo`. Times are RFC 3339, ids are complete (40 or 64 characters).
 
 ```ts
-interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived;
+interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived; template;
   empty; default_branch; object_format: 'sha1'|'sha256'; permission: 'read'|'write'|'admin'|'owner';
   clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null;
-  has: { issues, merge_requests, board: boolean }; open: { issues, merge_requests: number } }
+  has: { issues, merge_requests, board: boolean; tracker: string|null }; open: { issues, merge_requests: number } }
 interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
 interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
 interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
@@ -66,7 +66,7 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 
 | Address below `/{owner}/{repo}` | `page` | Beside `repo` |
 |---|---|---|
-| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
+| (nothing) | `home`, `empty`, or `without-code` for whoever may read other parts of the repository, but not the code | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
 | `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, `link?`, and `Tree`, `readme`, or `file`, `last` (or `null` if it took too long), and for Markdown `html`, `images` |
 | `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `link?`, `file`, `blame: { complete, ranges: Range[], commits: CommitLine[] }`, `null` while the server needs longer |
 | `/raw/...`, `/media/...`, `/archive/...` | none | Files and archives, for browsers: see [untrusted content](#untrusted-content) |
@@ -74,18 +74,45 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/commit/{id}` | `commit` | the same |
 | `/compare/{base}...{head}` | `compare` | the same |
 | `/branches`, `/tags` | `branches`, `tags` | the same |
+| `/generate` | `from-template` | For a template and whoever is signed in: `owners` and `owner` as at `/repo/create`, `may: { files, labels, administered }` for what they can take of it, `only_private` if the new one cannot be public. 404 if it is no template |
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
 | `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |
 | `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
+| `/wiki`, `/wiki/...` | `wiki` | [The wiki](#the-wiki) |
+| `/wiki/raw/...` | none | Files of the wiki as they are, by the same rules as `/raw/...` |
+| `/releases` | `releases` | `items` with their notes, 10 to a page, the last published first, drafts by when they were made, `latest`, `may_write` |
+| `/releases/tag/{tag}` | `release` | `release`, `is_latest`, `may_write` |
+| `/releases/new?tag=`, `/releases/edit/{tag}` | `new-release`, `edit-release` | `release` as it is typed, with its `version`, `assets`, the first 30 `deleted_assets` and `deleted_total`. For those who may write |
+| `/releases/deleted?page=` | `deleted-releases` | `items` of the last 30 days, 30 to a page. For those who may write |
 | `/actions/...` | `actions`, `workflows`, `run`, `job` | [Actions](#actions) |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
+An issue and a merge request have `links: { waits_for: IssueLine[], blocks: IssueLine[] }`, or `null` if the repository does without dependencies. Only what whoever asks may read is in them.
+
+Both also have `time`, or `null` if the repository does not write down time: `may`, `total`, `estimate`, `shares` for each person, the last 50 `entries`, and the `stopwatch` of whoever asks, with `began`, which says which one is meant, and the issue where it runs if that is another one. Lengths are in seconds.
+
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`, `actions`. The tab of the board is there only with `board`, and the address answers 404 without it. The tab of Actions is there with `actions`, and otherwise only for those who can switch them on.
+`repo.has` says which parts a repository has: `code`, `issues`, `merge_requests`, `board`, `wiki`, `releases`, `actions`. If the wiki is on another server, `repo.wiki_address` says where, and the tab leads there. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and its address answers 404 without it. The tab of Actions is there with `actions`, and otherwise only for those who can switch them on. The tab and addresses of releases work the same way with `releases`, except that readers see the tab only once a release is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
 
-`/releases` belongs to later work. Nothing links there yet.
+The pages of releases are never kept, because they show drafts to those who may write. The first page of a repository names the latest release, which is in its key.
+
+### The wiki
+
+Every address has the same shape, [`shapes-wiki.ts`](../web/src/api/shapes-wiki.ts), and `view` says what it is about. [WIKI.md](WIKI.md) explains pages and titles.
+
+| Address below `/{owner}/{repo}/wiki` | `view` |
+|---|---|
+| (nothing), `/{page}`, and `?rev={commit}` for an earlier version | `page` with `shown`, `sidebar`, `footer`, `images`; `empty` if there are no pages at all; `missing`; `file` for a file that is no page |
+| `/_pages` | `pages` with `list`: all pages, each with its last change |
+| `/_new`, `/{page}?action=_new` | `new` |
+| `/{page}?action=_edit` | `edit` with `shown` and `text`. Without `text`, the page is too large for here, or no text |
+| `/{page}?action=_revision`, `&skip=` | `history`, 100 changes at a time, across changes of the title. It is there for deleted pages too |
+
+- A page that is not there answers 200 with `missing`, because the answer has the pages beside it. A wiki that somebody may not read, or that is off, answers 404 like a repository that is not there. `_new` and `_edit` answer what saving would to whoever may not write.
+- `titles` has the first 500 pages by name, for the list beside a page, and `total` counts all.
+- The editor sends the `sha` of the text that it began with. After 409 it shows what somebody else saved beside one's own text. If the page is gone, it offers to save a new one. What is typed stays in the browser until it is saved.
 
 ### Commits, diffs, branches and tags
 
@@ -95,7 +122,7 @@ The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each 
 - **`commits`** has 100 commits and `next: { at, skip, order }`, or `null` at the end. The next page is the same address with `?at=&skip=&order=`. `order` is `graph` or `date`, and a list stays in the one it began with: in the other one, commits would be missing or come twice. If the graph takes too long for the first page, the list begins by date, and the patient answer brings the graph. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
 - With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
 - The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
-- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
+- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `subject_parts` and `body_parts` are there if something in them is an issue of another tracker: `{ text, href? }[]`, together the whole text. `title_parts` of a merge request is the same. They are found for each answer and never kept with a page. `signature` names the kind of a signature, and `signed` says what it is worth: `{ state, account? }`. In lists, `signed` is only there if it is certain. A page always says whose signature it is and never only "verified", because somebody else can be the author. Which key made a signature is kept, but whose key that is, is asked for each answer.
 - **`checks`** of a commit is what ran for it, as at a merge request. The page asks again while something is still running.
 - **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `too_large: true` stands for more changes than anybody can compare here: then `files` is empty and no number means anything. `left_out` counts files whose paths are too long to be shown. `?w=1` ignores blanks.
 - `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
@@ -119,7 +146,7 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 
 | Address | `page` | What is in it |
 |---|---|---|
-| `/user/waiting` | `waiting` | What somebody has to do, for people who are signed in: `reviews` that others want from them, `changes` and `checks` for their own merge requests that a reviewer asked changes for or whose checks failed, and `merges` and `issues` that are assigned to them. Each has its `total` and the 20 that changed last. One merge request can be in several |
+| `/user/waiting` | `waiting` | What somebody has to do, for people who are signed in: `reviews` that others want from them, `changes` and `checks` for their own merge requests that a reviewer asked changes for or whose checks failed, and `merges` and `issues` that are assigned to them. Each has its `total` and the 20 that changed last. One merge request can be in several. `offers` are the repositories that somebody wants to give them |
 | `/pulls` | `all-merge-requests` | Merge requests of all repositories, for people who are signed in. `type` is `created_by`, `assigned` or `review_requested`; also `q`, `state`, `sort`, `page` |
 | `/{owner}/{repo}/pulls` | `merge-requests` | `list`, the numbers of `open` and `closed` ones, and `filter` as for issues. `closed` counts merged ones too. `?asked=` is one more filter: whose review is waited for. Each line has its branches, `checks`, `review` and `conflict` |
 | `.../pulls/new?base=&head=` | `new-merge-request` | Where it can go and come from (`into`, `from`), what it would bring (`commits`, `diff`), a `title` and `body` made of the commits, `problem` with the code of what is against it, `needs_sharing` if whoever opens it has to agree that others see the commits, and `existing`, the number of one that is open already. 401 for strangers |
@@ -190,7 +217,7 @@ Below `/api/blood-source/v1`:
 | `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
 | `/org/create` | `new-organisation` | |
-| `/org/{org}/settings[/{members,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+| `/org/{org}/settings[/{members,teams,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. `teams/new` and `teams/{id}` are below `teams`, with the number of the API. For owners. Others get 404 or 403 as the rules say |
 
 - A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
 - `may` is for showing buttons. The server decides again when one is pressed.
@@ -205,6 +232,12 @@ Beside the pages, for people who are signed in:
 | `/find/accounts?q=&organisation=` | At most 8 people and agents with `q` in their name. Strangers get 401. With `organisation`, for those who may see its members, it says who is in it already |
 | `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
 | `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
+
+### Pictures of people
+
+No page says who has a picture. `<Avatar account name>` shows the cell with initials, and `app/avatars.ts` collects the accounts for a moment and asks `GET /api/blood-source/v1/avatars?names=ada,bo` once for all of them: `{"ada":"<version>"}` has those that whoever asks may see and that have one. So no page has to be made again when somebody changes their picture, and a page without people asks nothing. Give `<Avatar>` an `account` only if it is one: the name of an author in a commit is not.
+
+The picture of a repository is `picture` in `Repo`, its version, so the head of the page has it from the start.
 
 ### Signing in and setting up
 
@@ -334,7 +367,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `secrets`, `runners`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `runners` (`machines`, and `queue`, the jobs that wait for one), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 

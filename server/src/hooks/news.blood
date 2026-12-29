@@ -127,6 +127,23 @@ priv struct Payload {
     sha: str = "",
 }
 
+/// The event `wiki` has a sentence of its own in `comment`, where others have an object.
+@derive(std.Json, Eq)
+priv struct WikiPayload { action: str = "", repository: SaidRepository = SaidRepository {}, sender: SaidPerson = SaidPerson {}, page: str = "", comment: str = "" }
+
+priv fn wiki_news(payload: str) -> Option<News> {
+    let p = (try std.json.decode<WikiPayload>(payload)).ok()?
+    if p.page == "" { return .None }
+    let did = match p.action { "created" => "wrote", "deleted" => "deleted", _ => "changed" }
+    let title = bs.wiki.title_in((try std.bytes.to_str(bs.web.unescape(p.page))).ok()?)
+    let url = if p.action == "deleted" { "${p.repository.html_url}/wiki" } else { "${p.repository.html_url}/wiki/${p.page}" }
+    let there = place(Payload { repository: p.repository.clone(), sender: p.sender.clone() })
+    let news = News { head: [there, words(" $did the wiki page "), if p.action == "deleted" { words(said(title, MOST_TITLE)) } else { link(said(title, MOST_TITLE), url) }], url }
+    let about = p.comment.trim().split("\n")[0].clone()
+    if about != "" { news.lines.push([words(said(about, MOST_WORDS))]) }
+    .Some(news)
+}
+
 priv fn read_payload(text: str) -> Option<Payload> { (try std.json.decode<Payload>(text)).ok() }
 
 priv fn is_zeros(id: str) -> bool {
@@ -136,6 +153,7 @@ priv fn is_zeros(id: str) -> bool {
 
 /// What to say of an event, or nothing, if there is nothing to say.
 priv fn news_of(event: str, payload: str) -> Option<News> {
+    if event == "wiki" { return wiki_news(payload) }
     let .Some(p) = read_payload(payload) else { return .None }
     let news = match event {
         "push" => push_news(p)?,

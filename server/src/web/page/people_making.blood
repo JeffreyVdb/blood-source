@@ -15,28 +15,64 @@ priv const MOST_OWNER_PAGES: u64 = 20
 
 priv fn new_repository(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let me = bs.web.signed_in(call)?
+    let (owners, owner) = owners_for(me, call.query("owner") ?? "")?
+    bs.web.page.reply(mut call, NewRepository { page: "new-repository", owners, owner })?
+}
+
+/// What of a template whoever asks may take. The server decides again when they do.
+@derive(std.Json, Copy)
+priv struct MayTake { files: bool, labels: bool, administered: bool }
+
+@derive(std.Json)
+priv struct NewFromTemplate {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    owners: Vec<OwnerLine>,
+    owner: str,
+    may: MayTake,
+    /// What comes from a private template can only be published by somebody who may write there.
+    only_private: bool,
+}
+
+/// Making a repository from the template in the address. One that is no template has no such page.
+priv fn from_template(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let shown = bs.web.page.show(call, .SeeRepository)?
+    let me = shown.at.signed_in()?
+    if !shown.repo.template { fail bs.web.missing() }
+    let r = shown.at.it.clone()
+    let (owners, owner) = owners_for(me, "")?
+    let may = MayTake {
+        files: shown.repo.has.code, labels: shown.at.may_on(false, .ReadIssues) || shown.at.may_on(true, .ReadIssues),
+        // Not `may`: an archived template is still one.
+        administered: r.permission.includes(.Admin),
+    }
+    bs.web.page.reply(mut call, NewFromTemplate { page: "from-template", repo: shown.repo, owners, owner, may, only_private: r.is_private && !r.permission.includes(.Write) })?
+}
+
+/// Where somebody may create a repository, and the one to begin with: `wanted` if that is possible, or else themselves.
+priv fn owners_for(me: bs.identify.Caller, wanted: str) -> (Vec<OwnerLine>, str) needs { bs.web.Services } fails { bs.accounts.Problem } {
     let who = me.subject.clone()
     let myself = bs.accounts.Accounts.get(who, me.account)?
     let owners: Vec<OwnerLine> = [OwnerLine { name: myself.name.clone(), full_name: myself.full_name.clone(), kind: myself.kind.word() }]
     for page in 1..MOST_OWNER_PAGES + 1 {
         let found = bs.organisations.Organisations.of_account(who, me.account, bs.db.Page { page })?
         for m in found.items {
-            if m.role != .Reader { owners.push(OwnerLine { name: m.name.clone(), full_name: m.full_name.clone(), kind: "organisation" }) }
+            if m.role.creates() { owners.push(OwnerLine { name: m.name.clone(), full_name: m.full_name.clone(), kind: "organisation" }) }
         }
         if (page * bs.db.MOST_ON_PAGE).to_i64() >= found.total { break }
     }
     let owner = myself.name.clone()
-    if call.query("owner") is .Some(text) && text != "" {
-        let key = bs.names.key(text)
+    if wanted != "" {
+        let key = bs.names.key(wanted)
         if owners.find({ o => bs.names.key(o.name) == key }) is .Some(o) { owner = o.name.clone() }
         // An administrator may create one for any organisation.
-        else if (try bs.accounts.Accounts.find(who, text)) is .Ok(found) && found.account.kind == .Organisation && may_in(who, found.account, me.account)?.create {
+        else if (try bs.accounts.Accounts.find(who, wanted)) is .Ok(found) && found.account.kind == .Organisation && may_in(who, found.account, me.account)?.create {
             let o = found.account
             owners.push(OwnerLine { name: o.name.clone(), full_name: o.full_name.clone(), kind: "organisation" })
             owner = o.name.clone()
         }
     }
-    bs.web.page.reply(mut call, NewRepository { page: "new-repository", owners, owner })?
+    (owners, owner)
 }
 
 @derive(std.Json)
@@ -46,11 +82,12 @@ priv struct DeletedLine { id: i64, name: str, description: str, private: bool, d
 @derive(std.Json)
 priv struct OrganisationSettings {
     page: str,
-    /// `profile`, `members`, `labels`, `hooks` and what is below it, `secrets`, `runners`, `deleted` or `danger`.
+    /// `profile`, `members`, `teams` and what is below it, `labels`, `hooks` and what is below it, `secrets`, `runners`, `deleted` or `danger`.
     section: str,
     account: AccountShape,
     may: May,
     members: Option<MemberList>,
+    teams: Option<TeamsView>,
     labels: Option<Vec<bs.web.page.issues.LabelCounted>>,
     hooks: Option<bs.web.page.hooks.View>,
     shelf: Option<bs.web.page.shelves.Shelf>,
@@ -67,15 +104,20 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
     let o = bs.web.organisation_at(call, who, "org")?
     let may = may_in(who, o, me.account)?
     if !may.settings { fail bs.accounts.Problem.Refused(.Permission) }
-    let section: str = match asked { "" => "profile", "members" | "labels" | "hooks" | "secrets" | "runners" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
+    let section: str = match asked { "" => "profile", "members" | "teams" | "labels" | "hooks" | "secrets" | "runners" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
     let out = OrganisationSettings {
-        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, labels: .None, hooks: .None, shelf: .None, machines: .None, deleted: .None,
+        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, teams: .None, labels: .None, hooks: .None, shelf: .None, machines: .None, deleted: .None,
         repositories: 0, deleted_repositories: 0,
     }
     if section == "members" {
         let page = page_number(call)
         let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter {}, bs.db.Page { page, limit: ON_PAGE })?
         out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page, more: more_after(page, found.total) })
+    }
+    if section == "teams" {
+        let (at, view) = look_at_teams(call, who, o.id)?
+        out.section = at
+        out.teams = .Some(view)
     }
     if section == "labels" { out.labels = .Some(bs.web.page.issues.labels_at(who, .Organisation(o.id))?) }
     if section == "hooks" {
@@ -84,7 +126,7 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
         out.hooks = .Some(view)
     }
     if section == "secrets" { out.shelf = .Some(bs.web.page.shelves.shelf(who, .Account(o.id))?) }
-    if section == "runners" { out.machines = .Some(bs.web.page.shelves.machines(call, who, .Account(o.id))?) }
+    if section == "runners" { out.machines = .Some(bs.web.page.shelves.machines(who, .Account(o.id))?) }
     if section == "deleted" || section == "danger" {
         let gone = bs.web.from_repositories(try bs.repositories.Repositories.deleted(who, o.name))?
         out.deleted_repositories = gone.len().to_i64()

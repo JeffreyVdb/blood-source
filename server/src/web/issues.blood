@@ -33,6 +33,13 @@ priv const GET_COMMENT: u32 = 33
 priv const CHANGE_COMMENT: u32 = 34
 priv const DELETE_COMMENT: u32 = 35
 
+priv const DEPENDENCIES: u32 = 24
+priv const DEPEND: u32 = 25
+priv const UNDEPEND: u32 = 26
+priv const BLOCKED: u32 = 27
+priv const BLOCK: u32 = 28
+priv const UNBLOCK: u32 = 29
+
 priv const REACTIONS: u32 = 40
 priv const REACT: u32 = 41
 priv const UNREACT: u32 = 42
@@ -57,16 +64,11 @@ priv const OWN_TICK_COMMENT: u32 = 73
 /// The addresses of comments that older clients use are this much higher.
 priv const OLDER: u32 = 100
 
-/// What is not there yet: an empty list, a 404 for one of it, and a refusal for a change. Each address has an
+/// What is not there yet: an empty list, and a refusal for a change. Each address has an
 /// id of its own, the kind and its place in the list.
 priv const NOT_YET: u32 = 200
 priv const EMPTY: u32 = 200
-priv const NO_SUCH: u32 = 250
 priv const NO_WATCH: u32 = 300
-priv const NO_TIMES: u32 = 350
-priv const NO_ASSETS: u32 = 400
-priv const NO_DEPENDENCIES: u32 = 450
-priv const NO_TIME: u32 = 500
 priv const NO_SUBSCRIPTION: u32 = 550
 priv const KIND: u32 = 50
 
@@ -100,6 +102,13 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Delete, path: "$one/assignees", id: UNASSIGN },
         bs.web.Route { method: .Get, path: "$one/assignees/{assignee}", id: MAY_ASSIGN },
         bs.web.Route { method: .Get, path: "$one/timeline", id: TIMELINE },
+
+        bs.web.Route { method: .Get, path: "$one/dependencies", id: DEPENDENCIES },
+        bs.web.Route { method: .Post, path: "$one/dependencies", id: DEPEND },
+        bs.web.Route { method: .Delete, path: "$one/dependencies", id: UNDEPEND },
+        bs.web.Route { method: .Get, path: "$one/blocks", id: BLOCKED },
+        bs.web.Route { method: .Post, path: "$one/blocks", id: BLOCK },
+        bs.web.Route { method: .Delete, path: "$one/blocks", id: UNBLOCK },
 
         bs.web.Route { method: .Get, path: "$one/comments", id: COMMENTS },
         bs.web.Route { method: .Post, path: "$one/comments", id: COMMENT, policy },
@@ -136,15 +145,9 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
     ]
     let missing: Vec<(http.Method, str, u32)> = [
-        (.Get, "$api/times", NO_TIMES), (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
-        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Post, "$one/stopwatch/start", NO_TIME), (.Post, "$one/stopwatch/stop", NO_TIME),
-        (.Delete, "$one/stopwatch/delete", NO_TIME), (.Post, "$one/times", NO_TIME), (.Delete, "$one/times", NO_TIME), (.Delete, "$one/times/{id}", NO_TIME),
+        (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
+        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Get, "$one/subscriptions", EMPTY),
     ]
-    for what in ["blocks", "dependencies", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
-    for what in ["blocks", "dependencies"] {
-        missing.push((.Post, "$one/$what", NO_DEPENDENCIES))
-        missing.push((.Delete, "$one/$what", NO_DEPENDENCIES))
-    }
     let n: u32 = 0
     for (method, path, kind) in missing {
         all.push(bs.web.Route { method, path: path.clone(), id: kind + n })
@@ -252,8 +255,36 @@ priv fn on_issues(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.S
             bs.web.set_page_headers(mut call, page, found.total)
             bs.web.reply_json(mut call, 200, bs.web.timeline_shapes(found.items, at.it, i.number, i.is_merge, site)?)?
         },
+        DEPENDENCIES | BLOCKED => {
+            let page = bs.web.wanted_page(call)
+            let all = bs.web.from_work(try bs.issues.Issues.linked(who, repository, index(call)?, if id == DEPENDENCIES { .WaitsFor } else { .Blocks }))?
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            reply_issues(mut call, who, bs.web.on_page(all, page))?
+        },
+        DEPEND | UNDEPEND | BLOCK | UNBLOCK => {
+            let other = read_other(mut call, at)?
+            let is_there = id == DEPEND || id == BLOCK
+            let way: bs.issues.Link = if id < BLOCKED { .WaitsFor } else { .Blocks }
+            // Both servers describe 200 for taking one away, and answer 201.
+            reply_issue(mut call, who, 201, bs.web.from_work(try bs.issues.Issues.link(who, repository, index(call)?, way, other, is_there))?)?
+        },
         _ => (),
     }
+}
+
+/// `IssueMeta`. Without an owner and a name it is one of the same repository, which only we allow.
+@derive(std.Json)
+priv struct Meta { index: i64, owner: Option<str>, repo: Option<str> }
+
+/// The other end of a dependency. One in a repository that whoever asks may not read is not there.
+priv fn read_other(mut call: httpd.Call, at: bs.web.At) -> bs.issues.Spotted needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let m = bs.web.read_json<Meta>(mut call)?
+    let (owner, name) = ((m.owner ?? "").clone(), (m.repo ?? "").clone())
+    if owner == "" && name == "" { return bs.issues.Spotted { repository: at.it.id, number: m.index } }
+    if owner == "" { owner = at.it.owner.clone() }
+    if name == "" { name = at.it.name.clone() }
+    let there = bs.web.from_repositories(try bs.repositories.Repositories.find(at.who, owner, name, .ReadIssues))?
+    bs.issues.Spotted { repository: there.repository.id, number: m.index }
 }
 
 @derive(std.Json, Copy)
@@ -361,6 +392,8 @@ priv struct Edited {
     title: Option<str>, body: Option<str>, assignee: Option<str>, assignees: Option<Vec<str>>, state: Option<str>, due_date: Option<str>,
     unset_due_date: Option<bool>, milestone: Option<i64>, projects: Option<Vec<i64>>, ref: Option<str>, updated_at: Option<str>,
     content_version: Option<i64>, close_reason: Option<str>,
+    /// In seconds, as the issue has it. 0 takes it away.
+    time_estimate: Option<i64>,
 }
 
 priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
@@ -372,6 +405,7 @@ priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
     bs.issues.Change {
         // gt sends an empty one when it changes something else.
         title: if e.title == .Some("") { .None } else { e.title.clone() }, body: e.body.clone(), version: e.content_version, is_closed: bs.web.read_is_closed(e.state)?, reason, milestone, due_at: due,
+        estimate: e.time_estimate,
         // An empty name takes everybody away, as it does in Forgejo and Gitea.
         assignees: read_names(e.assignee, if e.assignee == .Some("") && e.assignees is .None { .Some([]) } else { e.assignees.clone() }),
     }
@@ -442,7 +476,7 @@ pub fn add_projects(call: httpd.Call, who: bs.access.Subject, mut shapes: Vec<bs
     for s in shapes { let _ = places.insert(s.repository.id) }
     for place in places.items_view() {
         // It can be gone since the issues were read.
-        let .Ok(r) = try bs.repositories.Repositories.get(who, place, .ReadRepository) else { continue }
+        let .Ok(r) = try bs.repositories.Repositories.get(who, place, .SeeRepository) else { continue }
         let (on, project) = bs.web.board.projects_for(call, who, r, [s.id for s in shapes if s.repository.id == place])?
         let .Some(p) = project else { continue }
         for i in 0..shapes.len() { if on.contains(shapes[i].id) { shapes[i].projects = [p.clone()] } }
@@ -702,17 +736,14 @@ priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, create
 /// Clients read these lists, so they get empty ones, and whoever wants to change something hears that it
 /// does not work yet. Both only if the issue is there and they may do the like.
 priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    if id != NO_TIMES {
-        if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
-            let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
-        }
+    if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
+        let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
     }
     match id {
-        EMPTY | NO_TIMES => {
+        EMPTY => {
             bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
             bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
         },
-        NO_SUCH => fail bs.web.missing(),
         NO_WATCH => {
             let _ = at.signed_in()?
             let api = bs.web.api_url(bs.web.site_url(call), at.it)
@@ -720,9 +751,7 @@ priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Ser
         },
         _ => {
             let _ = bs.web.repository_at(call, .Discuss)?
-            fail bs.web.refuse(422, .NotPossible {
-                what: match id { NO_ASSETS => .Attachments, NO_DEPENDENCIES => .Dependencies, NO_TIME => .TimeTracking, _ => .Subscriptions },
-            })
+            fail bs.web.refuse(422, .NotPossible { what: .Subscriptions })
         },
     }
 }
