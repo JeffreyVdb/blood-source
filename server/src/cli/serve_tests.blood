@@ -1,0 +1,226 @@
+/// Tests for the consolidated event coordinator: round-robin fairness under sustained backlog,
+/// non-blocking historical recovery waits, and per-consumer retry deadlines across unrelated events.
+namespace bs.cli
+
+priv const TEST_SHA: str = "1111111111111111111111111111111111111111"
+
+/// Bell that fails the test if any consumer blocks inside `step_event_consumers`.
+priv layer NoWaitBell: bs.store.Bell {
+    fn heard(_: u32) -> u64 { 0 }
+    fn wait(_: u32, _: u64, _: i64) { assert false }
+    fn ring(_: u32) { () }
+}
+
+priv layer NoEngine: bs.vcs.Engine {
+    fn found() -> bs.vcs.Found { bs.vcs.Found { program: "", version: bs.vcs.Version { major: 2, minor: 50 }, short: 1, long: 1 } }
+    fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
+    fn try_square() -> bool { true }
+    fn give_back(_: bs.vcs.Slot) { () }
+    fn sign(_: [u8]) -> Option<str> { .None }
+    fn is_signed(_: bs.vcs.SshSignature, _: [u8]) -> bs.vcs.Checked { .Unable }
+    fn halt() { () }
+    fn is_halted() -> bool { false }
+    fn begin_change(_: str) { () }
+    fn end_change(_: str) { () }
+    fn note_broken(_: str) { () }
+    fn begin_cleaning(_: str, _: bool) -> bool { false }
+    fn end_cleaning(_: str, _: bool) { () }
+    fn hold(_: str) { () }
+    fn let_go(_: str) { () }
+    fn is_held(_: str) -> bool { false }
+    fn begin_deleting(_: str) -> bool { false }
+    fn end_deleting(_: str) { () }
+}
+
+priv layer EmptyPayloads: bs.hooks.Payloads {
+    fn of_event(_: bs.events.Event) -> Vec<bs.hooks.Parcel> fails { bs.work.Failure } { [] }
+    fn of_test(_: i64, _: Option<i64>, _: str) -> bs.hooks.Parcel fails { bs.work.Failure } {
+        bs.hooks.Parcel { event: "push", ref: .None, payload: "{}" }
+    }
+}
+
+priv layer EmptySources: bs.actions.Sources {
+    fn workflows(_: i64, _: str) -> Vec<bs.actions.Found> fails { bs.work.Failure } { [] }
+    fn file(_: i64, _: str, _: str) -> Option<bs.actions.Found> fails { bs.work.Failure } { .None }
+    fn resolve(_: i64, _: str) -> Option<bs.actions.At> fails { bs.work.Failure } { .None }
+    fn commit_of(_: i64, _: str) -> Option<str> fails { bs.work.Failure } { .None }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
+}
+
+priv layer TestSite: bs.actions.Site {
+    fn url() -> str { "https://git.example.org" }
+    fn chosen_url() -> Option<str> { .Some("https://git.example.org") }
+    fn artifact_days() -> i64 { 90 }
+}
+
+/// VersionControl layer whose `history` call counts invocations and fails with `Busy` while `failing == 1`,
+/// returning a single commit with `message` once `failing == 0`.
+priv layer FlakyHistory(
+    failing: std.sync.Shared<std.sync.Atomic<u64>>,
+    calls: std.sync.Shared<std.sync.Atomic<u64>>,
+    message: str,
+): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn history(_: bs.vcs.Repository, query: bs.vcs.HistoryQuery) -> bs.vcs.History fails { bs.vcs.Error } {
+        let _ = calls.with({ a => a.fetch_add(1, .AcqRel) })
+        if failing.with({ a => a.load(.Acquire) }) != 0 { fail bs.vcs.Error.Busy }
+        let who = bs.vcs.Person { name: bs.vcs.Text.of("Ann"), email: bs.vcs.Text.of("ann@example.org"), seconds: 1, zone: 0 }
+        let c = bs.vcs.Commit {
+            id: query.from, tree: query.from, parents: [], author: who.clone(), committer: who, message: bs.vcs.Text.of(message), is_cut: false, signature: .None,
+        }
+        bs.vcs.History { steps: [bs.vcs.Step { commit: c, path: .None }], more: false }
+    }
+    ..
+}
+
+@derive(sql.Row, Copy)
+priv struct RowId { id: i64 }
+
+priv fn cursor_of(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE((SELECT position FROM event_consumers WHERE name = $name), 0)".scalar<i64>()?
+}
+
+priv fn seed_repo_and_issue() -> (i64, i64, i64) needs { bs.fixtures.World } fails { sql.Error, bs.accounts.Problem } {
+    bs.fixtures.prepare()?
+    let ann = bs.fixtures.person("ann")?
+    let repo = bs.fixtures.repository(ann, "demo", false)?
+    let now = bs.db.now()
+    let issue = sql"INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at)
+        VALUES ($repo, 1, 0, 'Fix it', '', $ann, $now, $now) RETURNING id".returning_one<RowId>()?.id
+    (ann, repo, issue)
+}
+
+priv fn add_push_event(repo: i64, ann: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    let eid = sql"INSERT INTO events (kind, repository_id, account_id, happened_at, detail)
+        VALUES ('push', $repo, $ann, $now, '{}') RETURNING id".returning_one<RowId>()?.id
+    let _ = sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced)
+        VALUES ($eid, 'refs/heads/main', NULL, $TEST_SHA, 0)".exec()?
+    eid
+}
+
+test "consolidated event loop stays fair under sustained consumer backlog" {
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine, bs.vcs.Git, NoWaitBell,
+            EmptyPayloads, bs.actions.Language.Real, EmptySources, TestSite,
+        } {
+        let failing = std.sync.Shared.new_atomic<u64>(0)
+        let calls = std.sync.Shared.new_atomic<u64>(0)
+        defer {
+            std.sync.Shared.release_atomic(move failing)
+            std.sync.Shared.release_atomic(move calls)
+        }
+        provide { FlakyHistory(failing, calls, "ordinary commit") } {
+            let (ann, repo, issue) = seed_repo_and_issue()?
+            let bob = bs.fixtures.person("bob")?
+            let now = bs.db.now()
+            let _ = sql"INSERT INTO watches (account_id, repository_id, mode, since_event, created_at) VALUES ($bob, $repo, 'all', 0, $now)".exec()?
+            // Queue 120 notification-producing issue events for `following`, followed by a push event for `references`.
+            let detail = "{\"issue\":$issue}"
+            for _ in 0..120 {
+                let _ = sql"INSERT INTO events (kind, repository_id, account_id, happened_at, detail)
+                    VALUES ('issue.commented', $repo, $ann, $now, $detail)".exec()?
+            }
+            let push_eid = add_push_event(repo, ann)?
+            let st = new_event_states(0)
+            let layout = bs.store.Layout.new("/tmp/test-layout")
+            // One coordinator turn must yield with wait == 0: `following` handles a bounded slice,
+            // while `merges` and `references` still advance on the very first turn.
+            let wait = step_event_consumers(layout, "", mut st)
+            assert wait == 0
+            assert cursor_of(bs.following.CONSUMER)? < push_eid
+            assert cursor_of(bs.merges.CONSUMER)? == push_eid
+            assert cursor_of(bs.references.CONSUMER)? == push_eid
+            assert calls.with({ a => a.load(.Acquire) }) == 1
+        }
+        }
+    }
+}
+
+test "delayed historical recovery in one consumer does not block other consumers" {
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine, bs.vcs.Git, NoWaitBell,
+            EmptyPayloads, bs.actions.Language.Real, EmptySources, TestSite,
+        } {
+        let failing = std.sync.Shared.new_atomic<u64>(0)
+        let calls = std.sync.Shared.new_atomic<u64>(0)
+        defer {
+            std.sync.Shared.release_atomic(move failing)
+            std.sync.Shared.release_atomic(move calls)
+        }
+        provide { FlakyHistory(failing, calls, "See #1") } {
+            let (ann, repo, issue) = seed_repo_and_issue()?
+            let push_eid = add_push_event(repo, ann)?
+            let now = bs.db.now()
+            // Simulate an interrupted historical push event for `references` that must wait 5000 ms.
+            let _ = sql"INSERT INTO careful_steps (name, subject, is_running, cut_short, at)
+                VALUES (${bs.references.CONSUMER}, $push_eid, 0, 1, ${now + 5000})".exec()?
+            let st = new_event_states(push_eid)
+            let layout = bs.store.Layout.new("/tmp/test-layout")
+            // Must NOT invoke `NoWaitBell.wait`; other consumers advance immediately while `references` defers.
+            let wait = step_event_consumers(layout, "", mut st)
+            assert wait == 5000
+            assert cursor_of(bs.merges.CONSUMER)? == push_eid
+            assert cursor_of(bs.following.CONSUMER)? == push_eid
+            assert cursor_of(bs.references.CONSUMER)? < push_eid
+            assert calls.with({ a => a.load(.Acquire) }) == 0
+            // Once the deadline arrives, `references` processes the historical push and records the mention.
+            std.sys.Clock.TestControl.advance(std.time.millis(5000))
+            let after = step_event_consumers(layout, "", mut st)
+            assert after == bs.store.LONGEST_MS
+            assert cursor_of(bs.references.CONSUMER)? == push_eid
+            assert sql"SELECT count(*) FROM issue_references WHERE target_id = $issue".scalar<i64>()? == 1
+        }
+        }
+    }
+}
+
+test "unrelated events do not exhaust commit-reference retries before the retry deadline" {
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine, bs.vcs.Git, NoWaitBell,
+            EmptyPayloads, bs.actions.Language.Real, EmptySources, TestSite,
+        } {
+        let failing = std.sync.Shared.new_atomic<u64>(1)
+        let calls = std.sync.Shared.new_atomic<u64>(0)
+        defer {
+            std.sync.Shared.release_atomic(move failing)
+            std.sync.Shared.release_atomic(move calls)
+        }
+        provide { FlakyHistory(failing, calls, "Closes #1") } {
+            let (ann, repo, issue) = seed_repo_and_issue()?
+            let push_eid = add_push_event(repo, ann)?
+            let st = new_event_states(0)
+            let layout = bs.store.Layout.new("/tmp/test-layout")
+            // First attempt fails transiently; schedules retry 2000 ms in the future.
+            let w0 = step_event_consumers(layout, "", mut st)
+            assert w0 == 2000
+            assert st.references.tries == 1 && calls.with({ a => a.load(.Acquire) }) == 1
+            // Ten unrelated events arrive 100 ms apart; other consumers advance, while `references`
+            // does NOT retry or burn attempts before its 2000 ms deadline.
+            let last_eid = push_eid
+            for _ in 0..10 {
+                std.sys.Clock.TestControl.advance(std.time.millis(100))
+                let now = bs.db.now()
+                last_eid = sql"INSERT INTO events (kind, repository_id, account_id, happened_at, detail)
+                    VALUES ('repository.edited', $repo, $ann, $now, '{}') RETURNING id".returning_one<RowId>()?.id
+                let _ = step_event_consumers(layout, "", mut st)
+                assert st.references.tries == 1
+                assert calls.with({ a => a.load(.Acquire) }) == 1
+                assert cursor_of(bs.merges.CONSUMER)? == last_eid
+            }
+            // Git recovers when the retry deadline arrives (1000 ms more -> total 2000 ms elapsed).
+            std.sys.Clock.TestControl.advance(std.time.millis(1000))
+            failing.with({ a => a.store(0, .Release) })
+            let w_done = step_event_consumers(layout, "", mut st)
+            assert w_done == bs.store.LONGEST_MS
+            assert calls.with({ a => a.load(.Acquire) }) == 2
+            assert cursor_of(bs.references.CONSUMER)? == last_eid
+            assert sql"SELECT count(*) FROM issue_references WHERE target_id = $issue AND closes = 1".scalar<i64>()? == 1
+            assert sql"SELECT closed_at IS NOT NULL FROM issues WHERE id = $issue".scalar<i64>()? == 1
+        }
+        }
+    }
+}

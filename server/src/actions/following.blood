@@ -4,6 +4,8 @@ namespace bs.actions
 /// What it is called in `event_consumers`.
 pub const CONSUMER: str = "actions"
 priv const MOST_EVENTS: u64 = 100
+/// Max active events handled in one shared-loop turn before yielding to other consumers.
+priv const MOST_HANDLED: u64 = 8
 priv const BROKEN_MS: i64 = 10_000
 /// How long one event may fail before the others go on without it. A repository that is damaged must not stop those of everybody else.
 priv const STUCK_MS: i64 = 300_000
@@ -18,6 +20,13 @@ pub struct FollowState {
     pub is_broken: bool = false,
     pub stuck_event: i64 = 0,
     pub stuck_since: i64 = 0,
+    pub ready_at: i64 = 0,
+}
+
+@derive(Copy)
+priv enum TurnOutcome {
+    Done { more: bool, skipped: Option<i64> },
+    Wait { ms: i64, skipped: Option<i64> },
 }
 
 /// Turns events into runs until [[bs.vcs.Engine.halt]].
@@ -32,27 +41,42 @@ pub fn follow_events() needs { Following } {
         if skipped is .Some(last) {
             let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
-        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+        if wait > 0 { bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait) }
     }
 }
 
-/// Runs one turn of Actions event following, deferring a trailing no-op cursor advance for batching.
+/// Runs one bounded turn of Actions event following, honoring backoff/careful deadlines and
+/// deferring a trailing no-op cursor advance for batching.
 pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following } {
+    let now = bs.db.now()
+    if st.ready_at > now { return (.None, st.ready_at - now) }
+    st.ready_at = 0
     let skipped: Option<i64> = .None
     let stuck = Stuck { event: st.stuck_event, since: st.stuck_since }
     let wait = try {
-        while !bs.vcs.Engine.is_halted() {
-            let (more, skip) = follow_step(st.old, mut stuck)?
-            skipped = skip
-            if !more { break }
-        }
+        let out = follow_turn(st.old, mut stuck)?
         st.is_broken = false
-        bs.store.LONGEST_MS
+        match out {
+            .Done { more, skipped: skip } => {
+                skipped = skip
+                if more { 0 } else { bs.store.LONGEST_MS }
+            },
+            .Wait { ms, skipped: skip } => {
+                skipped = skip
+                let delay = std.num.max<i64>(1, ms)
+                st.ready_at = bs.db.now() + delay
+                delay
+            },
+        }
     } catch {
-        bs.work.Failure.Busy => 1000,
+        bs.work.Failure.Busy => {
+            st.ready_at = bs.db.now() + 1000
+            1000
+        },
         e => {
             if !st.is_broken { std.Log.log(.Error, "actions", "could not start what happened asks for, and tries again", [.Str("reason", bs.system.without_hazards("$e"))]) }
             st.is_broken = true
+            st.ready_at = bs.db.now() + BROKEN_MS
             BROKEN_MS
         },
     }
@@ -89,39 +113,55 @@ priv fn is_heard(e: bs.events.Event) -> bool needs { sql.Db } fails { bs.work.Fa
 
 /// Goes through the next events and advances any skipped trailing cursor.
 priv fn follow(old: i64, mut stuck: Stuck) -> bool needs { Following } fails { bs.work.Failure } {
-    let (more, skipped) = follow_step(old, mut stuck)?
-    if skipped is .Some(last) { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
-    more
+    match follow_turn(old, mut stuck)? {
+        .Done { more, skipped } => {
+            if skipped is .Some(last) { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
+            more
+        },
+        .Wait { ms, skipped } => {
+            if skipped is .Some(last) { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
+            if bs.vcs.Engine.is_halted() { return false }
+            bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms)
+            true
+        },
+    }
 }
 
-/// Goes through the next events. Answers whether there may be more and any trailing skipped id.
-priv fn follow_step(old: i64, mut stuck: Stuck) -> (bool, Option<i64>) needs { Following } fails { bs.work.Failure } {
+/// Goes through at most one bounded batch of events, yielding without blocking on careful-step waits.
+priv fn follow_turn(old: i64, mut stuck: Stuck) -> TurnOutcome needs { Following } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
     let open: i64 = 0
-    for e in events {
-        if bs.vcs.Engine.is_halted() { return (false, .None) }
+    let handled: u64 = 0
+    let idx: u64 = 0
+    while idx < events.len() {
+        if bs.vcs.Engine.is_halted() { return .Done { more: false, skipped: .None } }
+        let e = events[idx]
+        idx += 1
+        let prev_open = open
         open = e.id
         if !is_heard(e)? { continue }
         if e.id <= old {
-            match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
+            match bs.tasks.try_enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
                 .Go => (),
                 .LeftOut => continue,
-                .Stopping => return (false, .None),
+                .Wait { ms } => return .Wait { ms, skipped: if prev_open > 0 { .Some(prev_open) } else { .None } },
             }
         }
         let done = try take_event(e)
         if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
         match done {
-            .Ok(_) => { open = 0 },
+            .Ok(_) => {
+                open = 0
+                handled += 1
+            },
             .Err(why) => { if !gives_up(e, why, mut stuck) { fail why } },
+        }
+        if handled >= MOST_HANDLED && idx < events.len() {
+            return .Done { more: true, skipped: if open > 0 { .Some(open) } else { .None } }
         }
     }
     let more = events.len() == MOST_EVENTS
-    if open > 0 && more {
-        bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) }
-        return (true, .None)
-    }
-    (more, if open > 0 { .Some(open) } else { .None })
+    .Done { more, skipped: if open > 0 { .Some(open) } else { .None } }
 }
 
 /// Starts what one event asks for, and notes that it is done with.

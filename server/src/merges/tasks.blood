@@ -28,6 +28,7 @@ pub bundle Listening = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store
 pub struct FollowState {
     pub is_first: bool = true,
     pub is_broken: bool = false,
+    pub ready_at: i64 = 0,
 }
 
 /// Turns what happens into tasks until [[bs.vcs.Engine.halt]]. The tasks and the place in the events are written in
@@ -40,29 +41,31 @@ pub fn follow_events() needs { Listening } {
         if skipped is .Some(last) {
             let _ = (try bs.events.advance(CONSUMER, last)).is_ok()
         }
-        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+        if wait > 0 { bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait) }
     }
 }
 
-/// Runs one turn of merge-request event following, deferring a no-op cursor advance for batching.
+/// Runs one bounded turn of merge-request event following, honoring backoff deadlines and
+/// deferring a no-op cursor advance for batching.
 pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Listening } {
+    let now = bs.db.now()
+    if st.ready_at > now { return (.None, st.ready_at - now) }
+    st.ready_at = 0
     let skipped: Option<i64> = .None
     let wait = try {
         if st.is_first {
             ask_for(HOLD, with_merge_requests()?)?
             st.is_first = false
         }
-        while !bs.vcs.Engine.is_halted() {
-            let (more, skip) = take_news()?
-            skipped = skip
-            if !more { break }
-        }
+        let (more, skip) = take_news()?
+        skipped = skip
         st.is_broken = false
-        bs.store.LONGEST_MS
+        if more { 0 } else { bs.store.LONGEST_MS }
     } catch {
         e => {
             if !st.is_broken { std.Log.log(.Error, "merges", "could not follow what happened to merge requests", [.Str("reason", bs.system.without_hazards("$e"))]) }
             st.is_broken = true
+            st.ready_at = bs.db.now() + BROKEN_MS
             BROKEN_MS
         },
     }
@@ -75,7 +78,7 @@ priv fn take_news() -> (bool, Option<i64>) needs { sql.Db, std.sys.Clock } fails
     if news.last == 0 { return (false, .None) }
     let known = if news.repositories.is_empty() { [] } else { with_branches_of_merge_requests()? }
     let matched = [r for r in news.repositories if known.contains(r)]
-    if matched.is_empty() && !news.full { return (false, .Some(news.last)) }
+    if matched.is_empty() { return (news.full, .Some(news.last)) }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         for r in matched { add(FOLLOW, r)? }
         note_followed(news.last)?

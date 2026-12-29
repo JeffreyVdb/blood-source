@@ -122,17 +122,30 @@ pub fn clear_steps() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } 
 @derive(Copy, Eq, Show)
 pub enum Entry { Go, LeftOut, Stopping }
 
+/// Non-blocking result of checking an ordered careful step, so shared loops do not block on one consumer.
+@derive(Copy, Eq, Show)
+pub enum StepTurn { Go, Wait { ms: i64 }, LeftOut }
+
+/// Non-blocking variant of [[enter_in_order]]: returns `Wait { ms }` instead of sleeping.
+pub fn try_enter_in_order(name: str, event: i64) -> StepTurn needs { sql.Db, std.sys.Clock, std.Log } fails { sql.Error } {
+    match enter(name, event)? {
+        .Go => .Go,
+        .Wait(ms) => .Wait { ms },
+        .Over | .Out => {
+            log_left_out(name, "event", event)
+            .LeftOut
+        },
+    }
+}
+
 /// As [[enter]], for steps of which none may be done before the one in front of it: waits until it may begin.
 pub fn enter_in_order(name: str, event: i64) -> Entry needs { sql.Db, std.sys.Clock, std.Log, bs.store.Bell, bs.vcs.Engine } fails { sql.Error } {
     loop {
         if bs.vcs.Engine.is_halted() { return .Stopping }
-        match enter(name, event)? {
+        match try_enter_in_order(name, event)? {
             .Go => return .Go,
-            .Wait(ms) => bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms),
-            .Over | .Out => {
-                log_left_out(name, "event", event)
-                return .LeftOut
-            },
+            .Wait { ms } => bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms),
+            .LeftOut => return .LeftOut,
         }
     }
 }

@@ -631,6 +631,53 @@ priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
     provide { bs.store.Database(db) } { bs.activity.follow_repositories(l) }
 }
 
+@derive(Copy)
+priv struct EventStates {
+    following: bs.following.FollowState,
+    hooks: bs.hooks.FollowState,
+    actions: bs.actions.FollowState,
+    merges: bs.merges.FollowState,
+    references: bs.references.FollowState,
+}
+
+priv fn new_event_states(old: i64) -> EventStates {
+    EventStates {
+        following: bs.following.FollowState { old },
+        hooks: bs.hooks.FollowState { old },
+        actions: bs.actions.FollowState { old },
+        merges: bs.merges.FollowState {},
+        references: bs.references.FollowState { old },
+    }
+}
+
+/// Runs one fair round-robin turn across all five event consumers, batching trailing no-op
+/// cursor advances into a single transaction. Returns `0` when at least one consumer still has
+/// immediate work, or the shortest wait delay across consumers otherwise.
+priv fn step_event_consumers(l: bs.store.Layout, site: str, mut st: EventStates) -> i64 needs {
+    sql.Db, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
+    bs.hooks.Payloads, bs.actions.Language, bs.actions.Sources, bs.actions.Site,
+} {
+    let updates: Vec<(str, i64)> = []
+    let (s_m, w_m) = bs.merges.step_events(mut st.merges)
+    if s_m is .Some(id) { updates.push((bs.merges.CONSUMER.clone(), id)) }
+    let (s_a, w_a) = bs.actions.step_events(mut st.actions)
+    if s_a is .Some(id) { updates.push((bs.actions.CONSUMER.clone(), id)) }
+    let (s_h, w_h) = bs.hooks.step_events(mut st.hooks)
+    if s_h is .Some(id) { updates.push((bs.hooks.CONSUMER.clone(), id)) }
+    let (s_f, w_f) = bs.following.step_events(mut st.following)
+    if s_f is .Some(id) { updates.push((bs.following.CONSUMER.clone(), id)) }
+    let (s_r, w_r) = bs.references.step_events(l, site, mut st.references)
+    if s_r is .Some(id) { updates.push((bs.references.CONSUMER.clone(), id)) }
+    let wait = std.num.min(w_m, std.num.min(w_a, std.num.min(w_h, std.num.min(w_f, w_r))))
+    if !updates.is_empty() {
+        if (try bs.events.advance_many(updates)) is .Err(e) {
+            std.Log.log(.Error, "events", "could not advance event consumers, will retry", [.Str("reason", bs.system.without_hazards("$e"))])
+            wait = if wait == 0 { 1000 } else { std.num.min(wait, 1000) }
+        }
+    }
+    wait
+}
+
 /// Drives notifications, webhooks, merge requests, commit references, and Actions from one
 /// coordinated event loop so no-op cursor advances batch into a single SQLite transaction.
 priv fn follow_events_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup, site: str) needs {
@@ -640,32 +687,10 @@ priv fn follow_events_until_halted(db: bs.store.Handle, l: bs.store.Layout, setu
         bs.store.Database(db), bs.hooks.Payloads.On(db, l, setup),
         bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup),
     } {
-        let old = bs.events.newest() ?? std.i64.MAX
-        let st_following = bs.following.FollowState { old }
-        let st_hooks = bs.hooks.FollowState { old }
-        let st_actions = bs.actions.FollowState { old }
-        let st_merges = bs.merges.FollowState {}
-        let st_refs = bs.references.FollowState { old }
+        let st = new_event_states(bs.events.newest() ?? std.i64.MAX)
         while !bs.vcs.Engine.is_halted() {
             let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-            let updates: Vec<(str, i64)> = []
-            let (s_m, w_m) = bs.merges.step_events(mut st_merges)
-            if s_m is .Some(id) { updates.push((bs.merges.CONSUMER.clone(), id)) }
-            let (s_a, w_a) = bs.actions.step_events(mut st_actions)
-            if s_a is .Some(id) { updates.push((bs.actions.CONSUMER.clone(), id)) }
-            let (s_h, w_h) = bs.hooks.step_events(mut st_hooks)
-            if s_h is .Some(id) { updates.push((bs.hooks.CONSUMER.clone(), id)) }
-            let (s_f, w_f) = bs.following.step_events(mut st_following)
-            if s_f is .Some(id) { updates.push((bs.following.CONSUMER.clone(), id)) }
-            let (s_r, w_r) = bs.references.step_events(l, site, mut st_refs)
-            if s_r is .Some(id) { updates.push((bs.references.CONSUMER.clone(), id)) }
-            let wait = std.num.min(w_m, std.num.min(w_a, std.num.min(w_h, std.num.min(w_f, w_r))))
-            if !updates.is_empty() {
-                if (try bs.events.advance_many(updates)) is .Err(e) {
-                    std.Log.log(.Error, "events", "could not advance event consumers, will retry", [.Str("reason", bs.system.without_hazards("$e"))])
-                    wait = std.num.min(wait, 1000)
-                }
-            }
+            let wait = step_event_consumers(l, site, mut st)
             if wait > 0 && !bs.vcs.Engine.is_halted() { bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait) }
         }
     }
