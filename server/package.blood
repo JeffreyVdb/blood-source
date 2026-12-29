@@ -27,7 +27,7 @@ Package {
     ffi: Ffi {
         symbols: ["bs_vcs_*", "bs_system_*", "bs_web_*", "bs_link_*", "bs_setup_*", "bs_runner_*", "bs_worker_*", "statvfs"]
         common: Link {
-            c_sources: ["src/assets/embedded.c", "src/link/native.c", "src/system/memory.c", "src/system/log_writer.c", "src/system/programs.c", "src/runner/setup/native.c", "src/vcs/spawn.c", "src/vcs/leash.c", "src/runner/native.c", "src/worker/share.c"]
+            c_sources: ["src/assets/embedded.c", "src/ops/import.c", "src/link/native.c", "src/system/memory.c", "src/system/log_writer.c", "src/system/programs.c", "src/runner/setup/native.c", "src/vcs/spawn.c", "src/vcs/leash.c", "src/runner/native.c", "src/worker/share.c"]
             include_dirs: ["generated"]
         }
     }

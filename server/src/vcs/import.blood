@@ -1,0 +1,39 @@
+/// A fresh bare directory, made and populated by the server. No source
+/// configuration, hooks, indexes, bitmaps or commit graph ever get here.
+namespace bs.vcs
+
+pub fn import_index(repo: Repository, name: str, most: u64) needs { Machine } fails { Error } {
+    if !is_hash_in(name, "pack-", ".pack") { fail invalid("Invalid pack name.") }
+    let file = "${repo.dir}/objects/pack/$name"
+    let cmd = Command { args: ["index-pack", "--threads=1", file], most_file: most, ..foreign_command() }
+    let done = attempt(repo, cmd, [], 4096)?
+    if done.code != 0 || name != "pack-${std.text.from_utf8_lossy(done.output).trim()}.pack" {
+        fail invalid("The pack does not match its name.")
+    }
+}
+
+/// Old reviews can outlive an unreachable commit. Check their targets
+/// before making refs, so a missing one never creates a dangling ref.
+pub fn recorded_commits(repo: Repository, ids: Vec<str>) -> std.Set<str> needs { Machine } fails { Error } {
+    let found: std.Set<str> = std.Set.new()
+    if ids.is_empty() { return found }
+    let types = Command { args: ["cat-file", "--batch-check=%(objecttype)"], ..foreign_command() }
+    let result = attempt(repo, types, std.bytes.of_str("${std.text.join(ids, "\n")}\n"), 1048576)?
+    if result.code != 0 || result.cut { fail invalid("Cannot check the recorded commits.") }
+    let lines = std.text.from_utf8_lossy(result.output).trim().lines()
+    if lines.len() != ids.len() { fail invalid("Cannot read the recorded commit types.") }
+    for i in 0..ids.len() {
+        if lines[i] == "commit" { found.insert(ids[i].clone()) }
+        else if lines[i] != "${ids[i]} missing" { fail invalid("A recorded object is not a commit.") }
+    }
+    found
+}
+
+pub fn import_check(repo: Repository) -> str needs { Machine } fails { Error } {
+    let cmd = Command { args: ["fsck", "--full", "--strict", "--no-dangling", "--no-progress"], is_fsck: true, ..foreign_command() }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code != 0 || done.cut { fail invalid("The imported objects are incomplete or damaged.") }
+    let refs = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], ..foreign_command() }
+    let names = read_steady(repo, refs, 8_388_608)?
+    std.bytes.to_str(names.output) catch { _ => fail invalid("A ref is not UTF-8.") }
+}

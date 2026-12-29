@@ -1,0 +1,123 @@
+/// Check links in source coordinates, before allocating any local ids.
+/// These sets live for one repository and hold no discussion bodies.
+namespace bs.ops
+
+priv struct History {
+    ids: std.Set<str>, issues: std.Set<i64>, pulls: std.Set<i64>, milestones: std.Set<i64>, labels: std.Set<i64>,
+    reviews: std.Map<i64, i64>, comments: std.Map<i64, i64>, boards: std.Set<i64>, project: i64 = 0,
+}
+
+priv fn history() -> History {
+    History { ids: std.Set.new(), issues: std.Set.new(), pulls: std.Set.new(), milestones: std.Set.new(), labels: std.Set.new(),
+        reviews: std.Map.new(), comments: std.Map.new(), boards: std.Set.new() }
+}
+
+priv fn correct_color(text: str) -> bool {
+    let name = std.text.ascii_lower_str(text)
+    if name.len() != 7 || !name.starts_with("#") { return false }
+    for i in 1..7 {
+        let c = name.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn check_entry(mut h: History, e: OldEntry, r: OldRepository) -> str {
+    let .Some(hash) = bs.vcs.hash_named(r.format) else { return "invalid object format" }
+    if e.id <= 0 || !h.ids.insert("${e.kind}/${e.id}") { return "invalid or repeated id" }
+    for date in [e.created, e.updated, e.closed, e.due] {
+        if date < 0 || date > 253402300799 { return "invalid date" }
+    }
+    for bit in [e.edit, e.done, e.stale, e.dismissed, e.locked] { if bit != 0 && bit != 1 { return "invalid flag" } }
+    if (e.actor < 0 && e.original == "") || e.resolver < 0 || e.issue < 0 || e.peer < 0 || e.pin < 0 || e.pin > 2147483647 || e.estimate < 0
+        || (e.original != "" && (e.original.trim() == "" || bs.system.has_hazard(e.original) || e.original.len() > 1024))
+        || (e.title.len() > 1024 && !(e.kind == "comment" && e.code == 21)) || e.body.len() > 65536 || e.body.contains("\0") || e.title.contains("\0")
+        || e.patch.len() > 65536 || e.patch.contains("\0") { return "invalid author, identifier or text" }
+    if e.issue != 0 && e.kind != "pull_request" && !h.issues.contains(e.issue) { return "missing issue" }
+    let dated = e.created > 0 && e.updated > 0
+    let title = e.title.trim() != "" && (try bs.accounts.check_text(.Description, e.title, 255)).is_ok()
+    match e.kind {
+        "issue_index" => if e.id != r.id || e.number < 0 || e.number >= 2147483647 { return "invalid last number" },
+        "milestone" => {
+            if !dated || !title || (e.done == 1 && e.closed == 0) { return "invalid milestone" }
+            h.milestones.insert(e.id)
+        },
+        "label" => {
+            if !title || !correct_color(e.color) || e.created == 0 || (e.peer > 0 && e.peer != r.owner) || (e.code != 0 && e.code != 1)
+                || (try bs.accounts.check_text(.Description, e.title, 50)).is_err()
+                || (try bs.accounts.check_text(.Description, e.body, 255)).is_err() { return "invalid label" }
+            h.labels.insert(e.id)
+        },
+        "project" => {
+            if h.project > 0 || e.done != 0 { return "only one active board fits here" }
+            h.project = e.id
+        },
+        "project_board" => {
+            if e.peer == 0 || h.project != e.peer || !title || (e.color != "" && !correct_color(e.color)) { return "invalid board column" }
+            h.boards.insert(e.id)
+        },
+        "pull_request" => {
+            if e.issue == 0 || bs.vcs.RefName.branch(e.title) is .None || bs.vcs.RefName.branch(e.branch) is .None
+                || !oid_for(e.base, hash) || (e.done == 1 && (!oid_for(e.merged, hash) || e.closed == 0))
+                || !h.pulls.insert(e.issue) { return "invalid branches, commits or merge record" }
+        },
+        "issue" => {
+            if !dated || e.number <= 0 || e.number >= 2147483647 || e.estimate > 31622400 || (e.done == 1 && e.closed == 0)
+                || (e.code != 0 && e.code != 1) || (e.code == 1) != h.pulls.contains(e.id)
+                || (e.peer != 0 && !h.milestones.contains(e.peer)) || (try bs.issues.check_texts(e.title, e.body)).is_err()
+                || !h.ids.insert("number/${e.number}") { return "invalid issue, number, text, milestone or merge request" }
+            h.issues.insert(e.id)
+        },
+        "review" => {
+            if !dated || !h.issues.contains(e.issue) || !h.pulls.contains(e.issue) || e.peer != 0 || e.code < 1 || e.code > 4
+                || (e.code != 4 && !oid_for(e.commit, hash)) { return "unsupported or invalid review" }
+            h.reviews.insert(e.id, e.issue)
+        },
+        "comment" => {
+            if !dated || e.issue == 0 { return "invalid comment" }
+            if e.code == 7 && !h.labels.contains(e.number) { return "missing label" }
+            if e.code == 8 && e.pin != 0 && !h.milestones.contains(e.pin) { return "missing milestone" }
+            if e.code == 19 && !h.issues.contains(e.estimate) { return "missing dependency" }
+            match e.code {
+                0 => if e.body.trim() == "" { return "empty comment" },
+                21 | 22 | 27 => {
+                    if h.reviews.lookup(e.peer) != .Some(e.issue) { return "missing review" }
+                    if e.code == 21 && (e.number == 0 || e.number < -2147483647 || e.number > 2147483647 || e.title == "" || bs.vcs.TreePath.of(e.title) is .None
+                        || !oid_for(e.commit, hash)) { return "invalid line or commit" }
+                },
+                3 | 5 | 6 => {
+                    if e.peer == 0 || e.number <= 0 || (e.code == 5) != (e.pin != 0)
+                        || (e.number == r.id && (!h.issues.contains(e.peer) || (e.pin != 0 && h.comments.lookup(e.pin) != .Some(e.peer)))) {
+                        return "missing source of reference"
+                    }
+                },
+                10 => if !title || (try bs.issues.check_texts(e.body, "")).is_err() { return "invalid title change" },
+                4 => if !oid_for(e.commit, hash) { return "invalid commit reference" },
+                1 | 2 | 7 | 8 | 9 | 14 | 19 | 28 | 29 | 36 => (),
+                _ => return "unsupported timeline type ${e.code}",
+            }
+            if e.code == 0 || e.code == 21 || e.code == 22 { h.comments.insert(e.id, e.issue) }
+        },
+        "reaction" | "attachment" | "issue_content_history" => {
+            if e.issue == 0 { return "no issue uses it" }
+            if e.created == 0 || (e.peer != 0 && h.comments.lookup(e.peer) != .Some(e.issue)) { return "invalid date or missing comment" }
+            if e.kind == "attachment" && (old_file_path(e.uuid, false) is .None || e.size < 0 || e.size.to_u64() > IMPORT_MAX
+                || e.downloads < 0 || (try bs.attachments.asset_name(e.title)).is_err() || !h.ids.insert("file/${e.uuid}")) { return "invalid upload" }
+            if e.kind == "reaction" && (!title || e.title.len() > 64) { return "invalid reaction" }
+            if e.kind == "issue_content_history" && e.code != 0 { return "deleted revision" }
+        },
+        "commit_status" => {
+            if !title || e.created == 0 || e.title.len() > 255 || !oid_for(e.commit, hash)
+                || (try bs.accounts.check_text(.Description, e.body, 255)).is_err() { return "invalid status" }
+            match e.color { "pending" | "success" | "warning" | "error" | "failure" | "skipped" => (), _ => return "unknown check state" }
+        },
+        "issue_label" => if e.issue == 0 || !h.labels.contains(e.peer) { return "missing issue or label" },
+        "issue_assignees" => if e.issue == 0 || e.actor == 0 { return "invalid assignment" },
+        "issue_pin" => if e.issue == 0 || e.pin == 0 { return "invalid pin" },
+        "tracked_time" => if e.issue == 0 || e.created == 0 || e.code != 0 || e.number <= 0 || e.number > 31622400 { return "invalid or deleted time" },
+        "issue_dependency" => if e.issue == 0 || e.issue == e.peer || !h.issues.contains(e.peer) { return "missing or external dependency" },
+        "project_issue" => if e.issue == 0 || !h.boards.contains(e.peer) || !h.ids.insert("card/${e.issue}") { return "missing column or duplicate card" },
+        _ => return "unknown record",
+    }
+    ""
+}

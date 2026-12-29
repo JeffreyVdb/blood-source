@@ -171,9 +171,14 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
 - **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
-- **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
+- **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
+
+*Planning a move.* [IMPORT.md](IMPORT.md) describes the command and the design for copying later.
+
+- **The command reads the old installation.** The server gets no new access to files. SQLite sees only private copies of the database and WAL. That costs extra space and avoids creating side files in the old directory.
+- **Check the layout before counting.** The [four release lines](OLD-LAYOUT.md) include several layouts. Both Forgejo lines shared the numeric version markers but differed in the set of migrations.
 
 *Dependencies*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
 
@@ -615,6 +620,10 @@ From phase 4:
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
 
 From phase 4b:
+
+*Import*
+- [`import plan` and `import apply`](IMPORT.md) cover local SQLite layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). Apply copies accounts, organisations, teams, repositories with Git history and wikis, and LFS. A retry skips published repositories.
+- Discussions, attachments, releases, most settings, pictures, catching up and independent verification remain.
 
 *Signed commits*
 - Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.

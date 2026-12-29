@@ -32,6 +32,7 @@ priv fn room_for(who: bs.access.Subject, new: New) -> Owner needs { sql.Db } fai
     }
     require_creating(who, owner)?
     let (id, key) = (owner.id, bs.names.key(new.name))
+    check_reservation(id, key)?
     let taken = sql"SELECT count(*) FROM repositories WHERE owner_id = $id AND name_key = $key AND deleted_at IS NULL".scalar<i64>() catch {
         e => fail Failure.Database(e),
     }
@@ -288,6 +289,7 @@ priv fn for_owner(move r: Result<(), bs.work.Failure>) fails { Failure } {
 /// Gives the repository another owner or name, and lets the old one lead to it.
 priv fn move_to(who: bs.access.Subject, before: Repository, owner: i64, name: str, kind: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
     let (id, key, at) = (before.id, bs.names.key(name), now())
+    check_reservation(owner, key)?
     let _ = run_named(sql"UPDATE repositories SET owner_id = $owner, name = $name, name_key = $key, updated_at = $at WHERE id = $id")?
     // The other order would end the redirect again when only upper and lower case changed.
     leave_redirect(before)?
@@ -384,4 +386,9 @@ priv fn list_writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> V
         if seen(them, id)?.rights.of(part).includes(.Write) { out.push(c.id) }
     }
     out
+}
+
+priv fn check_reservation(owner: i64, key: str) needs { sql.Db } fails { Failure } {
+    let count = sql"SELECT count(*) FROM import_names WHERE owner_id=$owner AND name_key=$key".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if count > 0 { fail Failure.NameTaken }
 }

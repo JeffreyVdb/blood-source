@@ -242,7 +242,7 @@ pub fn switch_in(who: bs.access.Subject, repository: i64, on: bool) needs { sql.
     let _ = bs.work.allowed(who, repository, .AdminRepository)?
     if is_switched_on(repository)? == on { return }
     let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
-    let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
+    let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, import_hold = 0, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
     if !on {
         stop_all(repository, "switched-off")?
         let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?

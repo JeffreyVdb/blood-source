@@ -39,7 +39,7 @@ impl sql.FromVal for Files {
 /// be withdrawn in between and get files that nobody else may see.
 pub fn files_column() -> sql.Query {
     sql"(SELECT json_group_array(json_object('id', a.id, 'uuid', a.uuid, 'repository_id', a.repository_id, 'sha256', a.sha256, 'size', f.size, 'name', a.name,
-            'uploader_id', a.uploader_id, 'uploader', (SELECT name FROM accounts WHERE id = a.uploader_id), 'created_at', a.created_at, 'downloads', a.downloads,
+            'uploader_id', a.uploader_id, 'uploader', ${bs.accounts.author_name(sql"a.uploader_id")}, 'created_at', a.created_at, 'downloads', a.downloads,
             'format', a.format, 'width', a.width, 'height', a.height) ORDER BY a.id)
         FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id JOIN large_files f ON f.sha256 = a.sha256
         WHERE u.release_id = r.id AND u.place = 'listed' AND a.deleted_at IS NULL)"

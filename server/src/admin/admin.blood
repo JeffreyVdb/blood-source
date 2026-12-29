@@ -211,8 +211,11 @@ pub fn run(task: Task, site: Option<str>) -> Answer needs { Needs } {
 
 /// [[run]] for the control socket of a server.
 pub layer ToServer(db: bs.store.Handle, l: bs.store.Layout, site: Option<str>): bs.link.Admin needs {
-    csqlite.Sys, std.sys.Clock, std.sys.Fs, std.sys.Random, bs.secrets.Secrets, bs.maintenance.Orders, bs.logs.Memory, bs.ops.Spaces,
+    csqlite.Sys, std.sys.Clock, std.sys.Fs, std.sys.Random, bs.secrets.Secrets, bs.maintenance.Orders, bs.logs.Memory, bs.ops.Spaces, bs.ops.Receiver,
 } {
+    fn receive(stream: bs.link.Stream) fails { bs.link.NotNow } {
+        provide { bs.store.Database(db) } { bs.ops.receive_import(stream, l)? }
+    }
     fn answer(request: str) -> str fails { bs.link.NotNow } {
         // An older or newer command may ask for what this server does not know.
         let asked = std.json.decode<Request>(request) catch {
