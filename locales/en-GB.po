@@ -18966,6 +18966,10 @@ msgctxt "errors.mirror-address-with-sign-in"
 msgid "Leave the user name and the password out of the address. They have fields of their own."
 msgstr ""
 
+msgctxt "errors.mirror-here"
+msgid "Mirrors and one-time copies need a repository on another server. On this server, use a fork or push to the other repository."
+msgstr ""
+
 msgctxt "errors.mirror-over-http"
 msgid "This server does not allow http:// for mirrors, because everybody on the way could read and change what is sent. Use https:// or ssh://. An administrator can allow it with mirrors.allow_http."
 msgstr ""

@@ -19,7 +19,7 @@ def main():
         w = World(top, people=("ada",), passwords=True, ssh=False,
                   config='[webhooks]\nallowed_hosts = "127.0.0.1"\n[mirrors]\nallow_http = "yes"\n')
         try:
-            w.start()
+            w.start(BLOOD_SOURCE_SSH_HOST="ssh.here.test")
             w.create("engine", "ada")
             w.create("copy", "ada")
             here = w.make()

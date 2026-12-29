@@ -47,8 +47,13 @@ priv fn sync_one(l: bs.store.Layout, id: i64) -> bs.tasks.Outcome needs { Syncin
         drop_jobs(l, id, .None)
         return .Done
     }
-    // It was checked when it was written down.
     let host = if (try read_address(o.address)) is .Ok(p) { p.host.clone() } else { o.address.clone() }
+    // A restart can change our name. A job already finished by the worker needs no new ticket.
+    if is_here(Turns.limits(), host) {
+        write_failure(o, bs.worker.Mirrored {}, bs.errors.Code.MirrorHere.message(), 0)?
+        drop_jobs(l, id, .None)
+        return .Done
+    }
     if bs.worker.Crew.user() is .None { return .Later { at: bs.db.now() + TURN_MS } }
     if o.wants_alone {
         // Several mirrors of one person cannot each suspend ordinary work. The queue survives restarts.

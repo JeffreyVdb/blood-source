@@ -34,6 +34,8 @@ Only repository administrators can see or change mirrors. Jobs of Actions cannot
 | SSH, for example `ssh://git@host/path` or `git@host:path` | Give the public Ed25519 key made for the mirror to the other server. It needs read access to fetch or write access to push. Then ask for a sync |
 | HTTP | Disabled by default. Anyone on the way can read a sign-in or change the code |
 
+Mirrors and one-time copies refuse the host names in `public_url` and `ssh.host` on every port, even for an existing mirror at its next sync.
+
 The first SSH connection learns the host key. Check its fingerprint against one obtained independently. A change stops syncs until an administrator confirms the exact new key. Moving the mirror clears the remembered host key and HTTP credentials. Moving between two SSH addresses keeps the mirror's own key pair.
 
 Passwords, tokens and private keys are encrypted with the installation key. The server resolves the destination when the worker begins the job. All addresses must pass [the rules for webhooks](CONFIGURATION.md#webhooks), including `webhooks.allowed_hosts`. A refused destination and an unknown name give the same answer after the same minimum wait. SSH tries the next checked address if it cannot connect, within the same time limit. Git uses the checked addresses, with redirects and submodule fetching off. Use the final address of a server offering smart HTTP or SSH.

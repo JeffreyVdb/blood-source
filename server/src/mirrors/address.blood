@@ -17,6 +17,10 @@ priv struct Place {
 
 priv const SSH_LOGIN: str = "git"
 
+/// Other sites can share our IP address. Compare only the names, before looking them up.
+/// Git cannot follow a redirect to another host: way_to in bs.vcs sets http.followRedirects=false.
+priv fn is_here(limits: Limits, host: str) -> bool { limits.local_hosts.any({ name => name == host }) }
+
 /// The parts of `text`, which is an address or, for SSH, `git@host:path`.
 priv fn read_address(text: str) -> Place fails { bs.errors.Code } {
     let bad = bs.errors.Code.BadMirrorAddress { most: MOST_ADDRESS }

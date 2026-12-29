@@ -227,6 +227,7 @@ merge-too-large {} These branches differ in too much to be merged here. Merge th
 merged-stays {} This merge request was merged. It cannot be closed, opened again or deleted.
 method-not-allowed {} This HTTP method is not allowed for this address.
 mirror-address-with-sign-in {} Leave the user name and the password out of the address. They have fields of their own.
+mirror-here {} Mirrors and one-time copies need a repository on another server. On this server, use a fork or push to the other repository.
 mirror-host-key-changed {} The other server has another SSH key than before. Nothing is sent or fetched until somebody confirms the new one.
 mirror-host-key-outdated {} This is not the SSH key that the other server showed last. Look at the new one and confirm that.
 mirror-key-needs-ssh {} A mirror signs in with an SSH key only if its address begins with ssh://.

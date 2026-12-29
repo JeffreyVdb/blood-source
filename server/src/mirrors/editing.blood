@@ -17,9 +17,11 @@ priv fn is_word(text: str) -> bool {
 }
 
 /// Where the address leads, if a mirror may go there. Without looking anything up.
-priv fn place_for(allow_http: bool, address: str, w: Wish) -> Place fails { bs.work.Failure } {
+priv fn place_for(limits: Limits, address: str, w: Wish, existing: bool) -> Place fails { bs.work.Failure } {
     let place = read_address(address) catch { code => fail bs.work.Failure.Bad(code) }
-    if place.scheme == "http" && !allow_http { fail bs.work.Failure.Bad(.MirrorHttp) }
+    // After a change of server name the old mirror can still be switched off.
+    if (!existing || w.address is .Some(_) || w.is_active != .Some(false)) && is_here(limits, place.host) { fail bs.work.Failure.Bad(.MirrorHere) }
+    if !existing && place.scheme == "http" && !limits.allow_http { fail bs.work.Failure.Bad(.MirrorHttp) }
     if place.scheme == "ssh" && ((w.secret ?? "") != "" || (w.login ?? "") != "") { fail bs.work.Failure.Bad(.MirrorHttpOnly) }
     if place.scheme != "ssh" && w.with_key == .Some(true) { fail bs.work.Failure.Bad(.MirrorSshOnly) }
     place
@@ -114,14 +116,14 @@ priv fn record_import(limits: Limits, who: bs.access.Subject, new: bs.repositori
 priv fn checked(limits: Limits, who: bs.access.Subject, w: Wish) -> (i64, Place) needs { sql.Db } fails { bs.work.Failure } {
     let maker = bs.work.doer(who)?
     check_wish(w)?
-    (maker, place_for(limits.allow_http, w.address ?? "", w)?)
+    (maker, place_for(limits, w.address ?? "", w, false)?)
 }
 
 priv fn add_push(limits: Limits, who: bs.access.Subject, repository: i64, w: Wish) -> Mirror needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault } fails { bs.work.Failure } {
     let r = administer(who, repository)?
     let maker = bs.work.doer(who)?
     check_wish(w)?
-    let place = place_for(limits.allow_http, w.address ?? "", w)?
+    let place = place_for(limits, w.address ?? "", w, false)?
     let there = bs.work.number(sql"SELECT count(*) FROM mirrors WHERE repository_id = $repository AND direction = 'push'")?
     if there >= MOST_PUSH.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .PushMirrors, most: MOST_PUSH }) }
     require_room(limits, r.owner_id, maker)?
@@ -139,7 +141,7 @@ priv fn change_in(limits: Limits, who: bs.access.Subject, repository: i64, id: i
     if before.direction == PULL && (w.on_push is .Some(_) || w.branch_filter is .Some(_)) { fail bs.work.Failure.Bad(.MirrorPushOnly) }
     if before.direction == PUSH && w.prune is .Some(_) { fail bs.work.Failure.Bad(.MirrorPullOnly) }
     check_wish(w)?
-    let place = place_for(true, w.address ?? before.address, w)?
+    let place = place_for(limits, w.address ?? before.address, w, true)?
     let address = address_of(place)
     let is_ssh = place.scheme == "ssh"
     let has_moved = address != before.address
