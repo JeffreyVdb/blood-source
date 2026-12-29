@@ -17645,7 +17645,7 @@ msgstr ""
 
 #. Downloading the installer needs a secure connection.
 msgctxt "runners.needHttps"
-msgid "Set up HTTPS before downloading a program that runs as root. Over HTTP anyone on the way can replace it."
+msgid "Set public_url to the HTTPS address of this server before downloading a program that runs as root."
 msgstr ""
 
 #. In place of a button.

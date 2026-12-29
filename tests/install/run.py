@@ -55,6 +55,8 @@ def make_releases(top, new, old):
     wrong.mkdir()
     script("pack-release", probe, TARGET, wrong)
     sign(wrong, top / "wrong")
+    # Keep the machine bytes in place, but remove the ELF magic.
+    repacked(top, "wrong-signer", "bad-elf", lambda files: (files / "blood-source").write_bytes(b"bad!" + probe.read_bytes()[4:]))
     for name in ("unsigned", "changed-sums", "damaged", "no-hash"):
         shutil.copytree(wrong, top / name)
     (top / "unsigned/SHA256SUMS.sig").unlink()

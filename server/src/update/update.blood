@@ -74,7 +74,7 @@ pub struct Options {
     pub ca_file: Option<str> = .None,
     pub force_runner: bool = false,
     pub force: bool = false,
-    pub as_name: str = bs.runner.setup.USUAL_NAME,
+    pub as_name: Option<str> = .None,
     pub target_path: Option<str> = .None,
     pub test_key_file: Option<str> = .None,
     pub test_source: Option<str> = .None,
@@ -117,10 +117,14 @@ priv struct ApiError {
 }
 
 /// Pure mode decision, separated from the filesystem for unit testing.
-priv fn detect_mode(exe_path: str, force_runner: bool, as_name: str, has_systemd_unit: bool) -> Mode {
-    if force_runner || exe_path == "/var/lib/$as_name/program/blood-source" {
-        return .Runner { name: as_name.clone() }
+priv fn detect_mode(exe_path: str, force_runner: bool, as_name: Option<str>, has_systemd_unit: bool) -> Mode {
+    if !force_runner || as_name is .None {
+        let parts = exe_path.split("/")
+        if parts.len() == 6 && bs.runner.setup.Names.new(parts[3]) is .Some(n) && exe_path == n.program() {
+            return .Runner { name: n.name.clone() }
+        }
     }
+    if force_runner { return .Runner { name: as_name.clone() ?? bs.runner.setup.USUAL_NAME } }
     if exe_path == "/usr/bin/blood-source" && has_systemd_unit {
         return .ManagedServer
     }
@@ -134,7 +138,7 @@ priv fn has_server_systemd_unit() -> bool needs { std.sys.Fs } {
         "/etc/systemd/system/blood-source.service",
         "/run/systemd/system/blood-source.service",
     ] {
-        if std.sys.Fs.exists(unit) ?? false { return true }
+        if (try std.sys.Fs.lstat(unit)).is_ok() { return true }
     }
     false
 }
@@ -151,7 +155,7 @@ priv fn canonical_target_path(path: str) -> str needs { bs.system.Programs } {
     path.clone()
 }
 
-pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: str) -> Mode needs { std.sys.Fs, bs.system.Programs } {
+pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: Option<str>) -> Mode needs { std.sys.Fs, bs.system.Programs } {
     let has_unit = has_server_systemd_unit()
     let resolved = canonical_target_path(exe_path)
     let base_mode = detect_mode(resolved, force_runner, as_name, has_unit)
@@ -268,6 +272,19 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.o
         _ => (),
     }
 
+    let path = match p.mode {
+        .ManagedServer => fail managed_server_refusal(),
+        .Runner { name } => bs.system.runner_lock(name),
+        .Standalone { path } => "$path.update.lock",
+    }
+    let lock = bs.system.installation_lock(path, false) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail Trouble { what: "Another installation or update is busy ($path).", next: "Wait for it to finish." },
+        e => fail io_trouble("Cannot lock $path", e),
+    }
+    defer std.sys.Fs.close_quiet(move lock)
+    // Planning and the confirmation prompt came before the lock.
+    check_unchanged(p)?
+
     let work_dir = make_temp_dir()?
     defer { let _ = try std.sys.Fs.remove_tree(work_dir) }
 
@@ -326,13 +343,10 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.o
         },
     }
 
-    let installed = installed_version(p.mode)?
-    if installed.version != p.current_version || installed.commit != p.current_commit {
-        fail Trouble { what: "The installed program changed during the update.", next: "Check the installed version and run the update again." }
-    }
+    check_unchanged(p)?
     match p.mode {
         .ManagedServer => fail managed_server_refusal(),
-        .Runner { name } => install_runner(staged, name)?,
+        .Runner { name } => install_runner(staged, name, lock)?,
         .Standalone { path } => atomic_replace(staged, path)?,
     }
 
@@ -349,6 +363,13 @@ pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.o
 }
 
 /// A temporary file beside the old program is safe only while nobody else can change its name.
+priv fn check_unchanged(p: Plan) needs { std.sys.Fs, std.os.Libc, bs.system.Programs } fails { Trouble } {
+    let installed = installed_version(p.mode)?
+    if installed.version != p.current_version || installed.commit != p.current_commit {
+        fail Trouble { what: "The installed program changed during the update.", next: "Check the installed version and run the update again." }
+    }
+}
+
 /// Check each component, including the program itself before asking it for its version.
 priv fn trusted_program(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     let user = std.os.current_euid() ?? return false
@@ -467,28 +488,6 @@ priv fn resolve_source(opts: Options, mode: Mode, mut warnings: Vec<str>) -> (So
         return (.Directory { path: dir.clone() }, opts.ca_file.clone(), key)
     }
 
-    let has_test_key = opts.test_key_file is .Some(_)
-    let has_builtin_key = bs.build_info.RELEASE_KEY != ""
-    if !has_test_key && !has_builtin_key {
-        if mode is .Runner { name } {
-            let names = bs.runner.setup.Names.new(name) ?? fail Trouble { what: "Invalid runner installation name.", next: "Use small letters, digits and -.", kind: .Misused }
-            if bs.runner.setup.read_mark(names) is .Some(mark) {
-                if mark.server != "" {
-                    let (token, ca) = runner_credentials(name, mark.server, opts.token, opts.ca_file)?
-                    if !token.is_empty() {
-                        let url = parse_url(mark.server) ?? fail Trouble {
-                            what: "The runner's saved server address ${bs.system.quoted(mark.server)} is not valid.",
-                            next: "Pass --from-server URL instead.",
-                        }
-                        check_url_allowed(url, opts.allow_http)?
-                        return (.Server { url: mark.server.clone(), token }, ca, .None)
-                    }
-                }
-            }
-        }
-        fail no_release_key()
-    }
-
     let key = load_release_key(opts.test_key_file, mut warnings)?
     let base = opts.test_source.clone() ?? DEFAULT_GITHUB
     let base_url = parse_url(base) ?? fail Trouble {
@@ -594,7 +593,10 @@ priv fn plan_from_server(
     }
     let chosen: Option<ServerBinaryTarget> = .None
     for t in info.targets {
-        if t.target == target { chosen = .Some(t.clone()) }
+        if t.target == target {
+            if chosen is .Some(_) { fail Trouble { what: "The server listed $target more than once.", next: "Nothing was changed." } }
+            chosen = .Some(t.clone())
+        }
     }
     let found = match chosen {
         .Some(f) => f,
@@ -854,8 +856,8 @@ priv fn verify_sha256(actual: str, expected: str, what: str) needs { copenssl.Sy
     }
 }
 
-priv fn install_runner(staged: str, name: str) needs { bs.system.Programs } fails { Trouble } {
-    let said = bs.system.run_program([staged.clone(), "runner", "setup", "--yes", "--as-name", name.clone()], 600_000, 1_048_576) ?? fail Trouble {
+priv fn install_runner(staged: str, name: str, lock: std.os.Fd) needs { bs.system.Programs } fails { Trouble } {
+    let said = bs.system.run_with_lock([staged.clone(), "runner", "setup", "--yes", "--as-name", name.clone()], 600_000, 1_048_576, lock.borrow().raw_fd()) ?? fail Trouble {
         what: "Could not run the new binary to update runner $name.",
         next: "Nothing was changed.",
     }

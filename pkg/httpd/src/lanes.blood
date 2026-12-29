@@ -40,8 +40,8 @@ priv struct Lanes {
     priv long: u64,
     priv loads: u64,
     priv costly: u64,
-    /// The slots of those who wait for a place.
-    priv waiting: Vec<u64> = [],
+    /// The slots of those who wait for a place and the lane each needs.
+    priv waiting: Vec<(u64, Lane)> = [],
     /// Somebody new waits, or a place is free.
     priv has_news: bool = false,
 }
@@ -77,12 +77,12 @@ priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {
     if lane == .Waiting { to - from } else { std.num.max<u64>(1, (to - from) * 3 / 4) }
 }
 
-priv fn lanes_wait(mut l: Lanes, slot: u64) {
-    l.waiting.push(slot)
+priv fn lanes_wait(mut l: Lanes, slot: u64, lane: Lane) {
+    l.waiting.push((slot, lane))
     l.has_news = true
 }
 
-priv fn lanes_forget(mut l: Lanes, slot: u64) { l.waiting.retain({ s => s != slot }) }
+priv fn lanes_forget(mut l: Lanes, slot: u64) { l.waiting.retain({ s => s.0 != slot }) }
 
 priv fn lanes_free(mut l: Lanes, place: u64) {
     if place < l.holders.len() { l.holders[place] = .None }
@@ -132,6 +132,7 @@ priv fn lanes_look(mut l: Lanes, control: std.sync.Shared<Control>, now: u64) {
     // Those who wait may be able to go on now that some have lasted long enough.
     l.has_news = true
     for lane in PLACED {
+        if !l.waiting.any({ w => w.1 == lane }) { continue }
         if lanes_free_place(l, lane) is .None {
             let (from, to) = lanes_range(l, lane)
             lanes_end_slowest(mut l, lane, .None, (to - from) / 2, control)
