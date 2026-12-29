@@ -17666,7 +17666,7 @@ msgstr ""
 
 #. Below “Data directory”. The paths stay as they are.
 msgctxt "runners.dataDirHint"
-msgid "Defaults to /var/lib/blood-source-runner. To use another disk, enter a path such as /mnt/ci/runner. Only root may own or write to the directory and its parents. Changing it later requires removing the runner."
+msgid "Defaults to /var/lib/blood-source-runner. Choose a new or empty directory on a local disk, such as /mnt/ci/runner. Only root may own or write to the directory and its parents. Changing it later requires removing the runner."
 msgstr ""
 
 #. Example path inside the empty “Data directory” field.
@@ -17711,7 +17711,7 @@ msgstr ""
 
 #. Error below the “Runner name” field.
 msgctxt "runners.setupNameBad"
-msgid "Keep the name to at most 100 bytes of plain text."
+msgid "Use at most 100 bytes of plain text and avoid a leading dash."
 msgstr ""
 
 #. The label of a field for extra IP addresses or CIDR ranges blocked from jobs.
@@ -17756,7 +17756,7 @@ msgstr ""
 
 #. Error below the “CA certificate file” field.
 msgctxt "runners.caFileBad"
-msgid "Enter a file path on the machine without line breaks or control characters."
+msgid "Enter a file path without a leading dash, line breaks or control characters."
 msgstr ""
 
 #. Label of a checkbox that adds --yes to the generated command.

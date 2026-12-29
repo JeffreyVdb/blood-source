@@ -79,6 +79,10 @@ const RESERVED_DIRS = [
   '/sys',
   '/tmp',
   '/usr',
+  '/var/lib',
+  '/var/cache',
+  '/var/log',
+  '/var/spool',
   '/var/tmp',
   '/var/run',
 ];
@@ -91,7 +95,6 @@ const UNIT_BYTES: Record<string, bigint> = {
   t: 1024n * 1024n * 1024n * 1024n,
 };
 
-const SAFE_SHELL_ARG = /^[A-Za-z0-9._:/@-]+$/;
 const SIZE_PATTERN = /^(\d+)(?:\.(\d{1,3}))?([kmgt])?$/;
 const CPUS_PATTERN = /^(\d+)(?:\.(\d{1,3}))?$/;
 const JOBS_PATTERN = /^\d+$/;
@@ -131,9 +134,8 @@ export function firstErrorField(errors: SetupErrors): FieldKey | undefined {
   return FIELD_ORDER.find((field) => errors[field] !== undefined);
 }
 
-/** Quotes an argument for POSIX shells when it contains anything outside safe bare characters. */
+/** Quote each argument separately, including addresses and numeric options. */
 export function shellQuote(arg: string): string {
-  if (SAFE_SHELL_ARG.test(arg)) return arg;
   return `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
@@ -209,7 +211,9 @@ function utf8Length(text: string): number {
 
 function isValidDataDir(raw: string): boolean {
   const norm = normalizeDataDir(raw);
-  if (norm === '/home' || !norm.startsWith('/')) return false;
+  if (norm === DEFAULT_DATA_DIR) return true;
+  if (!norm.startsWith('/') || ['/home', '/var', '/opt', '/srv', '/mnt', '/media'].includes(norm))
+    return false;
   if (norm.length < 2 || norm.length > MAX_DATA_DIR_LENGTH) return false;
   if (norm.includes('//')) return false;
   if (!DATA_DIR_CHARS.test(norm)) return false;
@@ -289,7 +293,7 @@ function isValidRefuseList(raw: string): boolean {
 }
 
 function isValidCaFile(raw: string): boolean {
-  return raw.length > 0 && !hasControlOrHazard(raw);
+  return raw.length > 0 && !raw.startsWith('-') && !hasControlOrHazard(raw);
 }
 
 /** Validates runner setup options for either adding a new runner or updating an existing one. */
@@ -326,7 +330,10 @@ export function validateSetup(values: SetupValues, mode: SetupMode): SetupErrors
       errors.disk = 'diskBad';
     }
     const name = values.name.trim();
-    if (name && (utf8Length(name) > MAX_NAME_LENGTH || hasControlOrHazard(name))) {
+    if (
+      name &&
+      (name.startsWith('-') || utf8Length(name) > MAX_NAME_LENGTH || hasControlOrHazard(name))
+    ) {
       errors.name = 'setupNameBad';
     }
   }
@@ -345,7 +352,7 @@ export function validateSetup(values: SetupValues, mode: SetupMode): SetupErrors
 
 function pushSharedFlags(args: string[], values: SetupValues): void {
   if (values.resources === 'all') {
-    args.push('--memory', 'all', '--cpus', 'all');
+    args.push('--memory', shellQuote('all'), '--cpus', shellQuote('all'));
   } else if (values.resources === 'custom') {
     const memory = values.memory.trim().toLowerCase();
     if (memory) args.push('--memory', shellQuote(memory));
@@ -371,15 +378,17 @@ function pushTrailingFlags(args: string[], values: SetupValues): void {
 /** Both forms use the same command. Read a new registration code from the terminal. */
 function setupCommand(
   values: SetupValues,
-  registration?: { origin: string; local: boolean; hasReleaseKey: boolean },
+  registration?: { site: URL; local: boolean; hasReleaseKey: boolean },
 ): string {
   const args: string[] = [];
   if (registration) {
-    const protocol = registration.local ? "--noproxy '*'" : "--proto '=https'";
-    const { origin, hasReleaseKey } = registration;
+    const { site, local, hasReleaseKey } = registration;
+    const protocol = site.protocol === 'https:' ? " --proto '=https'" : '';
+    const proxy = local ? " --noproxy '*'" : '';
+    const installer = shellQuote(site.origin + '/api/blood-source/v1/runner/install.sh');
     const source = hasReleaseKey === false ? ' --from-server' : '';
     args.push(
-      `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner${source} --server '${origin}' --code-file /dev/tty`,
+      `curl -qfsS${protocol}${proxy} ${installer} | sudo bash -s -- --runner${source} --server ${shellQuote(site.origin)} --code-file '/dev/tty'`,
     );
     const name = values.name.trim();
     if (name) args.push('--name', shellQuote(name));
@@ -413,9 +422,8 @@ export function buildAddCommand(
   }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
   if (site.protocol !== 'https:' && !(local && site.protocol === 'http:')) return;
-  const origin = site.origin;
-  if (origin.includes("'")) return;
-  return setupCommand(values, { origin, local, hasReleaseKey });
+  if (!/^[a-zA-Z0-9._:[\]-]+$/.test(site.host) || site.username || site.password) return;
+  return setupCommand(values, { site, local, hasReleaseKey });
 }
 
 export function buildUpdateCommand(values: SetupValues): string {

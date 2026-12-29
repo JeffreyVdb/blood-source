@@ -15,20 +15,15 @@ import {
 } from './command';
 
 const SITE = 'https://git.example.com';
-const INSTALL = `curl -qfsS --proto '=https' '${SITE}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --from-server --server '${SITE}' --code-file /dev/tty`;
+const INSTALL = `curl -qfsS --proto '=https' '${SITE}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --from-server --server '${SITE}' --code-file '/dev/tty'`;
 
 function withValues(mode: 'add' | 'edit', overrides: Partial<SetupValues>): SetupValues {
   return { ...defaultSetupValues(mode), ...overrides };
 }
 
 describe('shellQuote', () => {
-  it('leaves safe bare characters unquoted', () => {
-    expect(shellQuote('https://git.example.com:8443/sub')).toBe('https://git.example.com:8443/sub');
-    expect(shellQuote('/var/lib/blood-source-runner')).toBe('/var/lib/blood-source-runner');
-    expect(shellQuote('runner_01@box')).toBe('runner_01@box');
-  });
-
-  it('single-quotes spaces, metacharacters, empty strings and embedded quotes', () => {
+  it('quotes every value, including ordinary words and embedded quotes', () => {
+    expect(shellQuote('runner')).toBe("'runner'");
     expect(shellQuote('')).toBe("''");
     expect(shellQuote('build box 1')).toBe("'build box 1'");
     expect(shellQuote("Ada's runner")).toBe("'Ada'\\''s runner'");
@@ -51,13 +46,20 @@ describe('buildAddCommand', () => {
     ]) {
       expect(buildAddCommand(address, false, values)).toBeUndefined();
     }
+    expect(buildAddCommand('https://localhost', false, values)).toContain(
+      "--proto '=https' --noproxy '*'",
+    );
+    expect(validateSetup(withValues('add', { name: '-name', caFile: '-file' }), 'add')).toEqual({
+      name: 'setupNameBad',
+      caFile: 'caFileBad',
+    });
     expect(buildAddCommand(SITE + '/path?query', false, values)).toBe(INSTALL);
   });
 
   it('bypasses proxies on loopback and reads the code from the terminal', () => {
     const site = 'http://127.0.0.1:8000';
     expect(buildAddCommand(site, true, defaultSetupValues('add'))).toBe(
-      `curl -qfsS --noproxy '*' '${site}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${site}' --code-file /dev/tty`,
+      `curl -qfsS --noproxy '*' '${site}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${site}' --code-file '/dev/tty'`,
     );
   });
 
@@ -78,13 +80,13 @@ describe('buildAddCommand', () => {
       [
         INSTALL,
         "--name 'Ada'\\''s builder'",
-        '--memory 16g',
-        '--cpus 4.5',
-        '--jobs 3',
-        '--disk 100g',
-        '--refuse 203.0.113.0/24',
-        '--refuse 2001:db8::1',
-        '--ca-file /etc/ssl/certs/local-ca.pem',
+        "--memory '16g'",
+        "--cpus '4.5'",
+        "--jobs '3'",
+        "--disk '100g'",
+        "--refuse '203.0.113.0/24'",
+        "--refuse '2001:db8::1'",
+        "--ca-file '/etc/ssl/certs/local-ca.pem'",
         '--yes',
       ].join(' '),
     );
@@ -96,17 +98,17 @@ describe('buildAddCommand', () => {
       dataDir: '/data/blood-source-runner/',
     });
     expect(buildAddCommand(SITE, false, values)).toBe(
-      `${INSTALL} --memory all --cpus all --data-dir /data/blood-source-runner`,
+      `${INSTALL} --memory 'all' --cpus 'all' --data-dir '/data/blood-source-runner'`,
     );
   });
 
   it('allows custom mode with only memory or only cpus specified', () => {
     expect(
       buildAddCommand(SITE, false, withValues('add', { resources: 'custom', memory: '8g' })),
-    ).toBe(`${INSTALL} --memory 8g`);
+    ).toBe(`${INSTALL} --memory '8g'`);
     expect(
       buildAddCommand(SITE, false, withValues('add', { resources: 'custom', cpus: 'ALL' })),
-    ).toBe(`${INSTALL} --cpus all`);
+    ).toBe(`${INSTALL} --cpus 'all'`);
   });
 
   it('ignores leftover custom memory and cpus when resources is not custom', () => {
@@ -139,13 +141,13 @@ describe('buildUpdateCommand', () => {
       yes: true,
     });
     expect(buildUpdateCommand(values)).toBe(
-      'sudo blood-source runner setup --memory 32g --cpus 8 --jobs 4 --refuse 198.51.100.0/24 --ca-file /etc/ssl/certs/corp.pem --yes',
+      "sudo blood-source runner setup --memory '32g' --cpus '8' --jobs '4' --refuse '198.51.100.0/24' --ca-file '/etc/ssl/certs/corp.pem' --yes",
     );
   });
 
   it('supports whole machine mode when updating', () => {
     expect(buildUpdateCommand(withValues('edit', { resources: 'all' }))).toBe(
-      'sudo blood-source runner setup --memory all --cpus all',
+      "sudo blood-source runner setup --memory 'all' --cpus 'all'",
     );
   });
 });
@@ -278,6 +280,16 @@ describe('validateSetup', () => {
       '/sys/fs',
       '/tmp/runner',
       '/usr/local/runner',
+      '/var',
+      '/var/lib',
+      '/var/lib/another',
+      '/var/cache/runner',
+      '/var/log',
+      '/var/spool',
+      '/srv',
+      '/opt',
+      '/mnt',
+      '/media',
       '/var/tmp/runner',
       '/var/run/runner',
     ];
@@ -399,7 +411,7 @@ describe('validateSetup', () => {
       validateSetup(withValues('add', { caFile: '/etc/my certs/local ca.pem' }), 'add'),
     ).toEqual({});
     expect(buildAddCommand(SITE, false, withValues('add', { caFile: 'ca.pem' }))).toBe(
-      `${INSTALL} --ca-file ca.pem`,
+      `${INSTALL} --ca-file 'ca.pem'`,
     );
     expect(
       buildAddCommand(SITE, false, withValues('add', { caFile: '/etc/my certs/local ca.pem' })),
