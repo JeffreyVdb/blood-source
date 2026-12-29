@@ -237,14 +237,17 @@ def pull_and_push():
 
 def ssh_and_rights():
     """The host changes keys. Only the exact replacement confirmed by an administrator can be used."""
-    with worlds(lambda top: plain(top, ssh=True), Here) as (there, here):
+    with worlds(lambda top: plain(top, ssh=True), lambda top: Here(top, **lookup(top))) as (there, here):
         src, work = source(there, private=True)
-        copy = here.pull(there.url("ada/src", "ada", "ssh"))["id"]
+        # sshd listens on the second checked address only.
+        (here.top / "names").write_text("ssh.test 127.0.0.3 127.0.0.1\n")
+        copy = here.pull(there.url("ada/src", "ada", "ssh").replace("127.0.0.1", "ssh.test"))["id"]
         mirror = here.mirror("bob/copy")
         there.ask("ada", "POST", "repos/ada/src/keys", {"title": "mirror", "key": mirror["public_key"], "read_only": True}, 201)
         here.sync("bob/copy")
         here.synced(copy)
         assert here.check(copy) == there.refs(src)
+        assert (here.top / "asked-ssh.test").read_text() == "x"
         old = here.mirror("bob/copy")["host_key"]["key"]
         sshd = there.sshd
         sshd.stop()
@@ -297,14 +300,19 @@ def code_switch():
         here.close_gate("off", "after", "fetch")
         here.sync("bob/copy")
         here.reached("off")
+        results = "SELECT tried_at, synced_at, failures, last_error FROM mirrors ORDER BY id"
+        recorded = here.query(results)
         here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": False}, 200)
         here.open_gate("off")
         for path in ["mirror-sync", "push_mirrors-sync"]:
             here.ask("bob", "POST", f"repos/bob/copy/{path}", want=404)
         here.own("bob", "GET", "bob/copy/mirrors", want=404)
         here.ask("bob", "GET", "repos/bob/copy/keys", want=404)
+        for path in ["mirrors", "mirrors/pull", "keys"]:
+            status, _, _ = here.raw("GET", f"/api/blood-source/v1/page/bob/copy/settings/{path}", Authorization="token " + here.tokens["bob"])
+            assert status == 404, (path, status)
         wait(lambda: not here.is_busy(), why=here.state)
-        assert here.refs(copy) == before
+        assert here.refs(copy) == before and here.query(results) == recorded
         here.close_gate("local", "before", "update-ref", here.directory(copy))
         here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": True}, 200)
         here.reached("local")
@@ -543,7 +551,14 @@ int getaddrinfo(const char *name, const char *service, const struct addrinfo *hi
     int found = EAI_NONAME;
     while (fgets(line, sizeof line, f))
         if (sscanf(line, "%255s %63s %63s", want, first, then) == 3 && strcmp(want, name) == 0) {
-            found = real(before ? then : first, service, hints, out);
+            if (!strcmp(name, "ssh.test")) {
+                found = real(first, service, hints, out);
+                if (!found) {
+                    struct addrinfo *last = *out;
+                    while (last->ai_next) last = last->ai_next;
+                    found = real(then, service, hints, &last->ai_next);
+                }
+            } else found = real(before ? then : first, service, hints, out);
             break;
         }
     fclose(f);

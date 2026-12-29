@@ -325,14 +325,14 @@ priv fn attend(mut child: Child, mut output: std.bytes.Bytes, place: str, r: Rem
 priv fn check_incoming(place: str) needs { std.sys.Fs } fails { Error } {
     let root = "${inner(place).dir}/refs/new"
     let paths: Vec<str> = [root.clone()]
-    let (files, bytes, dirs) = (0u64, 0u64, 0u64)
+    let (files, bytes, directory_bytes) = (0u64, 0u64, 0u64)
     while paths.len() > 0 {
         let path = paths.pop() ?? break
         for e in std.sys.Fs.list(path) ?? [] {
             let item = "$path/${e.name}"
             if e.kind is .Dir {
-                dirs += 1
-                if dirs > TIP_BYTES / 2 || item.len() > root.len() + MAX_REF { fail Error.Mirror { reason: TOO_LONG.clone() } }
+                directory_bytes += e.name.len() + 1
+                if directory_bytes > TIP_BYTES || item.len() > root.len() + MAX_REF { fail Error.Mirror { reason: TOO_LONG.clone() } }
                 paths.push(item)
             } else {
                 files += 1

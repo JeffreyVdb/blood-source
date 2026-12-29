@@ -99,11 +99,20 @@ pub fn write_snapshot(dir: str, e: Errand, tips: [bs.vcs.Tip]) -> Result<str, bs
 
 priv fn parse_tips(text: str) -> Option<Vec<bs.vcs.Tip>> {
     let tips: Vec<bs.vcs.Tip> = []
-    if text.len() > bs.vcs.TIP_BYTES || (text != "" && !text.ends_with("\n")) { return .None }
-    for line in text.lines() {
-        let words = line.split(" ")
-        if words.len() != 2 || tips.len() >= bs.vcs.MOST_TIPS { return .None }
-        tips.push(bs.vcs.Tip { id: words[0].clone(), name: words[1].clone() })
+    if text.len() > bs.vcs.TIP_BYTES { return .None }
+    // A worker can fill the file with separators. Limit each line before allocating any of its fields.
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < bytes.len() {
+        if tips.len() >= bs.vcs.MOST_TIPS { return .None }
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        if end == bytes.len() || end - at > bs.vcs.MAX_REF + 65 { return .None }
+        let space = std.bytes.find_byte(bytes, at, end, ' ')
+        if space == end || (space - at != 40 && space - at != 64) { return .None }
+        let id = std.bytes.to_str(bytes[at..space]) ?? return .None
+        let name = std.bytes.to_str(bytes[space + 1..end]) ?? return .None
+        tips.push(bs.vcs.Tip { id, name })
+        at = end + 1
     }
     .Some(tips)
 }
