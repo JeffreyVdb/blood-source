@@ -76,6 +76,20 @@ pub fn record(kind: str, by: Option<i64>, detail: str) needs { sql.Db, std.sys.C
 /// The time in milliseconds since 1970, as the tables have it.
 pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
+/// Monotonic deadline `ms` milliseconds from now, in nanoseconds (immune to wall-clock adjustments).
+pub fn deadline_after(ms: i64) -> u64 needs { std.sys.Clock } {
+    let clamped = std.num.clamp<i64>(ms, 1, 365 * DAY).to_u64()
+    std.u64.saturating_add(std.sys.Clock.now(), clamped * 1_000_000)
+}
+
+/// Remaining milliseconds until monotonic `deadline` (nanoseconds), or `0` if due.
+pub fn until_deadline(deadline: u64) -> i64 needs { std.sys.Clock } {
+    let mono = std.sys.Clock.now()
+    if deadline <= mono { return 0 }
+    let left = std.u64.saturating_add(deadline - mono, 999_999) / 1_000_000
+    std.num.clamp<u64>(left, 1, std.i64.MAX.to_u64()).to_i64()
+}
+
 pub const MINUTE: i64 = 60_000
 pub const DAY: i64 = 86_400_000
 

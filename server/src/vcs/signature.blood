@@ -66,7 +66,11 @@ priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>, required: Option<u64>)
             continue
         }
         left -= head.size
-        out.push(proof_of(read_body(mut t, head)?, id.hash()))
+        let body = read_body(mut t, head)?
+        if head.id != id || !matches_object_id(id, .Commit, body) {
+            fail .Damaged { detail: "a commit does not match its object id" }
+        }
+        out.push(proof_of(body, id.hash()))
     }
     (out, left)
 }

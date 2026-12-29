@@ -28,7 +28,7 @@ pub bundle Listening = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store
 pub struct FollowState {
     pub is_first: bool = true,
     pub is_broken: bool = false,
-    pub ready_at: i64 = 0,
+    pub ready_at: u64 = 0,
 }
 
 /// Turns what happens into tasks until [[bs.vcs.Engine.halt]]. The tasks and the place in the events are written in
@@ -48,8 +48,8 @@ pub fn follow_events() needs { Listening } {
 /// Runs one bounded turn of merge-request event following, honoring backoff deadlines and
 /// deferring a no-op cursor advance for batching.
 pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Listening } {
-    let now = bs.db.now()
-    if st.ready_at > now { return (.None, st.ready_at - now) }
+    let left = bs.db.until_deadline(st.ready_at)
+    if left > 0 { return (.None, left) }
     st.ready_at = 0
     let skipped: Option<i64> = .None
     let wait = try {
@@ -65,7 +65,7 @@ pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Listening 
         e => {
             if !st.is_broken { std.Log.log(.Error, "merges", "could not follow what happened to merge requests", [.Str("reason", bs.system.without_hazards("$e"))]) }
             st.is_broken = true
-            st.ready_at = bs.db.now() + BROKEN_MS
+            st.ready_at = bs.db.deadline_after(BROKEN_MS)
             BROKEN_MS
         },
     }

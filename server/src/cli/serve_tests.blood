@@ -224,3 +224,115 @@ test "unrelated events do not exhaust commit-reference retries before the retry 
         }
     }
 }
+
+/// VersionControl layer whose `history` call counts invocations and always returns `NotFound`.
+priv layer MissingHistory(calls: std.sync.Shared<std.sync.Atomic<u64>>): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn history(_: bs.vcs.Repository, _: bs.vcs.HistoryQuery) -> bs.vcs.History fails { bs.vcs.Error } {
+        let _ = calls.with({ a => a.fetch_add(1, .AcqRel) })
+        fail bs.vcs.Error.NotFound
+    }
+    ..
+}
+
+/// Clock whose monotonic and wall clocks can be adjusted independently.
+priv layer SplitClock(
+    steady_ns: std.sync.Shared<std.sync.Atomic<u64>>,
+    wall_ms: std.sync.Shared<std.sync.Atomic<i64>>,
+): std.sys.Clock {
+    fn now() -> u64 { steady_ns.with({ a => a.load(.Acquire) }) }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: wall_ms.with({ a => a.load(.Acquire) }) * 1_000_000 } }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+
+test "missing historical pushes count toward the references fairness limit" {
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine, bs.vcs.Git, NoWaitBell,
+            EmptyPayloads, bs.actions.Language.Real, EmptySources, TestSite,
+        } {
+        let calls = std.sync.Shared.new_atomic<u64>(0)
+        defer { std.sync.Shared.release_atomic(move calls) }
+        provide { MissingHistory(calls) } {
+            let (ann, repo, _) = seed_repo_and_issue()?
+            let eids: Vec<i64> = []
+            for _ in 0..12 { eids.push(add_push_event(repo, ann)?) }
+            let last_eid = eids[11]
+            let st = new_event_states(last_eid)
+            let layout = bs.store.Layout.new("/tmp/test-layout")
+            // First coordinator turn must stop after 8 missing Git reads and advance its skipped cursor.
+            let w1 = step_event_consumers(layout, "", mut st)
+            assert w1 == 0
+            assert calls.with({ a => a.load(.Acquire) }) == 8
+            assert cursor_of(bs.references.CONSUMER)? == eids[7]
+            assert cursor_of(bs.merges.CONSUMER)? == last_eid
+            // Second turn drains the remaining 4 missing pushes.
+            let w2 = step_event_consumers(layout, "", mut st)
+            assert w2 == bs.store.LONGEST_MS
+            assert calls.with({ a => a.load(.Acquire) }) == 12
+            assert cursor_of(bs.references.CONSUMER)? == last_eid
+        }
+        }
+    }
+}
+
+test "retry deadlines ignore wall-clock jumps while careful steps re-evaluate wall time" {
+    let steady_ns = std.sync.Shared.new_atomic<u64>(10_000_000_000)
+    let wall_ms = std.sync.Shared.new_atomic<i64>(1_790_000_000_000)
+    let failing = std.sync.Shared.new_atomic<u64>(1)
+    let calls = std.sync.Shared.new_atomic<u64>(0)
+    defer {
+        std.sync.Shared.release_atomic(move steady_ns)
+        std.sync.Shared.release_atomic(move wall_ms)
+        std.sync.Shared.release_atomic(move failing)
+        std.sync.Shared.release_atomic(move calls)
+    }
+    provide { std.sys.Host } {
+        provide {
+            bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), std.Log.Null, NoEngine,
+            bs.vcs.Git, NoWaitBell, EmptyPayloads, bs.actions.Language.Real, EmptySources, TestSite,
+        } {
+        provide { SplitClock(steady_ns, wall_ms), FlakyHistory(failing, calls, "See #1") } {
+            let (ann, repo, issue) = seed_repo_and_issue()?
+            let push1 = add_push_event(repo, ann)?
+            let st = new_event_states(0)
+            let layout = bs.store.Layout.new("/tmp/test-layout")
+            // First attempt fails transiently; schedules a 2000 ms monotonic retry.
+            let w0 = step_event_consumers(layout, "", mut st)
+            assert w0 == 2000
+            assert st.references.tries == 1 && calls.with({ a => a.load(.Acquire) }) == 1
+            // Forward wall-clock jump (+1 hour) with only 500 ms monotonic elapsed must NOT fire early.
+            wall_ms.with({ a => a.fetch_add(3_600_000, .AcqRel) })
+            steady_ns.with({ a => a.fetch_add(500_000_000, .AcqRel) })
+            let w1 = step_event_consumers(layout, "", mut st)
+            assert w1 == 1500
+            assert st.references.tries == 1 && calls.with({ a => a.load(.Acquire) }) == 1
+            // Backward wall-clock jump (-2 hours) once the remaining 1500 ms monotonic time passes must NOT stall.
+            wall_ms.with({ a => a.fetch_sub(7_200_000, .AcqRel) })
+            steady_ns.with({ a => a.fetch_add(1_500_000_000, .AcqRel) })
+            failing.with({ a => a.store(0, .Release) })
+            let w2 = step_event_consumers(layout, "", mut st)
+            assert w2 == bs.store.LONGEST_MS
+            assert calls.with({ a => a.load(.Acquire) }) == 2
+            assert cursor_of(bs.references.CONSUMER)? == push1
+            assert sql"SELECT count(*) FROM issue_references WHERE target_id = $issue".scalar<i64>()? == 1
+            // Persisted careful_steps waits remain in wall time and re-evaluate through try_enter_in_order.
+            wall_ms.with({ a => a.store(1_790_000_000_000, .Release) })
+            let push2 = add_push_event(repo, ann)?
+            let now_wall = bs.db.now()
+            let _ = sql"INSERT INTO careful_steps (name, subject, is_running, cut_short, at)
+                VALUES (${bs.references.CONSUMER}, $push2, 0, 1, ${now_wall + 5000})".exec()?
+            st.references.old = push2
+            let w3 = step_event_consumers(layout, "", mut st)
+            assert w3 == 5000
+            assert calls.with({ a => a.load(.Acquire) }) == 2
+            // Advancing wall time past the persisted timestamp makes try_enter_in_order proceed immediately.
+            wall_ms.with({ a => a.fetch_add(5000, .AcqRel) })
+            let w4 = step_event_consumers(layout, "", mut st)
+            assert w4 == bs.store.LONGEST_MS
+            assert calls.with({ a => a.load(.Acquire) }) == 3
+            assert cursor_of(bs.references.CONSUMER)? == push2
+        }
+        }
+    }
+}

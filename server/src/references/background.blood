@@ -27,8 +27,8 @@ pub struct FollowState {
     pub old: i64,
     pub failed: i64 = 0,
     pub tries: u64 = 0,
-    /// Earliest wall-clock timestamp (ms) when this consumer may run again after backoff or a careful wait.
-    pub ready_at: i64 = 0,
+    /// Earliest monotonic timestamp (ns) when this consumer may run again after process-local backoff.
+    pub ready_at: u64 = 0,
 }
 
 @derive(Copy)
@@ -63,8 +63,8 @@ pub fn follow_pushes(l: bs.store.Layout, site: str) needs { Following } {
 /// Runs one bounded turn of commit-reference following, honoring retry/careful deadlines and
 /// deferring a trailing no-op cursor advance for batching.
 pub fn step_events(l: bs.store.Layout, site: str, mut st: FollowState) -> (Option<i64>, i64) needs { Following } {
-    let now = bs.db.now()
-    if st.ready_at > now { return (.None, st.ready_at - now) }
+    let left = bs.db.until_deadline(st.ready_at)
+    if left > 0 { return (.None, left) }
     st.ready_at = 0
     match try follow_turn(l, site, if st.tries >= MOST_TRIES { st.failed } else { 0 }, st.old) {
         .Ok(.Done { more, skipped }) => {
@@ -74,21 +74,17 @@ pub fn step_events(l: bs.store.Layout, site: str, mut st: FollowState) -> (Optio
             }
             (skipped, if more { 0 } else { bs.store.LONGEST_MS })
         },
-        .Ok(.Wait { ms, skipped }) => {
-            let delay = std.num.max<i64>(1, ms)
-            st.ready_at = bs.db.now() + delay
-            (skipped, delay)
-        },
+        .Ok(.Wait { ms, skipped }) => (skipped, std.num.max<i64>(1, ms)),
         .Ok(.Failed { event }) => {
             st.tries = if event == st.failed { st.tries + 1 } else { 1 }
             st.failed = event
-            st.ready_at = bs.db.now() + RETRY_MS
+            st.ready_at = bs.db.deadline_after(RETRY_MS)
             (.None, RETRY_MS)
         },
         .Err(f) => {
             // The database has to be repaired first, or the disk is full.
             std.Log.log(.Error, "references", "could not write down what commits speak of", [.Str("reason", f.code().said().message)])
-            st.ready_at = bs.db.now() + REST_MS
+            st.ready_at = bs.db.deadline_after(REST_MS)
             (.None, REST_MS)
         },
     }
@@ -146,23 +142,26 @@ priv fn follow_turn(l: bs.store.Layout, site: str, given_up: i64, old: i64) -> T
         let read = try read_commits(l, push, changes, trunk, site)
         // Also if it failed: that is no end of the server.
         if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
-        let said = match read {
-            .Ok(some) => some,
-            .Err(.Halted) => return .Done { more: false, skipped: .None },
-            // Forced away and cleaned up since, or never whole. There is nothing left to read.
-            .Err(.NotFound) => continue,
-            .Err(f) => {
-                let (repository, reason) = ("${push.owner}/${push.name}", f.what())
-                std.Log.log(.Warn, "references", "could not read the commits of a push", [.Str("repository", repository), .Str("reason", reason)])
-                if prev_open > 0 { bs.work.write({ tx => provide { sql.InTx(tx) } { move_position(prev_open)? } })? }
-                return .Failed { event: e.id }
+        match read {
+            .Ok(said) => {
+                if !said.is_empty() {
+                    bs.work.write({ tx => provide { sql.InTx(tx) } { write_down(push, e, said, site)?; move_position(e.id)? } })?
+                    open = 0
+                }
+            },
+            .Err(err) => match err {
+                .Halted => return .Done { more: false, skipped: .None },
+                // Forced away and cleaned up since, or never whole. There is nothing left to read.
+                .NotFound => (),
+                f => {
+                    let (repository, reason) = ("${push.owner}/${push.name}", f.what())
+                    std.Log.log(.Warn, "references", "could not read the commits of a push", [.Str("repository", repository), .Str("reason", reason)])
+                    if prev_open > 0 { bs.work.write({ tx => provide { sql.InTx(tx) } { move_position(prev_open)? } })? }
+                    return .Failed { event: e.id }
+                },
             },
         }
         handled += 1
-        if !said.is_empty() {
-            bs.work.write({ tx => provide { sql.InTx(tx) } { write_down(push, e, said, site)?; move_position(e.id)? } })?
-            open = 0
-        }
         if handled >= MOST_HANDLED && idx < events.len() {
             return .Done { more: true, skipped: if open > 0 { .Some(open) } else { .None } }
         }

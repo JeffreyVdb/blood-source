@@ -829,8 +829,10 @@ priv fn DirectReader.read_pack_at(mut r: DirectReader, start_pack: u64, start_of
 }
 
 /// Reads at most `most` bytes from the start of blob `id` (plus `LOOK_BYTES` when `check_binary` is true).
-/// Verifies the full blob digest whenever the complete object was loaded; partial prefix reads of large
-/// blobs rely on validated pack/idx checksums and stream integrity.
+/// Verifies the full blob digest whenever the complete object is loaded; partial prefix reads of large
+/// blobs are unverified (pack/idx trailer comparison checks pairing, not pack contents, and prefix
+/// inflation stops before the stream checksum) and are suitable only for bounded inspection, never
+/// integrity-sensitive decisions.
 priv fn DirectReader.read_blob_prefix(mut r: DirectReader, id: ObjectId, most: u64, check_binary: bool) -> Option<FilePart> needs { std.sys.Fs } {
     if id.hash() != r.hash { return .None }
     let need = if check_binary { std.num.max<u64>(most, LOOK_BYTES) } else { most }

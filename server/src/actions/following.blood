@@ -19,8 +19,8 @@ pub struct FollowState {
     pub old: i64,
     pub is_broken: bool = false,
     pub stuck_event: i64 = 0,
-    pub stuck_since: i64 = 0,
-    pub ready_at: i64 = 0,
+    pub stuck_since: u64 = 0,
+    pub ready_at: u64 = 0,
 }
 
 @derive(Copy)
@@ -48,8 +48,8 @@ pub fn follow_events() needs { Following } {
 /// Runs one bounded turn of Actions event following, honoring backoff/careful deadlines and
 /// deferring a trailing no-op cursor advance for batching.
 pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following } {
-    let now = bs.db.now()
-    if st.ready_at > now { return (.None, st.ready_at - now) }
+    let left = bs.db.until_deadline(st.ready_at)
+    if left > 0 { return (.None, left) }
     st.ready_at = 0
     let skipped: Option<i64> = .None
     let stuck = Stuck { event: st.stuck_event, since: st.stuck_since }
@@ -63,20 +63,18 @@ pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following 
             },
             .Wait { ms, skipped: skip } => {
                 skipped = skip
-                let delay = std.num.max<i64>(1, ms)
-                st.ready_at = bs.db.now() + delay
-                delay
+                std.num.max<i64>(1, ms)
             },
         }
     } catch {
         bs.work.Failure.Busy => {
-            st.ready_at = bs.db.now() + 1000
+            st.ready_at = bs.db.deadline_after(1000)
             1000
         },
         e => {
             if !st.is_broken { std.Log.log(.Error, "actions", "could not start what happened asks for, and tries again", [.Str("reason", bs.system.without_hazards("$e"))]) }
             st.is_broken = true
-            st.ready_at = bs.db.now() + BROKEN_MS
+            st.ready_at = bs.db.deadline_after(BROKEN_MS)
             BROKEN_MS
         },
     }
@@ -85,15 +83,15 @@ pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Following 
     (skipped, wait)
 }
 
-/// The event that fails, and since when.
-priv struct Stuck { event: i64, since: i64 }
+/// The event that fails, and since when (monotonic ns).
+priv struct Stuck { event: i64, since: u64 }
 
 /// Whether to go on without an event that failed. Git that has too much to do is no reason to.
 priv fn gives_up(e: bs.events.Event, why: bs.work.Failure, mut stuck: Stuck) -> bool needs { std.sys.Clock, std.Log } {
     if why is .Busy { return false }
-    let now = bs.db.now()
+    let now = std.sys.Clock.now()
     if stuck.event != e.id { stuck = Stuck { event: e.id, since: now } }
-    if now - stuck.since < STUCK_MS { return false }
+    if std.u64.saturating_sub(now, stuck.since) < STUCK_MS.to_u64() * 1_000_000 { return false }
     std.Log.log(.Error, "actions", "left something out, because it failed for too long: it started no workflow", [
         .Int("event", e.id), .Int("repository", e.repository_id ?? 0), .Str("reason", bs.system.without_hazards("$why")),
     ])

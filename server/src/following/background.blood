@@ -13,8 +13,7 @@ pub struct FollowState {
     pub old: i64,
     pub broken: bool = false,
     pub waiting: i64 = 0,
-    pub ready_at: i64 = 0,
-    pub take_ready_at: i64 = 0,
+    pub ready_at: u64 = 0,
 }
 
 @derive(Copy)
@@ -39,26 +38,24 @@ pub fn follow() needs { Background } {
 /// yields after one intake + delivery step so other consumers are not starved, and avoids blocking
 /// on careful-step waits.
 pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Background } {
-    let now = bs.db.now()
-    if st.ready_at > now { return (.None, st.ready_at - now) }
+    let left = bs.db.until_deadline(st.ready_at)
+    if left > 0 { return (.None, left) }
     st.ready_at = 0
     let skipped: Option<i64> = .None
     let wait = try {
         if bs.vcs.Engine.is_halted() { return (.None, bs.store.LONGEST_MS) }
         st.waiting = admit(st.waiting)?
         let more = false
-        if st.take_ready_at <= now {
-            st.take_ready_at = 0
-            match take_event(st.old)? {
-                .Done { more: m, skipped: skip } => {
-                    more = m
-                    skipped = skip
-                },
-                .Wait { ms, skipped: skip } => {
-                    skipped = skip
-                    st.take_ready_at = bs.db.now() + std.num.max<i64>(1, ms)
-                },
-            }
+        let take_wait = bs.store.LONGEST_MS
+        match take_event(st.old)? {
+            .Done { more: m, skipped: skip } => {
+                more = m
+                skipped = skip
+            },
+            .Wait { ms, skipped: skip } => {
+                skipped = skip
+                take_wait = std.num.max<i64>(1, ms)
+            },
         }
         let sent = deliver()?
         st.broken = false
@@ -66,15 +63,13 @@ pub fn step_events(mut st: FollowState) -> (Option<i64>, i64) needs { Background
             0
         } else {
             let notice_wait = if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
-            let after = bs.db.now()
-            let take_wait = if st.take_ready_at > after { st.take_ready_at - after } else { bs.store.LONGEST_MS }
             std.num.min(notice_wait, take_wait)
         }
     } catch {
         e => {
             if !st.broken { std.Log.log(.Error, CONSUMER, "could not update notifications, will retry", [.Str("reason", bs.system.without_hazards("$e"))]) }
             st.broken = true
-            st.ready_at = bs.db.now() + 1000
+            st.ready_at = bs.db.deadline_after(1000)
             1000
         },
     }

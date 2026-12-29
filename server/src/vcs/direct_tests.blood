@@ -143,11 +143,13 @@ test "direct reader rejects mismatched pack/idx pairs and damaged objects" {
             std.sys.Fs.write("$stem_a.pack", pack_b) catch { _ => fail invalid("swap pack b") }
             assert direct_read_commits(repo_a, [ca]) is .None
             assert direct_read_proofs(repo_a, [ca], .None) is .None
+            assert (try read_proofs(repo_a, [ca], .None)) is .Err(_)
 
             // 2. Mismatched pack with different object count.
             std.sys.Fs.write("$stem_a.pack", pack_c) catch { _ => fail invalid("swap pack c") }
             assert direct_read_commits(repo_a, [ca]) is .None
             assert direct_read_proofs(repo_a, [ca], .None) is .None
+            assert (try read_proofs(repo_a, [ca], .None)) is .Err(_)
 
             // Restore valid pack A and verify recovery.
             std.sys.Fs.write("$stem_a.pack", orig_pack_a) catch { _ => fail invalid("restore pack a") }
@@ -168,6 +170,7 @@ test "direct reader rejects mismatched pack/idx pairs and damaged objects" {
             std.sys.Fs.write("$stem_a.idx", swapped) catch { _ => fail invalid("write swapped idx a") }
             assert direct_read_commits(repo_a, [ca]) is .None
             assert direct_read_proofs(repo_a, [ca], .None) is .None
+            assert (try read_proofs(repo_a, [ca], .None)) is .Err(_)
 
             // 4. Tampered loose object with valid zlib payload whose content does not hash to the requested OID.
             let repo_l = VersionControl.create(tmp.join("loose.git")?, branch("main"), .Sha1)?
@@ -184,6 +187,9 @@ test "direct reader rejects mismatched pack/idx pairs and damaged objects" {
             std.sys.Fs.write(p1, bytes2) catch { _ => fail invalid("write tampered loose 1") }
             assert direct_read_commits(repo_l, [cl1]) is .None
             assert direct_read_proofs(repo_l, [cl1], .None) is .None
+            // Production fallback (`git cat-file`) must also reject the tampered loose commit by digest.
+            assert (try read_proofs(repo_l, [cl1], .None)) is .Err(.Damaged { .. })
+            assert (try read_proofs(repo_l, [cl2], .None)) is .Ok(_)
         }
     }
 }
