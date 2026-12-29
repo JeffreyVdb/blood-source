@@ -34,7 +34,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let id = bs.web.plain_id(wide_id)
     let is_reading = id == BRANCHES || id == BRANCH || id == TAGS || id == TAG || id == REFS || id == REFS_BELOW
-    let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .WriteRepository })?
+    let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .ChangeRefs })?
     match id {
         BRANCHES => list_branches(mut call, at)?,
         CREATE_BRANCH => create_branch(mut call, at)?,

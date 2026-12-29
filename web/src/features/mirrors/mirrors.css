@@ -1,0 +1,60 @@
+/* Mirrors: where a repository comes from and where it goes. */
+.mirror-way {
+  max-width: 760px;
+}
+.mirror-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.mirror-state .state {
+  white-space: normal;
+}
+.mirror-address {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mirror-problem {
+  overflow-wrap: anywhere;
+}
+.mirror-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+/* One key above the other, so that a difference meets the eye. */
+.mirror-keys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.mirror-keys dd {
+  overflow-wrap: anywhere;
+}
+.mirror-key {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding-block: var(--s1);
+  padding-inline: var(--s4) var(--s1);
+}
+.mirror-key code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mirror-secret {
+  display: grid;
+  gap: var(--s2);
+  max-width: 480px;
+}
+.new .mirror-secret {
+  max-width: none;
+}
+.mirror-changed > div {
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+}

@@ -1,5 +1,5 @@
 import * as t from '#texts/repository-empty';
-import { createEffect, For, Show } from 'solid-js';
+import { createEffect, For, lazy, Show } from 'solid-js';
 import { forget } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import { repoAddress } from '../../app/addresses';
@@ -7,17 +7,21 @@ import { CopyButton } from '../../design/CopyButton';
 import { Empty } from '../../design/Empty';
 import { cloneAddress, CloneAddress } from '../repository/ClonePanel';
 
+const Filling = lazy(() => import('./Filling'));
+
 /** A repository without a commit at its default branch: how to bring the first one. */
 export default function EmptyRepository(props: { repo: Repo }) {
   const mayPush = () => props.repo.permission !== 'read' && !props.repo.archived;
   useFirstPush(() => props.repo);
   return (
     <Show when={props.repo.empty} fallback={<NoDefault repo={props.repo} />}>
-      <Empty title={t.title}>
-        <p>{mayPush() ? t.pushFirst : t.nothingYet}</p>
-      </Empty>
-      <Show when={mayPush()}>
-        <Commands repo={props.repo} />
+      <Show when={!props.repo.mirror} fallback={<Filling repo={props.repo} />}>
+        <Empty title={t.title}>
+          <p>{mayPush() ? t.pushFirst : t.nothingYet}</p>
+        </Empty>
+        <Show when={mayPush()}>
+          <Commands repo={props.repo} />
+        </Show>
       </Show>
     </Show>
   );

@@ -151,7 +151,9 @@ pub fn make(l: bs.store.Layout, about: About, fill: |str| -> Result<str, bs.vcs.
         format: FORMAT, kind: about.kind.clone(), made_by: bs.build_info.VERSION, boot, made_at: now, repository: about.repository,
         storage_key: about.storage_key.clone(), limit_s: about.limit_s, asked,
     }
-    std.sys.Fs.write("$fresh/$ORDER", std.bytes.of_str(std.json.encode(job)))?
+    let text = std.json.encode(job)
+    if text.len() > MOST_TEXT { fail std.sys.io(.Invalid, fresh) }
+    std.sys.Fs.write("$fresh/$ORDER", std.bytes.of_str(text))?
     publish(l, fresh, name, about.storage_key)?
     Open { name, job }
 }
@@ -228,6 +230,7 @@ priv fn text_of_worker(l: bs.store.Layout, name: str, file: str, most: u64) -> O
 
 /// What an order says, or `None` if this version does not know it. Only the server writes there.
 pub fn read_job(l: bs.store.Layout, name: str) -> Option<Job> needs { std.sys.Fs } {
+    if !is_ours(name) { return .None }
     let fd = std.sys.Fs.open("${order_of(l, name)}/$ORDER", .ReadNonBlockNoFollow) ?? return .None
     defer std.sys.Fs.close_quiet(move fd)
     let text = text_of(fd, MOST_TEXT)?
@@ -337,13 +340,19 @@ priv fn is_locked(fd: std.os.Fd) -> bool needs { std.sys.Fs } { (try std.sys.Fs.
 
 /// Some blocks of any file system: for the result, and for `begun`.
 priv const ROOM: u64 = 16_384
+priv const MIRROR_ROOM: u64 = 262_144
 
 /// The directory of the worker for a job, made if it is missing.
-priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn need_place(l: bs.store.Layout, name: str, room: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let place = place_of(l, name)
-    if std.sys.Fs.exists(place)? { return place }
+    if std.sys.Fs.exists(place)? {
+        if !(std.sys.Fs.stat(place)?.kind is .Dir) { fail std.sys.io(.NotDir, place) }
+        return place
+    }
     std.sys.Fs.create_dir_mode(place, WRITTEN)?
-    std.sys.Fs.write("$place/room", std.bytes.of_str(" ".repeat(ROOM)))?
+    let fd = std.sys.Fs.open("$place/room", .ReadWriteCreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(" ".repeat(room)))?
     place
 }
 
@@ -351,7 +360,7 @@ priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fa
 pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     let .Some(job) = read_job(l, name) else { return .Left }
     if !Trade.knows(job.kind) { return .Left }
-    let place = need_place(l, name) ?? return .Left
+    let place = need_place(l, name, if job.kind == MIRROR { MIRROR_ROOM } else { ROOM }) ?? return .Left
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$place/claim"), .ReadWriteCreateNoFollow, SHARED_FILE) ?? return .Left
     // Closing it gives the lock back.
     defer std.sys.Fs.close_quiet(move fd)
@@ -387,7 +396,7 @@ priv fn try_job(place: str, given: str, job: Job, tries: u64, claim: i32) -> Opt
         .Ok(made) => .Some(Outcome { made: made.clone(), failed: .None, ..failed("", false) }),
         .Err(.Halted) => {
             // Being told to stop is no failure of the job.
-            let _ = (try std.sys.Fs.write("$place/begun", std.bytes.of_str("x\n".repeat(tries)))).is_ok()
+            let _ = (try undo_try(place, tries)).is_ok()
             .None
         },
         .Err(e) => .Some(failed(e.what(), e.is_temporary())),
@@ -407,17 +416,24 @@ priv fn since_last_try(place: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
     std.num.max<i64>(std.i64.saturating_sub(std.sys.Clock.wall().ns, st.modified.ns) / 1_000_000, 0)
 }
 
-priv fn note_try(place: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open("$place/begun", .Append)?
+priv fn undo_try(place: str, tries: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$place/begun", .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, b"x\n")?
+    std.sys.Fs.truncate(fd, tries * 2)?
+}
+
+priv fn note_try(place: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$place/begun", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.write_at(fd, std.sys.Fs.size(fd)?, b"x\n")? != 2 { fail std.sys.io(.Invalid, place) }
 }
 
 /// What the result speaks of is on the disk already.
 priv fn write_outcome(place: str, o: Outcome) needs { std.sys.Fs } fails { std.sys.IoError } {
     let _ = (try std.sys.Fs.remove("$place/room")).is_ok()
     let fresh = "$place/done.new"
-    let fd = std.sys.Fs.open(fresh, .Truncate)?
+    std.sys.Fs.remove(fresh) ?? ()
+    let fd = std.sys.Fs.open(fresh, .ReadWriteCreateNew)?
     let written = try {
         std.sys.Fs.write_all(fd, std.bytes.of_str(std.json.encode(o)))?
         std.sys.Fs.sync(fd, .Stable)?

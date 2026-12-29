@@ -19,6 +19,7 @@ pub shareable extern service Rights {
     priv fn group_of(path: [u8]) -> i64 = "bs_worker_group_of"
     priv fn open_directory(path: [u8], group: u32, mode: u32) -> i32 = "bs_worker_open_directory"
     priv fn open_all(path: [u8], group: u32) -> i32 = "bs_worker_open_all"
+    priv fn close_all(path: [u8]) -> i32 = "bs_worker_close_all"
     priv fn close_directory(path: [u8]) -> i32 = "bs_worker_close_directory"
     priv fn open_file(path: [u8], group: u32) -> i32 = "bs_worker_open_file"
     priv fn open_socket(path: [u8], group: u32) -> i32 = "bs_worker_open_socket"
@@ -122,8 +123,14 @@ priv fn lock_rights(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys
 
 /// Closes a repository again if no job is about it. Only while [[lock_rights]] is held.
 priv fn close_if_idle(l: bs.store.Layout, key: str) needs { std.sys.Fs, Rights } {
-    if open_jobs(l).any({ j => j.job.storage_key == key }) { return }
-    let _ = Rights.close_directory(c_path(l.repository(key)))
+    let jobs = open_jobs(l)
+    if jobs.any({ j => j.job.storage_key == key }) { return }
+    let dir = l.repository(key)
+    if is_apart(l) { let _ = Rights.close_all(c_path(dir)) }
+    let _ = Rights.close_directory(c_path(dir))
+    let shard = std.path.parent(dir) ?? return
+    if !jobs.any({ j => (std.path.parent(l.repository(j.job.storage_key)) ?? "") == shard }) { let _ = Rights.close_directory(c_path(shard)) }
+    if jobs.is_empty() { let _ = Rights.close_directory(c_path(l.repositories)) }
 }
 
 /// After new packs came into a repository, and before the old ones go: a job that reads it goes on.
@@ -141,10 +148,17 @@ priv fn close_repositories(l: bs.store.Layout) needs { std.sys.Fs, Rights } {
     for j in open_jobs(l) { busy.insert(j.job.storage_key.clone()) }
     for pair in std.sys.Fs.list(l.repositories) ?? [] {
         if !(pair.kind is .Dir) || pair.name.len() != 2 { continue }
-        for e in std.sys.Fs.list("${l.repositories}/${pair.name}") ?? [] {
+        let shard = "${l.repositories}/${pair.name}"
+        let needed = false
+        for e in std.sys.Fs.list(shard) ?? [] {
             if !(e.kind is .Dir) || !e.name.ends_with(".git") { continue }
             // slice: it ends with ".git".
-            if !busy.contains(e.name[0..e.name.len() - 4].clone()) { let _ = Rights.close_directory(c_path("${l.repositories}/${pair.name}/${e.name}")) }
+            if busy.contains(e.name[0..e.name.len() - 4].clone()) { needed = true; continue }
+            let dir = c_path("$shard/${e.name}")
+            if Rights.group_of(dir) >= 0 { let _ = Rights.close_all(dir) }
+            let _ = Rights.close_directory(dir)
         }
+        if !needed { let _ = Rights.close_directory(c_path(shard)) }
     }
+    if busy.is_empty() { let _ = Rights.close_directory(c_path(l.repositories)) }
 }

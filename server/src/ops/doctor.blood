@@ -48,6 +48,7 @@ pub struct Patient {
     pub git: bs.vcs.EngineOptions,
     /// Let Git read every object of every repository, and read all large files.
     pub full: bool = false,
+    pub mirrors_as_server: bool = false,
 }
 
 /// Runs every check, also while a server is running.
@@ -59,6 +60,10 @@ pub fn examine(p: Patient) -> Examination needs { Machine, copenssl.Sys, bs.work
     findings.append_move(check_directory(l))
     // Without a directory there is nothing in it to look at, and nothing in it is fine.
     if (try is_directory(l.root)) is .Ok(true) {
+        if p.mirrors_as_server && bs.worker.look(l).whose != .Service && bs.worker.group_there(l, bs.worker.orders_in(l)) is .None {
+            findings.push(note("mirrors", "This configuration starts the mirror worker with all the rights of the server.",
+                "Run the worker as a separate user with worker.user, or set mirrors.per_owner to 0 to turn mirrors off."))
+        }
         for found in [
             check_space_left(l),
             check_lock(l),

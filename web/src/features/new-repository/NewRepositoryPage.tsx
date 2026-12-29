@@ -35,6 +35,13 @@ export default function NewRepositoryPage() {
     <Answered page={page()} waiting={<TextShape title={common.newRepository} />}>
       {(data) => (
         <Page title={common.newRepository}>
+          <p class="prose">
+            {t.elsewhere({
+              link: (words) => (
+                <a href={`/repo/migrate?owner=${encodeURIComponent(data().owner)}`}>{words}</a>
+              ),
+            })}
+          </p>
           <Make data={data()} />
         </Page>
       )}

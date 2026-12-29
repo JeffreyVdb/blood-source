@@ -13,6 +13,8 @@ pub struct Running {
     pub secret: str,
     /// Its hook has asked. It may do so once.
     pub asked: bool = false,
+    /// It is the server itself, which follows another repository.
+    pub mirror: Option<Source> = .None,
     /// It has been allowed, so refs may be changing until it is over.
     pub changing: bool = false,
 }

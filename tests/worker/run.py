@@ -8,6 +8,7 @@ in server/src/worker/jobs_tests.blood. A worker with a user of its own needs the
 
 import concurrent.futures
 import contextlib
+import fcntl
 import functools
 import json
 import os
@@ -87,13 +88,8 @@ class Place:
 
     def close(self):
         for p in self.started:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
-        for p in Path("/proc").iterdir():
-            with contextlib.suppress(OSError, ValueError):
-                if str(self.data).encode() in (p / "cmdline").read_bytes():
-                    os.kill(int(p.name), signal.SIGKILL)
-        for p in self.started:
+            if p.poll() is None:
+                p.kill()
             p.wait()
 
 
@@ -249,8 +245,11 @@ def only_one_works():
         gate = p.top / "gate"
         order = p.order(f"hold {gate}", "say after")
         wait(gate.exists, why=p.log)
+        # A long job must leave the worker listening for a change of version or settings.
+        before_call = p.count("worker asked")
+        wait(lambda: p.count("worker asked") > before_call, why=p.log)
         assert p.present() == first.pid
-        os.killpg(first.pid, signal.SIGKILL)
+        first.kill()
         os.kill(int(gate.read_text()), signal.SIGKILL)
         first.wait()
         gate.unlink()
@@ -289,9 +288,13 @@ def data_in_another_place():
         assert p.did("say x") == ["x"]
         first = p.service()
         wait(lambda: p.present() == first.pid, why=p.log)
-        p.data.rename(p.top / "moved-away")
-        subprocess.run(["cp", "-a", p.top / "moved-away", p.data], check=True)
-        assert first.wait(60) == 0 and "another data directory is in the place" in p.log(), p.log()
+        lock = p.data / "work/results/worker.lock"
+        replacement = lock.with_suffix(".new")
+        replacement.write_bytes(lock.read_bytes())
+        with replacement.open() as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            replacement.replace(lock)
+            assert first.wait(60) == 0 and "another data directory is in the place" in p.log(), p.log()
 
 
 TESTS = [the_server_starts_one, nothing_is_inherited, nobody_looks_into_it, the_server_hides_too, killed_at_work, one_that_always_ends, only_one_works,

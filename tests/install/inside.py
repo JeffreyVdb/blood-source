@@ -438,6 +438,7 @@ def the_service_does_all_its_work():
     shutil.rmtree(WORK / "cloned")
     merging_and_webhooks_work(world)
     a_job_sees_one_repository(world)
+    mirror_as_worker(world)
     run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
     made = json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)
     owner(PROGRAM, "backup", "verify", made["path"])
@@ -446,6 +447,41 @@ def the_service_does_all_its_work():
     assert [k.read_bytes() for k in kept] == [(DATA / "secret-key").read_bytes()] and kept[0].stat().st_mode & 0o077 == 0
     world.check()
     return world
+
+
+def mirror_as_worker(world):
+    # The user appears only after the server has begun. No restart is needed to open the worker socket.
+    override = Path("/run/systemd/system/blood-source.service.d/late-worker.conf")
+    override.parent.mkdir(exist_ok=True, parents=True)
+    override.write_text("[Service]\nEnvironment=BLOOD_SOURCE_WORKER_USER=bs-late-worker\n")
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
+    pid = unit("MainPID")
+    assert (DATA / "work/server.sock").stat().st_mode & 0o777 == 0o600
+    run("useradd", "-M", "-g", WORKER, "bs-late-worker")
+    wait_until(lambda: (DATA / "work/server.sock").stat().st_mode & 0o777 == 0o660, 45)
+    assert unit("MainPID") == pid
+    run("userdel", "bs-late-worker")
+    # The real units, a private repository and the sign-in handed over the socket.
+    override.write_text("[Service]\nEnvironment=BLOOD_SOURCE_MIRRORS_ALLOW_HTTP=yes BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS=127.0.0.1\n")
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
+    the_worker_works()
+    token = world.tokens["ada"]
+    status, text = served("/api/v1/repos/migrate", token, {
+        "clone_addr": WEB + "/ada/notes", "repo_name": "copy", "mirror": True, "mirror_interval": "0", "auth_token": token,
+    })
+    assert status == 201, (status, text)
+    wait_until(lambda: json.loads(served("/api/blood-source/v1/repos/ada/copy/mirrors", token)[1])[0]["synced_at"], 90)
+    for name in ("notes", "copy"):
+        refs = world.git("ls-remote", "--heads", world.url(name)).stdout.splitlines()
+        assert dict(reversed(line.split()) for line in refs) == world.acknowledged["notes"]
+    override.unlink()
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
 
 
 def merging_and_webhooks_work(world):
@@ -474,7 +510,8 @@ def merging_and_webhooks_work(world):
 
 
 def uninstalling_keeps_the_data(world):
-    run("systemctl", "stop", "blood-source")
+    # The worker can still remove a finished mirror's temporary files after the server stops.
+    run("systemctl", "stop", "blood-source", WORKER)
     before = {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
     said = run("bash", INSTALL, "--uninstall").stdout
     assert str(DATA) in said and str(BACKUPS) in said and "/etc/blood-source" in said, said
@@ -482,7 +519,8 @@ def uninstalling_keeps_the_data(world):
     assert not list(Path("/etc/systemd/system/multi-user.target.wants").glob("blood-source*"))
     assert not PROGRAM.exists() and not UNIT.exists() and not OWN.exists() and served()[0] is None
     assert unit("LoadState") == "not-found" and not Path("/etc/systemd/system/multi-user.target.wants/blood-source.service").is_symlink()
-    assert before == {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    after = {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    assert before == after, [p for p in before.keys() | after.keys() if before.get(p) != after.get(p)]
     assert "a line of the owner" in CONFIG.read_text() and list(BACKUPS.iterdir())
     run("bash", INSTALL, "--uninstall")  # once more does no harm
     install()

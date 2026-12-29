@@ -56,7 +56,12 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "lfs.owner_mb", default: "50000", about: "How many MB of Git LFS the repositories of one owner may have together. 0 sets no limit." },
         Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
         Setting { key: "lfs.locks", default: "10000", about: "How many locks one repository may have, from 1 to 1000000." },
-        Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
+        Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks and mirrors may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
+        Setting { key: "mirrors.allow_http", default: "no", about: "Whether mirrors may use http://, where everybody on the way can read and change what is sent: yes or no." },
+        Setting { key: "mirrors.max_mb", default: "5000", about: "How many MB a mirror may fetch at once, from 1 to 1000000." },
+        Setting { key: "mirrors.timeout_seconds", default: "7200", about: "How long one sync of a mirror may take, from 10 to 604800 seconds." },
+        Setting { key: "mirrors.silence_seconds", default: "300", about: "How long another server may send nothing at all during a sync, from 1 to 86400 seconds." },
+        Setting { key: "mirrors.per_owner", default: "100", about: "How many mirrors the repositories of one owner may have together, and how many one person may set up, up to 100000. 0 allows none." },
         Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
         Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
         Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
@@ -85,8 +90,9 @@ pub struct Config {
     pub attachments: AttachmentsConfig,
     pub releases: ReleasesConfig,
     pub lfs: LfsConfig,
-    /// Where webhooks may go although it is internal.
+    /// Where webhooks and mirrors may go although it is internal.
     pub allowed_hosts: Hosts,
+    pub mirrors: MirrorsConfig,
     pub actions: ActionsConfig,
     pub runners: RunnersConfig,
     /// The user of the worker. `None` if the worker is started by the server, as the same user.
@@ -201,6 +207,15 @@ pub struct LfsConfig {
 }
 
 @derive(Copy)
+pub struct MirrorsConfig {
+    pub allow_http: bool,
+    pub max_mb: u64,
+    pub timeout_seconds: u64,
+    pub silence_seconds: u64,
+    pub per_owner: u64,
+}
+
+@derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
     pub format: bs.system.LogFormat,
@@ -240,6 +255,13 @@ priv fn read_config(mut r: Reader) -> Config {
             push_cpu_seconds: take(mut r, "git.push_cpu_seconds", { text => read_number(text, 0, 604_800) }) ?? 0,
         },
         allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
+        mirrors: MirrorsConfig {
+            allow_http: take(mut r, "mirrors.allow_http", read_switch) ?? false,
+            max_mb: take(mut r, "mirrors.max_mb", { text => read_number(text, 1, 1_000_000) }) ?? 1,
+            timeout_seconds: take(mut r, "mirrors.timeout_seconds", { text => read_number(text, 10, 604_800) }) ?? 10,
+            silence_seconds: take(mut r, "mirrors.silence_seconds", { text => read_number(text, 1, 86_400) }) ?? 1,
+            per_owner: take(mut r, "mirrors.per_owner", { text => read_number(text, 0, 100_000) }) ?? 0,
+        },
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },
         markdown: MarkdownConfig {
             image_proxy: take(mut r, "markdown.image_proxy", read_bool) ?? true,

@@ -1,4 +1,4 @@
-/// One at a time for each repository, and for each person who makes a fork or uses a template, inside this process.
+/// One at a time for each repository, and for each person who makes a copy, inside this process.
 namespace bs.repositories
 
 /// Held for the short steps that change the database and Git together, or compare them. Nobody
@@ -7,13 +7,13 @@ pub shareable service Locks {
     /// Waits until nobody else is in `repository`. Then call `leave`, also after a failure.
     fn enter(repository: i64);
     fn leave(repository: i64);
-    /// Before `person` makes a fork or uses a template. `false` if they are making one already, if too many others wait,
+    /// Before `person` makes a copy. `false` if they are making one already, if too many others wait,
     /// or if no place is free by `until`, on the clock of [[bs.vcs.Effort]]. Then call `end_making`, but only after `true`.
     fn begin_making(person: i64, until: u64) -> bool;
     fn end_making(person: i64);
 }
 
-/// So many forks and repositories from templates are made at the same time. Each can keep some 200 MB in memory.
+/// So many local copies are made at the same time. Each can keep some 200 MB in memory.
 pub const MOST_MAKING: u64 = 2
 /// So many people wait for that. Each keeps a request waiting, and pages need some that are free.
 pub const MOST_WAITING: u64 = 8

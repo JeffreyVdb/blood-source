@@ -72,6 +72,8 @@ required file tests/merges/full_disk.py
 required file tests/logs/run.py
 required file tests/logs/jobs.py
 required file tests/worker/run.py
+required file tests/mirrors/run.py
+required file tests/mirrors/full_disk.py
 required file tests/packing/run.py
 required file tests/packing/full_disk.py
 required file tests/ages.py

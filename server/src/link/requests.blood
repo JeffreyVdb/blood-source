@@ -108,8 +108,11 @@ pub struct WorkerAnswer {
 
 /// The process that does long work, see `bs.worker`.
 pub shareable service Workers {
+    /// A worker account that became available after the socket was made.
+    fn admits(uid: u32) -> bool;
     /// Waits until there is work, for less than a minute.
     fn call(asked: WorkerCall) -> WorkerAnswer;
+    fn ticket(job: str) -> str;
 }
 
 /// Everybody who answers.
@@ -146,6 +149,9 @@ priv struct HookRequest {
     quarantine: str,
 }
 
+@derive(std.Json)
+priv struct TicketRequest { op: str, job: str }
+
 @derive(Copy, std.Json)
 priv struct KeysAnswer { key: Option<i64> }
 
@@ -165,6 +171,7 @@ priv enum Asked {
     Admin { text: str },
     Import,
     Worker(WorkerCall),
+    Ticket(TicketRequest),
 }
 
 /// Reads the first frame. `None` if it is nothing that `purpose` answers.
@@ -178,6 +185,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
             (.Control, "import") => .Some(Asked.Import),
             (.Control, "admin") => .Some(Asked.Admin { text }),
+            (.Worker, "ticket") => .Some(Asked.Ticket(std.json.decode<TicketRequest>(text)?)),
             (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
             _ => .None,
         }

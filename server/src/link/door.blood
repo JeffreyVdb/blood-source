@@ -189,11 +189,16 @@ priv fn leaf_of(path: str) -> str {
 }
 
 /// Connects to a socket, however long its path is.
-priv fn reach(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
-    if path.len() <= std.os.UNIX_PATH_MAX { return std.sys.Unix.connect(path)? }
+priv fn reach(path: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if path.len() <= std.os.UNIX_PATH_MAX { return connect(path)? }
     let parent = std.path.parent(path) ?? "/"
     let leaf = leaf_of(path)
     let directory = std.sys.Fs.open(parent, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move directory)
-    std.sys.Unix.connect("/proc/self/fd/${directory.borrow().raw_fd()}/$leaf")?
+    connect("/proc/self/fd/${directory.borrow().raw_fd()}/$leaf")?
+}
+
+/// `std.sys.Unix.connect`, whose service cannot be shared with other threads.
+priv fn connect(path: str) -> std.os.Fd needs { std.os.Libc } fails { std.sys.IoError } {
+    std.os.unix_connect(path) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
 }
