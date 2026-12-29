@@ -21,6 +21,7 @@ layer Trial: Trade {
         if job.asked == "stop" { fail bs.vcs.Error.Halted }
         "did ${job.asked}"
     }
+    fn pause_after(tries: u64) -> i64 { default_pause(tries) }
 }
 
 priv fn about(mark: str) -> About { About { kind: "trial", repository: 7, storage_key: KEY.clone(), limit_s: 60, mark: mark.clone() } }
@@ -96,6 +97,31 @@ test "a job is ordered, done and taken back" {
             std.sys.Fs.make_dir_all(place_of(l, "lost+found"))?
             tidy_results(l)
             assert !std.sys.Fs.exists(place_of(l, "1-7"))? && std.sys.Fs.exists(place_of(l, "lost+found"))? && std.sys.Fs.exists(place_of(l, slow))?
+        }
+    }
+}
+
+priv layer TrialTickets: Tickets {
+    fn ticket(name: str) -> Ticket { Ticket { refused: "answered" } }
+}
+
+test "waiting leaves the claim open, a second ticket ends the order" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("tickets")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        furnish(l)?
+        prepare(l, .None)?
+        let job = order(l, "this", "m1")?
+        let place = need_place(l, job, ROOM)?
+        let fd = std.sys.Fs.open("$place/claim", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        note_try(place)?
+        provide { Tickets.None } { assert issue(l, job).wait }
+        provide { TrialTickets } {
+            assert issue(l, job).refused == "answered"
+            assert issue(l, job).refused == REPEATED_TICKET && ticket_repeated(l, job)
         }
     }
 }

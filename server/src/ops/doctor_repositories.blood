@@ -53,10 +53,9 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
                 .query_as<KnownRepository>()?
             for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
             for k in sql"SELECT storage_key FROM purges".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
-            if version >= 60 {
+            if version >= WITH_IMPORTS {
                 for k in sql"SELECT storage_key FROM import_staging".query_as<Key>()? {
                     out.staging.push(k.storage_key.clone())
-                    out.purges.insert(k.storage_key.clone())
                 }
             }
             for n in sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open'".query_as<Number>()? { out.open.push(n.id) }
@@ -186,6 +185,7 @@ priv fn misplaced(l: bs.store.Layout, known: Known, there: std.Set<str>) -> Misp
         keys.insert(r.storage_key.clone())
         if !there.contains(r.storage_key) { out.missing.push(titled(r)) }
     }
+    for key in known.staging { keys.insert(key.clone()) }
     for key in there.items_view() {
         if keys.contains(key) { continue }
         if known.purges.contains(key) { out.doomed += 1 } else { out.stray.push(l.repository(key)) }
@@ -379,7 +379,7 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
         let now = bs.vcs.VersionControl.all_refs(repo)?.targets
         // One that belongs to no merge request any more is in nobody's way.
         let heads: std.Set<str> = std.Set.new()
-        let held = [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES, "refs/blood-source/import/"]
+        let held = [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES, IMPORTED_COMMITS]
         for k in table { if held.any({ prefix => k.name.starts_with(prefix) }) { heads.insert(k.name.clone()) } }
         if !heads.is_empty() {
             for prefix in held {
@@ -394,6 +394,7 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
         for k in table {
             if now.lookup(k.name) == .Some(k.target.clone()) { continue }
             if !k.is_replaced { same = false }
+            if k.name.starts_with(IMPORTED_COMMITS) { lost.push(bs.system.quoted(k.name)); continue }
             let id = bs.vcs.ObjectId.parse(k.target)
             if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
             lost.push(bs.system.quoted(k.name))

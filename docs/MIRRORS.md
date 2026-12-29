@@ -34,6 +34,8 @@ Only repository administrators can see or change mirrors. Jobs of Actions cannot
 | SSH, for example `ssh://git@host/path` or `git@host:path` | Give the public Ed25519 key made for the mirror to the other server. It needs read access to fetch or write access to push. Then ask for a sync |
 | HTTP | Disabled by default. Anyone on the way can read a sign-in or change the code |
 
+Mirrors and one-time copies refuse the host names in `public_url` and `ssh.host` on every port, even for an existing mirror at its next sync.
+
 The first SSH connection learns the host key. Check its fingerprint against one obtained independently. A change stops syncs until an administrator confirms the exact new key. Moving the mirror clears the remembered host key and HTTP credentials. Moving between two SSH addresses keeps the mirror's own key pair.
 
 Passwords, tokens and private keys are encrypted with the installation key. The server resolves the destination when the worker begins the job. All addresses must pass [the rules for webhooks](CONFIGURATION.md#webhooks), including `webhooks.allowed_hosts`. A refused destination and an unknown name give the same answer after the same minimum wait. SSH tries the next checked address if it cannot connect, within the same time limit. Git uses the checked addresses, with redirects and submodule fetching off. Use the final address of a server offering smart HTTP or SSH.
@@ -42,7 +44,7 @@ Passwords, tokens and private keys are encrypted with the installation key. The 
 
 [Configuration](CONFIGURATION.md) sets the size, time and silence limits, the free space to leave and the number of mirrors per owner. Setting `mirrors.per_owner` to zero stops both new and existing mirrors. Allow disk room for the incoming packs under `work/` and a separate copy plus indexes in the repository. The worker reserves 16 MiB for the list it fetches and 256 KiB for the result.
 
-Preparing the new repository and copying fetched objects into it share the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. Talking to a remote server takes a separate worker place so a slow server cannot hold up local copies.
+Preparing an empty repository shares the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. A sync keeps its own place from the start of the transfer until the objects and refs are in. Forks and templates keep both their places while mirrors sync.
 
 Three tasks can run at once, one per owner and per person, two per host. They have threads of their own, separate from packing. A Git process gets at most one sixth of the memory available to the worker service. A child of the server uses one eighteenth. Both also observe `git.memory_mb`. The service installed by default has a quarter of the machine's memory.
 
@@ -51,7 +53,7 @@ A large repository can need considerable memory even when only one ref changed. 
 ## How a job finishes
 
 1. A task named `mirror.sync` writes an order with the mirror revision and a snapshot of the branches and tags. Each list has a file of its own with one ref per line. Every five minutes `mirror.sweep` schedules overdue work and removes abandoned orders.
-2. [The worker](BACKGROUND-WORK.md#the-worker) claims the order. The server checks its revision and the maker's rights again and sends the destination and sign-in through the worker socket. Git reads the sign-in from an anonymous file. The worker builds a temporary repository in its results directory. It borrows objects from the repository without advertising the refs of the lending repository.
+2. [The worker](BACKGROUND-WORK.md#the-worker) claims the order. The server checks its revision and the maker's rights again and sends the destination and sign-in through the worker socket. Git reads the sign-in from an anonymous file. The server gives out one ticket per claim and stops the sync if asked twice. The worker builds a temporary repository in its results directory. It borrows objects from the repository without advertising the refs of the lending repository.
 3. For a fetch, the server checks the names, counts and object format. It uses `take_foreign` to copy the packs, build its own indexes with strict object checks, verify connectivity and apply any limit on individual files. The worker cannot install an index or change a ref.
 4. The server applies pruning and protection and moves refs through the same path as pushes, 200 at a time. It records the result before deleting the job. The same transaction increments a counter on the mirror. After a restart a finished job can be used only if its counter still matches, so it cannot stand in for the next sync. A repeated transfer compares refs first. The server reconciles an interrupted ref change with its history.
 

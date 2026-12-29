@@ -31,6 +31,8 @@ test "backup and doctor can read every schema we have shipped" {
             if m.name == "large_files" { assert WITH_LARGE_FILES == m.version }
             if m.name == "actions" { assert WITH_JOBS == m.version }
             if m.name == "artifacts" { assert WITH_ARTIFACTS == m.version }
+            if m.name == "wikis" { assert WITH_WIKIS == m.version }
+            if m.name == "imports" { assert WITH_IMPORTS == m.version }
         }
     }
 }

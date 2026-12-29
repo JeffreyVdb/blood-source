@@ -191,11 +191,37 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
                 cursor = line.cursor
                 let reason = "invalid fields"
                 let entry = line.entry.clone()
+                let rename = ""
                 if (try std.json.decode<OldEntry>(line.entry)) is .Ok(row) {
+                    if kind == "comment" && (row.code == 3 || row.code == 5 || row.code == 6) {
+                        // Only the review has a timeline entry here. Resolve the old line
+                        // before sending, also when the source repository will arrive later.
+                        if row.code == 5 && row.pin > 0 {
+                            let parent = sql"SELECT CASE WHEN c.type=21 THEN coalesce((
+                                SELECT min(v.id) FROM comment v WHERE v.issue_id=c.issue_id AND v.review_id=c.review_id AND v.type=22
+                                HAVING count(*)=1),0) ELSE c.id END FROM comment c WHERE c.id=${row.pin} AND c.issue_id=${row.peer}"
+                                .scalar_opt<i64>() catch { _ => fail cannot_send() }
+                            if parent == .Some(0) {
+                                result.notes.push("Reference ${row.id} from line comment ${row.pin} has no unique review entry. Left unlinked.")
+                                continue
+                            }
+                            if parent is .Some(review) && review != row.pin {
+                                result.notes.push("Reference ${row.id} from line comment ${row.pin} links to its review here.")
+                                row.pin = review
+                                entry = std.json.encode(row)
+                            }
+                        }
+                        if row.edit != 0 && row.edit != 1 {
+                            let action = if row.edit == 2 { "reopen" } else { "unknown action ${row.edit}" }
+                            result.notes.push("Reference ${row.id}: $action kept as a link only.")
+                            row.edit = 0
+                            entry = std.json.encode(row)
+                        }
+                    }
                     if kind == "attachment" && row.number > 0 && (try bs.attachments.asset_name(row.title)) is .Ok(name) {
                         let free = available(mut assets, row.number, name)
                         if free != row.title {
-                            result.changes.push("Release ${row.number}, file ${row.id}: ${bs.system.visible_line(row.title)} renamed to $free.")
+                            rename = "Release ${row.number}, file ${row.id}: ${bs.system.visible_line(row.title)} renamed to $free."
                             row.title = free
                             entry = std.json.encode(row)
                         }
@@ -229,6 +255,7 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
                     result.losses.push("$kind ${line.old_id} (row $cursor): $reason")
                     continue
                 }
+                if rename != "" { result.changes.push(rename) }
                 if entry.len() > IMPORT_MESSAGE - 4 { fail limit }
                 if batch.len() + entry.len() > IMPORT_MESSAGE - 4 {
                     batch = "[$batch]"

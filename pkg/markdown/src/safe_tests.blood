@@ -282,13 +282,11 @@ priv fn pieces() -> Vec<str> {
     xs
 }
 
-/// Each seed stops on its own, however busy the machine is.
+/// Every seed checks the same fixed number of generated documents on every machine.
 test "any text gives a safe page" (seed: u64) {
     let xs = pieces()
     let x: u64 = seed * 0x9e37_79b9 + 88172645463325252
-    let until = std.perf.now_ns() + 700_000_000
-    let done: u64 = 0
-    while std.perf.now_ns() < until {
+    for done in 0u64..400 {
         let text = std.bytes.Bytes.new()
         x = stirred(x)
         for _ in 0..x % 40 + 1 {
@@ -296,9 +294,7 @@ test "any text gives a safe page" (seed: u64) {
             text.push_str(xs[(x >> 7) % xs.len()])
         }
         let _ = if done % 2 == 0 { safe(text.into_str_lossy()) } else { safe_proxied(text.into_str_lossy()) }
-        done += 1
     }
-    assert done > 10
 }
 
 priv fn stirred(x: u64) -> u64 {

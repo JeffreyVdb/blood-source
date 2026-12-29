@@ -1,6 +1,17 @@
 /// Packing, cleaning and checking.
 namespace bs.vcs
 
+/// Backdates every object and pack file in `repo` by `seconds` so Git treats them as older than now without sleeping.
+priv fn age_objects(repo: Repository, seconds: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let past = std.sys.FileTime.At(std.time.Timestamp { ns: std.i64.saturating_sub(std.sys.Clock.wall().ns, seconds * 1_000_000_000) })
+    for dir in std.sys.Fs.list("${repo.dir}/objects")? {
+        if !(dir.kind is .Dir) { continue }
+        for e in std.sys.Fs.list("${repo.dir}/objects/${dir.name}")? {
+            if e.kind is .File { std.sys.Fs.set_times("${repo.dir}/objects/${dir.name}/${e.name}", past, past)? }
+        }
+    }
+}
+
 test "packing keeps everything that a ref leads to, and drops the rest in time" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {
@@ -29,7 +40,7 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 assert kept.new.len() == 1 && !kept.old.contains(kept.new[0])
                 assert VersionControl.commits(repo, [lost])?.len() == 1
                 // Nothing is young enough. Git takes a time in the future for now, and its times are seconds.
-                let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
+                age_objects(repo, 5)?
                 let place = tmp.join("$hash.apart")?
                 std.sys.Fs.make_dir_all(place)?
                 let what = VersionControl.set_apart(repo, place, true, 9_000_000_000, [])?
@@ -99,7 +110,7 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 assert VersionControl.fsck(repo, .Full)?.is_empty() && VersionControl.fsck(repo, .Connectivity)?.is_empty()
                 // When nothing is left, the index over all packs and the graph would name what is gone.
                 for name in ["main", "more"] { VersionControl.change_refs(repo, [point(branch(name), .Any, .None)], "")? }
-                let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
+                age_objects(repo, 5)?
                 let last = repack(repo, true, 9_000_000_000)?
                 assert last.new.is_empty() && last.index.is_empty() && !last.old.is_empty()
                 assert std.sys.Fs.list("${repo.dir}/objects/pack")?.is_empty()

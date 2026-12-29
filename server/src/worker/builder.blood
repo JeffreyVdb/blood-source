@@ -69,12 +69,41 @@ priv fn drop_calls(move c: std.sync.Shared<Calls>) { std.sync.Shared.release(mov
 /// How long a worker waits for an answer when there is nothing to do.
 priv const CALL_MS: u64 = 50_000
 
+/// Keep the decision beside the order, where only the server writes. A second question must
+/// not tie up another thread looking up the same name, even while the first is still busy.
+priv fn issue(l: bs.store.Layout, job: str) -> Ticket needs { Tickets, std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    let dir = order_of(l, job)
+    let fd = std.sys.Fs.open("$dir/$ORDER", .ReadNonBlockNoFollow) ?? return Ticket { wait: true }
+    defer std.sys.Fs.close_quiet(move fd)
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() { return repeated(dir) }
+    let attempt = tries_of(l, job)
+    if attempt == 0 || attempt > MOST_TRIES || ticket_repeated(l, job) { return repeated(dir) }
+    let issued = "$dir/issued-$attempt"
+    if std.sys.Fs.exists(issued) ?? true { return repeated(dir) }
+    let answer = Tickets.ticket(job)
+    if answer.wait { return answer }
+    if !is_claimed(l, job) || has_outcome(l, job) || tries_of(l, job) != attempt || ticket_repeated(l, job) { return repeated(dir) }
+    std.sys.Fs.write(issued, []) catch { e => return Ticket { refused: "The server could not record the ticket: ${e.kind.message()}." } }
+    answer
+}
+
+priv fn repeated(dir: str) -> Ticket needs { std.sys.Fs } {
+    std.sys.Fs.write("$dir/repeated", []) ?? ()
+    Ticket { refused: REPEATED_TICKET.clone() }
+}
+
+pub const REPEATED_TICKET: str = "The worker asked twice for the same ticket. The sync has stopped."
+
+pub fn ticket_repeated(l: bs.store.Layout, job: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("${order_of(l, job)}/repeated") ?? true
+}
+
 /// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`, or
 /// one that knows other settings than `settings`, has to end.
 pub layer Desk(l: bs.store.Layout, version: str, settings: str): bs.link.Workers needs { Tickets, Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
     fn ticket(job: str) -> str {
         if !is_name(job) || !is_claimed(l, job) || has_outcome(l, job) { return "" }
-        std.json.encode(Tickets.ticket(job))
+        std.json.encode(issue(l, job))
     }
     fn admits(uid: u32) -> bool { Crew.user() == .Some(uid.to_u64()) }
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
@@ -100,6 +129,8 @@ pub struct Starter {
     /// Its arguments, without the path of the program. Empty if it may not start one: where the worker is to be another user,
     /// one of our own would have all the rights that this is to keep from it.
     pub args: Vec<str>,
+    /// Base pause before restarting a child worker that exited unexpectedly.
+    pub restart_ms: u64 = 1000,
     pub path: str = "/proc/self/exe",
     pub vars: Vec<Vec<u8>> = [],
 }
@@ -198,7 +229,7 @@ priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool ne
     if o.was_cut {
         o.was_cut = false
         o.idle_ends = if tries == o.tries { o.idle_ends + 1 } else { 0 }
-        o.next_at = now + (1u64 << std.num.min<u64>(o.idle_ends, 5)) * 1_000_000_000
+        o.next_at = now + (1u64 << std.num.min<u64>(o.idle_ends, 5)) * starter.restart_ms * 1_000_000
     }
     if o.idle_ends >= MOST_IDLE_ENDS {
         o.idle_ends = MOST_IDLE_ENDS - 1

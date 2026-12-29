@@ -33,7 +33,7 @@ priv fn safe_website(text: str) -> bool {
 }
 
 priv fn options_for(r: OldRepository, product: str) -> Options needs { sql.Db } fails { sql.Error } {
-    let o = Options {}
+    let o = r.options.clone()
     let id = r.id
     let site = sql"SELECT coalesce(substr(website,1,1001),'') FROM repository WHERE id=$id".scalar<str>()?
     if safe_website(site) { o.website = site } else { o.losses.push("Website omitted. Check the address and remove any private parts.") }

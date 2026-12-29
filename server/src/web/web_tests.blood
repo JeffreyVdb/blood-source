@@ -4,21 +4,39 @@ namespace bs.web
 /// What clashes in `routes`, in words that name the addresses, or `None`. The router itself only
 /// says that something does.
 priv fn clash(routes: [Route]) -> Option<str> {
+    let seen = std.Map.new<u32, u64>()
     for i in 0..routes.len() {
         let r = routes[i]
         let name = "${http.method_name(r.method)} ${r.path}"
         if r.id % IDS == 0 { return .Some("$name has an id outside its subject") }
-        for before in routes[0..i] {
-            if before.id == r.id { return .Some("$name has the id of ${http.method_name(before.method)} ${before.path}, ${r.id % IDS}") }
+        if (try seen.get(r.id)).ok() is .Some(prev) {
+            let before = routes[prev]
+            return .Some("$name has the id of ${http.method_name(before.method)} ${before.path}, ${r.id % IDS}")
         }
-        let b = http.RouterBuilder.new()
-        let refused = try {
-            for one in routes[0..i + 1] { b.add(one.method, one.path, one.id, one.policy)? }
-            let _ = b.compile()?
-        }
-        if refused is .Err(why) { return .Some("$name clashes with an address before it: $why") }
+        seen.insert(r.id, i)
     }
-    .None
+    if try_compile_prefix(routes, routes.len()) is .Ok(_) { return .None }
+    // Binary-search the first route that introduces a conflict so the normal passing case compiles once.
+    let lo: u64 = 1
+    let hi: u64 = routes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if try_compile_prefix(routes, mid).is_ok() { lo = mid + 1 } else { hi = mid }
+    }
+    let bad = routes[lo - 1]
+    let name = "${http.method_name(bad.method)} ${bad.path}"
+    match try_compile_prefix(routes, lo) {
+        .Err(why) => .Some("$name clashes with an address before it: $why"),
+        .Ok(_) => .None,
+    }
+}
+
+priv fn try_compile_prefix(routes: [Route], count: u64) -> Result<(), http.RouteConflict> {
+    try {
+        let b = http.RouterBuilder.new()
+        for one in routes[0..count] { b.add(one.method, one.path, one.id, one.policy)? }
+        let _ = b.compile()?
+    }
 }
 
 priv fn route(path: str, id: u32) -> Route { Route { method: .Get, path: path.clone(), id } }
@@ -44,7 +62,140 @@ test "the id of a route stays within its subject" {
     for r in bs.web.signin.routes() { assert r.id > 0 && r.id < IDS }
 }
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys }
+/// Precompiled router for [[all_routes]], built once per test in [[TestMachine]].
+pub service WebRouter {
+    fn router() -> Option<std.sync.Shared<http.Router>>;
+}
+
+priv fn compiled_web_router() -> Option<std.sync.Shared<http.Router>> {
+    let b = http.RouterBuilder.new()
+    for r in all_routes() {
+        if (try b.add(r.method, r.path, r.id, r.policy)).is_err() { return .None }
+    }
+    match try b.compile() {
+        .Ok(r) => .Some(std.sync.Shared.new<http.Router>(move r)),
+        .Err(_) => .None,
+    }
+}
+
+priv fn drop_web_router(move router: Option<std.sync.Shared<http.Router>>) {
+    if move router is .Some(r) { std.sync.Shared.release(move r) }
+}
+
+pub layer WebRouter.Live: WebRouter {
+    let compiled: Option<std.sync.Shared<http.Router>> = compiled_web_router()
+    defer drop_web_router(move compiled)
+
+    fn router() -> Option<std.sync.Shared<http.Router>> {
+        if compiled is .Some(r) { .Some(r.share()) } else { .None }
+    }
+}
+
+/// Sends `r` against the current [[httpd.Site]] using the precompiled router from [[WebRouter]].
+pub fn send_web(r: httpd.Request) -> httpd.Reply needs { httpd.Site, httpd.Io, WebRouter } fails { http.RouteConflict } {
+    if move WebRouter.router() is .Some(shared) {
+        defer std.sync.Shared.release(move shared)
+        return shared.with { router => r.send_with(router) }
+    }
+    r.send()?
+}
+
+priv fn new_holds() -> std.sync.Shared<std.sync.Atomic<u64>> { std.sync.Shared.new_atomic<u64>(0) }
+priv fn drop_holds(move h: std.sync.Shared<std.sync.Atomic<u64>>) { std.sync.Shared.release_atomic(move h) }
+
+/// Lightweight layers for single-threaded in-memory web route tests, avoiding
+/// initializing hundreds of pthread mutexes/semaphores per test or per request.
+pub layer TestEngine: bs.vcs.Engine {
+    let holds: std.sync.Shared<std.sync.Atomic<u64>> = new_holds()
+    defer drop_holds(move holds)
+
+    fn found() -> bs.vcs.Found { usual_git() }
+    fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
+    fn try_square() -> bool { true }
+    fn give_back(_: bs.vcs.Slot) {}
+    fn halt() {}
+    fn is_halted() -> bool { false }
+    fn begin_change(_: str) {}
+    fn end_change(_: str) {}
+    fn note_broken(_: str) {}
+    fn begin_cleaning(_: str, _: bool) -> bool { true }
+    fn end_cleaning(_: str, _: bool) {}
+    fn hold(_: str) { let _ = holds.with { a => a.fetch_add(1, .AcqRel) } }
+    fn let_go(_: str) { let _ = holds.with { a => a.fetch_sub(1, .AcqRel) } }
+    fn is_held(_: str) -> bool { holds.with { a => a.load(.Acquire) > 0 } }
+    fn begin_deleting(_: str) -> bool { holds.with { a => a.load(.Acquire) == 0 } }
+    fn end_deleting(_: str) {}
+    fn sign(_: [u8]) -> Option<str> { .None }
+    fn is_signed(_: bs.vcs.SshSignature, _: [u8]) -> bs.vcs.Checked { .Unable }
+}
+
+pub layer NoCache: bs.browse.Cache {
+    fn get(_: str) -> Option<Vec<u8>> { .None }
+    fn get_shared(_: str) -> Option<std.sync.Shared<Vec<u8>>> { .None }
+    fn put(_: str, _: [u8]) {}
+    fn put_shared(_: str, move value: std.sync.Shared<Vec<u8>>) { std.sync.Shared.release(move value) }
+    fn state() -> bs.browse.CacheState { bs.browse.CacheState {} }
+}
+
+pub layer TestWaiting: bs.runs.Waiting {
+    fn enter(_: bs.runs.Asks, _: str) -> bool { true }
+    fn leave(_: i64) {}
+    fn ask(_: i64) -> u64 { 1 }
+    fn is_last(_: i64, _: u64) -> bool { true }
+}
+
+pub layer TestWatching: Watching {
+    fn enter(_: Watcher) -> bool { true }
+    fn leave(_: Watcher) {}
+    fn has_place(_: Watcher) -> bool { true }
+}
+
+pub layer TestDownloads: bs.web.runner.Downloads {
+    fn has_place(_: bs.web.runner.Download) -> bool { true }
+    fn enter(_: bs.web.runner.Download) -> bool { true }
+    fn leave(_: bs.web.runner.Download) {}
+}
+
+pub layer TestTraffic: bs.large.Traffic {
+    fn limits() -> bs.large.Limits { bs.large.Limits {} }
+    fn begin(_: i64, _: Option<i64>, _: bs.large.File) -> u64 fails { bs.large.Failure } { 1 }
+    fn look(_: i64) fails { bs.large.Failure } {}
+    fn promised(_: i64, _: i64) -> Vec<bs.large.File> { [] }
+    fn announced(_: u64, _: u64) -> u64 { 0 }
+    fn set_aside(_: u64, _: u64) -> u64 { 0 }
+    fn wrote(_: u64, _: u64) {}
+    fn hold_writes() {}
+    fn free_writes(_: u64, _: u64) {}
+    fn end(_: u64) {}
+    fn enter(_: str) {}
+    fn leave(_: str) {}
+}
+
+pub layer TestImageProxy: bs.images.ImageProxy {
+    fn markdown_proxy(_max_urls: u64) -> Option<markdown.ImageProxy> { .None }
+    fn cache_mark() -> str { "p0" }
+    fn admit_preview(_person: i64) -> Option<i64> { .None }
+    fn lookup_cached(_sig: str, _enc: str) -> Option<bs.images.Fetched> fails { bs.images.Problem } { fail .InvalidSignature }
+    fn fetch(_sig: str, _enc: str) -> bs.images.Fetched fails { bs.images.Problem } { fail .InvalidSignature }
+}
+
+bundle TestShared = {
+    NoProvider, TestEngine, bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+    NoCache, bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
+    bs.setup.Door.Live, TestWaiting, Quiet, bs.logs.Memory.Live,
+    bs.artifacts.Turns.Live, Polls.Live, TestWatching, TestDownloads, TestTraffic, TestImageProxy,
+    NoVault, NoWire, NoPayloads, WebRouter.Live,
+}
+
+bundle TestMachine = {
+    std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys,
+    TestShared,
+}
+
+bundle WebAround = {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+    bs.oidc.Provider, Shared, bs.ops.Disk, bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads, bs.vcs.Engine, bs.store.Bell, std.sys.Poll, WebRouter,
+}
 
 /// For [[bs.vcs.Engine.Of]] in tests of routes. It is not looked at before something needs Git.
 pub fn usual_git() -> bs.vcs.Found { bs.vcs.Found { program: "/usr/bin/git", version: bs.vcs.OLDEST, short: 4, long: 4 } }
@@ -57,42 +208,18 @@ pub layer NoProvider: bs.oidc.Provider {
 }
 
 /// The checks run on a fresh store, because `Site` needs one.
-priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
-} fails { http.RouteConflict } { ask_in(r, db, "")? }
+priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { WebAround } fails { http.RouteConflict } { ask_in(r, db, "")? }
 
 /// As [[ask]], with the data directory that repositories are in.
-priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
-} fails { http.RouteConflict } {
+priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs { WebAround } fails { http.RouteConflict } {
     let setup = Setup { data: data.clone(), prebake_assets: false }
-    provide {
-        NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-        bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-        bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-    } {
-        provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
-            provide { Site(db, setup) } { r.send()? }
-        }
-    }
+    provide { Site(db, setup) } { send_web(r)? }
 }
 
 /// As [[ask]], with pre-baked immutable asset headers enabled (matching production `serve`).
-priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
-} fails { http.RouteConflict } {
+priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { WebAround } fails { http.RouteConflict } {
     let setup = Setup { prebake_assets: true }
-    provide {
-        NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-        bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-        bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-    } {
-        provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
-            provide { Site(db, setup) } { r.send()? }
-        }
-    }
+    provide { Site(db, setup) } { send_web(r)? }
 }
 
 test "answers on a real store" {
@@ -425,14 +552,8 @@ test "renaming author between rendering and storing never serves stale body or E
         defer std.sync.Shared.release_atomic(move page_hits)
         let rename_once = std.sync.Shared.new_atomic<u32>(0)
         defer std.sync.Shared.release_atomic(move rename_once)
-        provide {
-            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-        } {
-            provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
-                provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
+        provide { bs.browse.Cache.Live(8_388_608) } {
+            provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
                 let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
 
                 // Request 1 drives real `browse.home`: renders `carol`, then `RenamingPageCache`
@@ -460,15 +581,14 @@ test "renaming author between rendering and storing never serves stale body or E
                 assert page_hits.with({ a => a.load(.Relaxed) }) == 1
                 let r4 = httpd.Request.get("/api/blood-source/v1/page/bob/square").with_header("If-None-Match", etag2).send()?
                 assert r4.status == 304 && page_hits.with({ a => a.load(.Relaxed) }) == 2
-                }
             }
         }
     }
 }
 
-priv fn site_send(who: Who, method: str, path: str, body: str) -> httpd.Reply needs { httpd.Io, httpd.Site } fails { http.RouteConflict } {
+priv fn site_send(who: Who, method: str, path: str, body: str) -> httpd.Reply needs { httpd.Io, httpd.Site, WebRouter } fails { http.RouteConflict } {
     let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
-    (if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }).send()?
+    send_web(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) })?
 }
 
 test "cached pages never leak after private, access loss, rename, transfer, or delete" {
@@ -483,14 +603,8 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
         let setup = Setup { data: data.clone(), prebake_assets: false }
         let page_hits = std.sync.Shared.new_atomic<u64>(0)
         defer std.sync.Shared.release_atomic(move page_hits)
-        provide {
-            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-            bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-        } {
-            provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
-                provide { CountingPageCache(page_hits), Site(db, setup) } {
+        provide { bs.browse.Cache.Live(8_388_608) } {
+            provide { CountingPageCache(page_hits), Site(db, setup) } {
                 let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
                 assert initial.status == 200
                 let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
@@ -570,7 +684,6 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
                 for p in acme_paths {
                     assert site_send(v.town.bob, "GET", p, "")?.status == 404
                     assert site_send(v.town.ada, "GET", p, "")?.status == 404
-                }
                 }
             }
         }

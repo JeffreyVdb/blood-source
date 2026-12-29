@@ -126,6 +126,7 @@ priv bundle Tools = { bs.vcs.Engine, bs.vcs.VersionControl, Tickets, std.sys.Fs 
 /// An order contains the snapshot. Only the worker builds the temporary repository.
 pub layer Trade.Mirrors(l: bs.store.Layout, is_child: bool): Trade needs { Tools, Trade } {
     fn knows(kind: str) -> bool { kind == MIRROR || Trade.knows(kind) }
+    fn pause_after(tries: u64) -> i64 { Trade.pause_after(tries) }
     fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } {
         if job.kind != MIRROR { return Trade.work(job, given, place, claim)? }
         let e = errand(job) ?? fail bs.vcs.Error.WrongKind
@@ -173,6 +174,7 @@ priv fn pull(place: str, there: bs.vcs.Remote, claim: i32, mut out: Mirrored) ne
     // Reserve the file before fetching. On a full disk the worker can still publish what it fetched.
     let path = "$place/tips"
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, SHARED_FILE) catch { e => fail bs.vcs.Error.System { doing: "open $path", reason: e } }
+    errdefer { let _ = (try std.sys.Fs.remove(path)).is_ok() }
     defer std.sys.Fs.close_quiet(move fd)
     try {
         let block = " ".repeat(1_048_576)

@@ -6,7 +6,9 @@ Run `scripts/check` from a checkout with the full Git history. It runs the x86-6
 
 You need x86-64 Linux, a systemd user session with cgroup v2, KVM access, unprivileged user and mount namespaces, executable /dev/shm, rootless Podman with subordinate IDs, OpenSSH client and server, OpenSSL and its development headers, Git, curl, a C compiler, Python 3.11+, Node and the usual [build tools](../CONTRIBUTING.md). Install Chrome or Chromium or set `CHROME` to its executable. A missing prerequisite fails the command. Do not give the installer root on the workstation.
 
-The host shares up to three slots under `$XDG_CACHE_HOME/blood-source` (normally `~/.cache/blood-source`). Each gets up to eight processors and 7 GiB. One 5 GiB Podman guest runs at a time. QEMU boots a disposable overlay on the cached Ubuntu image with a new SSH key and a loopback port. Only the guest installs services. Checkouts own their own build and runner stores. Within each checkout, runner setup, runner and the end-to-end Actions suite share a lock. Missing tools and unavailable disk tests fail the full check. Use a separate checkout per run.
+The host shares up to three slots under `$XDG_CACHE_HOME/blood-source` (normally `~/.cache/blood-source`) along with lockfile-keyed downloads, sysroots, compiler wrappers, tools, clients, container archives and web packages. Each slot gets up to eight processors and 7 GiB, counted in the same memory budget as disposable 5 GiB QEMU guests (up to two guests on hosts with 36 GiB or more, plus a live `MemAvailable` check before starting a slot or guest). Each guest boots a temporary overlay on the cached Ubuntu image with a new SSH key and a loopback port. Only the guest installs services. Checkouts own their own build and runner stores. Within each checkout, runner and the end-to-end Actions suite share a lock. Missing tools and unavailable disk tests fail the full check. Use a separate checkout per run.
+
+By default `scripts/check` fails fast on static checks, `check`, `lint` and `web` before building, and runs the QEMU guest whenever any code, script, test or configuration changes (skipping it only when `origin/main..HEAD` touches nothing outside `docs/`, `locales/`, `web/src/`, `ui/`, `bench/`, `design/` or top-level Markdown/licence files, and `CHECK_DATE` is unset). Pass `scripts/check --vm` (or `--all`) to force the guest, `scripts/check --no-vm` to skip it, or `scripts/check --fast` for a fast inner loop over only the changed Blood packages and matching external suites.
 
 For a single step use `scripts/check --list`, then for example `scripts/check test` or `EXTERNAL_SUITES="git crash" scripts/check external` after building. `CHECK_SEED=42` shuffles external suites and prints their order. `TZ=Asia/Kathmandu CHECK_DATE=2028-02-29 scripts/check` changes the time zone and the disposable guest's date. `taskset -c 0-1 scripts/check` restricts the host checks to two available CPUs. The host clock stays untouched. The retention tests supply their own server clock.
 
@@ -63,3 +65,27 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 ## Caches
 
 Only pushes to main save caches. Pull requests restore downloads, C and Blood objects by architecture and build mode. The keys use the hashes before setup generates build information. Save with the key that the restore step requested. The installer cache also includes the old revision. No cached test verdict counts as a pass.
+
+## On our own runner
+
+For [a runner without setup](RUNNERS.md#without-setup), build the image from the repository root as the runner account. Rebuild when `contrib/ci`, `scripts/ci-prepare` or `scripts/lib/common.sh` changes.
+
+```sh
+podman build --tag localhost/blood-source-ci --file contrib/ci/Containerfile .
+```
+
+In `runner.toml`, set the label and limits below. The labels replace the defaults. The process limit leaves room for servers that start threads for every processor on the host. In scripts use `processors` to respect the job's quota.
+
+```toml
+[labels]
+"ubuntu-24.04" = "localhost/blood-source-ci"
+
+[limits]
+memory = "8g"
+processors = 4
+processes = 8192
+```
+
+In `ci.yml` and `main.yml`, arm64 jobs show as skipped until a native runner has the label `ubuntu-24.04-arm` and the repository's Actions variable `HAS_ARM64_RUNNER` is `true`. Skipped jobs satisfy required checks. GitHub always runs these jobs. `scripts/check workflows` checks the condition.
+
+The installed runner job still runs the Enterprise Linux 9 smoke test. Nested containers share the job's processes and cannot enforce separate resource limits or create the required networks. Installation needs a disposable machine with systemd. Only in this image, `scripts/check external` reports exit 77 from `runner`, `actions_whole` and `runner_setup` as `SKIPPED`. GitHub and the full local check run all three.

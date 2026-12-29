@@ -31,12 +31,13 @@ Read before you start:
 
 ## Working here
 
-Run `scripts/check` locally before committing and pushing. It prepares the checkout, limits concurrent builds and runs installation and runner setup in a disposable KVM guest. See [docs/CI.md](docs/CI.md) for prerequisites. `scripts/check --list` shows the steps, `scripts/check test` runs one. In a fresh clone `blood check` fails until `scripts/setup` has written the generated files.
+Run `scripts/check --fast` during edit and review-repair loops, and run full `scripts/check` locally before opening or landing a PR. It prepares the checkout, shares verified caches across checkouts, limits concurrent builds and runs installation and runner setup in a disposable KVM guest whenever related files changed (`scripts/check --vm` forces the guest). See [docs/CI.md](docs/CI.md) for prerequisites. `scripts/check --list` shows the steps, `scripts/check test` runs one. In a fresh clone `blood check` fails until `scripts/setup` has written the generated files. When several branches are in flight, merge `origin/main` once a branch has passed review and is ready to land instead of re-merging and re-running full checks after every unrelated push.
 
 - Measure speed, memory and size only by hand with [`bench/update`](bench/README.md).
 - **A new suite goes into a job of CI that is there. Never add a job.** A pull request has at most 8 in `ci.yml` and 10 in all. [docs/CI.md](docs/CI.md) says where things go, and `scripts/check workflows` checks it.
 - In CI, each architecture is built and tested on a machine of that architecture: `ubuntu-24.04` for x86-64, `ubuntu-24.04-arm` for arm64. No cross-building and no emulation, also not for releases.
 - A migration that was merged is never edited. `server/src/store/migrations.lock` and its test catch it.
+- Build our runner image from `contrib/ci`. Add CI packages to `scripts/ci-prepare` and use `processors` in scripts to respect the job's CPU limit.
 - Python tests in `tests/<name>/run.py` drive the real binary. New ones go into `scripts/parts.txt`.
 - A change that touches data needs a test which kills the process or fills the disk.
 

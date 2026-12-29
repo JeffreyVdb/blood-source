@@ -8,6 +8,7 @@ bs.testing.link_desk, which stands in for accounts and repositories.
 BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it. It has to run with glibc 2.34
 """
 
+import concurrent.futures
 import hashlib
 import platform
 import os
@@ -74,20 +75,31 @@ def wait_for(text, path, count=1, seconds=90):
         time.sleep(0.05)
 
 
+def wait_for_line(match, path, count=1, seconds=90, label="matching line"):
+    end = time.monotonic() + seconds
+    while True:
+        log = inside(f"cat {path}").stdout
+        if sum(1 for line in log.splitlines() if match(line)) >= count:
+            return
+        assert time.monotonic() < end, f"waited for {label} in vain: {log[-2000:]}"
+        time.sleep(0.05)
+
+
 def start_desk():
     inside(": > /tmp/desk.log; chmod 666 /tmp/desk.log")
-    inside(f"exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
+    inside(f"echo $$ > /tmp/server.pid; exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
     wait_for("ready", "/tmp/desk.log")
 
 
 def stop_servers():
     """Ends them, and waits until they are gone: a server closes one socket after the other, and the next one is refused
     while anybody still listens at either."""
-    ours = "for p in /proc/[0-9]*; do case $(cat $p/comm) in link_desk | blood-source) grep -q '^State:.Z' $p/status || %s;; esac; done 2> /dev/null"
-    inside(ours % "kill ${p#/proc/}", ok=None)
+    # Nested containers see every process in the job. Stop only the server we started.
+    pid = int(inside("cat /tmp/server.pid").stdout)
+    inside(f"kill {pid}", user="blood-source")
     end = time.monotonic() + 40
-    while left := inside(ours % "echo ${p#/proc/}", ok=None).stdout:
-        assert time.monotonic() < end, f"the server did not stop: {left}"
+    while inside(f"test -e /proc/{pid}/status && ! grep -q '^State:.Z' /proc/{pid}/status", ok=None).returncode == 0:
+        assert time.monotonic() < end, f"the server did not stop: {pid}"
         time.sleep(0.05)
     inside(f"test ! -e {SOCKET}")
 
@@ -190,14 +202,15 @@ def git_clones_and_pushes():
 
 
 def a_client_that_vanishes_ends_its_session():
-    before = inside("cat /tmp/desk.log").stdout.count("client left")
+    is_ours = lambda line: "test/quiet" in line and "client left" in line  # noqa: E731
+    before = sum(1 for line in inside("cat /tmp/desk.log").stdout.splitlines() if is_ours(line))
     script = f"""cd
-        ssh {OPTIONS} -i keys/ed25519 git@127.0.0.1 "git-upload-pack 'test/quiet'" < /dev/null 2> said & p=$!
+        ssh {OPTIONS} -i keys/rsa git@127.0.0.1 "git-upload-pack 'test/quiet'" < /dev/null 2> said & p=$!
         until grep -q quiet said; do kill -0 "$p" || {{ cat said; exit 1; }}; sleep 0.05; done
         kill -9 "$p"
     """
     inside(script, user="client")
-    wait_for("client left", "/tmp/desk.log", before + 1)
+    wait_for_line(is_ours, "/tmp/desk.log", before + 1, label="test/quiet client left")
 
 
 def without_a_server_people_learn_why():
@@ -215,7 +228,7 @@ def without_a_server_people_learn_why():
         done = inside(f"/usr/bin/blood-source ssh session --socket {SOCKET} --key 1", user="git", ok=False)
         assert "Blood Source is not running" in done.stderr and done.stdout == "", done
         # The real server takes the documented settings.
-        inside("exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
+        inside("echo $$ > /tmp/server.pid; exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
         wait_for("listening", "/tmp/serve.log")
         inside(by_hand, user="git")
         stop_servers()
@@ -227,6 +240,12 @@ TESTS = [
     known_keys_get_in_and_others_do_not, others_keep_what_they_have, git_gets_nothing_but_git, the_environment_stays_outside, git_clones_and_pushes,
     a_client_that_vanishes_ends_its_session, without_a_server_people_learn_why,
 ]
+PARALLEL = {
+    others_keep_what_they_have,
+    git_gets_nothing_but_git,
+    git_clones_and_pushes,
+    a_client_that_vanishes_ends_its_session,
+}
 
 
 def image(fetch=False):
@@ -256,19 +275,38 @@ def main():
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     failed = not tests
     desk = helper("link_desk")
-    started = subprocess.run([ENGINE, "run", "-d", "--rm", "--init", "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
+    # In a job of our own runner, containers have no processes of their own: contrib/ci/containers.conf.
+    init = [] if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else ["--init"]
+    started = subprocess.run([ENGINE, "run", "-d", "--rm", *init, "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
     CONTAINER = started.stdout.strip()
     try:
         prepare(os.path.abspath(sys.argv[1]), desk)
-        for test in tests:
+
+        def run_one(test):
             began = time.monotonic()
             try:
                 test()
-                print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)", flush=True)
+                return True, f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)"
             except Exception as error:  # every test gets its turn
-                failed = True
                 lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.name == test.__name__]
-                print(f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}", flush=True)
+                return False, f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}"
+
+        parallel = [t for t in tests if t in PARALLEL]
+        serial_before = [t for t in tests if t is known_keys_get_in_and_others_do_not]
+        serial_after = [t for t in tests if t not in PARALLEL and t is not known_keys_get_in_and_others_do_not]
+        for test in serial_before:
+            ok, line = run_one(test)
+            print(line, flush=True)
+            failed = failed or not ok
+        if parallel:
+            with concurrent.futures.ThreadPoolExecutor(len(parallel)) as pool:
+                for ok, line in pool.map(run_one, parallel):
+                    print(line, flush=True)
+                    failed = failed or not ok
+        for test in serial_after:
+            ok, line = run_one(test)
+            print(line, flush=True)
+            failed = failed or not ok
         if failed:
             print(inside("tail -n 25 /tmp/sshd.log /tmp/desk.log", ok=None).stdout)
     finally:

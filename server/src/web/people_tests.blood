@@ -4,9 +4,7 @@ namespace bs.web
 priv const PAGES: str = "/api/blood-source/v1/page"
 
 /// The answer behind a page. Fails the test if its status is not the one that is wanted.
-priv fn page_of(t: Town, who: Who, path: str, want: u16) -> str needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
-} fails { http.RouteConflict } {
+priv fn page_of(t: Town, who: Who, path: str, want: u16) -> str needs { Machine } fails { http.RouteConflict } {
     expect(t, who, "GET", "$PAGES$path", "", want)?
 }
 

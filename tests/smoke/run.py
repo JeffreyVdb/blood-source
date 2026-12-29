@@ -61,7 +61,9 @@ def command(data, settings, *words):
     if options.container:
         platform = "linux/arm64" if "AArch64" in machine() else "linux/amd64"
         given = [f"--env={key}={value}" for key, value in settings.items()]
-        return [engine(), "run", "--rm", "--quiet", "--init", "--read-only", "--network=none", "--pull=never", "--security-opt=label=disable",
+        # Nested containers share the job's PID namespace, which already has an init.
+        init = [] if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else ["--init"]
+        return [engine(), "run", "--rm", "--quiet", *init, "--read-only", "--network=none", "--pull=never", "--security-opt=label=disable",
                 f"--platform={platform}", f"--volume={binary}:/usr/local/bin/blood-source:ro",
                 f"--volume={data}:{data}", *given, options.container, "/usr/local/bin/blood-source", *words]
     return [*shlex.split(options.under), str(binary), *words]

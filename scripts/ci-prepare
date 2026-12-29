@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Makes a fresh Ubuntu 24.04 machine of a CI service ready for scripts/setup. It changes the
-# system, so it refuses to run anywhere else.
+# system, so it refuses to run anywhere else. The image of our own runner,
+# contrib/ci/Containerfile, uses it with --packages, which installs packages and does nothing else.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
@@ -36,6 +37,7 @@ if [ "${#packages[@]}" -gt 0 ]; then
     as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
         apt-get -o Acquire::Retries=4 install --quiet=2 --yes --no-install-recommends "${packages[@]}"
 fi
+[ "${1:-}" != --packages ] || exit 0
 
 # Tests of a full disk mount a small file system in a user namespace, which Ubuntu 24.04 forbids.
 if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
