@@ -1,5 +1,6 @@
 /// Changing the machine, and taking it back. Each step looks at what is there, so that all of it can be done again after it
-/// was cut short anywhere. The mark comes first and goes last: whoever finds it knows that everything with this name is ours.
+/// was cut short anywhere. The record comes first and goes last. Every new thing is made in a way that fails if somebody else
+/// was faster, so nothing is ever taken over, also not between looking and making.
 namespace bs.runner.setup
 
 /// Where a change can be interrupted. Only the test program stops here.
@@ -11,106 +12,277 @@ pub layer Progress.Quiet: Progress {
     fn reached(_: str) {}
 }
 
+/// What changing needs.
+pub bundle Change = { Host, Progress, std.os.Libc, std.sys.Process, std.sys.Stdio, copenssl.Sys }
+
 /// What the user hears while something happens. On standard error, so that standard output has the answer only.
 priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what") }
 
 priv fn write_mark(n: Names, w: Wanted) needs { Host } fails { Trouble } { write_file(n.mark(), "${std.json.encode(w)}\n", 420)? }
 
-/// What is there with this name although no mark says that it is ours.
-pub fn strangers(n: Names) -> Vec<str> needs { Host } {
-    if is_there(n.mark()) { return [] }
-    let out: Vec<str> = []
-    if account_of(n) is .Some(_) { out.push("the account ${n.name}") }
-    for path in [n.base(), n.unit_file(), n.jobs_file(), n.slice_file()] { if is_there(path) { out.push(path.clone()) } }
-    for path in n.own_files() { if is_there(path) { out.push(path.clone()) } }
-    out
+/// Only one setup or removal at a time. It lasts as long as this process.
+pub fn be_alone() needs { Sys } fails { Trouble } {
+    let got = Sys.alone(c_text("/etc/systemd/system"))
+    if got == 0 { fail Trouble { what: "Another setup or removal of a runner is at work", next: "Wait for it, then run this again." } }
+    if got < 0 { fail trouble_of("This machine cannot be changed", std.sys.io_of(0 - got, "/etc/systemd/system")) }
+}
+
+priv fn foreign(what: str) -> Trouble { Trouble { what: "Something is here that setup did not make: $what", next: "Look what it is, and remove it if nobody needs it. Then run this again." } }
+
+/// The place of a part in the record, which always has all of them once [[begin]] is over.
+priv fn place_of(w: Wanted, kind: str, name: str) -> u64 fails { Trouble } {
+    for i in 0..w.parts.len() { if w.parts[i].kind == kind && w.parts[i].name == name { return i } }
+    fail Trouble { what: "The record of setup does not name $name" }
+}
+
+/// Writes down that a part is made.
+priv fn note(n: Names, mut w: Wanted, at: u64) needs { Change } fails { Trouble } {
+    let what = "${w.parts[at].kind} ${w.parts[at].name}"
+    Progress.reached("made $what")
+    if !w.parts[at].is_made {
+        w.parts[at].is_made = true
+        write_mark(n, w)?
+        Progress.reached("noted $what")
+    }
+}
+
+/// Writes down everything that will be made, before any of it is. Fails if one of the names is taken. `takes_ca` is whether
+/// a file with authorities will be written.
+priv fn begin(n: Names, mut w: Wanted, takes_ca: bool) needs { Change } fails { Trouble } {
+    let is_first = read_record(n) is .None
+    if read_record(n) is .Broken { .. } { fail foreign(n.mark()) }
+    w = with_parts(n, w)
+    // Whoever makes one with its name from now on is somebody else.
+    for i in 0..w.parts.len() { if !w.parts[i].is_there() { w.parts[i].is_made = false } }
+    for p in parts_of(n, w.has_ca) {
+        if w.part(p.kind, p.name) is .Some(known) {
+            if known.is_there() && !known.is_ours() { fail foreign(known.for_person()) }
+            continue
+        }
+        if p.name == n.ca() {
+            if takes_ca && p.is_there() { fail foreign(p.for_person()) }
+            continue
+        }
+        if p.is_there() { fail foreign(p.for_person()) }
+        w.parts.push(p.clone())
+    }
+    choose_account(n, mut w)?
+    choose_range(n, mut w)?
+    if !is_first {
+        give(n.etc(), 0, 0, 493)?
+        sign_base(n, mut w)?
+        write_mark(n, w)?
+        Progress.reached("record")
+        return
+    }
+    let _ = clear_leftover(n)?
+    let staged = staged_for(n.etc())
+    std.sys.Fs.create_dir_mode(staged, 493) catch { e => fail trouble_of("A directory cannot be made", e) }
+    give(staged, 0, 0, 493)?
+    Progress.reached("directory for the record")
+    write_file("$staged/setup.json", "${std.json.encode(w)}\n", 420)?
+    Progress.reached("staged record")
+    publish_new(staged, n.etc())?
+    Progress.reached("record")
+}
+
+/// Lets the directory in /var/lib of an older version say whose it is, while the record of that version is still there.
+priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
+    for i in 0..w.parts.len() {
+        if w.parts[i].detail != UNSIGNED { continue }
+        if is_directory(n.base()) { write_file("${n.base()}/$SIGN_FILE", "$COMMENT\n", 420)? }
+        w.parts[i].detail = ""
+    }
 }
 
 /// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
-pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Host, Progress, std.sys.Stdio, copenssl.Sys } fails { Trouble } {
-    if w.uuid == "" { w.is_done = false }
-    say("Writing down what is chosen: ${n.mark()}")
-    make_directory(n.etc(), 493)?
-    Progress.reached("setup directory")
-    write_mark(n, w)?
+pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Change } fails { Trouble } {
+    say("Writing down what is chosen, and what will be made: ${n.mark()}")
+    begin(n, mut w, if ca_file is .Some(path) { path != n.ca() } else { false })?
 
     say("Account ${n.name}, without a password or a shell")
-    make_account(n)?
-    Progress.reached("setup account")
+    make_account(n, mut w)?
     let account = account_of(n) ?? fail Trouble { what: "The account ${n.name} was made, but is not in /etc/passwd" }
 
     say("Subordinate ids for the users inside containers")
-    make_range(n)?
-    Progress.reached("setup ids")
+    make_range(n, mut w)?
 
-    say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one of ${size_text(state_size(w))} for logs on their way, in ${n.state_disk()}")
-    make_directory(n.base(), 493)?
+    say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one for logs on their way, in ${n.state_disk()}")
+    make_base(n, mut w)?
+    // An older service must not start again while only one of its disks is ready. Jobs have their own
+    // service and keep the same directories, the same mounts and their logs throughout.
+    if is_there(n.unit_file()) && !ready_disks(n) {
+        say("Stopping the runner while the disks are prepared. Jobs already running go on")
+        let _ = call("The runner cannot be stopped", ["systemctl", "--quiet", "--no-reload", "disable", "--now", n.unit()], 120_000)?
+        Progress.reached("stopped for the disks")
+    }
     make_root(n)?
     for m in n.mounts() {
-        make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, account)?
-        mount_disk(m, account)?
-        if m.directory == n.home() { Progress.reached("setup disk") }
+        make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state())?
+        // Nobody can write here while nothing is mounted.
+        if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
+        place(n, mut w, m.file, mount_text(m), 420)?
     }
-    make_places(n, account)?
-
-    say("The program: ${n.program()}")
-    make_directory("${n.base()}/program", 493)?
-    copy_program(n, exe)?
-    Progress.reached("setup program")
 
     say("Configuration in ${n.etc()}")
-    write_file(n.containers(), containers_text(has_pasta()), 420)?
-    if ca_file is .Some(path) && path != n.ca() {
-        let text = std.sys.Fs.read_text(path) catch { _ => fail Trouble { what: "The file with authorities, $path, cannot be read" } }
-        write_file(n.ca(), text, 420)?
-    }
-    make_secret(n, account)?
-    Progress.reached("setup configuration")
+    place(n, mut w, n.containers(), containers_text(has_pasta()), 420)?
+    if ca_file is .Some(path) && path != n.ca() { write_ca(n, mut w, path)? }
+    make_secret(n, mut w, account)?
     write_config(n, mut w, account)?
-    write_mark(n, w)?
 
     say("The service ${n.unit()}")
-    write_file(n.slice_file(), slice_text(n, w), 420)?
-    write_file(n.jobs_file(), jobs_text(n), 420)?
-    Progress.reached("setup units")
-    write_file(n.unit_file(), unit_text(n), 420)?
+    place(n, mut w, n.slice_file(), slice_text(n, w), 420)?
+    place(n, mut w, n.jobs_file(), jobs_text(n), 420)?
+    place(n, mut w, n.fence_file(), fence_unit_text(n), 420)?
+    place(n, mut w, n.unit_file(), unit_text(n), 420)?
+    // Beside the units, because each needs the other: an old service with a new program does not start.
+    make_directory("${n.base()}/program", 493)?
+    copy_program(n, exe)?
+    Progress.reached("program")
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
+    for m in n.mounts() { mount_disk(m)? }
+    make_places(n, account)?
     let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
+    Progress.reached("enabled")
 }
 
-priv fn make_account(n: Names) needs { Host } fails { Trouble } {
-    if account_of(n) is .Some(_) { return }
-    let shell = "/bin/false"
-    for s in ["/usr/bin/nologin", "/sbin/nologin", "/usr/sbin/nologin"] { if is_there(s) { shell = s.clone() } }
-    let has_group = text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") })
-    let words: Vec<str> = ["useradd", "--system", "--no-create-home", "--home-dir", n.home(), "--shell", shell]
-    if has_group { words.append_cloned(["--gid", n.name.clone()]) } else { words.push("--user-group") }
-    words.push(n.name.clone())
-    let _ = call("The account ${n.name} cannot be made", words)?
+/// Writes one of the files outside of our own directories, or in /etc. It replaces only what setup made.
+priv fn place(n: Names, mut w: Wanted, path: str, text: str, mode: u32, group: u64 = 0) needs { Change } fails { Trouble } {
+    let at = place_of(w, "file", path)?
+    let replace = w.parts[at].is_there()
+    if replace && !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+    write_file(path, text, mode, group, 0, staged_for(n.mark()), replace)?
+    note(n, mut w, at)?
 }
 
-priv fn make_range(n: Names) needs { Host } fails { Trouble } {
-    if range_of(n) is .Some(_) { return }
-    forget_ranges(n)?
-    let taken: Vec<Range> = []
-    for file in ["/etc/subuid", "/etc/subgid"] { for (_, r) in read_ranges(text_of(file)) { taken.push(r) } }
+/// The numbers of the account and its group are chosen before they are made: then an interruption leaves no doubt whose they are.
+priv fn choose_account(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
+    let (group, account) = (place_of(w, "group", n.name)?, place_of(w, "account", n.name)?)
+    if w.parts[group].is_there() || w.parts[account].is_there() { return }
+    // The disks of a runner that lost its account belong to the old number.
+    if number_of(w.parts[group].detail) is .Some(old) { if w.parts[account].detail == "$old:$old" && is_free_number(old) { return } }
+    let id = free_number() ?? fail Trouble { what: "No number for an account of the system is free on this machine" }
+    w.parts[group] = Part { kind: "group", name: n.name.clone(), detail: "$id" }
+    w.parts[account] = Part { kind: "account", name: n.name.clone(), detail: "$id:$id" }
+}
+
+/// One that no account, no group and no line for subordinate ids has. 201 to 999 is for the system on all distributions, and
+/// their programs begin at one of the ends. A group of somebody else with our name should not get our number by chance.
+priv fn free_number() -> Option<u64> needs { Host } {
+    for id in 600u64..1000 { if is_free_number(id) { return .Some(id) } }
+    for id in 201u64..600 { if is_free_number(id) { return .Some(id) } }
+    .None
+}
+
+priv fn is_free_number(id: u64) -> bool needs { Host } {
     let used = read_numbers(text_of("/etc/passwd"))
     for g in read_numbers(text_of("/etc/group")) { used.push(g) }
-    let r = free_range(taken, used) ?? fail Trouble { what: "No $RANGE subordinate ids are free on this machine", next: "Look at /etc/subuid and /etc/subgid." }
-    let span = "${r.first}-${r.first + r.count - 1}"
-    let _ = call("The subordinate ids cannot be given to ${n.name}", ["usermod", "--add-subuids", span.clone(), "--add-subgids", span.clone(), n.name.clone()])?
-    if range_of(n) is .None { fail Trouble { what: "The subordinate ids of ${n.name} are not in /etc/subuid and /etc/subgid" } }
+    for file in ["/etc/subuid", "/etc/subgid"] { for (who, _) in read_ranges(text_of(file)) { if number_of(who) is .Some(id) { used.push(id) } } }
+    // Others can come from a directory service.
+    !used.contains(id) && !does(["getent", "passwd", "$id"]) && !does(["getent", "group", "$id"])
 }
 
-/// Removes our lines. usermod wants the account to be there, which it is not always.
-priv fn forget_ranges(n: Names) needs { Host } fails { Trouble } {
-    for file in ["/etc/subuid", "/etc/subgid"] {
-        if read_ranges(text_of(file)).any({ r => r.0 == n.name }) { let _ = call("$file cannot be changed", ["sed", "--in-place", "/^${n.name}:/d", file.clone()])? }
+priv fn make_account(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
+    let (group, account) = (place_of(w, "group", n.name)?, place_of(w, "account", n.name)?)
+    // groupadd and useradd fail if the name or the number was taken in the meantime.
+    if !w.parts[group].is_there() { let _ = call("The group ${n.name} cannot be made", ["groupadd", "--system", "--gid", w.parts[group].detail.clone(), n.name.clone()])? }
+    if !w.parts[group].is_ours() { fail foreign(w.parts[group].for_person()) }
+    note(n, mut w, group)?
+    if !w.parts[account].is_there() {
+        let shell = "/bin/false"
+        for s in ["/usr/bin/nologin", "/sbin/nologin", "/usr/sbin/nologin"] { if is_there(s) { shell = s.clone() } }
+        let ids = w.parts[account].detail.split(":")
+        if ids.len() != 2 { fail Trouble { what: "The record of setup has no number for the account ${n.name}" } }
+        let _ = call("The account ${n.name} cannot be made", [
+            "useradd", "--system", "--no-create-home", "--home-dir", n.home(), "--shell", shell, "--uid", ids[0].clone(), "--gid", ids[1].clone(), "--comment", COMMENT.clone(), n.name.clone(),
+        ])?
     }
+    if !w.parts[account].is_ours() { fail foreign(w.parts[account].for_person()) }
+    note(n, mut w, account)?
 }
 
-priv fn make_disk(m: Mount, size: u64, a: Account) needs { Host } fails { Trouble } {
-    if is_there(m.disk) { return }
+/// All ranges on this machine, without those of the runner itself.
+priv fn ranges_of_others(n: Names) -> Vec<Range> needs { std.sys.Fs } {
+    let out: Vec<Range> = []
+    for file in ["/etc/subuid", "/etc/subgid"] { for (who, r) in read_ranges(text_of(file)) { if who != n.name { out.push(r) } } }
+    out
+}
+
+/// Chooses numbers for the part that nobody has. What is there already stays as it is.
+priv fn choose_range(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
+    let (users, groups) = (place_of(w, "subuid", n.name)?, place_of(w, "subgid", n.name)?)
+    if w.parts[users].is_there() || w.parts[groups].is_there() {
+        // One of them: a kill of usermod came in between, or somebody took out the other. Both have to be the same.
+        let detail = if w.parts[users].is_there() { w.parts[users].detail.clone() } else { w.parts[groups].detail.clone() }
+        w.parts[users].detail = detail.clone()
+        w.parts[groups].detail = detail
+        return
+    }
+    let used = read_numbers(text_of("/etc/passwd"))
+    for g in read_numbers(text_of("/etc/group")) { used.push(g) }
+    let r = free_range(ranges_of_others(n), used) ?? fail Trouble { what: "No $RANGE subordinate ids are free on this machine", next: "Look at /etc/subuid and /etc/subgid." }
+    for at in [users, groups] { w.parts[at] = Part { kind: w.parts[at].kind.clone(), name: n.name.clone(), detail: "${r.first}:${r.count}" } }
+}
+
+priv fn make_range(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
+    let (users, groups) = (place_of(w, "subuid", n.name)?, place_of(w, "subgid", n.name)?)
+    for _ in 0..5u64 {
+        let ranges = read_ranges("x:${w.parts[users].detail}")
+        if ranges.len() != 1 { fail Trouble { what: "The record of setup has no subordinate ids for ${n.name}" } }
+        let r = ranges[0].1
+        let span = "${r.first}-${r.first + r.count - 1}"
+        for (at, option) in [(users, "--add-subuids"), (groups, "--add-subgids")] {
+            if !w.parts[at].is_there() { let _ = call("The subordinate ids cannot be given to ${n.name}", ["usermod", option.clone(), span.clone(), n.name.clone()])? }
+            if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+            Progress.reached("line in ${w.parts[at].kind}")
+        }
+        // Somebody else can have got the same numbers since they were chosen.
+        if !ranges_of_others(n).any({ o => o.first < r.first + r.count && r.first < end_of(o) }) {
+            note(n, mut w, users)?
+            note(n, mut w, groups)?
+            return
+        }
+        for at in [users, groups] { drop_line(n, "/etc/${w.parts[at].kind}", "${n.name}:${w.parts[at].detail}")? }
+        choose_range(n, mut w)?
+        write_mark(n, w)?
+    }
+    fail Trouble { what: "The subordinate ids for ${n.name} are taken by others again and again", next: "Look at /etc/subuid and /etc/subgid, then run this again." }
+}
+
+/// The directory in /var/lib. It gets its name together with the file that says whose it is.
+priv fn make_base(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
+    let at = place_of(w, "directory", n.base())?
+    if w.parts[at].is_there() {
+        if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+        give(n.base(), 0, 0, 493)?
+    } else {
+        let staged = staged_for(n.base())
+        clear_staged_base(n)?
+        std.sys.Fs.create_dir_mode(staged, 493) catch { e => fail trouble_of("A directory cannot be made", e) }
+        give(staged, 0, 0, 493)?
+        Progress.reached("staged directory")
+        write_file("$staged/$SIGN_FILE", "$COMMENT\n", 420)?
+        Progress.reached("marked directory")
+        publish_new(staged, n.base())?
+    }
+    note(n, mut w, at)?
+}
+
+/// What an interruption left of making or removing that directory. Anything else in it stays, and stops setup.
+priv fn clear_staged_base(n: Names) needs { Host } fails { Trouble } {
+    let staged = staged_for(n.base())
+    if !is_there(staged) { return }
+    if !is_directory(staged) { fail foreign(staged) }
+    for name in [SIGN_FILE.clone(), staged_for(SIGN_FILE)] { let _ = try std.sys.Fs.remove("$staged/$name") }
+    if (try std.sys.Fs.remove(staged)) is .Err(_) { fail foreign(staged) }
+}
+
+priv fn make_disk(m: Mount, size: u64, is_reserved: bool) needs { Change } fails { Trouble } {
+    if is_there(m.disk) {
+        // It may be from a version that did not reserve it. If there is no room for that now, all is as it was.
+        if is_reserved && !reserve(m.disk) { say("There is no room to reserve ${m.disk} on this machine. Make some, then run this again") }
+        return
+    }
     let staged = "${m.disk}.new"
     let _ = try std.sys.Fs.remove(staged)
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, 384) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
@@ -118,8 +290,20 @@ priv fn make_disk(m: Mount, size: u64, a: Account) needs { Host } fails { Troubl
     // On btrfs a file that is written all over is slow with copies on write. Elsewhere this fails, which is fine.
     let _ = does(["chattr", "+C", staged.clone()])
     let _ = call("The file for the disk cannot be made", ["truncate", "--size=$size", staged.clone()])?
-    let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "root_owner=${a.uid}:${a.gid}", staged.clone()], 600_000)?
+    if is_reserved && !reserve(staged) { fail Trouble { what: "The disk for logs needs ${size_text(size)}, and /var/lib has no room for it" } }
+    // "nodiscard": otherwise it gives back what was just reserved.
+    let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "nodiscard,root_owner=0:0", staged.clone()], 600_000)?
+    Progress.reached("staged ${m.disk}")
     std.sys.Fs.rename(staged, m.disk) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
+    Progress.reached("made ${m.disk}")
+}
+
+/// Takes the room for all of a file now, so that a full disk of the machine cannot stop writing to it. What is in it stays.
+priv fn reserve(path: str) -> bool needs { Host } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    if does(["fallocate", "--length=${st.len}", path.clone()], 600_000) { return true }
+    // A file system that cannot do it at once can be written to instead. That takes longer, and is not for one in use.
+    path.ends_with(".new") && does(["fallocate", "--posix", "--length=${st.len}", path.clone()], 1_800_000)
 }
 
 /// The empty directories that the service sees as its root.
@@ -143,22 +327,47 @@ priv fn is_mounted(directory: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn mount_disk(m: Mount, a: Account) needs { Host } fails { Trouble } {
-    // Nobody can write here while nothing is mounted.
-    if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
-    write_file(m.file, mount_text(m), 420)?
-    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "enable", "--now", m.unit.clone()])?
+priv fn mount_disk(m: Mount) needs { Change } fails { Trouble } {
+    let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "--no-reload", "enable", "--now", m.unit.clone()])?
     if !is_mounted(m.directory) { fail Trouble { what: "The disk for jobs is not mounted at ${m.directory}", next: "See: systemctl status '${m.unit}'" } }
-    give(m.directory, a.uid, a.gid, 448)?
+    give(m.directory, 0, 0, 493)?
+    Progress.reached("mounted ${m.directory}")
 }
 
-/// The service cannot start without these. What is in the disks belongs to the account, which may have put anything in their
-/// place: `install` as the account can do no harm with it.
-priv fn make_places(n: Names, a: Account) needs { Host } fails { Trouble } {
-    let _ = call("Directories for temporary files cannot be made", [
-        "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "install", "--directory", "--mode=700", "${n.home()}/tmp", "${n.state()}/shm", "${n.state()}/run",
-    ])?
+/// The roots are also the parents of the names systemd binds. Only root may change those names.
+priv fn safe_parent(path: str) -> bool needs { std.os.Libc } {
+    let raw = std.os.lstat(path) ?? return false
+    let st = std.sys.stat_meta(raw)
+    st.kind == .Dir && std.sys.stat_uid(raw) == 0 && std.sys.stat_gid(raw) == 0 && st.mode % 4096 == 493
+}
+
+priv fn places(n: Names) -> Vec<str> {
+    let out = ["${n.home()}/$d" for d in ["runner", "tmp", ".local", ".config", ".cache"]]
+    for d in ["runner", "shm", "run", "probe", "probe-bridge", "probe-storage", "probe-bridge-storage"] { out.push("${n.state()}/$d") }
+    out
+}
+
+/// Also before a separate runner check, which can start the service and read what it wrote.
+priv fn ready_disks(n: Names) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !safe_parent(n.base()) { return false }
+    for m in n.mounts() { if !is_mounted(m.directory) || !safe_parent(m.directory) { return false } }
+    !is_there("${n.state()}/boot") && places(n).all({ p => is_directory(p) })
+}
+
+/// Both disks belong to root now. Look only at their immediate children, never through a link.
+priv fn make_places(n: Names, a: Account) needs { Change } fails { Trouble } {
+    for path in places(n) {
+        if !is_there(path) { std.sys.Fs.create_dir_mode(path, 448) catch { e => fail trouble_of("A directory cannot be made", e) } }
+        if !is_directory(path) { fail Trouble { what: "$path must be a directory, not a link or a file", next: "Move it aside, restore the original directory and run setup again." } }
+        give(path, a.uid, a.gid, 448)?
+    }
+    // A restart in the same boot must leave the runtime files of running jobs alone.
+    let old = "${n.state()}/boot"
+    if is_there(old) {
+        if !is_plain(old) { fail Trouble { what: "$old must be an ordinary file" } }
+        publish_new(old, "${n.state()}/runner/boot")?
+        Progress.reached("moved the boot mark")
+    }
 }
 
 priv fn copy_program(n: Names, exe: str) needs { Host } fails { Trouble } {
@@ -169,13 +378,37 @@ priv fn copy_program(n: Names, exe: str) needs { Host } fails { Trouble } {
     if std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false { let _ = does(["chcon", "--type=bin_t", n.program()]) }
 }
 
+/// The hash of a file that is there, and the one of what replaces it. With both written down, it is known whose the file is
+/// wherever the replacing is cut short.
+priv fn hashes_of(path: str, next: str) -> str needs { std.sys.Fs, copenssl.Sys } { if is_there(path) { "${hash_of(text_of(path))} $next" } else { next.clone() } }
+
+/// The authorities for the server. The file has no sign of ours, so its hash is written down first.
+priv fn write_ca(n: Names, mut w: Wanted, from: str) needs { Change } fails { Trouble } {
+    let text = std.sys.Fs.read_text(from) catch { _ => fail Trouble { what: "The file with authorities, $from, cannot be read" } }
+    if w.part("file", n.ca()) is .None {
+        if is_there(n.ca()) { fail foreign(n.ca()) }
+        w.parts.push(Part { kind: "file", name: n.ca() })
+    }
+    let at = place_of(w, "file", n.ca())?
+    if w.parts[at].is_there() && !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+    w.parts[at].detail = hashes_of(n.ca(), hash_of(text))
+    write_mark(n, w)?
+    Progress.reached("hash of the authorities")
+    place(n, mut w, n.ca(), text, 420)?
+    w.parts[at].detail = hash_of(text)
+    write_mark(n, w)?
+}
+
 /// The secret of this runner. It is made here and never leaves the machine: the server gets its hash.
-priv fn make_secret(n: Names, a: Account) needs { Host, copenssl.Sys } fails { Trouble } {
+priv fn make_secret(n: Names, mut w: Wanted, a: Account) needs { Change } fails { Trouble } {
+    let at = place_of(w, "file", n.secret())?
     if !is_there(n.secret()) {
         let bytes = copenssl.random(32) catch { e => fail Trouble { what: "OpenSSL gives no random numbers: ${e.why}" } }
-        write_file(n.secret(), "bs_run_${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}\n", 384)?
+        write_file(n.secret(), "bs_run_${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}\n", 416, a.gid, 0, staged_for(n.mark()), false)?
     }
+    if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
     give(n.secret(), 0, a.gid, 416)?
+    note(n, mut w, at)?
 }
 
 priv fn hash_of(text: str) -> str needs { copenssl.Sys } {
@@ -186,27 +419,43 @@ priv fn hash_of(text: str) -> str needs { copenssl.Sys } {
 /// Whether somebody changed runner.toml since setup wrote it. Then it is theirs.
 pub fn is_config_changed(n: Names, w: Wanted) -> bool needs { std.sys.Fs, copenssl.Sys } {
     let now = text_of(n.config())
-    now != "" && hash_of(now) != w.config_hash
+    now != "" && !w.config_hash.split(" ").contains(hash_of(now))
 }
 
-priv fn write_config(n: Names, mut w: Wanted, a: Account) needs { Host, copenssl.Sys } fails { Trouble } {
+priv fn write_config(n: Names, mut w: Wanted, a: Account) needs { Change } fails { Trouble } {
+    let at = place_of(w, "file", n.config())?
     if !is_config_changed(n, w) {
-        let text = config_text(n, w)
-        // The hash first: if this is cut short in between, the next run writes the file again and does not take it for changed.
-        w.config_hash = hash_of(text)
+        let text = config_text(n, w, most_log(state_room(n, w), w.jobs))
         if text_of(n.config()) != text {
-            let _ = try std.sys.Fs.remove(n.config())
+            // The hash first: if this is cut short, the next run does not take the file for changed, whichever of the two it is.
+            w.config_hash = hashes_of(n.config(), hash_of(text))
             write_mark(n, w)?
-            write_file(n.config(), text, 416)?
+            Progress.reached("hash of the settings")
+            place(n, mut w, n.config(), text, 416, a.gid)?
+        }
+        if w.config_hash != hash_of(text) {
+            w.config_hash = hash_of(text)
+            write_mark(n, w)?
+            Progress.reached("one hash of the settings")
         }
     }
+    if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
     give(n.config(), 0, a.gid, 416)?
+    note(n, mut w, at)?
 }
 
-/// Starts the service, or starts it again while jobs go on. The service loads the rules and tests itself first.
+/// How large the disk for logs is, or will be.
+pub fn state_room(n: Names, w: Wanted) -> u64 needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(n.state_disk())).ok() ?? return state_size(w)
+    st.len
+}
+
+/// Starts the service, or starts it again while jobs go on. The rules come first, and the service tests itself. Jobs stand
+/// still for the moment in which nobody watches the rules.
 pub fn start(n: Names) needs { Host } fails { Trouble } {
     let _ = try std.sys.Fs.remove(n.found())
-    let _ = does(["systemctl", "reset-failed", n.unit()])
+    let _ = does(["systemctl", "reset-failed", n.unit(), n.fence()])
+    if (try call("", ["systemctl", "restart", n.fence()], 150_000)) is .Err(_) { fail no_answer(n) }
     if (try call("", ["systemctl", "restart", n.unit()], 330_000)) is .Ok(_) { return }
     if last_found(n) is .Some(f) { if !f.good { fail not_safe(f) } }
     fail no_answer(n)
@@ -218,9 +467,9 @@ priv fn not_safe(f: Found) -> Trouble {
 
 /// With the last lines of its log, which are gone from the eyes of whoever typed the command.
 priv fn no_answer(n: Names) -> Trouble needs { bs.system.Programs } {
-    let said = bs.system.run_program(["journalctl", "--unit=${n.unit()}", "--lines=6", "--output=cat", "--no-pager"], 10_000, 65_536)
+    let said = bs.system.run_program(["journalctl", "--unit=${n.unit()}", "--unit=${n.fence()}", "--lines=6", "--output=cat", "--no-pager"], 10_000, 65_536)
     let lines = if said is .Some(s) { [bs.system.shortened(l.trim(), 500) for l in s.out.split("\n") if l.trim() != ""] } else { [] }
-    Trouble { what: "The service did not start", details: lines, next: "Look into the log: journalctl --unit=${n.unit()}" }
+    Trouble { what: "The service did not start", details: lines, next: "Look into the log: journalctl --unit=${n.unit()} --unit=${n.fence()}" }
 }
 
 /// Lets the service test itself, before the server knows of this machine. It then stops again.
@@ -231,15 +480,62 @@ pub fn try_out(n: Names) needs { Host } fails { Trouble } {
     if !f.good { fail not_safe(f) }
 }
 
+/// Lets the server know this machine, which is safe by now. A runner with its secret can have been removed there since the last
+/// setup. Then it joins as a new one, with a new secret.
+pub fn enroll(n: Names, mut w: Wanted, s: Server, code: Option<str>) -> Joined needs { Change } fails { Trouble } {
+    for _ in 0..2u64 {
+        if !w.is_asked {
+            w.is_asked = true
+            write_mark(n, w)?
+            Progress.reached("wish to join noted")
+        }
+        if join(n, s, w.title, code)? is .Joined(joined) {
+            Progress.reached("joined")
+            w.uuid = joined.uuid.clone()
+            return joined.clone()
+        }
+        forget(n, mut w)?
+        make_secret(n, mut w, account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing" })?
+    }
+    fail Trouble { what: "${s.site.text()} does not let this machine in, although its secret is new", next: "Look into the log of the server." }
+}
+
+/// What a removal began ends here for the server, before setup goes on: it can have forgotten this machine already.
+pub fn begin_anew(n: Names, mut w: Wanted, s: Server) needs { Change } fails { Trouble } {
+    say("A removal began here and did not end. This machine joins as a new runner")
+    leave(n, s)?
+    Progress.reached("left before joining again")
+    forget(n, mut w)?
+}
+
+/// Gives up who this machine was on the server. The secret goes first: with the record as it was, this can be done again.
+priv fn forget(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
+    let own = Part { kind: "file", name: n.secret() }
+    if own.is_there() {
+        if !own.is_marked() { fail foreign(n.secret()) }
+        std.sys.Fs.remove(n.secret()) catch { e => fail trouble_of("The old secret cannot be removed", e) }
+    }
+    Progress.reached("old secret removed")
+    w.uuid = ""
+    w.is_leaving = false
+    w.is_asked = false
+    write_mark(n, w)?
+    Progress.reached("old name forgotten")
+}
+
 /// Writes down that everything is there.
 pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
     w.is_done = true
+    // Once the table of an older version is replaced, it says itself whose it is. Nobody notes when it goes and comes.
+    for i in 0..w.parts.len() { if w.parts[i].kind == "table" && is_table_ours(table_text(n.table())) { w.parts[i].is_made = false } }
     write_mark(n, w)?
 }
 
 /// Tests at once, in the running service or by starting it.
-pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
+pub fn check_now(n: Names) -> Found needs { Host, std.os.Libc } fails { Trouble } {
+    be_alone()?
     if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
+    if !ready_disks(n) { fail Trouble { what: "The disks of the runner need setup before they can be checked", next: "Run this version of blood-source with runner setup." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
     if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
         let _ = try start(n)
@@ -250,16 +546,18 @@ pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
     // This process joins the jobs, so that the test has their limits. What it starts inherits that.
     enter(n)?
     // Whatever comes of it, what it found is in its file, or nothing is.
-    let _ = try call("The self-test did not end", [
+    let words: Vec<str> = [
         "nsenter", "--target=$pid", "--mount", "--ipc", "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
-        "--bounding-set=-all,+setuid,+setgid", n.program(), "runner", "check", "--as-name", n.name.clone(), "--inside",
-    ], 300_000)
+        "--bounding-set=-all,+setuid,+setgid",
+    ]
+    words.append_cloned(check_words(n, n.program()))
+    words.append_cloned(["runner", "check", "--as-name", n.name.clone(), "--inside"])
+    let _ = try call("The self-test did not end", words, 300_000)
     last_found(n) ?? fail no_answer(n)
 }
 
 /// Ends the jobs that still run: everything in the group.
 priv fn end_jobs(n: Names) needs { Host } fails { Trouble } {
-    let _ = does(["systemctl", "stop", n.jobs()], 60_000)
     for _ in 0..300u64 {
         if !text_of("${n.group()}/cgroup.events").contains("populated 1") { return }
         let _ = try write_control("${n.group()}/cgroup.kill", "1")
@@ -275,58 +573,204 @@ pub fn job_count(n: Names) -> u64 needs { std.sys.Fs } {
     if all > 2 { all - 2 } else { 0 }
 }
 
-/// Removes everything with this name, and answers which directories stay because of files that setup did not make. Only call it with a mark, or if [[strangers]] finds nothing.
-pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fails { Trouble } {
+/// Whether a file is ours to remove, or was: then what systemd still knows of it is ours too.
+priv fn is_free(w: Wanted, path: str) -> bool needs { Host, copenssl.Sys } {
+    let p = w.part("file", path) ?? return false
+    !p.is_there() || p.is_ours()
+}
+
+/// Lines for subordinate ids that somebody else gave to the account of the runner. userdel would take them out with the account.
+priv fn foreign_ranges(n: Names, w: Wanted) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for kind in ["subuid", "subgid"] {
+        let own = if w.part(kind, n.name) is .Some(p) { "${n.name}:${p.detail}" } else { "" }
+        for line in lines_of("/etc/$kind", n.name) { if line != own { out.push("/etc/$kind: $line") } }
+    }
+    out
+}
+
+/// What a removal can take: what the record names, or without one what says itself that it is from setup.
+priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, copenssl.Sys } { if read_mark(n) is .Some(o) { with_parts(n, o) } else { marked(n) } }
+
+/// Fails if something is here that would stop a removal. Changes nothing, so it comes before anything else, also before the
+/// server hears of it.
+pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble } {
+    if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
+    let w = known_parts(n)
+    for path in beside_parts(n, w, true) { fail foreign(path) }
+    let has_account = if w.part("account", n.name) is .Some(p) { p.is_ours() } else { false }
+    let lines = foreign_ranges(n, w)
+    if has_account && !lines.is_empty() {
+        let whose = if read_mark(n) is .Some(_) { "setup did not make them" } else { "nothing here says whether setup made them" }
+        fail Trouble { what: "Subordinate ids would go with the account ${n.name}, and $whose: ${std.text.join(lines, ", ")}. Nothing was removed", next: "Take these lines out of the files, or give them to another account." }
+    }
+    // userdel can remove the account's group as well.
+    if has_account && !lines_of("/etc/group", n.name).is_empty() && !(w.part("group", n.name) is .Some(g) && g.is_ours()) {
+        fail Trouble { what: "The group ${n.name} could go with the account, and nothing says that setup made it. Nothing was removed", next: "Look at the group and give it another name before removing the runner." }
+    }
+    for m in n.mounts() {
+        if is_mounted(m.directory) && !is_free(w, m.file) { fail Trouble { what: "${m.directory} is mounted, and the unit for that, ${m.file}, is not from setup. Nothing was removed", next: "Stop what uses it and unmount it: sudo umount ${m.directory}" } }
+    }
+    let staged = staged_for(n.base())
+    if w.part("directory", n.base()) is .Some(_) && is_there(staged) {
+        if !is_directory(staged) { fail foreign(staged) }
+        let all = std.sys.Fs.list(staged) catch { _ => fail foreign(staged) }
+        if all.any({ e => e.name != SIGN_FILE && e.name != staged_for(SIGN_FILE) }) { fail foreign(staged) }
+    }
+}
+
+/// The beginning of a removal: looks whether it can be done, writes down that it began, and tells the server. Answers why the
+/// server could not be told, which does not stop the rest.
+pub fn begin_removal(n: Names) -> Option<Trouble> needs { Change } fails { Trouble } {
+    require_removable(n)?
+    note_removal(n)?
+    let w = read_mark(n) ?? return .None
+    let s = Server.new(w.server, if w.has_ca { .Some(n.ca()) } else { .None }) ?? return .None
+    let told = try leave(n, s)
+    Progress.reached("left the server")
+    told.err()
+}
+
+/// From here on a thing can be gone, and somebody else can make a new one with its name before an interrupted removal goes on. So
+/// whatever can show whose it is has to. And the server can have forgotten this machine.
+priv fn note_removal(n: Names) needs { Change } fails { Trouble } {
+    if read_mark(n) is .None { return }
+    let w = known_parts(n)
+    sign_base(n, mut w)?
+    w.is_leaving = true
+    for i in 0..w.parts.len() { if w.parts[i].is_marked() { w.parts[i].is_made = false } }
+    write_mark(n, w)?
+    Progress.reached("removal noted")
+}
+
+/// After [[begin_removal]], removes what setup made, and answers what stays because it did not. Without a record it only takes
+/// what says itself that it is from setup.
+pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
+    // Someone may have changed the files while the server answered.
+    require_removable(n)?
+    let has_record = read_mark(n) is .Some(_)
+    let w = known_parts(n)
+
     say("Stopping the service and its jobs")
-    if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
-    Progress.reached("remove service")
-    let _ = does(["systemctl", "stop", n.unit()], 120_000)
-    end_jobs(n)?
+    // What stands still hears no request to stop.
+    if is_free(w, n.slice_file()) && text_of("${n.group()}/cgroup.freeze").trim() == "1" { let _ = try write_control("${n.group()}/cgroup.kill", "1") }
+    if is_free(w, n.unit_file()) {
+        if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "--no-reload", "disable", n.unit()]) }
+        Progress.reached("disabled")
+        let _ = does(["systemctl", "stop", n.unit()], 120_000)
+        Progress.reached("stopped")
+    }
+    if is_free(w, n.jobs_file()) { let _ = does(["systemctl", "stop", n.jobs()], 60_000) }
+    // Whatever is in our slice is a job, or belongs to one.
+    if is_free(w, n.slice_file()) { end_jobs(n)? }
+    // It would load the rules again. After this there are no jobs that need them.
+    if is_free(w, n.fence_file()) { let _ = does(["systemctl", "stop", n.fence()], 120_000) }
+    Progress.reached("jobs ended")
 
     say("Removing its units")
-    for file in [n.unit_file(), n.jobs_file(), n.slice_file()] {
-        let _ = try std.sys.Fs.remove(file)
-        let _ = try std.sys.Fs.remove(staged_for(file))
-    }
-    Progress.reached("remove units")
+    for path in [n.unit_file(), n.fence_file(), n.jobs_file()] { drop_file(w, path)? }
     for m in n.mounts() {
-        if is_there(m.file) { let _ = does(["systemctl", "--quiet", "disable", m.unit.clone()]) }
+        if !is_free(w, m.file) { continue }
+        if is_there(m.file) { let _ = does(["systemctl", "--quiet", "--no-reload", "disable", m.unit.clone()]) }
         if is_mounted(m.directory) { let _ = call("The disk for jobs cannot be unmounted", ["systemctl", "stop", m.unit.clone()], 120_000)? }
         if is_mounted(m.directory) { fail Trouble { what: "${m.directory} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${m.directory}" } }
-        let _ = try std.sys.Fs.remove(m.file)
-        let _ = try std.sys.Fs.remove(staged_for(m.file))
+        Progress.reached("unmounted ${m.directory}")
+        drop_file(w, m.file)?
         let _ = does(["systemctl", "reset-failed", m.unit.clone()])
     }
+    let ours = is_free(w, n.slice_file())
+    if ours {
+        let _ = does(["systemctl", "stop", n.slice()])
+        drop_file(w, n.slice_file())?
+    }
     let _ = does(["systemctl", "daemon-reload"])
-    let _ = does(["systemctl", "stop", n.slice()])
-    for u in [n.unit(), n.jobs(), n.slice()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
+    if ours {
+        for u in [n.unit(), n.jobs(), n.fence(), n.slice()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
+    }
 
     // Only now: until here there could have been a job.
     say("Removing the rules of the firewall")
-    if does(["nft", "list", "table", "inet", n.table()]) { let _ = call("The rules of the firewall cannot be removed", ["nft", "delete", "table", "inet", n.table()])? }
-    Progress.reached("remove rules")
+    if w.part("table", n.table()) is .Some(p) {
+        let table = table_text(n.table())
+        if table != "" && (p.is_made || is_table_ours(table)) {
+            let why = "The rules of the firewall cannot be removed"
+            let removed = try call(why, ["nft", "delete table inet handle ${table_handle(table)}"])
+            if removed is .Err(e) {
+                // It can have gone since it was listed. Only a successful list can tell.
+                if call(why, ["nft", "list", "tables"])?.split("\n").contains("table inet ${n.table()}") { fail e }
+            }
+        }
+    }
+    Progress.reached("rules removed")
 
-    say("Removing the disk with images, workspaces and caches")
-    if is_there(n.base()) { let _ = call("${n.base()} cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", n.base()], 600_000)? }
-    Progress.reached("remove disk")
+    say("Removing the disks with images, workspaces, caches and logs")
+    if w.part("directory", n.base()) is .Some(p) {
+        if p.is_ours() { drop_base(n)? }
+        clear_staged_base(n)?
+    }
+    Progress.reached("disks removed")
 
     say("Removing the account ${n.name}")
-    if account_of(n) is .Some(_) { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
-    Progress.reached("remove account")
-    if text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") }) { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
-    forget_ranges(n)?
+    for kind in ["subuid", "subgid"] {
+        if w.part(kind, n.name) is .Some(p) && p.is_ours() { drop_line(n, "/etc/$kind", "${n.name}:${p.detail}")? }
+        Progress.reached("$kind removed")
+    }
+    if w.part("account", n.name) is .Some(p) && p.is_ours() { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
+    Progress.reached("account removed")
+    // Usually it went with the account.
+    if w.part("group", n.name) is .Some(p) && p.is_ours() { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
+    Progress.reached("group removed")
 
     say("Removing the configuration in ${n.etc()}")
-    // Setup wrote down before it put a certificate there. Without that note it is somebody else's.
-    let has_ca = if read_mark(n) is .Some(w) { w.has_ca } else { false }
-    for file in n.own_files() {
-        if file == n.ca() && !has_ca { continue }
-        for path in [staged_for(file), file.clone()] { if is_there(path) { std.sys.Fs.remove(path) catch { x => fail trouble_of("Configuration cannot be removed", x) } } }
+    for path in [n.config(), n.secret(), n.ca(), n.containers()] { drop_file(w, path)? }
+
+    let left: Vec<str> = []
+    for p in parts_of(n, false) { if p.is_there() { left.push(p.for_person()) } }
+    for path in n.unit_files() {
+        if is_there("$path.d") { left.push("$path.d") }
+        // It starts what somebody else put in the place of our unit.
+        let parts = path.split("/")
+        let link = "/etc/systemd/system/multi-user.target.wants/${parts[parts.len() - 1]}"
+        if is_there(link) { left.push(link) }
     }
+    if has_record || is_record_ours(n) { drop_record(n)? }
+    let _ = clear_leftover(n)?
+    if is_there(n.etc()) { left.push(n.etc()) }
+    left
+}
+
+/// Removes a file of ours.
+priv fn drop_file(w: Wanted, path: str) needs { Change } fails { Trouble } {
+    let p = w.part("file", path) ?? return
+    if p.is_ours() { std.sys.Fs.remove(path) catch { e => fail trouble_of("A file cannot be removed", e) } }
+    Progress.reached("removed $path")
+}
+
+/// Removes our directory in /var/lib, with everything in it that setup makes. If somebody put something else there, that stays.
+priv fn drop_base(n: Names) needs { Change } fails { Trouble } {
+    let base = n.base()
+    for m in n.mounts() { if is_mounted(m.directory) { fail Trouble { what: "${m.directory} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${m.directory}" } } }
+    for path in [n.home(), n.state(), n.disk(), n.state_disk(), "${n.disk()}.new", "${n.state_disk()}.new", n.root(), "$base/program"] {
+        if is_there(path) { let _ = call("$path cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", path.clone()], 600_000)? }
+        Progress.reached("removed $path")
+    }
+    let _ = try std.sys.Fs.remove("$base/${staged_for(SIGN_FILE)}")
+    let rest = std.sys.Fs.list(base) catch { e => fail trouble_of("The directory of the runner cannot be read", e) }
+    if rest.any({ e => e.name != SIGN_FILE }) {
+        let _ = try std.sys.Fs.remove("$base/$SIGN_FILE")
+        return
+    }
+    // The other name says what it is without the file in it, if this ends before both are gone.
+    clear_staged_base(n)?
+    publish_new(base, staged_for(base))?
+    Progress.reached("directory given up")
+}
+
+/// Removes the record, and with it the directory in /etc unless somebody else put something there. Both go in one step.
+priv fn drop_record(n: Names) needs { Change } fails { Trouble } {
     let _ = try std.sys.Fs.remove(staged_for(n.mark()))
-    Progress.reached("remove configuration")
-    let _ = try std.sys.Fs.remove(n.mark())
-    // What an administrator put beside ours is theirs. Only an empty directory goes.
-    let _ = try std.sys.Fs.remove(n.etc())
-    [path.clone() for path in [n.etc(), "${n.unit_file()}.d", "${n.jobs_file()}.d", "${n.slice_file()}.d"] if is_there(path)]
+    let rest = std.sys.Fs.list(n.etc()) catch { e => fail trouble_of("The configuration cannot be read", e) }
+    let _ = clear_leftover(n)?
+    if rest.any({ e => e.name != "setup.json" }) || is_there(staged_for(n.etc())) { std.sys.Fs.remove(n.mark()) catch { e => fail trouble_of("The record of setup cannot be removed", e) } } else { publish_new(n.etc(), staged_for(n.etc()))? }
+    Progress.reached("record removed")
 }

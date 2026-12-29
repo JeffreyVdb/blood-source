@@ -3,6 +3,31 @@ namespace bs.system
 
 pub shareable extern service Programs {
     priv fn run(words: [u8], args: u64, limit_ms: u32, mut out: [u8], mut errors: [u8], mut lens: [u64]) -> i32 = "bs_system_run"
+    priv fn target_bytes(mut out: [u8]) -> u64 = "bs_system_target"
+    priv fn file_id(path: [u8], mut out: [u64]) -> i32 = "bs_system_file_identity"
+}
+
+/// The compile-time target of this binary (`"linux-x64"` or `"linux-arm64"`).
+pub fn target() -> str needs { Programs } {
+    let buf = std.bytes.Bytes.zeroed(32)
+    let n = Programs.target_bytes(mut buf.slice_mut(0, 32))
+    buf.truncate(std.num.min(n, 32))
+    buf.to_str() ?? ""
+}
+
+/// Device, inode, and byte size of a regular file.
+@derive(Copy, Eq, Show)
+pub struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+}
+
+/// Stats a regular file at `path`, returning `None` if it is missing, invalid, or not a regular file.
+pub fn file_identity(path: str) -> Option<FileIdentity> needs { Programs } {
+    let out: [u64; 3] = [0; 3]
+    if Programs.file_id(std.bytes.of_str(path), mut out) != 0 { return .None }
+    .Some(FileIdentity { dev: out[0], ino: out[1], size: out[2] })
 }
 
 /// What a program said, and how it ended.

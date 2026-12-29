@@ -77,22 +77,38 @@ priv fn new_uuid() -> str needs { bs.secrets.Secrets } {
     "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
 }
 
+/// Whether whoever made the code may still let machines in there.
+priv fn code_maker_allowed(s: Scope) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if s.created_by is .Some(id) {
+        let .Some(a) = bs.values.from_accounts(try bs.accounts.load_actor(id))? else { return false }
+        let maker = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+        match try require_managing(maker, home_of(s)) {
+            .Ok(_) => true,
+            .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+            .Err(_) => false,
+        }
+    } else {
+        true
+    }
+}
+
 /// What the code is for. It is gone afterwards. Whoever made it must still be allowed to let machines in there.
 priv fn take_code(code: str, now: i64) -> Scope needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
     if !bs.secrets.is_secret(code, CODE_PREFIX) { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
     let found = bs.work.changed<Scope>(sql"DELETE FROM runner_codes WHERE code_hash = ${bs.secrets.stored(code)} AND expires_at > $now
         RETURNING account_id, repository_id, created_by")?
     let .Some(s) = found else { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
-    if s.created_by is .Some(id) {
-        let .Some(a) = bs.values.from_accounts(try bs.accounts.load_actor(id))? else { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
-        let maker = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
-        match try require_managing(maker, home_of(s)) {
-            .Ok(_) => (),
-            .Err(.Database(e)) => fail bs.work.Failure.Database(e),
-            .Err(_) => fail bs.work.Failure.Forbidden(.BadRunnerCode),
-        }
-    }
+    if !code_maker_allowed(s)? { fail bs.work.Failure.Forbidden(.BadRunnerCode) }
     s
+}
+
+/// Whether `code` is currently valid, without consuming it.
+priv fn check_code_in(code: str, now: i64) -> bool needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    if !bs.secrets.is_secret(code, CODE_PREFIX) { return false }
+    let found = bs.work.first<Scope>(sql"SELECT account_id, repository_id, created_by FROM runner_codes
+        WHERE code_hash = ${bs.secrets.stored(code)} AND expires_at > $now")?
+    let .Some(s) = found else { return false }
+    code_maker_allowed(s)?
 }
 
 priv fn make_code_in(who: bs.access.Subject, home: Home) -> NewCode needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {

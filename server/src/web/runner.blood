@@ -12,6 +12,11 @@ priv const STEPS: u32 = 5
 priv const BEAT: u32 = 6
 priv const FINISH: u32 = 7
 priv const LEAVE: u32 = 8
+priv const INSTALLER: u32 = 9
+priv const BINARIES: u32 = 10
+priv const BINARY: u32 = 11
+
+priv const BINARY_PIECE: u64 = 65_536
 
 /// The largest bodies. All steps of a job are at most a thousand, as its annotations, and outputs and summary 1 MiB each, in which every byte
 /// may be escaped.
@@ -27,7 +32,12 @@ priv const MOST_WAIT: i64 = 50
 
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/blood-source/v1/runner"
-    let out: Vec<bs.web.Route> = [bs.web.Route { method: .Get, path: "$base/self", id: SELF }]
+    let out: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "$base/self", id: SELF },
+        bs.web.Route { method: .Get, path: "$base/install.sh", id: INSTALLER },
+        bs.web.Route { method: .Get, path: "$base/binary", id: BINARIES },
+        bs.web.Route { method: .Get, path: "$base/binary/{target}", id: BINARY },
+    ]
     for (path, id, most) in [
         ("join", JOIN, MOST_JOIN), ("claim", CLAIM, MOST_CLAIM), ("leave", LEAVE, MOST_CLAIM), ("jobs/{id}/start", START, MOST_CLAIM), ("jobs/{id}/steps", STEPS, MOST_STEPS),
         ("jobs/{id}/beat", BEAT, MOST_CLAIM), ("jobs/{id}/finish", FINISH, MOST_END),
@@ -38,6 +48,9 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     match id {
         JOIN => join(mut call)?,
+        INSTALLER => installer(mut call)?,
+        BINARIES => binaries(mut call)?,
+        BINARY => binary(mut call)?,
         SELF => {
             let r = runner_of(call)?
             bs.runners.Runners.note_seen(r)
@@ -65,6 +78,95 @@ pub fn bearer(call: httpd.Call) -> str fails { bs.web.Refusal } {
 
 priv fn runner_of(call: httpd.Call) -> bs.runners.Runner needs { bs.web.Services } fails { bs.web.Refusal } {
     bs.web.from_work(try bs.runners.Runners.find(bearer(call)?))? ?? fail bs.web.refuse(401, .BadCredentials)
+}
+
+/// Accepts either an approved runner secret (`bs_run_...`) or a valid, unconsumed runner code (`bs_code_...`).
+priv fn runner_or_code(call: httpd.Call) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let secret = bearer(call)?
+    if bs.secrets.is_secret(secret, bs.runners.PREFIX) {
+        let r = bs.web.from_work(try bs.runners.Runners.find(secret))? ?? fail bs.web.refuse(401, .BadCredentials)
+        if r.state != "approved" { fail bs.web.refuse(401, .BadCredentials) }
+        return
+    }
+    if bs.secrets.is_secret(secret, bs.runners.CODE_PREFIX) {
+        if bs.web.from_work(try bs.runners.Runners.check_code(secret))? { return }
+    }
+    fail bs.web.refuse(401, .BadCredentials)
+}
+
+priv fn installer(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error } {
+    let len = bs.assets.Packed.installer_len()
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", "text/plain; charset=utf-8")
+    let _ = headers.set("Content-Disposition", "attachment; filename=\"install.sh\"")
+    let _ = headers.set("Cache-Control", "no-store")
+    call.start_sized(200, headers, len)?
+    if call.method() is .Head { return }
+    bs.assets.each_installer_part { part => call.write(part)? }?
+}
+
+@derive(std.Json)
+priv struct BinaryTargetShape { target: str, sha256: str, size: u64 }
+
+@derive(std.Json)
+priv struct BinariesShape { version: str, commit: str, targets: Vec<BinaryTargetShape> }
+
+priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    runner_or_code(call)?
+    let targets: Vec<BinaryTargetShape> = []
+    if bs.web.Front.self_binary() is .Some(b) {
+        targets.push(BinaryTargetShape { target: b.target.clone(), sha256: b.sha256.clone(), size: b.size })
+    }
+    bs.web.reply_json(mut call, 200, BinariesShape {
+        version: bs.build_info.VERSION, commit: bs.build_info.COMMIT, targets,
+    })?
+}
+
+priv fn is_known_target(target: str) -> bool { target == "linux-x64" || target == "linux-arm64" }
+
+priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    runner_or_code(call)?
+    let target = call.param_named("target") ?? ""
+    if !is_known_target(target) { fail bs.web.missing() }
+    let .Some(b) = bs.web.Front.self_binary() else { fail bs.web.missing() }
+    if b.target != target { fail bs.web.missing() }
+    bs.web.leave_pages(mut call, .Some(b.size))?
+    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
+    defer std.sys.Fs.close_quiet(move fd)
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", "application/octet-stream")
+    let _ = headers.set("Content-Disposition", "attachment; filename=\"blood-source\"")
+    let _ = headers.set("X-Blood-Source-Version", bs.build_info.VERSION)
+    let _ = headers.set("X-Blood-Source-Sha256", b.sha256)
+    let _ = headers.set("Cache-Control", "no-store")
+    call.start_sized(200, headers, b.size)?
+    if call.method() is .Head { return }
+    let piece = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    loop {
+        piece.clear()
+        let n = std.sys.Fs.read_some_max(fd, mut piece, BINARY_PIECE) catch {
+            e => {
+                std.Log.log(.Error, "runner", "server binary could not be sent whole", [
+                    .Str("reason", e.kind.message()), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? ""),
+                ])
+                fail httpd.Error.Misuse
+            },
+        }
+        if n == 0 { break }
+        if n > b.size - sent {
+            std.Log.log(.Error, "runner", "server binary grew while sending", [.Uint("expected", b.size), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? "")])
+            fail httpd.Error.Misuse
+        }
+        sent += n
+        call.write(piece)?
+    }
+    if sent != b.size {
+        std.Log.log(.Error, "runner", "server binary size changed while sending", [
+            .Uint("expected", b.size), .Uint("sent", sent), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? ""),
+        ])
+        fail httpd.Error.Misuse
+    }
 }
 
 @derive(std.Json)

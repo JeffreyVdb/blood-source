@@ -7,8 +7,8 @@
  *                               nor the environment of podman ever hold what a workflow says: others could
  *                               see the first, and the second would change what podman itself does
  *   helper kill SIGNAL PID      signals a step with all that it started
- *   helper relay PORT TARGET    passes connections to PORT on: to a socket of the runner, or to a service, such as
- *                               10.89.0.3:5432. Goes on by itself, and answers 3 if the port is taken
+ *   helper relay                its input is one line, PORT TARGET. Passes connections to PORT on: to a socket of the runner,
+ *                               or to a service, such as 10.89.0.3:5432. Goes on by itself, and answers 3 if the port is taken
  *
  * The input of `exec`: four numbers of 32 bits, little endian: how many bytes follow, how many arguments,
  * variables and directories for PATH there are. Then the working directory, and all those, each ending
@@ -397,7 +397,19 @@ __attribute__((used, noreturn)) void begin(long *stack) {
     char **args = (char **)(stack + 1), **env = args + count + 1;
     if (count == 2 && same(args[1], "init")) init();
     if (count == 2 && same(args[1], "exec")) run(env);
-    if (count == 4 && same(args[1], "relay")) relay(parse(args[2]), args[3]);
+    if (count == 2 && same(args[1], "relay")) {
+        static char line[256];
+        ulong had = 0;
+        for (long got = 1; got > 0 && had < sizeof line - 1 && (!had || line[had - 1] != '\n'); had += got > 0 ? (ulong)got : 0)
+            got = CALL3(SYS_read, 0, line + had, sizeof line - 1 - had);
+        if (!had || line[had - 1] != '\n') leave(2);
+        line[had - 1] = 0;
+        char *target = line;
+        while (*target && *target != ' ') target++;
+        if (!*target) leave(2);
+        *target++ = 0;
+        relay(parse(line), target);
+    }
     if (count == 4 && same(args[1], "kill")) {
         end(parse(args[2]), parse(args[3]));
         leave(0);

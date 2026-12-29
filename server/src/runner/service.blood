@@ -9,6 +9,9 @@ priv const WAIT_MS: u32 = 75_000
 priv const LOOK_UP_MS: u64 = 60_000
 /// How often room is made for images and actions.
 priv const TIDY_MS: u64 = 600_000
+priv const TIDY_AGAIN_MS: u64 = 15_000
+/// How often to look whether the reserve is there.
+priv const RESERVE_MS: u64 = 3_000
 
 /// What the thread that asks for jobs and the one that looks after them share.
 priv struct Desk {
@@ -47,6 +50,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
 } fails { Trouble } {
     let podman = Podman.new(c, home.identity()?, "${home.room}/temporary")
+    free_for_start(home, podman)?
     let missing = podman.missing_limits()?
     if !missing.is_empty() {
         let what = "Podman cannot hold containers to their limits here: ${std.text.join(missing, ", ")}. docs/RUNNERS.md says how to delegate them"
@@ -57,8 +61,10 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     // clean up themselves when they are ended.
     let left = numbers_in(home.jobs())?
     for id in left { drop_unbegun(home, podman, id)? }
-    for what in podman.clean(.None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
-    empty_trash(home, podman)
+    for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
+    drop_old_unfinished(home, numbers_in(home.jobs())?)
+    move_records(home, podman) catch { e => std.Log.log(.Warn, "runner", "A full disk for jobs can still stop Podman", [.Str("why", e.what)]) }
+    empty_trash(home, podman) catch { e => std.Log.log(.Warn, "runner", "The trash could not be emptied", [.Str("why", e.what)]) }
     let server = Server.new(c, secret)?
     let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
@@ -66,6 +72,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     std.Log.log(.Info, "runner", "The runner is ready", [.Str("name", name), .Str("server", c.server), .Uint("slots", c.slots), .Uint("jobs", desk.busy.load(.SeqCst))])
     let out = scope {
         let asking = fork { ask_for_jobs(c, config, home, podman, server, desk, children) }
+        let tidying = fork { keep_tidy(c, home, podman, desk) }
         let out = try look_after(c, config, home, podman, desk, children, signals, std.sys.Env.var(GROUP_VARIABLE) ?? "")
         desk.ends.store(1, .SeqCst)
         // A request may still wait for its answer for a minute. Its number is on the disk, so the next start gets that job.
@@ -75,6 +82,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
         if out is .Ok(_) { std.sys.Process.exit(0) }
         std.sys.Process.exit(1)
         asking.join_ok()
+        tidying.join_ok()
         out
     }
     std.sync.Shared.release_mutex(move children)
@@ -248,7 +256,17 @@ priv fn is_child(children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, id: u64)
 
 // Looking after
 
-priv struct Tries { job: u64, count: u64, next_ms: u64 }
+priv struct Tries {
+    job: u64,
+    count: u64,
+    next_ms: u64,
+    /// Its process was still there at the last look.
+    runs: bool,
+}
+
+/// How long to leave a job alone after so many processes that did not bring it to its end. Counted from the end of the last one,
+/// because cleaning up can take longer than the rest itself.
+priv fn rest_after(count: u64) -> u64 { std.num.min<u64>(std.u64.saturating_mul(count, 5000), 300_000) }
 
 /// A directory of a job that has not begun, and since when.
 priv struct Idle { job: u64, since_ms: u64 }
@@ -263,14 +281,16 @@ priv fn look_after(
 ) needs { Host, bs.runner.setup.Sys, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let tries: Vec<Tries> = []
     let idle: Vec<Idle> = []
-    let tidy_at: u64 = 0
+    let reserve_at: u64 = 0
+    let reserve = Reserve.Stands
     let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
     let look_up_at = now_ms() + LOOK_UP_MS
     while true {
         if (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { return }
-        // The firewall of the machine may have been loaded again, which removes the rules of everybody else. Ending here makes
-        // systemd load them again. The same goes for a server that moved: the rules name its old address.
-        if group != "" && !bs.runner.setup.is_guarded(group) { fail Trouble { what: "The rules that keep jobs away from this machine are gone. Jobs are stopped until they are back" } }
+        // A unit of root watches the rules, and stops this process and all jobs when a part of them is missing. If this sees it all
+        // the same, ending here makes systemd load them again before the next start. The same goes for a server that moved: the
+        // rules name its old address.
+        if group != "" && !bs.runner.setup.is_fenced() { fail Trouble { what: "The rules that keep jobs away from this machine are gone" } }
         if group != "" && now_ms() >= look_up_at {
             look_up_at = now_ms() + LOOK_UP_MS
             if desk.away.load(.SeqCst) == 1 && bs.runner.setup.server_places(c.server).any({ p => !known.contains(p) }) { fail Trouble { what: "The server has another address now" } }
@@ -297,24 +317,48 @@ priv fn look_after(
             let now = now_ms()
             let place = tries.len()
             for i in 0..tries.len() { if tries[i].job == id { place = i } }
-            if place == tries.len() { tries.push(Tries { job: id, count: 0, next_ms: 0 }) }
+            if place == tries.len() { tries.push(Tries { job: id, count: 0, next_ms: 0, runs: false }) }
+            if tries[place].runs {
+                tries[place].runs = false
+                tries[place].next_ms = now + rest_after(tries[place].count)
+            }
             if now < tries[place].next_ms { continue }
             tries[place].count += 1
-            tries[place].next_ms = now + std.num.min<u64>(tries[place].count * 5000, 300_000)
+            tries[place].runs = true
             let pid = start_apart(own_words("job", home.job(id), config), podman.env, "")?
             children.with_mutex({ mut all => all.push(Child { pid, job: id }) })
         }
         tries.retain({ t: Tries => jobs.contains(t.job) })
         let _ = is_child(children, 0)
-        if jobs.is_empty() && now_ms() >= tidy_at {
-            tidy_at = now_ms() + TIDY_MS
-            tidy(c, home, podman) catch { e => std.Log.log(.Warn, "runner", "Room could not be made", [.Str("why", e.what)]) }
+        // Whoever cleaned up may not have got the room for it at once.
+        if now_ms() >= reserve_at {
+            reserve_at = now_ms() + RESERVE_MS
+            let stands = keep_reserve(home)
+            if stands is .InUse || stands == reserve { continue }
+            match stands {
+                .Missing { why } => std.Log.log(.Warn, "runner", "There is no reserve for cleaning up a full disk", [.Str("why", why)]),
+                _ => std.Log.log(.Info, "runner", "The reserve for cleaning up a full disk is there again", []),
+            }
+            reserve = stands
         }
+    }
+}
+
+/// Makes room from time to time, also while jobs run. It can take minutes, so it is apart from everything that must not wait.
+priv fn keep_tidy(c: Config, home: Home, podman: Podman, desk: Desk) needs { Host, std.tasks.Tasks, std.Log } {
+    let next: u64 = 0
+    while desk.ends.load(.SeqCst) == 0 {
+        if now_ms() >= next {
+            let done = try tidy(c, home, podman)
+            if done is .Err(e) { std.Log.log(.Warn, "runner", "Room could not be made", [.Str("why", e.what)]) }
+            next = now_ms() + if done is .Ok(_) { TIDY_MS } else { TIDY_AGAIN_MS }
+        }
+        std.tasks.sleep(std.time.millis(500)) ?? ()
     }
 }
 
 priv fn tidy(c: Config, home: Home, podman: Podman) needs { Host } fails { Trouble } {
     make_room_for_images(home, podman, c.images_size)?
     make_room_for_actions(home, c.actions_size)?
-    empty_trash(home, podman)
+    empty_trash(home, podman)?
 }

@@ -1,0 +1,206 @@
+/// OpenSSH `SSHSIG` (PROTOCOL.sshsig) parser and Ed25519 signature verifier.
+///
+/// Only `ssh-ed25519` keys and signatures are accepted, with version 1, an empty reserved field,
+/// the expected namespace, and either `sha512` or `sha256` as the pre-hash algorithm.
+namespace bs.update
+
+pub const RELEASE_NAMESPACE: str = "blood-source-release"
+
+priv const ARMOR_BEGIN: str = "-----BEGIN SSH SIGNATURE-----"
+priv const ARMOR_END: str = "-----END SSH SIGNATURE-----"
+priv const MAX_KEY_LINE: u64 = 4096
+priv const MAX_ARMOR_BYTES: u64 = 16_384
+priv const ED25519_KEY_LEN: u64 = 32
+priv const ED25519_SIG_LEN: u64 = 64
+
+/// A validated 32-byte Ed25519 public key from an OpenSSH `ssh-ed25519` line.
+@derive(Eq, Show)
+pub struct Ed25519Key {
+    pub raw: Vec<u8>,
+}
+
+/// Parses one OpenSSH public key line: `ssh-ed25519 <base64> [comment]`.
+/// Options before the key type and all other key types are refused.
+pub fn parse_ed25519_pubkey(line: str) -> Ed25519Key fails { Trouble } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || trimmed.len() > MAX_KEY_LINE || trimmed.contains("\n") || trimmed.contains("\r") || trimmed.contains("\0") {
+        fail bad_key("The release public key is not a valid ssh-ed25519 line.")
+    }
+    let words = std.text.split_whitespace(trimmed)
+    if words.len() < 2 || words[0] != "ssh-ed25519" {
+        fail bad_key("The release public key must be an ssh-ed25519 key.")
+    }
+    let encoded = words[1].clone()
+    let blob = decode_strict_base64(encoded) ?? fail bad_key("The release public key is not valid base64.")
+    let raw = parse_ed25519_blob(blob) ?? fail bad_key("The release public key is damaged or not an Ed25519 key.")
+    Ed25519Key { raw }
+}
+
+/// Extracts and decodes the binary SSHSIG blob from an armored signature file.
+pub fn parse_sshsig_armor(text: str) -> Vec<u8> fails { Trouble } {
+    if text.is_empty() || text.len() > MAX_ARMOR_BYTES || text.contains("\0") {
+        fail bad_signature("The signature file is empty, too large, or damaged.")
+    }
+    let normalized = text.replace("\r\n", "\n")
+    if normalized.contains("\r") { fail bad_signature("The signature file has invalid line endings.") }
+    let lines = normalized.split("\n")
+    if lines.is_empty() || lines[0] != ARMOR_BEGIN {
+        fail bad_signature("The signature file does not begin with an SSH signature header.")
+    }
+    let b64 = ""
+    let ended = false
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if ended {
+            if line != "" { fail bad_signature("The signature file has unexpected data after its footer.") }
+            continue
+        }
+        if line == ARMOR_END {
+            ended = true
+            continue
+        }
+        if line.is_empty() { fail bad_signature("The signature file has an empty line inside its armor.") }
+        for j in 0..line.len() {
+            let c = line.byte(j)
+            if !is_base64_char(c) { fail bad_signature("The signature file has invalid characters inside its armor.") }
+        }
+        b64.push(line)
+    }
+    if !ended || b64.is_empty() {
+        fail bad_signature("The signature file is incomplete.")
+    }
+    decode_strict_base64(b64) ?? fail bad_signature("The signature file is not valid base64.")
+}
+
+/// Verifies an OpenSSH `SSHSIG` signature over `message` against `trusted` and `purpose`.
+pub fn verify_sshsig(trusted: Ed25519Key, purpose: str, message: [u8], armor: str) needs { copenssl.Sys } fails { Trouble } {
+    if trusted.raw.len() != ED25519_KEY_LEN {
+        fail bad_key("The trusted release public key must have 32 bytes.")
+    }
+    let blob = parse_sshsig_armor(armor)?
+    if blob.len() < 10 || !bytes_equal_str(blob, 0, "SSHSIG") {
+        fail bad_signature("The signature file is not an SSHSIG signature.")
+    }
+    let at: u64 = 6
+    let version = read_u32_be(blob, mut at) ?? fail bad_signature("The signature file is cut short.")
+    if version != 1 {
+        fail bad_signature("The signature uses an unsupported SSHSIG version.")
+    }
+    let pubkey_blob = read_ssh_string(blob, mut at) ?? fail bad_signature("The signature public key is damaged.")
+    let sig_key = parse_ed25519_blob(pubkey_blob) ?? fail bad_signature("The signature is not from an Ed25519 key.")
+    if !copenssl.equal(sig_key, trusted.raw) {
+        fail bad_signature("The signature was not made by the trusted release key.")
+    }
+    let sig_ns = read_ssh_string(blob, mut at) ?? fail bad_signature("The signature namespace is damaged.")
+    if !copenssl.equal(sig_ns, std.bytes.of_str(purpose)) {
+        fail bad_signature("The signature is for a different purpose than $purpose.")
+    }
+    let reserved = read_ssh_string(blob, mut at) ?? fail bad_signature("The signature reserved field is damaged.")
+    if !reserved.is_empty() {
+        fail bad_signature("The signature has an unexpected reserved field.")
+    }
+    let hash_alg_bytes = read_ssh_string(blob, mut at) ?? fail bad_signature("The signature hash algorithm is damaged.")
+    let hash_alg = std.bytes.to_str(hash_alg_bytes) catch { _ => fail bad_signature("The signature hash algorithm is not valid text.") }
+    let digest = match hash_alg {
+        "sha512" => copenssl.sha512(message) catch { e => fail Trouble { what: "Could not hash the release checksums: ${e.why}.", next: "Check that OpenSSL 3 or newer is installed." } },
+        "sha256" => copenssl.sha256(message) catch { e => fail Trouble { what: "Could not hash the release checksums: ${e.why}.", next: "Check that OpenSSL 3 or newer is installed." } },
+        _ => fail bad_signature("The signature uses an unsupported hash algorithm."),
+    }
+    let sig_blob = read_ssh_string(blob, mut at) ?? fail bad_signature("The signature data is damaged.")
+    let raw_sig = parse_ed25519_sig_blob(sig_blob) ?? fail bad_signature("The signature is not a valid Ed25519 signature.")
+    if at != blob.len() {
+        fail bad_signature("The signature file has unexpected trailing bytes.")
+    }
+    let signed = build_signed_data(purpose, hash_alg, digest)
+    copenssl.verify(.Ed25519 { x: trusted.raw.clone() }, signed, raw_sig) catch {
+        _ => fail bad_signature("The signature of this release is wrong. Do not use these files."),
+    }
+}
+
+priv fn build_signed_data(purpose: str, hash_alg: str, digest: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("SSHSIG")
+    push_ssh_string(mut out, std.bytes.of_str(purpose))
+    push_ssh_string(mut out, [])
+    push_ssh_string(mut out, std.bytes.of_str(hash_alg))
+    push_ssh_string(mut out, digest)
+    out
+}
+
+priv fn push_ssh_string(mut out: std.bytes.Bytes, data: [u8]) {
+    let n = data.len()
+    out.push_byte(((n >> 24) & 0xff).to_u8())
+    out.push_byte(((n >> 16) & 0xff).to_u8())
+    out.push_byte(((n >> 8) & 0xff).to_u8())
+    out.push_byte((n & 0xff).to_u8())
+    out.push_bytes(data)
+}
+
+priv fn parse_ed25519_blob(blob: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let kind = read_ssh_string(blob, mut at)?
+    if !slice_eq_str(kind, "ssh-ed25519") { return .None }
+    let key = read_ssh_string(blob, mut at)?
+    if key.len() != ED25519_KEY_LEN || at != blob.len() { return .None }
+    .Some(key)
+}
+
+priv fn parse_ed25519_sig_blob(blob: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let kind = read_ssh_string(blob, mut at)?
+    if !slice_eq_str(kind, "ssh-ed25519") { return .None }
+    let sig = read_ssh_string(blob, mut at)?
+    if sig.len() != ED25519_SIG_LEN || at != blob.len() { return .None }
+    .Some(sig)
+}
+
+priv fn read_u32_be(blob: [u8], mut at: u64) -> Option<u32> {
+    if at > blob.len() || blob.len() - at < 4 { return .None }
+    let b0 = blob[at].to_u32()
+    let b1 = blob[at + 1].to_u32()
+    let b2 = blob[at + 2].to_u32()
+    let b3 = blob[at + 3].to_u32()
+    at += 4
+    .Some((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+}
+
+priv fn read_ssh_string(blob: [u8], mut at: u64) -> Option<Vec<u8>> {
+    let len = (read_u32_be(blob, mut at)?).to_u64()
+    if at > blob.len() || blob.len() - at < len { return .None }
+    let out: Vec<u8> = []
+    for i in 0..len {
+        out.push(blob[at + i])
+    }
+    at += len
+    .Some(out)
+}
+
+priv fn bytes_equal_str(blob: [u8], start: u64, text: str) -> bool {
+    if start > blob.len() || blob.len() - start < text.len() { return false }
+    for i in 0..text.len() {
+        if blob[start + i] != text.byte(i) { return false }
+    }
+    true
+}
+
+priv fn slice_eq_str(blob: [u8], text: str) -> bool {
+    blob.len() == text.len() && bytes_equal_str(blob, 0, text)
+}
+
+priv fn is_base64_char(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '+' || c == '/' || c == '='
+}
+
+priv fn decode_strict_base64(text: str) -> Option<Vec<u8>> {
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok()?
+    if std.enc.base64_str(bytes, .Standard) != text { return .None }
+    .Some(bytes)
+}
+
+priv fn bad_key(what: str) -> Trouble {
+    Trouble { what: what.clone(), next: "Check the release public key. Nothing was changed." }
+}
+
+priv fn bad_signature(what: str) -> Trouble {
+    Trouble { what: what.clone(), next: "Nothing was changed." }
+}
