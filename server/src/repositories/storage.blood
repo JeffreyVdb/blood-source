@@ -164,3 +164,13 @@ pub fn borrower(l: bs.store.Layout, except: str) -> Option<str> needs { std.sys.
     }
     .None
 }
+
+/// Only after the server has checked every object and ref. The staging
+/// row owns the key until the transaction that publishes the repository.
+pub fn install_import(l: bs.store.Layout, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !bs.store.is_storage_key(key) { fail std.sys.io(.Invalid, l.tmp) }
+    let from = std.path.join(l.tmp, "$key.git")
+    sync_tree(from)?
+    put_in_place(l, from, l.repository(key))?
+    sync_dir(l.tmp)?
+}

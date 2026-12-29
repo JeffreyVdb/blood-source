@@ -152,9 +152,6 @@ priv fn parcel_of(c: Context, event: str, ref: Option<str>, fields: [(str, str)]
 
 // Accounts and repositories.
 
-@derive(sql.Row)
-priv struct NameRow { name: str, is_deleted: bool }
-
 /// An account as everybody may see it. Of one that not everybody may see, only the name, which the address
 /// of the repository says too. One that is gone is a ghost.
 priv fn person(site: str, id: Option<i64>) -> bs.web.UserShape needs { sql.Db, bs.accounts.Accounts } fails { bs.work.Failure } {
@@ -166,9 +163,8 @@ priv fn person(site: str, id: Option<i64>) -> bs.web.UserShape needs { sql.Db, b
             .Err(.Database(e)) => fail bs.work.Failure.Database(e),
             .Err(_) => (),
         }
-        if bs.work.first<NameRow>(sql"SELECT name, deleted_at IS NOT NULL AS is_deleted FROM accounts WHERE id = $some")? is .Some(row) && !row.is_deleted {
-            number = some
-            name = row.name.clone()
+        if bs.work.first<bs.accounts.Account>(sql"SELECT * FROM ${bs.accounts.authors()} p WHERE p.id=$some")? is .Some(a) {
+            return bs.web.user_shape(a, "", site)
         }
     }
     bs.web.user_shape(bs.accounts.Account {
@@ -444,7 +440,7 @@ priv struct StatusRow { id: i64, description: str, target_url: str, created_at: 
 priv fn status_of(c: Context, dir: str) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
     let d = c.detail.clone()
     let (commit, context, state): (str, str, str) = (d.commit ?? "", d.context ?? "", d.state ?? "")
-    let row = bs.work.first<StatusRow>(sql"SELECT id, description, target_url, created_at FROM commit_statuses WHERE repository_id = ${c.repository.id}
+    let row = bs.work.first<StatusRow>(sql"SELECT id, description, target_url, created_at FROM commit_statuses WHERE historical=0 AND repository_id = ${c.repository.id}
         AND commit_id = $commit AND context = $context AND state = $state AND created_at <= ${c.event.happened_at} ORDER BY id DESC LIMIT 1")?
     // Only the last ones of a context are kept.
     let .Some(s) = row else { return [] }

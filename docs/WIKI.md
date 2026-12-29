@@ -118,3 +118,10 @@ Measured on 2026-12-28 on an Intel Core i9-14900KF with other work beside it, re
 ## What was tested
 
 `tests/wiki/run.py` checks who can read and write a wiki through Git over HTTP and SSH and through the API. `tests/web/daily.mjs` creates a page in the browser. `tests/wiki/kills.py` interrupts the server and Git while the first page is saved and while the wiki is deleted. It checks the recovered pages, refs, history and deliveries. `tests/wiki/full_disk.py` checks recovery when the disk fills up.
+
+## Import
+
+[`import apply`](IMPORT.md) verifies the old wiki as a separate bare Git
+tree and reads its branch from HEAD. It publishes the wiki, parent and LFS
+links in the same transaction. The old wiki needs the same object format
+as its parent. A verification failure leaves both unpublished.

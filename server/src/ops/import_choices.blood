@@ -1,0 +1,275 @@
+/// The facts and the decisions a person reviews before applying the plan.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct ImportChoices {
+    pub accept_losses: bool = false,
+    pub anonymous: bool = false,
+    pub with_rights: bool = false,
+    pub join: Vec<str> = [],
+    pub owner: Vec<str> = [],
+    pub rename: Vec<str> = [],
+    pub only: Vec<str> = [],
+    pub skip: Vec<str> = [],
+    pub public: Vec<str> = [],
+}
+
+@derive(std.Json, sql.Row)
+pub struct OldTeam { pub id: i64, pub org: i64, pub name: str, pub description: str, pub owners: bool, pub covers_all: bool }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct OldUnit { pub org: i64, pub team: i64, pub part: i64, pub level: i64 }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct OldGrant { pub team: i64, pub person: i64, pub level: i64 }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct OldMember { pub org: i64, pub team: i64, pub person: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct OldAlias { pub owner: i64, pub name: str, pub target: i64 }
+
+@derive(std.Json, sql.Row)
+pub struct OldSecret { pub owner: i64, pub project: i64, pub name: str }
+
+@derive(std.Json, sql.Row)
+pub struct OldTip { pub oid: str }
+
+@derive(std.Json, sql.Row)
+pub struct OldLarge { pub oid: str, pub size: i64 }
+
+@derive(std.Json)
+pub struct Roster {
+    pub marks: str = "",
+    pub teams: Vec<OldTeam> = [],
+    pub members: Vec<OldMember> = [],
+    pub units: Vec<OldUnit> = [],
+    pub redirects: Vec<OldAlias> = [],
+    pub secrets: Vec<OldSecret> = [],
+}
+
+@derive(std.Json)
+pub struct Applied {
+    pub source: str = "",
+    pub copied: u64 = 0,
+    pub unchanged: u64 = 0,
+    pub skipped: u64 = 0,
+    pub losses: Vec<str> = [],
+    pub problems: Vec<str> = [],
+}
+
+priv fn fingerprint(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+
+/// The same installation can be mounted under different names. Do not use
+/// credentials, addresses, a host name or the path to tell installations apart.
+priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
+    let roster = Roster {}
+    if !plan.accounts.is_empty() {
+        let first = plan.accounts[0]
+        if first.created > 0 && first.id > 0 {
+            let product = if plan.source.starts_with("Forgejo") { "forgejo" } else { "gitea" }
+            let marks = product.clone()
+            for a in plan.accounts {
+                marks.push("/${a.id}-${a.created}")
+                if a.id != first.id { break }
+            }
+            roster.marks = fingerprint(marks)
+        }
+    }
+    roster.teams = sql"SELECT id, org_id AS org, substr(name,1,101) AS name, coalesce(substr(description,1,2001),'') AS description
+        ,CASE WHEN authorize=4 OR lower(name)='owners' THEN 1 ELSE 0 END AS owners,includes_all_repositories AS covers_all
+        FROM team ORDER BY id LIMIT 10001".query_as<OldTeam>()?
+    roster.units = sql"SELECT org_id AS org,team_id AS team,type AS part,access_mode AS level FROM team_unit ORDER BY 1,2,3,4 LIMIT 40001".query_as<OldUnit>()?
+    if roster.units.len() > 40000 { fail sql.Error.Internal }
+    roster.members = sql"SELECT org_id AS org, 0 AS team, uid AS person FROM org_user
+        UNION ALL SELECT org_id,team_id,uid FROM team_user ORDER BY 1,2,3 LIMIT 20001".query_as<OldMember>()?
+    roster.redirects = sql"SELECT 0 AS owner,substr(lower_name,1,101) AS name,redirect_user_id AS target FROM user_redirect
+        UNION ALL SELECT owner_id,substr(lower_name,1,101),redirect_repo_id FROM repo_redirect ORDER BY 1,2,3 LIMIT 10001".query_as<OldAlias>()?
+    roster.secrets = sql"SELECT owner_id AS owner,repo_id AS project,substr(name,1,257) AS name FROM secret ORDER BY 1,2,3 LIMIT 10001".query_as<OldSecret>()?
+    if roster.teams.len() > 10000 || roster.members.len() > 20000 || roster.redirects.len() > 10000 || roster.secrets.len() > 10000 {
+        fail sql.Error.Internal
+    }
+    plan.roster = roster
+    let forgejo = plan.source.starts_with("Forgejo")
+    let rights = if forgejo { sql"default_permissions=0" } else { sql"anonymous_access_mode=0 AND everyone_access_mode=0" }
+    let total: u64 = 0
+    for i in 0..plan.repositories.len() {
+        let id = plan.repositories[i].id
+        let code = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=1 AND ${rights}".scalar<i64>()?
+        let wiki = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5 AND ${rights}".scalar<i64>()?
+        let visible = sql"SELECT count(DISTINCT type) FROM repo_unit WHERE repo_id=$id AND type IN (2,3) AND ${rights}".scalar<i64>()?
+        // Missing and duplicate units cannot establish public access either.
+        let parts = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (1,2,3,5)".scalar<i64>()?
+        let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
+        // The bare wiki can still be there when the owner switched the unit off.
+        plan.repositories[i].wiki_off = wiki_units != 1
+        if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
+        let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
+        plan.repositories[i].board_off = board != 1
+        if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
+            plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
+        }
+        if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
+        if sql"SELECT count(*) FROM pull_request WHERE base_repo_id=$id".scalar<i64>()? > 10000 {
+            plan.repositories[i].decision = "More than 10,000 merge requests"
+            import_problem(mut plan, "${plan.repositories[i].name}: more than 10,000 merge requests.")
+            continue
+        }
+        let tips = sql"SELECT CASE WHEN typeof(v.commit_id)='text' THEN substr(v.commit_id,1,65) ELSE '' END AS oid
+                FROM review v JOIN issue i ON v.issue_id=i.id WHERE i.repo_id=$id AND v.commit_id!=''
+            UNION SELECT CASE WHEN typeof(p.merge_base)='text' THEN substr(p.merge_base,1,65) ELSE '' END
+                FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merge_base!=''
+            UNION SELECT CASE WHEN typeof(p.merged_commit_id)='text' THEN substr(p.merged_commit_id,1,65) ELSE '' END
+                FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merged_commit_id!=''
+            ORDER BY 1 LIMIT 10001".query_as<OldTip>()?
+        let files = sql"SELECT CASE WHEN typeof(oid)='text' AND length(cast(oid AS blob))=64 AND instr(oid,char(0))=0
+            AND oid NOT GLOB '*[^0-9a-f]*' THEN oid ELSE '' END AS oid, CASE WHEN typeof(size)='integer' THEN size ELSE -1 END AS size
+            FROM lfs_meta_object WHERE repository_id=$id ORDER BY oid,size LIMIT 10001".query_as<OldLarge>()?
+        let grants = sql"SELECT 0 AS team,user_id AS person,mode AS level FROM collaboration WHERE repo_id=$id
+            UNION SELECT team_id,0,0 FROM team_repo WHERE repo_id=$id AND org_id=${plan.repositories[i].owner} ORDER BY 1,2,3 LIMIT 10001".query_as<OldGrant>()?
+        if grants.len()>10000 { fail sql.Error.Internal }
+        total += tips.len() + files.len() + grants.len()
+        plan.repositories[i].grants = grants
+        if total > 100000 || tips.len() > 10000 || files.len() > 10000 { fail sql.Error.Internal }
+        let hash = bs.vcs.hash_named(plan.repositories[i].format) ?? fail sql.Error.Internal
+        tips.retain({ t => oid_for(t.oid, hash) })
+        plan.repositories[i].keep = tips
+        plan.repositories[i].files = files
+    }
+}
+
+priv fn evidence(plan: ImportPlan) -> str {
+    fingerprint(std.text.join([std.json.encode(plan.choices), std.json.encode(plan.roster), std.json.encode(plan.accounts),
+        std.json.encode(plan.repositories), plan.visibility.clone(), plan.source.clone()], "\n"))
+}
+
+priv fn mapping(pairs: Vec<str>, valid: std.Set<str>) -> std.Map<str, str> fails { Error } {
+    let found: std.Map<str, str> = std.Map.new()
+    for pair in pairs {
+        let parts = pair.split("=")
+        if parts.len() != 2 || parts[1] == "" || !valid.contains(parts[0]) || found.contains(parts[0]) {
+            fail import_error("Use one OLD=NEW for each known source name.")
+        }
+        found.insert(parts[0].clone(), parts[1].clone())
+    }
+    found
+}
+
+priv fn choose(mut plan: ImportPlan) fails { Error } {
+    let names: std.Set<str> = std.Set.new()
+    let projects: std.Set<str> = std.Set.new()
+    for a in plan.accounts { names.insert(a.name.clone()) }
+    let joins = mapping(plan.choices.join, names)?
+    let owners = mapping(plan.choices.owner, names)?
+    for r in plan.repositories {
+        names.insert(r.name.clone())
+        projects.insert(r.name.clone())
+    }
+    let renames = mapping(plan.choices.rename, names)?
+    for group in [plan.choices.only.clone(), plan.choices.skip.clone(), plan.choices.public.clone()] {
+        for name in group { if !projects.contains(name) { fail import_error("Use the original OWNER/REPO in repository choices.") } }
+    }
+    let blocked = review_roster(mut plan)
+    let assigned: std.Set<i64> = std.Set.new()
+    for i in 0..plan.accounts.len() {
+        let a = plan.accounts[i].clone()
+        a.target = renames.lookup(a.name) ?? a.name.clone()
+        a.join = joins.lookup(a.name) ?? ""
+        a.owner = owners.lookup(a.name) ?? a.join.clone()
+        for name in [a.join.clone(), a.owner.clone(), a.target.clone()] {
+            if name != "" && (try bs.names.check_account(name)).is_err() { fail import_error("Choose a valid local account name.") }
+        }
+        if a.join != "" {
+            if a.kind != "person" || renames.contains(a.name) { fail import_error("Join only people, without renaming them.") }
+            a.decision = "Join to ${a.join}"
+        }
+        if blocked.contains(a.id) && !plan.choices.accept_losses {
+            a.owner = ""
+            a.decision = "Leave out until --accept-losses is given"
+            import_problem(mut plan, "${a.name}: check the reported texts before importing the organisation.")
+        } else if a.owner != "" {
+            assigned.insert(a.id)
+            a.decision.push(". Owner: ${a.owner}")
+        } else if a.kind == "organisation" { a.decision = "Leave out until --owner is given" }
+        plan.accounts[i] = a
+    }
+    for i in 0..plan.repositories.len() {
+        let r = plan.repositories[i].clone()
+        let parts = r.name.split("/")
+        if parts.len() != 2 { continue }
+        r.target = renames.lookup(r.name) ?? parts[1].clone()
+        if renames.contains(r.name) && (try bs.names.check_repository(r.target)).is_err() { fail import_error("Choose a valid local repository name.") }
+        if (try bs.accounts.check_text(.Description, r.description, 2000)).is_err() {
+            plan.losses.push("${r.name}: invalid or overlong repository description.")
+            r.description = ""
+            if !plan.choices.accept_losses {
+                r.decision = "Review the description or use --accept-losses"
+                import_problem(mut plan, "${r.name}: ${r.decision}.")
+            }
+        }
+        let requested = plan.choices.public.contains(r.name)
+        if requested && !r.allowed_public { fail import_error("A requested public repository has private or uncertain access.") }
+        r.private = !requested
+        if plan.choices.skip.contains(r.name) || (!plan.choices.only.is_empty() && !plan.choices.only.contains(r.name)) {
+            r.decision = "Skip by request"
+        } else if r.decision == "Copy" {
+            if !plan.choices.accept_losses && !r.discussion.losses.is_empty() {
+                r.decision = "Review the losses or use --accept-losses"
+                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} discussion entries need attention.")
+            } else if !assigned.contains(r.owner) { r.decision = "Leave out until --owner or --join is given" }
+            else { r.selected = true }
+        }
+        plan.repositories[i] = r
+    }
+    filter_redirects(mut plan)
+    choose_rights(mut plan)
+}
+
+priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
+    let owners: std.Map<i64, i64> = std.Map.new()
+    let supported = sql"SELECT count(*) FROM sqlite_schema WHERE name='import_sources'".scalar<i64>()? == 1
+    let source = if supported {
+        sql"SELECT id FROM import_sources WHERE marks=${plan.roster.marks}".scalar_opt<str>()? ?? ""
+    } else { "" }
+    for i in 0..plan.accounts.len() {
+        let a = plan.accounts[i].clone()
+        let key = bs.names.key(a.target)
+        for (person, joining) in [(a.join.clone(), true), (a.owner.clone(), false)] {
+            if person == "" { continue }
+            let name = bs.names.key(person)
+            let id = sql"SELECT id FROM accounts WHERE kind='person' AND name_key=$name AND disabled_at IS NULL AND deleted_at IS NULL".scalar_opt<i64>()? ?? 0
+            if id == 0 { import_problem(mut plan, "No active person for ${a.name}: $person.") }
+            if joining { a.joined_id = id } else { a.owner_id = id }
+        }
+        if a.kind == "person" { owners.insert(a.id, a.owner_id) }
+        else if source != "" {
+            let org = sql"SELECT owner_id FROM import_accounts WHERE source=$source AND old_id=${a.id} AND owner_id IS NOT NULL".scalar_opt<i64>()?
+            if org is .Some(id) { owners.insert(a.id, id) }
+        }
+        let known = source != "" && sql"SELECT count(*) FROM import_accounts WHERE source=$source AND old_id=${a.id}".scalar<i64>()? == 1
+        if !known && a.join == "" && sql"SELECT (SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL)
+            + (SELECT count(*) FROM account_redirects WHERE name_key=$key)".scalar<i64>()? > 0 {
+            a.decision = if a.kind == "person" { "Taken. Join explicitly or rename" } else { "Taken. Choose another name" }
+            import_problem(mut plan, "Account name taken: ${a.target}")
+        }
+        plan.accounts[i] = a
+    }
+    if supported {
+        for alias in plan.roster.redirects {
+            let id = if alias.owner == 0 { 0i64 } else { owners.lookup(alias.owner) ?? continue }
+            if alias_taken(id, bs.names.key(alias.name), source)? { plan.losses.push(alias_loss(alias)) }
+        }
+    }
+    for i in 0..plan.repositories.len() {
+        let r = plan.repositories[i].clone()
+        let id = owners.lookup(r.owner) ?? 0
+        let name = bs.names.key(r.target)
+        if source != "" && sql"SELECT count(*) FROM import_repositories WHERE source=$source AND old_id=${r.id}".scalar<i64>()? > 0 { continue }
+        if id > 0 && sql"SELECT (SELECT count(*) FROM repositories WHERE owner_id=$id AND name_key=$name AND deleted_at IS NULL)
+            + (SELECT count(*) FROM repository_redirects WHERE owner_id=$id AND name_key=$name)".scalar<i64>()? > 0 {
+            plan.repositories[i].decision = "Taken. Leave unchanged"
+            plan.repositories[i].selected = false
+            import_problem(mut plan, "Repository name taken: ${r.name}")
+        }
+    }
+}

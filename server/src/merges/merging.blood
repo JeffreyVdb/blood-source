@@ -133,7 +133,7 @@ priv fn open_checks(m: MergeRequest) -> i64 needs { sql.Db } fails { bs.work.Fai
     for one in bs.statuses.latest(m.repository_id, m.head_commit)? { if one.state is "pending" | "error" | "failure" { n += 1 } }
     if n == 0 && bs.statuses.latest(m.repository_id, m.head_commit)?.is_empty() {
         n = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM timeline t JOIN commit_statuses s ON s.commit_id = t.detail ->> 'old'
-            WHERE t.issue_id = ${m.id} AND t.kind = 'pushed' AND s.repository_id = ${m.repository_id})")?
+            WHERE s.historical=0 AND t.issue_id = ${m.id} AND t.kind = 'pushed' AND s.repository_id = ${m.repository_id})")?
     }
     // Runs that wait for approval, or of which not every job is known yet, and those that may still come.
     if n == 0 { n = bs.actions.open_runs(m.repository_id, m.head_commit)? }

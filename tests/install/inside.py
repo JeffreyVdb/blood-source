@@ -454,12 +454,15 @@ def merging_and_webhooks_work(world):
 
     # Beside main, because the world knows where that has to be.
     ask("branches", {"new_branch_name": "release", "old_ref_name": "main"})
-    ask("contents/merged.txt", {"content": "bWVyZ2VkCg==", "message": "Add a file", "branch": "release", "new_branch": "topic"})
+    ask("contents/docs/merged.txt", {"content": "bWVyZ2VkCg==", "message": "Add a file", "branch": "release", "new_branch": "topic"})
     issue = ask("issues", {"title": "A file is missing"})["number"]
     number = ask("pulls", {"head": "topic", "base": "release", "title": "Add a file", "body": f"Closes #{issue}"})["number"]
     ask(f"pulls/{number}/merge", {"Do": "merge"})
-    status, text = served("/api/v1/repos/ada/engine/raw/merged.txt?ref=release", world.tokens["ada"])
+    status, text = served("/api/v1/repos/ada/engine/raw/docs/merged.txt?ref=release", world.tokens["ada"])
     assert (status, text) == (200, "merged\n"), (status, text)
+    # A directory with who last changed what: Git 2.52 of Enterprise Linux cannot be asked like others.
+    status, text = served("/api/v1/repos/ada/engine/contents/docs?ref=release", world.tokens["ada"])
+    assert status == 200 and [e["path"] for e in json.loads(text)] == ["docs/merged.txt"], (status, text)
     secret = "a secret of a webhook"
     ask("hooks", {"type": "forgejo", "active": False, "events": ["push"], "config": {"url": "https://example.org/hook", "content_type": "json", "secret": secret}})
     key = DATA / "secret-key"

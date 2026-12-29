@@ -1,0 +1,144 @@
+/// Only objects and checked ref files enter the fresh bare repository.
+namespace bs.ops
+
+priv struct IncomingGit { refs: Vec<str> = [], packs: Vec<str> = [], head: str = "" }
+
+priv fn allowed_ref(name: str) -> bool {
+    !name.starts_with("refs/blood-source/") && name != "refs/blood-source" && bs.vcs.RefName.parse(name) is .Some && name.split("/").len() <= 48
+}
+
+priv fn oid_for(text: str, hash: bs.vcs.HashKind) -> bool {
+    let .Some(id) = bs.vcs.ObjectId.parse(text) else { return false }
+    id.hash() == hash && id.hex() == text
+}
+
+priv fn allowed_object(path: str, hash: bs.vcs.HashKind) -> bool {
+    let parts = path.split("/")
+    if parts.len() != 3 || parts[0] != "objects" { return false }
+    let name = parts[2]
+    if parts[1] == "pack" {
+        if name.len() < 11 || !name.starts_with("pack-") || !name.ends_with(".pack") { return false }
+        return oid_for(name[5..name.len() - 5], hash) // slice: both delimiters are ASCII
+    }
+    parts[1].len() == 2 && oid_for("${parts[1]}${parts[2]}", hash)
+}
+
+priv fn import_parents(root: str, part: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = part.split("/")
+    let dir = root.clone()
+    for i in 0..parts.len() - 1 {
+        dir = std.path.join(dir, parts[i])
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)? }
+    }
+}
+
+priv fn receive_git(s: bs.link.Stream, l: bs.store.Layout, repo: bs.vcs.Repository, hash: bs.vcs.HashKind, expected: str) -> IncomingGit needs {
+    Receiver,
+} fails { bs.link.NotNow } {
+    let incoming = IncomingGit {}
+    let seen: std.Set<str> = std.Set.new()
+    let digest = std.crypto.Sha256.new()
+    let names = IMPORT_MESSAGE
+    let room = IMPORT_MAX
+    let buf = std.bytes.Bytes.with_capacity(IMPORT_CHUNK)
+    loop {
+        let line = note_from(s, 8192)? ?? fail bad_input()
+        if line == "" { break }
+        let part = std.json.decode<Piece>(line) catch { _ => fail bad_input() }
+        let name = part.name.clone()
+        if name.len() >= names || !seen.insert(name.clone()) || seen.len() > 100000 || part.size > room { fail bad_input() }
+        names -= name.len() + 1
+        room -= part.size
+        digest.update(std.bytes.of_str("$line\n"))
+        if name == "HEAD" {
+            if part.size > 1100 { fail bad_input() }
+            let left = part.size
+            let bytes = std.bytes.Bytes.new()
+            while left > 0 {
+                left -= take_chunk(s, mut buf, left)?
+                digest.update(buf)
+                bytes.push_bytes(buf)
+            }
+            incoming.head = std.bytes.to_str(bytes) catch { _ => fail bad_input() }
+            continue
+        }
+        if name == "packed-refs" || allowed_ref(name) {
+            if part.size > IMPORT_MESSAGE || (name != "packed-refs" && part.size > 1100) { fail bad_input() }
+            incoming.refs.push(name.clone())
+        } else if allowed_object(name, hash) {
+            if name.starts_with("objects/pack/") { incoming.packs.push(name.split("/")[2].clone()) }
+        } else { fail bad_input() }
+        let no_space = decline("Cannot write the staging repository. Check the source and available space.")
+        let space = Spaces.of(l.tmp) catch { _ => fail no_space }
+        if part.size > std.u64.saturating_sub(space.free, bs.large.Traffic.limits().keep_free) { fail no_space }
+        import_parents(repo.dir, name) catch { _ => fail no_space }
+        let path = std.path.OsPath.from_str("${repo.dir}/$name")
+        let fd = std.sys.Fs.open_mode_os(path, .CreateNew, PRIVATE_FILE) catch { _ => fail no_space }
+        defer std.sys.Fs.close_quiet(move fd)
+        let left = part.size
+        while left > 0 {
+            left -= take_chunk(s, mut buf, left)?
+            digest.update(buf)
+            if left / 16777216 != (left + buf.len()) / 16777216 {
+                let more = Spaces.of(l.tmp) catch { _ => fail no_space }
+                if left + buf.len() > std.u64.saturating_sub(more.free, bs.large.Traffic.limits().keep_free) { fail no_space }
+            }
+            std.sys.Fs.write_all(fd, buf) catch { _ => fail no_space }
+        }
+    }
+    if std.enc.hex_str(digest.finish()) != expected { fail bad_input() }
+    incoming
+}
+
+priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash: bs.vcs.HashKind, keep: Vec<OldTip>, mut absent: Vec<str>) -> str needs {
+    Receiver,
+} fails { bs.link.NotNow, bs.vcs.Error, std.sys.IoError, std.Malformed } {
+    if git.head.trim() != "ref: refs/heads/$branch" { fail bad_input() }
+    for name in git.refs {
+        let text = std.sys.Fs.read_text("${repo.dir}/$name")?
+        if name == "packed-refs" {
+            for line in text.lines() {
+                if line == "" || line.starts_with("#") { continue }
+                if line.starts_with("^") {
+                    if !oid_for(line[1..], hash) { fail bad_input() } // slice: begins with ASCII ^
+                    continue
+                }
+                let pair = line.split(" ")
+                if pair.len() != 2 || !allowed_ref(pair[1]) || !oid_for(pair[0], hash) { fail bad_input() }
+            }
+        } else if text.starts_with("ref: ") {
+            if !allowed_ref(text[5..].trim()) { fail bad_input() } // slice: prefix is ASCII
+        } else if !oid_for(text.trim(), hash) { fail bad_input() }
+    }
+    for pack in git.packs {
+        let fd = std.sys.Fs.open("${repo.dir}/objects/pack/$pack", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let header = std.bytes.Bytes.with_capacity(12)
+        while header.len() < 12 {
+            if std.sys.Fs.read_at(fd, header.len(), 12 - header.len(), mut header)? == 0 { fail bad_input() }
+        }
+        // The pack header gives an unsigned 32-bit count. Include the
+        // fan-out, both hashes, CRCs, 64-bit offsets and a reverse index.
+        let objects = std.bytes.load_u32_be(header.view_of(), 8).to_u64()
+        let most = 65536 + objects * 56
+        let space = Spaces.of(repo.dir)?
+        if most > std.u64.saturating_sub(space.free, bs.large.Traffic.limits().keep_free) {
+            fail decline("Not enough space for the pack index above the free space reserve.")
+        }
+        bs.vcs.import_index(repo, pack, most)?
+    }
+    let seen: std.Set<str> = std.Set.new()
+    let commits: Vec<str> = []
+    for tip in keep {
+        if !oid_for(tip.oid, hash) { fail bad_input() }
+        if seen.insert(tip.oid.clone()) { commits.push(tip.oid.clone()) }
+    }
+    let found = bs.vcs.recorded_commits(repo, commits)?
+    for oid in commits {
+        if !found.contains(oid) { absent.push(oid.clone()); continue }
+        let part = "refs/blood-source/import/$oid"
+        import_parents(repo.dir, part)?
+        write_file("${repo.dir}/$part", "$oid\n")?
+    }
+    bs.vcs.import_check(repo)?
+}

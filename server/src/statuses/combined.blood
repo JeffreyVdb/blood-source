@@ -18,7 +18,7 @@ pub struct Status {
 pub fn latest(repository: i64, commit: str) -> Vec<Status> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.all<Status>(sql"SELECT id, context, state, description, target_url, creator_id, created_at FROM commit_statuses s
         WHERE repository_id = $repository AND commit_id = $commit
-            AND id = (SELECT max(l.id) FROM commit_statuses l WHERE l.repository_id = s.repository_id AND l.commit_id = s.commit_id AND l.context = s.context)
+            AND id = (SELECT max(l.id) FROM commit_statuses l WHERE l.historical=0 AND l.repository_id = s.repository_id AND l.commit_id = s.commit_id AND l.context = s.context)
         ORDER BY context")?
 }
 

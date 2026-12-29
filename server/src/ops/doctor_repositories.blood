@@ -11,6 +11,7 @@ priv struct Known {
     deleted: std.Set<i64>,
     /// Directories that the server is about to remove.
     purges: std.Set<str>,
+    staging: Vec<str> = [],
     /// Repositories with pushes that did not end.
     open: Vec<i64>,
     failing: Vec<Failing>,
@@ -52,6 +53,12 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
                 .query_as<KnownRepository>()?
             for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
             for k in sql"SELECT storage_key FROM purges".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
+            if version >= 60 {
+                for k in sql"SELECT storage_key FROM import_staging".query_as<Key>()? {
+                    out.staging.push(k.storage_key.clone())
+                    out.purges.insert(k.storage_key.clone())
+                }
+            }
             for n in sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open'".query_as<Number>()? { out.open.push(n.id) }
             out.failing = sql"SELECT a.name AS owner, r.name, m.failures, m.last_error FROM maintenance m JOIN repositories r ON r.id = m.repository_id
                 JOIN accounts a ON a.id = r.owner_id WHERE m.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
@@ -93,6 +100,14 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
             wrong.stray.retain({ m => still.stray.contains(m) })
         }
         let out = tell_misplaced(wrong, running)
+        if !known.staging.is_empty() && (try lock_import(l)) is .Ok(fd) {
+            defer std.sys.Fs.close_quiet(move fd)
+            let current = read_known(l.database) catch { csqlite.Failure { .. } => return out }
+            for key in current.staging {
+                out.push(problem(name, "An unfinished import still holds ${bs.system.quoted(key)}.",
+                    "Check disk space and permissions. The server retries during cleanup and at startup."))
+            }
+        }
         out.append_move(check_modes(l, known)?)
         out.append_move(check_locks(l, known, running)?)
         out.append_move(check_settings(l, known))
@@ -364,9 +379,10 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
         let now = bs.vcs.VersionControl.all_refs(repo)?.targets
         // One that belongs to no merge request any more is in nobody's way.
         let heads: std.Set<str> = std.Set.new()
-        for k in table { if k.name.starts_with(HEADS_OF_MERGES) || k.name.starts_with(ALL_HEADS_OF_MERGES) { heads.insert(k.name.clone()) } }
+        let held = [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES, "refs/blood-source/import/"]
+        for k in table { if held.any({ prefix => k.name.starts_with(prefix) }) { heads.insert(k.name.clone()) } }
         if !heads.is_empty() {
-            for prefix in [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES] {
+            for prefix in held {
                 for r in bs.vcs.VersionControl.list_refs(repo, bs.vcs.RefQuery { prefix: prefix.clone(), limit: 1_000_000 })?.refs {
                     if heads.contains(r.name.full()) { now.insert(r.name.full(), r.target.hex()) }
                 }

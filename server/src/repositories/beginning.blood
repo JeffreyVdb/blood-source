@@ -40,6 +40,8 @@ pub enum Unusable {
     TooLong { path: str, most: u64 },
     /// More files than one can look through, or fill in.
     TooManyFiles { most: u64 },
+    /// Filling in paths would change too many directories.
+    TooManyDirectories { most: u64 },
     /// More distinct pointers than can be carried over.
     TooManyPointers,
     /// Comparing all paths with all patterns takes more steps than this.
@@ -54,6 +56,7 @@ pub fn Unusable.code(u: Unusable) -> bs.errors.Code {
         .TooManyPatterns => .TooMany { what: .TemplatePatterns, most: bs.starters.MOST_PATTERNS },
         .TooLong { path, most } => .TemplateFileLong { path: bs.system.shortened(path, 200), most },
         .TooManyFiles { most } => .TooMany { what: .TemplateFiles, most },
+        .TooManyDirectories { most } => .TooManyDirectories { most },
         .TooManyPointers => .TooMany { what: .TemplatePointers, most: MOST_POINTERS },
         .TooManySteps { most } => .TooMany { what: .TemplateSteps, most },
         .BadPath { path } => .TemplatePath { path: bs.system.shortened(path, 200) },
@@ -98,6 +101,7 @@ needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fai
         let made = bs.vcs.VersionControl.begin_from(source, r.target, made_in, new, first) catch {
             bs.vcs.EditProblem.Exists { path } | bs.vcs.EditProblem.Missing { path } | bs.vcs.EditProblem.Changed { path }
             | bs.vcs.EditProblem.NotAFile { path } | bs.vcs.EditProblem.BadPath { path } => fail Unusable.BadPath { path: path.lossy() },
+            bs.vcs.EditProblem.TooManyDirectories { most } => fail Unusable.TooManyDirectories { most },
             bs.vcs.EditProblem.NothingChanged => fail CopyFailed.Broken { reason: "Git made no commit." },
             e => fail from_git(e),
         }

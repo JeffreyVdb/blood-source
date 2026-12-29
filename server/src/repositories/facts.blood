@@ -55,7 +55,7 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
             pm.role AS person_role, pc.permission AS person_given, ${bs.access.team_rights_column(person)} AS person_teams,
             EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = COALESCE(r.wiki_of, r.id)) AS in_token,
             COALESCE(r.wiki_of, r.id) = $of_job AS in_job, r.wiki_of,
-            r.has_code, r.has_actions, COALESCE(s.has_issues, 1) AS has_issues,
+            r.has_code, r.import_hold = 0 AND r.has_actions = 1 AS has_actions, COALESCE(s.has_issues, 1) AS has_issues,
             EXISTS (SELECT 1 FROM trackers x WHERE x.repository_id = r.id AND x.is_on = 1) AS uses_tracker,
             COALESCE(s.has_merge_requests, 1) AS has_merge_requests, COALESCE(s.has_releases, 1) AS has_releases, COALESCE(s.has_board, 1) AS has_board,
             COALESCE(s.has_wiki, 1) AS wiki_on,

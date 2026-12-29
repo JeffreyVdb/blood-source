@@ -11,6 +11,7 @@ namespace csqlite
 
 /// The calls into `native/csqlite.c`. Only this package uses them.
 pub shareable extern service Sys {
+    priv fn csq_bound_heap(bytes: i64) -> i32 = "csq_bound_heap";
     priv fn csq_version() -> i32 = "csq_version";
     priv fn csq_last_error(mut out: [i64], mut text: [u8]) -> i64 = "csq_last_error";
     priv fn csq_open(path: [u8], mode: i32, readers: u32, wait_ms: u32, cache: u32, mut handle: u64) -> i32 = "csq_open";
@@ -31,6 +32,9 @@ pub shareable extern service Sys {
     priv fn csq_backup(from: [u8], to: [u8], busy_ms: u32) -> i32 = "csq_backup";
     priv fn csq_check(path: [u8], busy_ms: u32, mut reply: u64, mut reply_len: u64) -> i32 = "csq_check";
 }
+
+/// A hard limit for SQLite in a standalone command. Fails if SQLite is already running.
+pub fn bound_heap(bytes: i64) -> bool needs { Sys } { Sys.csq_bound_heap(bytes) == 1 }
 
 /// SQLite's version as one number, such as 3055000 for 3.55.0.
 pub fn version() -> i32 needs { Sys } { Sys.csq_version() }

@@ -25,7 +25,7 @@ priv fn samples() -> Vec<Code> {
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchPage, .WikiBranchOff, .PageExists, .BadPageTitle, .LongPageTitle, .ReservedPageTitle, .PageTooLarge { most: 1_048_576 }, .BadWikiAddress { most: 1024 },
-        .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
+        .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount, .TooManyDirectories { most: 4096 },
         .TooManyBlobs, .TooLargeForJson, .NoPreview, .NotAPicture, .TooLargePicture { most: 10_000_000 }, .AgentPicture,
         .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
         .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },

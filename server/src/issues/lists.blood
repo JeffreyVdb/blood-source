@@ -50,12 +50,14 @@ priv fn matching(who: bs.access.Subject, f: Filter) -> (sql.Query, Vec<sql.Query
     all.push(sql"i.deleted_at IS NULL")
     if f.since is .Some(at) { all.push(sql"i.updated_at >= $at") }
     if f.before is .Some(at) { all.push(sql"i.updated_at <= $at") }
-    if f.author is .Some(id) { all.push(sql"i.author_id = $id") }
-    if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id = $id)") }
-    if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id = $id)") }
+    if f.author is .Some(id) {
+        all.push(sql"i.author_id IN ${bs.accounts.author_ids(sql"$id")}")
+    }
+    if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id IN ${bs.accounts.author_ids(sql"$id")})") }
+    if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id IN ${bs.accounts.author_ids(sql"$id")})") }
     if f.reviewer is .Some(id) {
         // A review that is not sent yet is nobody else's business.
-        all.push(sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id = $id AND v.state <> 'pending')")
+        all.push(sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id IN ${bs.accounts.author_ids(sql"$id")} AND v.state <> 'pending')")
     }
     for id in f.with_labels { all.push(sql"EXISTS (SELECT 1 FROM issue_labels l WHERE l.issue_id = i.id AND l.label_id = $id)") }
     if f.in_milestone is .Some(id) { all.push(sql"i.milestone_id = $id") }

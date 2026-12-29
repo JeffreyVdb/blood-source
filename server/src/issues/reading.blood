@@ -197,8 +197,7 @@ pub fn visible_among(who: bs.access.Subject, ids: Vec<i64>) -> Vec<i64> needs { 
 
 priv fn load_people(ids: Vec<i64>) -> Vec<bs.accounts.Account> needs { sql.Db } fails { bs.work.Failure } {
     if ids.is_empty() { return [] }
-    bs.work.all<bs.accounts.Account>(sql"SELECT a.id, ${bs.accounts.kind_column()}, a.name, a.full_name, a.description, a.website, a.location, NULL AS owner_id, 0 AS is_admin,
-        a.is_private, a.created_at, a.updated_at, NULL AS disabled_at FROM accounts a WHERE a.id IN ${among(ids)} AND a.deleted_at IS NULL")?
+    bs.work.all<bs.accounts.Account>(sql"SELECT * FROM ${bs.accounts.authors()} p WHERE p.id IN ${among(ids)}")?
 }
 
 /// The number of the account with this name. Everybody may know that it exists.

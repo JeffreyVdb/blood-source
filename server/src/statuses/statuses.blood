@@ -53,7 +53,7 @@ pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
     fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
         let _ = bs.work.allowed(who, repository, .ReadStatuses)?
         [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM
-            (SELECT context FROM commit_statuses WHERE repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
+            (SELECT context FROM commit_statuses WHERE historical=0 AND repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
     }
 }
 
@@ -90,10 +90,10 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
         if context.len() > MOST_CONTEXT || bs.system.has_invisible(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
         if new.description.len() > MOST_DESCRIPTION { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_DESCRIPTION }) }
         if new.target_url != "" && !is_web_address(new.target_url) { fail bs.work.Failure.Bad(.BadCheckAddress { most: MOST_URL }) }
-        let own = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context")?
+        let own = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit AND context = $context")?
         if is_of_actions(repository, context)? || is_of_server(repository, commit, context)? { fail bs.work.Failure.Forbidden(.CheckOfServer) }
         if own == 0 {
-            let others = bs.work.number(sql"SELECT count(DISTINCT context) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit")?
+            let others = bs.work.number(sql"SELECT count(DISTINCT context) FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit")?
             if others >= MOST_CONTEXTS { fail bs.work.Failure.Bad(.TooManyChecks { most: MOST_CONTEXTS.to_u64() }) }
         }
         let at = std.sys.Clock.wall().ns / 1_000_000
@@ -109,8 +109,8 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
 }
 
 priv fn drop_old(repository: i64, commit: str, context: str) needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
-        AND id <= (SELECT id FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+    let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit AND context = $context
+        AND id <= (SELECT id FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit AND context = $context
             ORDER BY id DESC LIMIT 1 OFFSET $KEPT)")?
 }
 
@@ -124,7 +124,8 @@ priv struct Named { name: str }
 pub fn is_of_actions(repository: i64, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let name = folded(context)
     if ends_with_event(name) { return true }
-    for w in bs.work.all<Named>(sql"SELECT w.name FROM workflows w JOIN repositories r ON r.id = w.repository_id WHERE w.repository_id = $repository AND w.gone_at IS NULL AND r.has_actions = 1 AND r.has_code = 1")? {
+    for w in bs.work.all<Named>(sql"SELECT w.name FROM workflows w JOIN repositories r ON r.id = w.repository_id
+        WHERE w.repository_id = $repository AND w.gone_at IS NULL AND r.import_hold = 0 AND r.has_actions = 1 AND r.has_code = 1")? {
         let own = folded(w.name)
         if own != "" && name.starts_with("$own /") { return true }
     }
@@ -145,14 +146,14 @@ priv fn ends_with_event(name: str) -> bool {
 /// Names under which the server reported about its own runs lately, to find out what a pattern is about.
 pub fn names_of_server(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
     [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM (SELECT context FROM commit_statuses
-        WHERE repository_id = $repository AND creator_id IS NULL AND target_url LIKE '/%' ORDER BY id DESC LIMIT $LATELY)")?]
+        WHERE historical=0 AND repository_id = $repository AND creator_id IS NULL AND target_url LIKE '/%' ORDER BY id DESC LIMIT $LATELY)")?]
 }
 
 /// Whether this server reported it itself, about one of its own runs. Then nobody else may: a job could say of another one
 /// that it passed. An account that is deleted keeps its row, so only the server has none, and only
 /// it can name a path instead of a whole address.
 priv fn is_of_server(repository: i64, commit: str, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit AND context = $context
         AND creator_id IS NULL AND target_url LIKE '/%')")? > 0
 }
 
@@ -160,7 +161,7 @@ priv fn is_of_server(repository: i64, commit: str, context: str) -> bool needs {
 /// was said already is not said again. `target_url` can be a path of this server. The caller sees to the lengths.
 pub fn report(repository: i64, commit: str, new: New) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let context = new.context.clone()
-    let same = bs.work.number(sql"SELECT count(*) FROM (SELECT * FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit
+    let same = bs.work.number(sql"SELECT count(*) FROM (SELECT * FROM commit_statuses WHERE historical=0 AND repository_id = $repository AND commit_id = $commit
         AND context = $context ORDER BY id DESC LIMIT 1) WHERE creator_id IS NULL AND state = ${new.state} AND description = ${new.description}
         AND target_url = ${new.target_url}")?
     if same > 0 { return }

@@ -35,6 +35,7 @@ priv const ENDING: u32 = 2
 /// What the threads of the server share.
 priv struct State {
     priv stage: std.sync.Atomic<u32>,
+    priv importing: std.sync.Atomic<u32>,
     /// Sessions that were accepted and have not ended.
     priv sessions: std.sync.Atomic<u64>,
     /// Hooks and short questions that were accepted and have not ended.
@@ -70,6 +71,7 @@ priv fn turn_to_log(state: std.sync.Shared<State>, what: Refusal) -> Option<u64>
 priv fn new_state(limits: Limits) -> std.sync.Shared<State> {
     std.sync.Shared.new<State>(State {
         stage: std.sync.Atomic.new<u32>(RUNNING),
+        importing: std.sync.Atomic.new<u32>(0),
         sessions: std.sync.Atomic.new<u64>(0),
         others: std.sync.Atomic.new<u64>(0),
         places: new_places(limits.sessions),

@@ -79,7 +79,8 @@ pub fn crew(ids: Vec<i64>) -> Crew needs { bs.issues.Issues } fails { bs.web.Ref
     while from < all.len() {
         let end = std.num.min(from + 500, all.len())
         for a in bs.web.from_work(try bs.issues.Issues.people(all[from..end].to_vec()))? {
-            known.insert(a.id, bs.web.page.PersonShape { name: if a.full_name == "" { a.name.clone() } else { a.full_name.clone() }, account: .Some(a.name.clone()), agent: a.kind is .Agent })
+            known.insert(a.id, bs.web.page.PersonShape { name: if a.full_name == "" { a.name.clone() } else { a.full_name.clone() },
+                account: if a.name == "" { .None } else { .Some(a.name.clone()) }, agent: a.kind is .Agent })
         }
         from = end
     }

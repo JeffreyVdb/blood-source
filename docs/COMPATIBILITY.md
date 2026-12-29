@@ -261,7 +261,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Long messages of commits | At most 1 MiB of each, and 2 MiB of all in one answer together. Those behind that have only their first 1024 bytes. Whatever was cut has `message_cut: true`, a field of ours |
 | A commit that Git cannot write as a mail, because of its date or its headers | `.patch` is 422 with the code `no-patch`. `.diff` works |
 | `contents` of a directory | At most 5000 entries, with `X-Total-Count`. `last_commit_sha` is null for what was not found within 5 seconds |
-| Changing files | Bodies up to 16 MiB, and 1000 files at once: all of them or none. `sha` is needed for everything but creating, and 409 says that the file is another one now. If only `author` or `committer` is given, it counts for both |
+| Changing files | Up to 16 MiB and 1000 files per request, all of them or none. At most 4096 distinct directories, counting the root and all parents on both sides of a move. More returns 422 (`too-many-directories`) before writing any object. `sha` is needed for everything but creating, and 409 says that the file is another one now. If only `author` or `committer` is given, it counts for both |
 | Who committed | The name of the account and its main address if that is confirmed, else `<account>@noreply.<host>` |
 | Licences | Forgejo's API description (Codeberg, 17.0.0) has no field for the licences of a repository. Ours are at `/api/blood-source/v1/repos/{owner}/{repo}/licences?ref=`: identifiers of SPDX, what each permits, requires and excludes, and the files |
 | `/{owner}/{repo}/projects` and `/projects/{id}` on the web | Lead to `/{owner}/{repo}/board`, whatever the id: a repository has one board |
