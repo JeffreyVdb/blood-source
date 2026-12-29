@@ -96,9 +96,17 @@ static int64_t monotonic_ms(void) {
 /* Only a refusal or a network with no route is an answer. Local failures such
  * as a lack of socket buffers leave the check undecided. */
 static int blocked(int error) {
-    return error == ECONNREFUSED || error == ECONNRESET || error == EPERM || error == EACCES ||
+    return error == ECONNREFUSED || error == EPERM || error == EACCES ||
         error == ENETUNREACH || error == EHOSTUNREACH || error == ENETDOWN || error == EHOSTDOWN ||
         error == EAFNOSUPPORT || error == ETIMEDOUT;
+}
+
+/* A reset can arrive before we read the connection result. It still
+ * opened, and data may already be queued ahead of the reset. */
+static uint8_t reset_answer(int fd, uint32_t observe_ms) {
+    if (!observe_ms) return 1;
+    unsigned char byte;
+    return recv(fd, &byte, 1, 0) > 0 ? 2 : 3;
 }
 
 /* Return the length of the diagnostic and mark the place it describes. */
@@ -108,7 +116,8 @@ static int32_t incomplete(uint8_t *out, size_t i, uint8_t *why, size_t room, con
     return (int32_t)strnlen((char *)why, room);
 }
 
-/* Tries the places together. 0 no answer, 1 opened. Only for the container's self-test, watch each open
+/* Tries the places together. 0 refused, unreachable or unanswered for the full limit_ms after connect,
+ * 1 opened. Only for the container's self-test, watch each open
  * connection for observe_ms: 2 if a byte came, 3 if it closed without one. Never keep the byte.
  * A nonzero return fails the entire check, including a failure to start any one of the connections. */
 int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint32_t observe_ms,
@@ -119,7 +128,7 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
     uint16_t index[1000];
     struct pollfd *all = calloc(count, sizeof *all);
     if (!all) return incomplete(out, 0, why, room, "Allocating the poll list", ENOMEM);
-    int64_t end = monotonic_ms() + limit_ms;
+    int64_t end = monotonic_ms() + 5 * limit_ms;
     size_t at = 0, started = 0, live = 0;
     int32_t result = 0;
     memset(out, 0, count);
@@ -145,8 +154,8 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
                 goto done;
             }
             int fd = socket(to.ss_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-            /* Reuse descriptors as connections finish. Keep the same deadline and only
-             * pass live descriptors to poll: it too rejects counts above RLIMIT_NOFILE. */
+            /* Reuse descriptors as connections finish. Only pass live descriptors
+             * to poll: it too rejects counts above RLIMIT_NOFILE. */
             if (fd < 0 && live && (errno == EMFILE || errno == ENFILE)) break;
             size_t i = started++;
             at += n + 1;
@@ -158,21 +167,23 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
             if (connect(fd, (struct sockaddr *)&to, to_len) == 0) out[i] = 1;
             else if (errno != EINPROGRESS) {
                 int error = errno;
+                if (error == ECONNRESET) out[i] = reset_answer(fd, observe_ms);
                 close(fd);
-                if (blocked(error)) continue;
+                if (error == ECONNRESET || blocked(error)) continue;
                 result = incomplete(out, i, why, room, "Connecting", error);
                 goto done;
             }
             index[live] = (uint16_t)i;
             all[live] = (struct pollfd){fd, out[i] ? POLLIN : POLLOUT, 0};
-            until[live++] = out[i] ? monotonic_ms() + observe_ms : end;
+            until[live++] = monotonic_ms() + (out[i] ? observe_ms : limit_ms);
         }
         if (!live) break;
-        int64_t next = until[0];
-        for (size_t j = 1; j < live; j++)
+        int64_t next = end;
+        for (size_t j = 0; j < live; j++)
             if (until[j] < next) next = until[j];
-        int64_t wait = next - monotonic_ms();
-        if (poll(all, live, wait > 0 ? (int)wait : 0) < 0) {
+        int64_t before = monotonic_ms(), wait = next - before;
+        int ready = poll(all, live, wait > 0 ? (int)wait : 0);
+        if (ready < 0) {
             if (errno == EINTR && wait > 0) continue;
             result = incomplete(out, index[0], why, room, "Polling sockets", errno);
             goto done;
@@ -181,7 +192,13 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
         for (size_t j = live; j-- > 0;) {
             int fd = all[j].fd;
             size_t i = index[j];
-            if (!all[j].revents && now < until[j]) continue;
+            if (now >= end && until[j] > end) {
+                result = incomplete(out, i, why, room, "Waiting for a full observation", ETIMEDOUT);
+                goto done;
+            }
+            /* Another socket can wake poll before this one's deadline, then
+             * the process may not run again until after it. Check again then. */
+            if (!all[j].revents && (now < until[j] || (ready ? before : next) < until[j])) continue;
             if (all[j].revents && !out[i]) {
                 int failed = 0;
                 socklen_t size = sizeof failed;
@@ -196,6 +213,8 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
                         until[j] = now + observe_ms;
                         continue;
                     }
+                } else if (failed == ECONNRESET) {
+                    out[i] = reset_answer(fd, observe_ms);
                 } else if (!blocked(failed)) {
                     result = incomplete(out, i, why, room, "Connecting", failed);
                     goto done;

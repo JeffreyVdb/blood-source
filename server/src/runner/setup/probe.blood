@@ -41,7 +41,7 @@ pub fn answering(places: Vec<str>) -> Option<Vec<str>> needs { Sys } {
 }
 
 /// A connection that closed without sending anything might have ended at the container network. Check once more
-/// whether it opens. The two rounds each have a single deadline for all places.
+/// whether it opens. Each place gets its full time within a bound for the round.
 priv fn network_check(places: Vec<str>, mut notes: Vec<str>) -> Check needs { Sys } {
     let out = answers(places, 250) catch { e => return Check { name: "private network", good: false, what: e.what.clone() } }
     let closed = [places[i].clone() for i in 0..places.len() if out.byte(i) == 3]

@@ -16,9 +16,11 @@ import json
 import re
 import os
 import resource
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -249,11 +251,19 @@ class Words(unittest.TestCase):
         return command([str(BINARY), "runner", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def test_probe_with_fewer_descriptors_than_places(self):
-        def check(places):
+        def check(places, reset=None):
             task = dict(places=places, own=[], port=0, sign="", paths=[], uid=1, first=1, count=1, processes=0, memory=0)
-            limited = command([BINARY, "runner", "probe", json.dumps(task)], capture_output=True, text=True, check=True,
-                              preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64)))
-            return json.loads(limited.stdout)["checks"][0]
+            with subprocess.Popen([BINARY, "runner", "probe", json.dumps(task)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))) as limited:
+                if reset:
+                    for _ in range(2):
+                        if reset not in select.select([reset, limited.stdout], [], [], 10)[0]:
+                            break
+                        with reset.accept()[0] as link:
+                            link.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                text, errors = limited.communicate(timeout=20)
+                self.assertEqual(limited.returncode, 0, errors)
+                return json.loads(text)["checks"][0]
 
         # A bound socket without listen refuses every connection. A listener
         # beyond the descriptor limit must still be found.
@@ -265,6 +275,18 @@ class Words(unittest.TestCase):
             result = check([*places, f"127.0.0.1@{port}"])
             self.assertFalse(result["good"])
             self.assertIn(f"127.0.0.1 port {port} stayed open", result["what"])
+            # Reset the first connection while the probe opens the remaining
+            # sockets. A reset counts as an opening in both rounds.
+            with socket.create_server(("127.0.0.1", 0)) as reset:
+                port = reset.getsockname()[1]
+                result = check([f"127.0.0.1@{port}", *places], reset)
+                self.assertFalse(result["good"])
+                self.assertIn(f"127.0.0.1 port {port} opened twice", result["what"])
+            # Fill the accept queue. The next connections get no answer, so
+            # the last batch starts only once the first has had its full wait.
+            closed.listen(0)
+            with socket.create_connection(closed.getsockname(), timeout=5):
+                self.assertTrue(check(places)["good"])
 
     @unittest.skipIf(os.geteuid() == 0, "this is root")
     def test_only_root_can_do_it(self):
