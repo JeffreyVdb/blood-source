@@ -7,6 +7,9 @@ Every test has a directory and a server of its own (see tests/git/world.py). Pyt
 git and OpenSSH only.
 """
 
+import concurrent.futures
+import contextlib
+import http.client
 import json
 import os
 import sqlite3
@@ -19,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from ages import trust_the_clock  # noqa: E402
+from git.run import until  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 from repos.run import differences  # noqa: E402
 
@@ -150,6 +154,36 @@ class Copies(Case):
         self.assertEqual(w.ask("dave", "GET", "repos/dave/third")["parent"]["full_name"], "carol/tool")
         self.assertEqual(w.ask("dave", "GET", FORK)["parent"]["full_name"], "bob/tool")
         self.program(w, "doctor", "--data", w.data)
+
+    def test_killed_after_rename(self):
+        """The directory is durable, but the row cannot be committed while another writer holds the database."""
+        w = self.world(ssh=False)
+        made, _, _ = self.tool(w)
+        before = w.check(made)
+        w.server.stop()
+        gate = w.gate()
+        w.start(**gate.before_git("pack-refs"))
+        gate.close()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool, contextlib.closing(sqlite3.connect(w.data / "blood-source.db")) as db:
+            copying = pool.submit(w.ask, "carol", "POST", f"{ONE}/forks", {}, 202)
+            try:
+                gate.until_reached(copying.done)
+                db.execute("BEGIN IMMEDIATE")
+                key, = db.execute("SELECT storage_key FROM purges WHERE created_at = -1").fetchone()
+                gate.open()
+                place = w.data / "repositories" / key[:2] / f"{key}.git"
+                until(place.is_dir, state=lambda: (str(place), copying.done(), w.server.problems()[-3:]))
+                w.server.kill()
+            finally:
+                gate.open()
+                db.rollback()
+            with self.assertRaises((ConnectionError, http.client.RemoteDisconnected)):
+                copying.result()
+        w.start()
+        self.assertFalse(place.exists())
+        self.assertEqual(w.check(made), before)
+        self.assertEqual(w.query("SELECT storage_key FROM purges WHERE storage_key = ?", key), [])
+        self.assertEqual(w.check(w.ask("carol", "POST", f"{ONE}/forks", {}, 202)["id"]), before)
 
 
 class Templates(Case):

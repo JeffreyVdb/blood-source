@@ -239,16 +239,34 @@ priv fn switch(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db
 
 /// The same in the transaction of a change to the repository.
 pub fn switch_in(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    switch_parts(who, repository, .None, .Some(on))?
+}
+
+@derive(sql.Row, Copy)
+priv struct Switches { has_code: bool, has_actions: bool }
+
+/// Code and Actions are saved separately. Only their conjunction starts jobs.
+pub fn switch_parts(who: bs.access.Subject, repository: i64, code: Option<bool>, actions: Option<bool>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .AdminRepository)?
-    if is_switched_on(repository)? == on { return }
+    let old = bs.work.first<Switches>(sql"SELECT has_code, import_hold = 0 AND has_actions = 1 AS has_actions FROM repositories WHERE id = $repository")?
+        ?? fail bs.work.Failure.NotFound
+    let (source, runs) = (code ?? old.has_code, actions ?? old.has_actions)
+    let changed: Vec<str> = []
+    if source != old.has_code { changed.push("has_code") }
+    if runs != old.has_actions { changed.push("has_actions") }
+    if changed.is_empty() { return }
+    let release_hold = actions == .Some(true)
+    let on = source && runs
     let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
-    let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, import_hold = 0, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
+    let _ = bs.work.run(sql"UPDATE repositories SET has_code = $source, has_actions = $runs,
+        import_hold = CASE WHEN $release_hold THEN 0 ELSE import_hold END,
+        actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
     if !on {
         stop_all(repository, "switched-off")?
         let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?
     }
     // The follower reads the workflows of the default branch when it hears of this.
-    bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed: ["has_actions"], has_actions: on }))?
+    bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed, has_actions: on }))?
 }
 
 priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {

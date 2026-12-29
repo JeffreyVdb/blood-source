@@ -1,0 +1,215 @@
+/// Old lists are pairs of JSON strings (people, teams) until choose_rights
+/// resolves them. Only local modes and reviewed old person ids go on the wire.
+namespace bs.ops
+
+@derive(std.Json, sql.Row)
+pub struct OldBranch {
+    pub id: i64, pub pattern: str, pub created: i64, pub updated: i64, pub approvals: i64,
+    pub signed: bool, pub dismiss: bool, pub ignore: bool, pub changes: bool, pub requests: bool, pub outdated: bool,
+    pub checks: bool, pub contexts: str, pub paths: str, pub exceptions: str, pub codeowners: bool,
+    pub push: str, pub force: str, pub merge: str, pub approve: str, pub bypass: str,
+    pub push_keys: bool, pub force_keys: bool, pub admins: bool,
+}
+
+@derive(std.Json, sql.Row)
+pub struct OldTag { pub id: i64, pub pattern: str, pub created: i64, pub updated: i64, pub allowed: str }
+
+/// The tested branch and path forms use a single trailing star for one
+/// component, two across slashes. Check names use a star across slashes.
+priv fn simple_pattern(text: str) -> bool {
+    let literal = text.strip_suffix("**") ?? text.strip_suffix("*") ?? text.clone()
+    text.len() - literal.len() <= 2 && !literal.contains("*") && !bs.system.has_invisible(text)
+        && !text.contains("?") && !text.contains("[") && !text.contains("]") && !text.contains("{") && !text.contains("}") && !text.contains("\\")
+}
+
+priv fn check_names(b: OldBranch) -> Option<Vec<str>> {
+    if !b.checks || b.contexts == "null" { return .Some([]) }
+    let names = (try std.json.decode<Vec<str>>(b.contexts)).ok()?
+    if names.len() > 100 { return .None }
+    let out: Vec<str> = []
+    for name in names {
+        if name == "" || !simple_pattern(name) { return .None }
+        let pattern = if name.ends_with("*") && !name.ends_with("**") { "$name*" } else { name.clone() }
+        if pattern.len() > bs.statuses.MOST_CONTEXT { return .None }
+        out.push(pattern)
+    }
+    .Some(out)
+}
+
+priv fn known_files(text: str) -> bool {
+    let parts = bs.protection.file_patterns(text) ?? return false
+    parts.all({ p => simple_pattern(p) })
+}
+
+/// Keep the literal prefix before the first metacharacter. A malformed
+/// prefix (or a regex without a literal start) cannot narrow a denial.
+priv fn closed_pattern(text: str, tag: bool) -> str {
+    let stars = if tag { "*" } else { "**" }
+    if bs.system.has_invisible(text) { return stars.clone() }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '*' || c == '?' || c == '[' || c == '{' || c == '\\' {
+            let prefix = bs.system.beginning(text, i)
+            let bound = "$prefix$stars"
+            if tag && bs.protection.is_tag_pattern(bound) { return bound }
+            if !tag && bs.protection.is_branch_pattern(bound) { return bound }
+            break
+        }
+    }
+    stars.clone()
+}
+
+priv fn close_rule(mut b: OldBranch) {
+    b.push = "nobody"
+    b.force = "nobody"
+    b.push_keys = false
+    b.force_keys = false
+    b.exceptions = ""
+    b.paths = ""
+    b.merge = "listed"
+    b.admins = true
+    b.bypass = "nobody"
+}
+
+priv fn rule_time(value: i64, r: OldRepository) -> i64 {
+    if value > 0 && value <= 253402300799 { value } else { r.created }
+}
+
+priv fn old_protections(r: OldRepository, product: str, mut o: Options) needs { sql.Db } fails { sql.Error } {
+    let id = r.id
+    let forgejo = product.starts_with("Forgejo")
+    let extra = if product.starts_with("Gitea 28") { sql"block_on_codeowner_reviews" } else { sql"0" }
+    let order = if forgejo { sql"id" } else { sql"priority,id" }
+    let flags = if forgejo {
+        sql"apply_to_admins AS admins,'nobody' AS force,0 AS force_keys,'nobody' AS bypass"
+    } else {
+        sql"block_admin_merge_override AS admins,
+            CASE WHEN can_force_push IS NOT 1 THEN 'nobody' WHEN enable_force_push_allowlist=0 THEN 'writers'
+                ELSE substr(json_array(force_push_allowlist_user_i_ds,force_push_allowlist_team_i_ds),1,65537) END AS force,
+            force_push_allowlist_deploy_keys AS force_keys,
+            CASE WHEN enable_bypass_allowlist IS NOT 1 THEN 'nobody'
+                ELSE substr(json_array(bypass_allowlist_user_i_ds,bypass_allowlist_team_i_ds),1,65537) END AS bypass"
+    }
+    let rules = sql"SELECT id,substr(branch_name,1,1025) AS pattern,created_unix AS created,updated_unix AS updated,
+        required_approvals AS approvals,require_signed_commits AS signed,dismiss_stale_approvals AS dismiss,
+        ignore_stale_approvals AS ignore,block_on_rejected_reviews AS changes,block_on_official_review_requests AS requests,
+        block_on_outdated_branch AS outdated,enable_status_check AS checks,substr(status_check_contexts,1,32769) AS contexts,
+        substr(protected_file_patterns,1,4097) AS paths,substr(unprotected_file_patterns,1,4097) AS exceptions,
+        CASE WHEN can_push IS NOT 1 THEN 'nobody' WHEN enable_whitelist=0 THEN 'writers'
+            ELSE substr(json_array(whitelist_user_i_ds,whitelist_team_i_ds),1,65537) END AS push,whitelist_deploy_keys AS push_keys,
+        CASE WHEN enable_merge_whitelist=0 THEN 'writers' ELSE substr(json_array(merge_whitelist_user_i_ds,merge_whitelist_team_i_ds),1,65537) END AS merge,
+        CASE WHEN enable_approvals_whitelist=0 THEN 'writers' ELSE substr(json_array(approvals_whitelist_user_i_ds,approvals_whitelist_team_i_ds),1,65537) END AS approve,
+        $extra AS codeowners,$flags FROM protected_branch WHERE repo_id=$id ORDER BY $order LIMIT 101".query_as<OldBranch>()?
+    let tags = sql"SELECT id,substr(name_pattern,1,1025) AS pattern,created_unix AS created,updated_unix AS updated,
+        substr(json_array(allowlist_user_i_ds,allowlist_team_i_ds),1,65537) AS allowed
+        FROM protected_tag WHERE repo_id=$id ORDER BY id LIMIT 51".query_as<OldTag>()?
+    if rules.len() > 100 || tags.len() > 50 { fail sql.Error.Internal }
+    for row in rules {
+        let b = row.clone()
+        let rule = "Branch rule ${b.id} (${bs.system.visible_line(b.pattern)})"
+        b.created = rule_time(b.created, r)
+        b.updated = rule_time(b.updated, r)
+        if b.created != row.created || b.updated != row.updated { o.notes.push("$rule: repository date used for missing or invalid rule date.") }
+        if !bs.protection.is_branch_pattern(b.pattern) || !simple_pattern(b.pattern) {
+            b.pattern = closed_pattern(b.pattern, false)
+            close_rule(mut b)
+            o.notes.push("$rule: block pushes and merges on ${b.pattern} because the pattern is uncertain.")
+        }
+        // Our exact names always win. Gitea takes the first match, so
+        // discard an exact name already covered by an earlier pattern.
+        if o.branches.any({ earlier => earlier.pattern == b.pattern || (!forgejo && !b.pattern.contains("*") && bs.protection.fits(earlier.pattern, b.pattern)) }) {
+            o.notes.push("$rule: an earlier matching rule takes precedence.")
+            continue
+        }
+        if !known_files(b.exceptions) {
+            b.exceptions = ""
+            o.notes.push("$rule: no exceptions for unknown file patterns.")
+        }
+        if !known_files(b.paths) {
+            close_rule(mut b)
+            o.notes.push("$rule: block pushes and merges because protected paths are uncertain.")
+        }
+        if b.codeowners || check_names(b) is .None {
+            b.merge = "listed"
+            b.admins = true
+            b.bypass = "nobody"
+            o.notes.push("$rule: block merges because required checks or code owners cannot be expressed.")
+        }
+        o.branches.push(b)
+    }
+    for row in tags {
+        let t = row.clone()
+        t.created = rule_time(t.created, r)
+        t.updated = rule_time(t.updated, r)
+        if t.created != row.created || t.updated != row.updated { o.notes.push("Tag rule ${t.id}: repository date used for missing or invalid rule date.") }
+        if t.pattern.starts_with("/") || !bs.protection.is_tag_pattern(t.pattern) || !simple_pattern(t.pattern) {
+            let name = bs.system.visible_line(t.pattern)
+            t.pattern = closed_pattern(t.pattern, true)
+            t.allowed = "nobody"
+            o.notes.push("Tag rule ${t.id} ($name): no exceptions on ${t.pattern} because the pattern is uncertain.")
+        }
+        let duplicate = false
+        for i in 0..o.tags.len() {
+            if o.tags[i].pattern != t.pattern { continue }
+            duplicate = true
+            let previous = o.tags[i].id
+            let message = "Tag rule ${t.id} (${t.pattern}) duplicates $previous."
+            if o.tags[i].allowed == t.allowed { o.notes.push("$message Kept once.") }
+            else {
+                o.tags[i].allowed = "nobody"
+                o.notes.push("$message Different exception lists. Allow nobody for this pattern.")
+            }
+            break
+        }
+        if !duplicate { o.tags.push(t) }
+    }
+}
+
+priv fn publish_protections(id: i64, o: Options, rights: Grants) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if o.branches.len() > 100 || o.tags.len() > 50 { fail bad_input() }
+    for i in 0..o.branches.len() {
+        let b = o.branches[i]
+        if !bs.protection.is_branch_pattern(b.pattern) || b.approvals < 0 || !known_files(b.paths) || !known_files(b.exceptions) { fail bad_input() }
+        let checks = std.json.encode(check_names(b) ?? [])
+        let rule = bs.db.insert(sql"INSERT INTO protected_branches(repository_id,pattern,priority,push,force_push,merge,approve,bypass,
+            push_deploy_keys,force_push_deploy_keys,approvals,require_signed,dismiss_stale,ignore_stale,block_on_changes,block_on_requests,
+            block_on_outdated,needs_checks,checks,protected_files,unprotected_files,applies_to_admins,created_at,updated_at)
+            VALUES($id,${b.pattern},${i.to_i64() + 1},${b.push},${b.force},${b.merge},${b.approve},${b.bypass},${b.push_keys},${b.force_keys},
+                ${b.approvals},${b.signed},${b.dismiss},${b.ignore},${b.changes},${b.requests},${b.outdated},${b.checks},$checks,
+                ${b.paths},${b.exceptions},${b.admins},${creation(b.created)?},${creation(b.updated)?}) RETURNING id", .NameTaken)?
+        publish_exceptions(o, b.id, rule, false, rights)?
+    }
+    for t in o.tags {
+        if !bs.protection.is_tag_pattern(t.pattern) { fail bad_input() }
+        let rule = bs.db.insert(sql"INSERT INTO protected_tags(repository_id,pattern,created_at,updated_at)
+            VALUES($id,${t.pattern},${creation(t.created)?},${creation(t.updated)?}) RETURNING id", .NameTaken)?
+        publish_exceptions(o, t.id, rule, true, rights)?
+    }
+}
+
+priv fn warn_branch(mut o: Options, name: str) {
+    let shown = bs.system.visible_line(name)
+    let exact = o.branches.any({ b => b.pattern == name })
+    for b in o.branches {
+        if (exact && b.pattern != name) || !bs.protection.fits(b.pattern, name) { continue }
+        let rule = "Rule ${b.id} (${b.pattern})"
+        if b.push != "nobody" || b.exceptions != "" {
+            o.notes.push("$rule allows direct pushes to $shown. Check permissions and file exceptions.")
+        }
+        if b.force != "nobody" { o.notes.push("$rule allows forced pushes to $shown. Check permissions.") }
+        return
+    }
+    o.notes.push("No rule protects $shown. Review write access before allowing pushes.")
+}
+
+priv fn has_main(root: i32, paths: OldPaths, r: OldRepository) -> bool needs { Disk } {
+    let dir = "${paths.repositories}/${bs.names.key(r.name)}.git"
+    let none = std.bytes.Bytes.new()
+    if Disk.import_read(root, "$dir/refs/heads/main", mut none.slice_mut(0, 0)) > 0 { return true }
+    let bytes = std.bytes.Bytes.zeroed(IMPORT_MESSAGE)
+    let size = Disk.import_read(root, "$dir/packed-refs", mut bytes.slice_mut(0, bytes.len()))
+    if size <= 0 { return false }
+    let text = std.bytes.to_str(bytes.view_range(0, size.to_u64())) ?? return false
+    for line in text.lines() { if line.ends_with(" refs/heads/main") { return true } }
+    false
+}

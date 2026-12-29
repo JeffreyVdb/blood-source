@@ -45,14 +45,16 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         return
     }
     let begin = std.json.decode<Introduction>(start) catch { _ => fail bad_input() }
+    let omitted: Vec<i64> = []
+    let portraits = take_portraits(s, begin, mut omitted)?
     let digest = roster_digest(begin)
     let entries = [fingerprint(std.json.encode(a)) for a in begin.accounts]
     let skipped: Vec<u64> = []
-    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries, mut skipped)? } }) catch {
+    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries, portraits, mut skipped)? } }) catch {
         bs.link.NotNow { message } => fail decline(message),
         _ => fail decline("Cannot register names. Check the owner, joins, reserved names and available space."),
     }
-    acknowledge(s, std.json.encode(Registered { source: source.clone(), skipped }))?
+    acknowledge(s, std.json.encode(Registered { source: source.clone(), skipped, omitted }))?
     let public: std.Set<str> = std.Set.new()
     for name in begin.public { public.insert(name.clone()) }
     let rights = approved_rights(begin)?
@@ -75,8 +77,9 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         }
         let hash = bs.vcs.hash_named(r.format) ?? fail bad_input()
         let repo = fresh(l, key, r.branch, hash)?
-        let pages: Option<bs.vcs.Repository> = if r.wiki { .Some(fresh(l, wiki, r.wiki_branch, hash)?) } else { Option<bs.vcs.Repository>.None }
+        let pages: Option < bs.vcs.Repository> = if r.wiki { .Some(fresh(l, wiki, r.wiki_branch, hash)?) } else { Option < bs.vcs.Repository>.None }
         acknowledge(s, "send")?
+        let variables = receive_variables(s, r)?
         let git = receive_git(s, l, repo, hash, r.git)?
         let other: Option<IncomingGit> = if pages is .Some(w) { .Some(receive_git(s, l, w, hash, r.wiki_git)?) } else { Option<IncomingGit>.None }
         let valid = true
@@ -87,6 +90,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         for upload in r.discussion.uploads {
             if !receive_large(s, l, key, upload.file, valid)? { valid = false }
         }
+        let picture = if r.picture is .Some(p) { take_picture(s, p, true)? } else { [] }
         if (note_from(s, 32)? ?? "") != "publish" { fail bad_input() }
         if !valid {
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
@@ -100,6 +104,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
             }
         }
         let absent: Vec<str> = []
+        if r.picture is .Some && picture.is_empty() { absent.push("picture") }
         let refs = finish_git(repo.within(1800000), git, r.branch, hash, r.keep, mut absent) catch {
             bs.link.NotNow { message } => { acknowledge(s, message)?; continue },
             _ => { acknowledge(s, "Could not verify Git objects, refs or commits. Left unchanged.")?; continue },
@@ -117,10 +122,12 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         if r.wiki { bs.repositories.install_import(l, wiki) catch { _ => fail decline("Cannot sync the new wiki. Check disk space.") } }
         let ready = Ready { key: key.clone(), refs: heads.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() }
         let links = incoming_links(ready, r.files)?
-        let saved: Option<()> = try bs.db.write({ tx => provide { sql.InTx(tx) } {
-            publish_import(source, r, ready, old, links, rights)?
-        } })
-        if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
+        bs.db.write({ tx => provide { sql.InTx(tx) } {
+            publish_import(source, r, ready, old, links, rights, picture, variables)?
+        } }) catch {
+            bs.link.NotNow { message } => { acknowledge(s, "Cannot publish. $message")?; continue },
+            e => { acknowledge(s, "Cannot publish. ${e.message()}")?; continue },
+        }
         give_back(l, key) catch { _ => fail decline("Published. Restart to finish clearing the staging area.") }
         applied = true
         acknowledge(s, if absent.is_empty() { "copied" } else { "copied ${std.text.join(absent, " ")}" })?

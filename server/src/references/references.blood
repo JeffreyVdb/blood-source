@@ -131,7 +131,7 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
 /// close nothing.
 pub fn to_close(who: bs.access.Subject, merge: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     let named = bs.work.all<Target>(sql"SELECT DISTINCT i.id, i.repository_id, i.author_id FROM issue_references f JOIN issues i ON i.id = f.target_id
-        WHERE f.historical=0 AND f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
+        JOIN repositories r ON r.id = i.repository_id WHERE f.historical = 0 AND f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
         AND i.is_merge = 0 AND i.closed_at IS NULL AND ${is_there()} ORDER BY i.id")?
     let out: Vec<i64> = []
     for t in named { if may_close(who, t)? { out.push(t.id) } }

@@ -17,3 +17,6 @@ export const isOwner = (repo: Repo) => repo.permission === 'owner';
 
 /** What Forgejo has no address for. */
 export const ownRepoApi = (repo: Repo) => `/api/blood-source/v1/repos${repoAddress(repo)}`;
+
+/** Where the parts of a repository are switched on and off. */
+export const partsAddress = (repo: Repo) => `${repoAddress(repo)}/settings/issues`;

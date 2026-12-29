@@ -18,6 +18,8 @@ pub struct Repository {
     pub website: str,
     pub is_private: bool,
     pub default_branch: str,
+    /// The switch itself. A template can give labels to somebody who cannot read its code.
+    pub has_code: bool = true,
     /// Which hash names its objects. Fixed as soon as something was pushed.
     pub object_format: bs.vcs.HashKind,
     pub created_at: i64,
@@ -126,6 +128,7 @@ pub struct Change {
     pub is_archived: Option<bool> = .None,
     pub settings: bs.settings.Change = bs.settings.Change {},
     pub has_actions: Option<bool> = .None,
+    pub has_code: Option<bool> = .None,
     pub wiki_branch: str = "",
 }
 
@@ -340,7 +343,7 @@ pub const GRACE_DAYS: i64 = 30
 priv const DAY_MS: i64 = 86_400_000
 
 /// [[Repositories]] on the database and the disk.
-pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } {
+pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.pushes.Underway, bs.secrets.Secrets, std.sys.Clock } {
     fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure } { find_by_name(who, owner, name, action)? }
     fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure } { allowed(who, id, action)? }
     fn for_git(who: bs.access.Subject, owner: str, name: str, writes: bool) -> Found fails { Failure } { find_for_git(who, owner, name, writes)? }

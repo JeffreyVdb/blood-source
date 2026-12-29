@@ -201,7 +201,7 @@ priv fn check_value(value: str) fails { bs.work.Failure } {
     if value.len() > MOST_VALUE || value.contains("\0") { fail bs.work.Failure.Bad(.BadValue { most: MOST_VALUE }) }
 }
 
-priv fn checked_description(text: str) -> str fails { bs.work.Failure } {
+pub fn checked_description(text: str) -> str fails { bs.work.Failure } {
     let out = text.trim()
     from_accounts(try bs.accounts.check_text(.Description, out, MOST_DESCRIPTION))?
     out

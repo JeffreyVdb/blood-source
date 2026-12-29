@@ -73,6 +73,10 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         if r.is_private { return .Hide }
         return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
     }
+    let j = JobRights {
+        issues: if r.parts.issues { j.issues } else { .None },
+        pulls: if r.parts.offers(.Merges, .Merge) { j.pulls } else { .None }, ..j
+    }
     let (has, needs): (Level, Level) = match action {
         .SeeRepository | .ReadRepository | .ReadReleases | .ReadWiki => (j.contents, .Read),
         // The board has no word of its own: it is about issues.

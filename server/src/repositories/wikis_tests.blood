@@ -15,7 +15,7 @@ test "a wiki follows its repository, and comes and goes with it" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let (ann, eve) = (person(1), person(3))
             let r = Repositories.create(ann, named("Site"))?
             // Reading makes none, and nobody else learns that there could be one.

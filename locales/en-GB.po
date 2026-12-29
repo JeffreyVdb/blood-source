@@ -3549,6 +3549,11 @@ msgctxt "source.withoutCode"
 msgid "You can see parts of this repository, but not its code."
 msgstr ""
 
+#. For somebody who may change the settings. <link> goes there.
+msgctxt "source.codeIsOff"
+msgid "The code of this repository is switched off. It is kept, and comes back when you <link>switch it on</link>."
+msgstr ""
+
 msgctxt "source.withoutCodeAsk"
 msgid "Ask an owner of {organisation} if you need more."
 msgstr ""
@@ -10353,34 +10358,103 @@ msgctxt "organisation-settings.labels"
 msgid "Labels"
 msgstr ""
 
-#. A section of the settings, and what one chooses there: where the issues are.
+#. A box to tick: whether the repository has issues.
 msgctxt "repository-settings.issues"
 msgid "Issues"
 msgstr ""
 
+#. Heading of the section repository-settings.partsShort.
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues, merge requests, board and releases"
+msgid "Parts of the repository"
 msgstr ""
 
-#. Heading.
+#. In the list of sections: what the repository has, such as code, issues and a wiki.
+msgctxt "repository-settings.partsShort"
+msgid "Parts"
+msgstr ""
+
+#. Heading above the switches for code, issues, merge requests and so on.
 msgctxt "repository-settings.parts"
-msgid "What this repository has"
+msgid "On or off"
 msgstr ""
 
 msgctxt "repository-settings.partsAbout"
-msgid "What is switched off is hidden, also in the API. Nothing is deleted: everything is there again when you switch it on."
+msgid "What is switched off is hidden from everybody, also from you and in the API. Nothing is deleted: everything is there again when you switch it on."
+msgstr ""
+
+#. After the name of a part that nobody can change now, such as “Wiki”.
+msgctxt "repository-settings.isOn"
+msgid "On"
+msgstr ""
+
+#. After the name of a part that nobody can change now, such as “Wiki”.
+msgctxt "repository-settings.isOff"
+msgid "Off"
+msgstr ""
+
+#. A box to tick: whether the repository has files and a history.
+msgctxt "repository-settings.code"
+msgid "Code"
+msgstr ""
+
+msgctxt "repository-settings.codeHint"
+msgid "Files, commits, branches and tags. Without it nobody can clone or push, and merge requests, releases, Actions and forks are hidden too. What you chose for them is kept."
+msgstr ""
+
+#. Below a box that is ticked, such as “Releases”.
+msgctxt "repository-settings.waitsForCode"
+msgid "Hidden while code is off"
+msgstr ""
+
+#. Below the box “Board”, which is ticked.
+msgctxt "repository-settings.waitsForCards"
+msgid "Hidden until there are merge requests or issues on this server"
+msgstr ""
+
+#. Title of a dialog. Jobs are work of Actions.
+msgctxt "repository-settings.stopTitle"
+msgid "Stop the jobs of this repository?"
+msgstr ""
+
+#. In the dialog, when the box “Actions” was cleared.
+msgctxt "repository-settings.stopAbout"
+msgid "Without Actions, jobs that run or wait are cancelled when you save, and they do not begin again by themselves. Logs and artifacts are kept for as long as usual."
+msgstr ""
+
+#. In the dialog, when the box “Code” was cleared.
+msgctxt "repository-settings.stopWithCode"
+msgid "Actions need the code. Jobs that run or wait are cancelled when you save, and they do not begin again by themselves. Logs and artifacts are kept for as long as usual."
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "repository-settings.stopIt"
+msgid "Save and stop jobs"
 msgstr ""
 
 msgctxt "repository-settings.issuesHint"
 msgid "To collect what is broken, missing or to be decided, with labels and milestones."
 msgstr ""
 
-#. A choice for repository-settings.issues.
+#. Heading, and the name of a choice.
+msgctxt "repository-settings.issuesWhere"
+msgid "Where the issues are"
+msgstr ""
+
+msgctxt "repository-settings.issuesAreOff"
+msgid "Issues are off. When you switch them on, they are where they were before: on this server or in another tracker."
+msgstr ""
+
+#. Below the choice repository-settings.issuesHere, while the issues are still in another tracker.
+msgctxt "repository-settings.issuesHereForgets"
+msgid "When you save this, the address of the other tracker is forgotten."
+msgstr ""
+
+#. A choice for repository-settings.issuesWhere.
 msgctxt "repository-settings.issuesHere"
 msgid "On this server"
 msgstr ""
 
-#. A choice for repository-settings.issues.
+#. A choice for repository-settings.issuesWhere.
 msgctxt "repository-settings.issuesElsewhere"
 msgid "In another tracker"
 msgstr ""
@@ -10388,11 +10462,6 @@ msgstr ""
 #. About repository-settings.issuesElsewhere.
 msgctxt "repository-settings.issuesElsewhereHint"
 msgid "“Issues” leads there, and so do the numbers of issues in texts, titles and commits. The issues on this server are hidden, not deleted."
-msgstr ""
-
-#. A choice for repository-settings.issues.
-msgctxt "repository-settings.issuesNone"
-msgid "No issues"
 msgstr ""
 
 #. A field: the address of another issue tracker.
@@ -10451,7 +10520,7 @@ msgid "Board"
 msgstr ""
 
 msgctxt "repository-settings.boardHint"
-msgid "Shows issues and merge requests in columns, by how far they are."
+msgid "Shows issues and merge requests in columns, by how far they are. It needs merge requests or the issues on this server."
 msgstr ""
 
 #. A switch.
@@ -10482,6 +10551,11 @@ msgstr ""
 #. About repository-settings.timeByWriters.
 msgctxt "repository-settings.timeByWritersHint"
 msgid "Otherwise everybody can who may comment."
+msgstr ""
+
+#. Heading above switches for issues and merge requests.
+msgctxt "repository-settings.working"
+msgid "Dependencies and time"
 msgstr ""
 
 msgctxt "repository-settings.savedParts"
@@ -15018,13 +15092,14 @@ msgctxt "wiki-settings.rules"
 msgid "Wiki"
 msgstr ""
 
-#. Something that is on or off.
-msgctxt "wiki-settings.on"
-msgid "Use the wiki"
+#. “Parts” is repository-settings.partsShort.
+msgctxt "wiki-settings.isOn"
+msgid "The wiki is on. You can switch it off under <link>Parts</link>."
 msgstr ""
 
-msgctxt "wiki-settings.onHint"
-msgid "When it is off, nobody can read or change it, with Git either. Its pages stay and are there again when you switch it on."
+#. “Parts” is repository-settings.partsShort.
+msgctxt "wiki-settings.isOff"
+msgid "The wiki is off: nobody can read or change it, with Git either. Its pages stay. You can switch it on under <link>Parts</link>."
 msgstr ""
 
 #. Something that is on or off.
@@ -15560,7 +15635,11 @@ msgid "Releases"
 msgstr ""
 
 msgctxt "repository-settings.releasesHint"
-msgid "Shows versions with their notes and files. Switching this off hides existing releases without deleting them; tags stay."
+msgid "Versions with their notes and files. The tags stay when this is off."
+msgstr ""
+
+msgctxt "repository-settings.wikiHint"
+msgid "Pages that people write together. They have a Git repository of their own and do not need the code."
 msgstr ""
 
 #. Heading.
@@ -16943,7 +17022,7 @@ msgctxt "repository-settings.actions"
 msgid "Actions"
 msgstr ""
 
-#. A heading, above the box that switches Actions on.
+#. A heading.
 msgctxt "repository-settings.useActions"
 msgid "Work that machines do"
 msgstr ""
@@ -16955,7 +17034,22 @@ msgstr ""
 
 #. Below the box “Actions”. A runner is a machine that does the work.
 msgctxt "repository-settings.actionsHint"
-msgid "Workflows run on your runners. When you switch this off, what runs now is stopped, and nothing is deleted."
+msgid "Workflows run on your runners. When you switch this off, what runs now is stopped, and nothing is deleted. Schedules that are missed are not made up for."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsAreOn"
+msgid "Actions are on. You can switch them off under <link>Parts</link>."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsAreOff"
+msgid "Actions are off. You can switch them on under <link>Parts</link>."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsWait"
+msgid "Actions are on, but hidden while code is off. You can change both under <link>Parts</link>."
 msgstr ""
 
 #. A heading.

@@ -328,7 +328,15 @@ details[open] > summary {
 /* Switches one after the other. */
 .ticks {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s1);
+}
+fieldset.ticks,
+fieldset.plain {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 .merging-settings > .setting {
   width: 100%;

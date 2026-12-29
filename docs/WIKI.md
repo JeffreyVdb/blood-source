@@ -43,7 +43,7 @@ The server makes a page change through the same file editor as a code change. It
 
 The wiki is a separate part for teams (`repo.wiki`). A team can write the wiki without reading the code, or read the code without seeing the wiki. A private repository looks as if it has no wiki to a reader of the code alone.
 
-A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. A private repository's wiki answers exactly as a missing one does.
+A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, their API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. In settings, administrators can still delete the wiki, list deleted wikis and restore one. A private repository's wiki answers exactly as a missing one does.
 
 ## Deleting
 

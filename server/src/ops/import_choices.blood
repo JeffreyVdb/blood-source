@@ -51,6 +51,7 @@ pub struct Roster {
 @derive(std.Json)
 pub struct Applied {
     pub source: str = "",
+    pub changes: Vec<str> = [],
     pub copied: u64 = 0,
     pub unchanged: u64 = 0,
     pub skipped: u64 = 0,
@@ -89,6 +90,28 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
     if roster.teams.len() > 10000 || roster.members.len() > 20000 || roster.redirects.len() > 10000 || roster.secrets.len() > 10000 {
         fail sql.Error.Internal
     }
+    let names: std.Set<str> = std.Set.new()
+    let kept: Vec<OldSecret> = []
+    let previous = ""
+    let count: u64 = 0
+    for s in roster.secrets {
+        let home = if s.project > 0 { "repository ${s.project}" } else { "account ${s.owner}" }
+        if !bs.values.is_name(s.name) || s.owner < 0 || s.project < 0 || (s.owner == 0) == (s.project == 0) {
+            plan.losses.push("Actions secret in $home: unsupported name or scope. Left out.")
+            continue
+        }
+        let name = std.text.ascii_upper_str(s.name)
+        if !names.insert("$home/$name") { plan.losses.push("Actions secret $name in $home: duplicate joined."); continue }
+        if home != previous { count = 0; previous = home.clone() }
+        if count >= bs.values.MOST_VALUES {
+            plan.losses.push("Actions secret $name in $home: above the limit, left out.")
+            continue
+        }
+        count += 1
+        kept.push(OldSecret { owner: s.owner, project: s.project, name: name.clone() })
+        plan.losses.push("Actions secret $name in $home: name only. An existing local value stays.")
+    }
+    roster.secrets = kept
     plan.roster = roster
     let forgejo = plan.source.starts_with("Forgejo")
     let rights = if forgejo { sql"default_permissions=0" } else { sql"anonymous_access_mode=0 AND everyone_access_mode=0" }
@@ -101,11 +124,17 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         // Missing and duplicate units cannot establish public access either.
         let parts = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (1,2,3,5)".scalar<i64>()?
         let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
+        // The bare wiki can still be there when the owner switched the unit off.
+        plan.repositories[i].wiki_off = wiki_units != 1
         if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
         let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
+        plan.repositories[i].board_off = board != 1
         if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
-            plan.repositories[i].board_off = true
             plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
+        }
+        let releases = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=4".scalar<i64>()?
+        if releases != 1 && sql"SELECT EXISTS(SELECT 1 FROM release WHERE repo_id=$id AND is_tag=0)".scalar<i64>()? != 0 {
+            plan.repositories[i].allowed_public = false
         }
         if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
         if sql"SELECT count(*) FROM pull_request WHERE base_repo_id=$id".scalar<i64>()? > 10000 {
@@ -125,7 +154,7 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
             FROM lfs_meta_object WHERE repository_id=$id ORDER BY oid,size LIMIT 10001".query_as<OldLarge>()?
         let grants = sql"SELECT 0 AS team,user_id AS person,mode AS level FROM collaboration WHERE repo_id=$id
             UNION SELECT team_id,0,0 FROM team_repo WHERE repo_id=$id AND org_id=${plan.repositories[i].owner} ORDER BY 1,2,3 LIMIT 10001".query_as<OldGrant>()?
-        if grants.len()>10000 { fail sql.Error.Internal }
+        if grants.len() > 10000 { fail sql.Error.Internal }
         total += tips.len() + files.len() + grants.len()
         plan.repositories[i].grants = grants
         if total > 100000 || tips.len() > 10000 || files.len() > 10000 { fail sql.Error.Internal }
@@ -213,14 +242,14 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         } else if r.decision == "Copy" {
             if !plan.choices.accept_losses && !r.discussion.losses.is_empty() {
                 r.decision = "Review the losses or use --accept-losses"
-                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} discussion entries need attention.")
+                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} entries need attention.")
             } else if !assigned.contains(r.owner) { r.decision = "Leave out until --owner or --join is given" }
             else { r.selected = true }
         }
         plan.repositories[i] = r
     }
     filter_redirects(mut plan)
-    choose_rights(mut plan)
+    choose_rights(mut plan)?
 }
 
 priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
@@ -229,6 +258,10 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
     let source = if supported {
         sql"SELECT id FROM import_sources WHERE marks=${plan.roster.marks}".scalar_opt<str>()? ?? ""
     } else { "" }
+    if source != "" {
+        let digest = sql"SELECT digest FROM import_sources WHERE id=$source".scalar<str>()?
+        if bs.store.is_sha256(digest) { import_problem(mut plan, EARLIER_IMPORT) }
+    }
     for i in 0..plan.accounts.len() {
         let a = plan.accounts[i].clone()
         let key = bs.names.key(a.target)
@@ -245,6 +278,12 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
             if org is .Some(id) { owners.insert(a.id, id) }
         }
         let known = source != "" && sql"SELECT count(*) FROM import_accounts WHERE source=$source AND old_id=${a.id}".scalar<i64>()? == 1
+        if a.picture is .Some && ((known && sql"SELECT count(*) FROM import_accounts
+            WHERE source=$source AND old_id=${a.id} AND account_id IS NOT NULL".scalar<i64>()? > 0)
+            || (a.joined_id > 0 && sql"SELECT count(*) FROM avatars WHERE account_id=${a.joined_id}".scalar<i64>()? > 0)) {
+            a.picture = .None
+            plan.losses.push("${a.name}: registered account or existing picture left unchanged.")
+        }
         if !known && a.join == "" && sql"SELECT (SELECT count(*) FROM accounts WHERE name_key=$key AND deleted_at IS NULL)
             + (SELECT count(*) FROM account_redirects WHERE name_key=$key)".scalar<i64>()? > 0 {
             a.decision = if a.kind == "person" { "Taken. Join explicitly or rename" } else { "Taken. Choose another name" }
@@ -262,6 +301,31 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
         let r = plan.repositories[i].clone()
         let id = owners.lookup(r.owner) ?? 0
         let name = bs.names.key(r.target)
+        if r.selected && !r.options.variables.is_empty() {
+            let names = std.text.join(r.options.variables, ", ")
+            let reason = variable_refusal(r, plan.accounts, id)?
+            if reason == "" {
+                plan.repositories[i].copy_variables = true
+                plan.changes.push("${r.name}: copy Actions variables $names. Actions stay off.")
+            } else {
+                plan.losses.push("${r.name}: Actions variables $names left out. $reason Only active, unrestricted source owners and site administrators qualify. Repository administration alone is insufficient.")
+            }
+        }
+        if r.selected {
+            for k in r.options.keys {
+                let key = bs.keys.parse(k.line) catch { _ => fail sql.Error.Internal }
+                let mark = "SHA256:${std.enc.base64_str(std.crypto.sha256(key.blob), .StandardNoPad)}"
+                if sql"SELECT count(*) FROM ssh_keys WHERE fingerprint=$mark".scalar<i64>()? > 0 {
+                    plan.repositories[i].omitted_keys.push(k.id)
+                    plan.losses.push("${r.name}: deploy key ${k.id} (${bs.system.visible_line(k.title)}) belongs to a local account. Left out.")
+                    if !plan.choices.accept_losses {
+                        plan.repositories[i].selected = false
+                        plan.repositories[i].decision = "Review the deploy keys or use --accept-losses"
+                        import_problem(mut plan, "${r.name}: ${plan.repositories[i].decision}.")
+                    }
+                }
+            }
+        }
         if source != "" && sql"SELECT count(*) FROM import_repositories WHERE source=$source AND old_id=${r.id}".scalar<i64>()? > 0 { continue }
         if id > 0 && sql"SELECT (SELECT count(*) FROM repositories WHERE owner_id=$id AND name_key=$name AND deleted_at IS NULL)
             + (SELECT count(*) FROM repository_redirects WHERE owner_id=$id AND name_key=$name)".scalar<i64>()? > 0 {

@@ -55,7 +55,8 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
         // Administrators can still recover a wiki that is switched off. The service checks administration.
         _ => .SeeRepository,
     })?
-    if !at.it.rights.wiki.includes(.Read) { fail bs.web.missing() }
+    let recovery = id is DELETE_ALL | DELETED | UNDELETE
+    if !at.it.rights.wiki.includes(.Read) && !(recovery && at.it.permission.includes(.Admin)) { fail bs.web.missing() }
     match id {
         LIST => list(mut call, at)?,
         CREATE => create(mut call, at)?,

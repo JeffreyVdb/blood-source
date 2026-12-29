@@ -280,6 +280,22 @@ class Tightening(Case):
         self.assertEqual(at_the_answer, after)
         return answer, after
 
+    def test_switching_code_off(self):
+        w = self.world(ssh=False)
+        gate = w.gate()
+        gate.after_the_hook()
+        made, here = self.tool(w)
+
+        def push():
+            w.git("carol", "push", w.url("bob/tool", "carol", "http"), "main:refs/heads/topic", cwd=here)
+
+        def switch(sent):
+            w.ask("bob", "PATCH", ONE, {"has_code": False}, 200, sent=sent)
+
+        _, at_the_answer, after = gate.tightened(push, switch, lambda: w.query("SELECT target FROM refs WHERE repository_id = ? AND name = 'refs/heads/topic'", made))
+        self.assertEqual(at_the_answer, [(w.check(made)["refs/heads/topic"],)])
+        self.assertEqual(after, at_the_answer)
+
     def test_what_the_server_changes_itself(self):
         w = self.world(ssh=False)
         gate = w.gate()

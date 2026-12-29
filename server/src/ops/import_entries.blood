@@ -98,8 +98,19 @@ priv fn check_entry(mut h: History, e: OldEntry, r: OldRepository) -> str {
             }
             if e.code == 0 || e.code == 21 || e.code == 22 { h.comments.insert(e.id, e.issue) }
         },
+        "release" => {
+            if e.created == 0 || (e.done == 0 && !dated) || (e.code != 0 && e.code != 1)
+                || e.base.contains("\0") || e.base.len() > 1000 || e.branch.len() > bs.releases.MOST_IN_NAME
+                || bs.vcs.RefName.tag(e.branch) is .None || (e.commit != "" && !oid_for(e.commit, hash))
+                || (try bs.accounts.check_text(.Description, e.title, 255)).is_err()
+                || !h.ids.insert("tag/${e.branch}") { return "invalid or repeated release" }
+            h.ids.insert("published/${e.id}")
+        },
         "reaction" | "attachment" | "issue_content_history" => {
-            if e.issue == 0 { return "no issue uses it" }
+            if e.kind == "attachment" && e.number != 0 {
+                if e.issue != 0 || e.peer != 0 || !h.ids.contains("published/${e.number}")
+                    || !h.ids.insert("asset/${e.number}/${e.title}") { return "missing release or duplicate file" }
+            } else if e.issue == 0 { return "no issue uses it" }
             if e.created == 0 || (e.peer != 0 && h.comments.lookup(e.peer) != .Some(e.issue)) { return "invalid date or missing comment" }
             if e.kind == "attachment" && (old_file_path(e.uuid, false) is .None || e.size < 0 || e.size.to_u64() > IMPORT_MAX
                 || e.downloads < 0 || (try bs.attachments.asset_name(e.title)).is_err() || !h.ids.insert("file/${e.uuid}")) { return "invalid upload" }
