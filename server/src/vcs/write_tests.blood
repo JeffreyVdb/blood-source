@@ -21,6 +21,7 @@ priv fn problem_unheld(repo: Repository, on: Option<ObjectId>, move edits: Vec<E
         EditProblem.Changed { path } => return "Changed ${path.lossy()}",
         EditProblem.NotAFile { path } => return "NotAFile ${path.lossy()}",
         EditProblem.BadPath { .. } => return "BadPath",
+        EditProblem.TooManyDirectories { .. } => return "TooManyDirectories",
         EditProblem.NothingChanged => return "NothingChanged",
         e => return "$e",
     }

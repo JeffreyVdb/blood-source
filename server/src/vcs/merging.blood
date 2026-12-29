@@ -154,12 +154,13 @@ priv fn make_merge(repo: Repository, new: NewMerge) -> Merging needs { Machine }
 /// including merged blobs, nested trees and every intermediate commit of a rebase.
 priv fn sync_new(repo: Repository, tip: ObjectId, ours: ObjectId, theirs: ObjectId) needs { Machine } fails { Error } {
     let args: Vec<str> = ["rev-list", "--objects", "--no-object-names", tip.hex(), "^${ours.hex()}", "^${theirs.hex()}"]
-    let said = ask(repo, Command { args, limit_ms: MERGE_MS, slot: .Long }, [])?
+    let effort = Effort.long(MERGE_MS)
+    let said = ask(repo, effort.command(args), [])?
     let ids: Vec<ObjectId> = []
     for line in split_bytes(said, '\n') {
         if !line.is_empty() { ids.push(id_of_digits(line) ?? fail damaged_tree()) }
     }
-    sync_loose(repo, ids)?
+    sync_loose(repo, ids, effort)?
 }
 
 /// As `git rebase` does it: a commit that is on top of the right one already stays, and one whose

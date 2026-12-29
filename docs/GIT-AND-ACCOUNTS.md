@@ -357,8 +357,8 @@ Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#p
 |---|---|---|---|
 | `init --bare --template=` | `HEAD`, `config` | 0 | All files and directories of the new repository and its parent |
 | `mktree -z` (formerly used for edits) | 1 tree | **0** | Replaced by the next command |
-| `hash-object -w --stdin`, also with `-t tree` or `-t commit` | 1 blob, tree or rebased commit per call | 1 each, including an LFS pointer and the empty tree | Each loose file and its directories |
-| `commit-tree`, `mktag` | 1 commit or annotated tag | 1 each | Each loose file and its directories |
+| `hash-object -w --stdin`, also with `-t tree` or `-t commit` | 1 blob, tree or commit per call, including signed commits | 1 each, including an LFS pointer and the empty tree | Each loose file and its directories |
+| `mktag` | 1 annotated tag, also for a release | 1 | Each loose file and its directories |
 | `merge-tree --write-tree`, also with `--merge-base` | 1 merged blob in `a/b/file` and 3 trees | 4 each for merge, squash and one rebase step | All objects the result adds to the two inputs, including the commits made afterwards |
 | Repeating a blob, tree, commit or merge | No new files | 0 | The same loose files and directories as on the first write |
 | `update-ref` for a branch or lightweight tag | 1 ref and its logs | 1 for the lock file | Directories of the ref and its logs |
@@ -367,14 +367,17 @@ Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#p
 | `receive-pack`, one branch and 20 objects | Pack, index, reverse index, ref and logs | 5 including a batch flush and the ref lock | Pack directory before ref directories, before answering |
 | `fetch` from another repository, 20 objects | Pack, index, reverse index | 3 | Pack directory before making a ref |
 | New fork, `fetch` and `pack-refs --all` with `core.fsync=none` | The three pack files and refs | 0 and 0 | All files and directories before the fork gets its name |
+| New repository from a template, `pack-objects --revs` (3 objects) | Pack, index, reverse index | 3 | All files and directories before the repository gets its name |
 | `index-pack` for a copied pack or a missing index | Index and reverse index | 2 | The copy before indexing, files before moving them in, then the pack directory |
 | `pack-objects`, quick (1 object), full (20), cruft (7) | Three pack files, also `.mtimes` for cruft | 3, 3, 4 | Files and pack directory before old packs go |
 | `multi-pack-index write --bitmap`, `commit-graph write --split` | Index and bitmap, graph and chain | 2 and 1 (graph only) | Each file including the chain before moving it in, then its directories |
 | `prune-packed`, `reflog expire` | Remove packed loose files, shorten logs | 0 and 0 | Replacement packs are already durable. The record of ref changes is in the database |
 
-For a change on the page or through the API, Git syncs a new object before it gets its name. For trees we sort the names as bytes, with a final slash for a directory, reject duplicates and check the types of the entries with `cat-file`. A submodule names a commit elsewhere. Deleting the last file writes the empty tree. A fast-forward or a lightweight tag needs only a ref. There is no separate writer for reverts or wikis.
+For a change on the page or through the API, Git syncs a new object before it gets its name. For trees we sort the names as bytes, with a final slash for a directory, reject duplicates and check the types of the entries with `cat-file`. A submodule names a commit elsewhere. Deleting the last file writes the empty tree. A fast-forward or a lightweight tag needs only a ref. Wiki edits use the same writer and wiki pushes use the same Git transport. There is no separate writer for reverts.
 
-An object may already be there because an earlier command never finished. Before moving a ref, `sync_loose` opens each loose object without following a link and syncs it, then each directory `objects/xx` once and finally `objects`. This includes trees left by an older version when an edit or merge uses them again. If the file is absent, Git must find the object in a pack. Its files were synced before publication and we sync `objects/pack` as well. A merge reports only its top tree, so `rev-list --objects` finds everything newly reachable, down to merged files and through every commit of a rebase. A preview stays in a temporary directory. A restore copies the files and syncs the whole directory tree before removing the marker of an unfinished restore.
+An object may already be there because an earlier command never finished. Before moving a ref, `sync_loose` opens each distinct loose object without following a link and syncs it, then each directory `objects/xx` once and finally `objects`. If the file is absent, Git must find the object in a pack. Its files were synced before publication and we sync `objects/pack` as well.
+
+This covers the objects an edit writes and those a merge adds to its inputs, even when Git reuses a loose file left by an older version. Untouched trees inherited from the parents are outside this check. An edit can touch up to 4096 directories, counting the root and all parents on both sides of a move, checked before the first write. A merge reports only its top tree, so `rev-list --objects` finds everything newly reachable, down to merged files and through every commit of a rebase. Listing and syncing these objects share a two-minute deadline, checked between files and before returning. A preview stays in a temporary directory. A restore copies the files and syncs the whole directory tree before removing the marker of an unfinished restore.
 
 `git repack -d` deletes old packs right after it named the new ones, without a sync in between. So the server does not use it. It runs the two commands that it consists of, `pack-objects` and `multi-pack-index write`, syncs, and deletes the old packs itself, the index of each first. A power cut leaves the old packs, the new ones, or both.
 
@@ -382,9 +385,9 @@ Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 
 
 **Other files.**
 
-- LFS uploads and attachments share the large file store. It syncs the temporary file, renames it and syncs all three directories up to `large-files` before committing the rows.
+- LFS uploads, release files and attachments share the large file store. It syncs the temporary file, renames it and syncs all three directories up to `large-files` before committing the rows.
 - Each artifact block and its directory are synced before the row is marked written. Joining blocks syncs the resulting file before renaming it and syncing its directory. A single block is already synced and can be linked. Job logs sync each batch.
-- The pre-receive hook, identity and secret key are synced under temporary names, then renamed. Their directories are synced too. The hook is made again at every start. SSH public keys are rows in SQLite. There are no uploaded avatar files.
+- The pre-receive hook, identity and secret key are synced under temporary names, then renamed. Their directories are synced too. The hook is made again at every start. SSH public keys, the sealed signing key and uploaded account and repository pictures are rows in SQLite.
 - Each new directory above the database is synced in its parent. The database is created in `tmp` and renamed, then the data directory is synced. SQLite uses WAL with `synchronous=FULL`, and the server checks the sync of the directory containing the WAL.
 
 ## Maintenance

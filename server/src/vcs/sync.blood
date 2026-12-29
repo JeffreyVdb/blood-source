@@ -35,11 +35,14 @@ priv fn sync_objects(repo: Repository) needs { Machine } fails { Error } {
 
 /// Git can reuse a loose file left by an interrupted write without syncing it. Sync every file
 /// before its directory, even when several ids begin with the same two digits.
-priv fn sync_loose(repo: Repository, ids: Vec<ObjectId>) needs { Machine } fails { Error } {
+priv fn sync_loose(repo: Repository, ids: Vec<ObjectId>, effort: Effort) needs { Machine } fails { Error } {
     let root = "${repo.dir}/objects"
     let dirs: Set<str> = Set.new()
     let packed: Vec<ObjectId> = []
+    let seen: Set<ObjectId> = Set.new()
     for id in ids {
+        effort.look()?
+        if !seen.insert(id) { continue }
         let hex = id.hex()
         let dir = "$root/${hex[0..2]}"
         // slice: an id has 40 or 64 digits.
@@ -53,16 +56,19 @@ priv fn sync_loose(repo: Repository, ids: Vec<ObjectId>) needs { Machine } fails
         // Packs and indexes are synced before publication. Their names may still be new.
         // Check just the named objects. cat-file can answer for the empty tree without a file.
         let input = lines_of([id.hex() for id in packed])
-        let cmd = Command { args: ["rev-list", "--objects", "--unpacked", "--no-walk", "--filter=tree:0", "--no-object-names", "--stdin"] }
+        let cmd = effort.command(["rev-list", "--objects", "--unpacked", "--no-walk", "--filter=tree:0", "--no-object-names", "--stdin"])
         if !ask(repo, cmd, std.bytes.of_str(input))?.is_empty() {
             fail .Damaged { detail: "a Git object is neither loose nor packed" }
         }
         let _ = dirs.insert("$root/pack")
     }
-    try {
-        for dir in dirs.items_view() { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
-        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
-    } catch { e => fail system("sync the directories of Git objects", e) }
+    for dir in dirs.items_view() {
+        effort.look()?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { e => fail system("sync a directory of Git objects", e) }
+    }
+    effort.look()?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root)) catch { e => fail system("sync the Git objects directory", e) }
+    effort.look()?
 }
 
 priv fn sync_if_there(dir: str) needs { std.sys.Fs } fails { Error } {
