@@ -106,6 +106,17 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 
 **Everything that is missing gives the same error:** a repository that does not exist and one that you may not see; a file that does not exist, one with a different size, and one that only another repository has. Nobody learns that somebody else has a file: whoever uploads it has to send all of it, and a pointer in a commit gives nobody the file behind it.
 
+### A pull that never ends
+
+`git pull`, `git clone` or `git checkout` can stand still for good after the last large file has arrived. The cause is in git-lfs, not in the server. Its filter starts listening for finished downloads in a goroutine of its own. If all downloads end before that goroutine runs, the filter waits for a message that never comes. It is rare and needs a small download on a busy machine.
+
+We met it with git-lfs 3.8.1, the newest release on 2026-12-29. The same code is in 3.4.0, 3.5.1, 3.6.1, 3.7.0, 3.7.1 and 3.8.0, so an older version is no way out. End the pull with Ctrl+C and run it again without the filter. `git lfs pull` listens before it starts. This is also the safe way in scripts:
+
+```
+GIT_LFS_SKIP_SMUDGE=1 git pull
+git lfs pull
+```
+
 ## The store
 
 `<data>/large-files/ab/cd/<sha256>`, each file once, whoever has it. `bs.large` does this and knows nothing of Git LFS, so that others can use it: `bs.lfs` is Git LFS, and `bs.attachments` has the [files at issues and comments](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments). Packages come later.
