@@ -40,13 +40,17 @@ export default function WikiSection(props: { data: WikiSettingsData }) {
 
 function Rules(props: { data: WikiSettingsData }) {
   const now = () => props.data.wiki;
+  const [address, setAddress] = createSignal<string>();
+  const here = () => now().on && !(address() ?? now().address).trim();
   const { busy, at, submit, keep } = createSettingsForm<'open' | 'address' | 'branch'>({
     send: ({ open, address, branch }) =>
       changeRepo(props.data.repo, {
         globally_editable_wiki: open === 'on',
         external_wiki: { external_wiki_url: address.trim() },
         // Without a wiki there is no branch to choose.
-        ...(branch?.trim() && branch.trim() !== now().branch ? { wiki_branch: branch.trim() } : {}),
+        ...(!address.trim() && branch?.trim() && branch.trim() !== now().branch
+          ? { wiki_branch: branch.trim() }
+          : {}),
       }),
     saved: t.saved,
     explain: (error) => {
@@ -63,7 +67,17 @@ function Rules(props: { data: WikiSettingsData }) {
         link: (words) => <a href={partsAddress(props.data.repo)}>{words}</a>,
       })}
     >
-      <form class="form" ref={keep} onSubmit={submit} novalidate>
+      <form
+        class="form"
+        ref={keep}
+        onSubmit={submit}
+        onInput={(event) => {
+          const field = event.target;
+          if (field instanceof HTMLInputElement && field.name === 'address')
+            setAddress(field.value);
+        }}
+        novalidate
+      >
         <FormError text={at('form')} />
         <Tick name="open" on={now().open} words={t.open} hint={t.openHint} />
         <TextField
@@ -75,7 +89,7 @@ function Rules(props: { data: WikiSettingsData }) {
           exact
           error={at('address')}
         />
-        <Show when={now().branch}>
+        <Show when={here() && now().branch}>
           {(branch) => (
             <TextField
               name="branch"
