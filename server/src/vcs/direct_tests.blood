@@ -57,3 +57,133 @@ test "direct reader matches git on loose, packed, delta and sha256 repositories"
         }
     }
 }
+
+priv fn pack_stem_in(repo: Repository) -> str needs { std.sys.Fs } fails { Error } {
+    let dir = "${repo.dir}/objects/pack"
+    let entries = std.sys.Fs.list(dir) catch { _ => fail invalid("list pack dir") }
+    for e in entries {
+        if e.name.ends_with(".idx") {
+            // slice: ends with ".idx" (4 ASCII bytes).
+            return "$dir/${e.name[0..e.name.len() - 4]}"
+        }
+    }
+    fail invalid("no pack idx found")
+}
+
+priv fn put_be32(mut b: Vec<u8>, at: u64, v: u32) {
+    b[at] = ((v >> 24) & 0xff).to_u8()
+    b[at + 1] = ((v >> 16) & 0xff).to_u8()
+    b[at + 2] = ((v >> 8) & 0xff).to_u8()
+    b[at + 3] = (v & 0xff).to_u8()
+}
+
+test "direct reader rejects maximum-value 64-bit idx offsets without crashing" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("direct-h1")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("repo.git")?, branch("main"), .Sha1)?
+            let c1 = commit_on(repo, .None, 1, "first", [write_file(path("a.txt"), "hello\n")])?
+            let _ = ask(repo, Command { args: ["update-ref", "refs/heads/main", c1.hex()] }, [])?
+            let _ = ask(repo, Command { args: ["repack", "-a", "-d", "-q"] }, [])?
+            let stem = pack_stem_in(repo)?
+            let idx = std.sys.Fs.read("$stem.idx") catch { _ => fail invalid("read idx") }
+            // Keep pack trailer and idx trailer valid-sized, inject an 8-byte 64-bit offset table containing u64::MAX
+            // and point every entry's 32-bit offset slot to 64-bit slot 0 (`0x8000_0000`).
+            let count = be32(idx, 8 + 255 * 4).to_u64()
+            let off32_off: u64 = 1032 + count * 20 + count * 4
+            let trailer_off = idx.len() - 40
+            let crafted: Vec<u8> = idx[0..trailer_off].to_vec()
+            for i in 0..count { put_be32(mut crafted, off32_off + i * 4, 0x8000_0000) }
+            for _ in 0..8 { crafted.push(0xff) }
+            crafted.push_bytes(idx[trailer_off..idx.len()])
+            std.sys.Fs.write("$stem.idx", crafted) catch { _ => fail invalid("write idx") }
+            // Must fail closed (return None) with no arithmetic overflow crash.
+            assert direct_read_commits(repo, [c1]) is .None
+            assert direct_read_sizes(repo, [c1]) is .None
+        }
+    }
+}
+
+test "direct reader rejects mismatched pack/idx pairs and damaged objects" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("direct-h2")?
+            defer { tmp.close()? }
+            // Repo A and Repo B have identical object counts (3 objects: commit + tree + blob) but different pack checksums.
+            let repo_a = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let ca = commit_on(repo_a, .None, 1, "commit a", [write_file(path("f.txt"), "alpha\n")])?
+            let _ = ask(repo_a, Command { args: ["update-ref", "refs/heads/main", ca.hex()] }, [])?
+            let _ = ask(repo_a, Command { args: ["repack", "-a", "-d", "-q"] }, [])?
+
+            let repo_b = VersionControl.create(tmp.join("b.git")?, branch("main"), .Sha1)?
+            let cb = commit_on(repo_b, .None, 2, "commit b", [write_file(path("f.txt"), "bravo\n")])?
+            let _ = ask(repo_b, Command { args: ["update-ref", "refs/heads/main", cb.hex()] }, [])?
+            let _ = ask(repo_b, Command { args: ["repack", "-a", "-d", "-q"] }, [])?
+
+            // Repo C has a different object count (6 objects).
+            let repo_c = VersionControl.create(tmp.join("c.git")?, branch("main"), .Sha1)?
+            let cc1 = commit_on(repo_c, .None, 1, "c1", [write_file(path("f.txt"), "one\n")])?
+            let cc2 = commit_on(repo_c, .Some(cc1), 2, "c2", [write_file(path("g.txt"), "two\n")])?
+            let _ = ask(repo_c, Command { args: ["update-ref", "refs/heads/main", cc2.hex()] }, [])?
+            let _ = ask(repo_c, Command { args: ["repack", "-a", "-d", "-q"] }, [])?
+
+            // Baseline sanity: valid repos succeed.
+            assert direct_read_commits(repo_a, [ca]) is .Some(_)
+            assert direct_read_proofs(repo_a, [ca], .None) is .Some(_)
+
+            let stem_a = pack_stem_in(repo_a)?
+            let stem_b = pack_stem_in(repo_b)?
+            let stem_c = pack_stem_in(repo_c)?
+            let orig_pack_a = std.sys.Fs.read("$stem_a.pack") catch { _ => fail invalid("read pack a") }
+            let pack_b = std.sys.Fs.read("$stem_b.pack") catch { _ => fail invalid("read pack b") }
+            let pack_c = std.sys.Fs.read("$stem_c.pack") catch { _ => fail invalid("read pack c") }
+
+            // 1. Mismatched pack with same object count but different pack trailer checksum.
+            std.sys.Fs.write("$stem_a.pack", pack_b) catch { _ => fail invalid("swap pack b") }
+            assert direct_read_commits(repo_a, [ca]) is .None
+            assert direct_read_proofs(repo_a, [ca], .None) is .None
+
+            // 2. Mismatched pack with different object count.
+            std.sys.Fs.write("$stem_a.pack", pack_c) catch { _ => fail invalid("swap pack c") }
+            assert direct_read_commits(repo_a, [ca]) is .None
+            assert direct_read_proofs(repo_a, [ca], .None) is .None
+
+            // Restore valid pack A and verify recovery.
+            std.sys.Fs.write("$stem_a.pack", orig_pack_a) catch { _ => fail invalid("restore pack a") }
+            assert direct_read_commits(repo_a, [ca]) is .Some(_)
+
+            // 3. Valid pack/idx checksum pair, but idx offset swapped so ca's OID points at a different valid packed object.
+            let idx_a = std.sys.Fs.read("$stem_a.idx") catch { _ => fail invalid("read idx a") }
+            let cnt_a = be32(idx_a, 8 + 255 * 4).to_u64()
+            assert cnt_a >= 2
+            let off32_a: u64 = 1032 + cnt_a * 20 + cnt_a * 4
+            let swapped = idx_a.clone()
+            let first_off = be32(idx_a, off32_a)
+            for i in 0..cnt_a {
+                let next_idx = (i + 1) % cnt_a
+                put_be32(mut swapped, off32_a + i * 4, be32(idx_a, off32_a + next_idx * 4))
+            }
+            let _ = first_off
+            std.sys.Fs.write("$stem_a.idx", swapped) catch { _ => fail invalid("write swapped idx a") }
+            assert direct_read_commits(repo_a, [ca]) is .None
+            assert direct_read_proofs(repo_a, [ca], .None) is .None
+
+            // 4. Tampered loose object with valid zlib payload whose content does not hash to the requested OID.
+            let repo_l = VersionControl.create(tmp.join("loose.git")?, branch("main"), .Sha1)?
+            let cl1 = commit_on(repo_l, .None, 1, "first loose", [write_file(path("a.txt"), "one\n")])?
+            let cl2 = commit_on(repo_l, .Some(cl1), 2, "second loose", [write_file(path("b.txt"), "two\n")])?
+            assert direct_read_commits(repo_l, [cl1]) is .Some(_)
+            let h1 = cl1.hex()
+            let h2 = cl2.hex()
+            // Overwrite loose object file of cl1 with the valid compressed loose object of cl2.
+            let p1 = "${repo_l.dir}/objects/${h1[0..2]}/${h1[2..h1.len()]}"
+            let p2 = "${repo_l.dir}/objects/${h2[0..2]}/${h2[2..h2.len()]}"
+            let bytes2 = std.sys.Fs.read(p2) catch { _ => fail invalid("read loose 2") }
+            let _ = try std.sys.Fs.remove(p1)
+            std.sys.Fs.write(p1, bytes2) catch { _ => fail invalid("write tampered loose 1") }
+            assert direct_read_commits(repo_l, [cl1]) is .None
+            assert direct_read_proofs(repo_l, [cl1], .None) is .None
+        }
+    }
+}

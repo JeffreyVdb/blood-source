@@ -204,7 +204,8 @@ priv fn read_small_file(path: str, limit: u64) -> Option<Vec<u8>> needs { std.sy
 priv fn read_exact_at(fd: std.os.Fd, off: u64, count: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     while out.len() < count {
-        let n = (try std.sys.Fs.read_at(fd, off + out.len(), count - out.len(), mut out)).ok()?
+        let at = (try std.u64.checked_add(off, out.len())).ok()?
+        let n = (try std.sys.Fs.read_at(fd, at, count - out.len(), mut out)).ok()?
         if n == 0 { return .None }
     }
     .Some(out.into_vec())
@@ -213,7 +214,8 @@ priv fn read_exact_at(fd: std.os.Fd, off: u64, count: u64) -> Option<Vec<u8>> ne
 priv fn read_some_at(fd: std.os.Fd, off: u64, count: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     while out.len() < count {
-        let n = (try std.sys.Fs.read_at(fd, off + out.len(), count - out.len(), mut out)).ok()?
+        let at = (try std.u64.checked_add(off, out.len())).ok()?
+        let n = (try std.sys.Fs.read_at(fd, at, count - out.len(), mut out)).ok()?
         if n == 0 { break }
     }
     .Some(out.into_vec())
@@ -254,6 +256,7 @@ priv fn open_pack(idx_path: str, pack_path: str, hash_len: u64) -> Option<PackFi
     let idx_ver = be32(head, 4)
     let pack_magic = be32(phead, 0)
     let pack_ver = be32(phead, 4)
+    let pack_count = be32(phead, 8).to_u64()
     if idx_magic != 0xFF74_4F63 || idx_ver != 2 || pack_magic != 0x5041_434B || (pack_ver != 2 && pack_ver != 3) {
         std.sys.Fs.close_quiet(move idx_fd)
         std.sys.Fs.close_quiet(move pack_fd)
@@ -272,21 +275,51 @@ priv fn open_pack(idx_path: str, pack_path: str, hash_len: u64) -> Option<PackFi
         prev = cur
     }
     let count = prev.to_u64()
-    let oid_off: u64 = 1032
-    let oid_bytes = count * hash_len
-    let crc_bytes = count * 4
-    let off32_bytes = count * 4
-    let trailer = hash_len * 2
-    let fixed_total = oid_off + oid_bytes + crc_bytes + off32_bytes + trailer
-    if (count > 0 && oid_bytes / count != hash_len) || fixed_total > idx_st.len {
+    if pack_count != count {
         std.sys.Fs.close_quiet(move idx_fd)
         std.sys.Fs.close_quiet(move pack_fd)
         return .None
     }
-    let off32_off = oid_off + oid_bytes + crc_bytes
-    let off64_off = off32_off + off32_bytes
-    let rem64 = idx_st.len - trailer - off64_off
+    let oid_off: u64 = 1032
+    let trailer = hash_len * 2
+    let sizes_ok = try {
+        let ob = std.u64.checked_mul(count, hash_len)?
+        let cb = std.u64.checked_mul(count, 4)?
+        let o32 = std.u64.checked_add(std.u64.checked_add(oid_off, ob)?, cb)?
+        let o64 = std.u64.checked_add(o32, cb)?
+        let ft = std.u64.checked_add(o64, trailer)?
+        (o32, o64, ft)
+    }
+    let .Ok((off32_off, off64_off, fixed_total)) = sizes_ok else {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    if fixed_total > idx_st.len {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    let rem64 = idx_st.len - fixed_total
     if (rem64 & 7) != 0 {
+        std.sys.Fs.close_quiet(move idx_fd)
+        std.sys.Fs.close_quiet(move pack_fd)
+        return .None
+    }
+    // Verify that the index's recorded pack checksum matches the pack trailer.
+    let idx_pack_sum_off = idx_st.len - trailer
+    let idx_pack_sum: Option<Vec<u8>> = if idx_st.len <= SMALL_IDX_BYTES {
+        // slice: `idx_pack_sum_off + hash_len == idx_st.len - hash_len <= head.len()`.
+        .Some(head[idx_pack_sum_off..idx_pack_sum_off + hash_len].to_vec())
+    } else {
+        read_exact_at(idx_fd, idx_pack_sum_off, hash_len)
+    }
+    let pack_trailer = read_exact_at(pack_fd, pack_st.len - hash_len, hash_len)
+    let matched = match (idx_pack_sum, pack_trailer) {
+        (.Some(a), .Some(b)) => a == b,
+        _ => false,
+    }
+    if !matched {
         std.sys.Fs.close_quiet(move idx_fd)
         std.sys.Fs.close_quiet(move pack_fd)
         return .None
@@ -377,7 +410,7 @@ priv fn PackFile.locate(p: PackFile, id: ObjectId) -> Option<u64> needs { std.sy
             be64(read_exact_at(p.idx_fd, p.off64_off + slot * 8, 8)?, 0)
         }
     }
-    if offset < 12 || offset + p.hash_len >= p.pack_len { return .None }
+    if offset < 12 || offset >= p.pack_len - p.hash_len { return .None }
     .Some(offset)
 }
 
@@ -414,21 +447,21 @@ priv fn DirectReader.pack_header(r: DirectReader, pack_idx: u64, offset: u64) ->
         pos += 1
         ofs_neg = (d & 0x7f).to_u64()
         while (d & 0x80) != 0 {
-            if pos >= buf.len() || ofs_neg > (std.u64.MAX >> 7) { return .None }
+            if pos >= buf.len() || ofs_neg >= (std.u64.MAX >> 7) { return .None }
             d = buf[pos]
             pos += 1
             ofs_neg = ((ofs_neg + 1) << 7) | (d & 0x7f).to_u64()
         }
         if ofs_neg == 0 || ofs_neg > offset - 12 { return .None }
     } else if kind_code == PACK_REF_DELTA {
-        if pos + p.hash_len > buf.len() { return .None }
+        if pos > buf.len() || p.hash_len > buf.len() - pos { return .None }
         // slice: bounded by `pos + p.hash_len <= buf.len()`.
         ref_base = id_of_bytes(buf[pos..pos + p.hash_len])?
         pos += p.hash_len
     } else if kind_code < PACK_COMMIT || kind_code > PACK_TAG {
         return .None
     }
-    if offset + pos >= max_off { return .None }
+    if pos >= max_off - offset { return .None }
     .Some(PackHeader { kind_code, size, body_off: offset + pos, ofs_neg, ref_base })
 }
 
@@ -446,9 +479,10 @@ priv fn pack_kind(code: u8) -> Option<ObjectKind> {
 priv fn DirectReader.inflate_pack_prefix(mut r: DirectReader, pack_idx: u64, body_off: u64, max_out: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let pack_len = r.packs[pack_idx].pack_len
     let hash_len = r.packs[pack_idx].hash_len
+    if body_off >= pack_len - hash_len { return .None }
     let avail = pack_len - hash_len - body_off
-    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(max_out * 2, 65_536)))
-    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, std.num.min<u64>(max_out + 1024, 16_384)))
+    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(std.u64.saturating_mul(max_out, 2), 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, std.num.min<u64>(std.u64.saturating_add(max_out, 1024), 16_384)))
     let out: Vec<u8> = []
     loop {
         let compressed = read_exact_at(r.packs[pack_idx].pack_fd, body_off, chunk_size)?
@@ -459,7 +493,7 @@ priv fn DirectReader.inflate_pack_prefix(mut r: DirectReader, pack_idx: u64, bod
             .Complete { .. } | .PrefixReached { .. } => return .Some(out),
             .NeedInput { .. } => {
                 if chunk_size >= cap { return .None }
-                chunk_size = std.num.min(cap, chunk_size * 4)
+                chunk_size = std.num.min(cap, std.u64.saturating_mul(chunk_size, 4))
             },
         }
     }
@@ -470,9 +504,10 @@ priv fn DirectReader.inflate_pack_full(mut r: DirectReader, pack_idx: u64, body_
     if expected_size > MAX_DIRECT_OBJECT { return .None }
     let pack_len = r.packs[pack_idx].pack_len
     let hash_len = r.packs[pack_idx].hash_len
+    if body_off >= pack_len - hash_len { return .None }
     let avail = pack_len - hash_len - body_off
-    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(expected_size + expected_size / 4, 65_536)))
-    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, expected_size + 128))
+    let cap = std.num.min(avail, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(std.u64.saturating_add(expected_size, expected_size / 4), 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(4096, std.u64.saturating_add(expected_size, 128)))
     let out: Vec<u8> = []
     loop {
         let compressed = read_exact_at(r.packs[pack_idx].pack_fd, body_off, chunk_size)?
@@ -482,7 +517,7 @@ priv fn DirectReader.inflate_pack_full(mut r: DirectReader, pack_idx: u64, body_
             .Ok(info) => return if info.written == expected_size { .Some(out) } else { .None },
             .Err(.Truncated) => {
                 if chunk_size >= cap { return .None }
-                chunk_size = std.num.min(cap, chunk_size * 4)
+                chunk_size = std.num.min(cap, std.u64.saturating_mul(chunk_size, 4))
             },
             .Err(_) => return .None,
         }
@@ -499,8 +534,8 @@ priv fn DirectReader.read_loose_prefix(mut r: DirectReader, id: ObjectId, max_pa
     let st = (try std.sys.Fs.stat_fd(fd)).ok()?
     if !(st.kind is .File) || st.len < 6 { return .None }
     let max_out = std.u64.saturating_add(max_payload, 64)
-    let cap = std.num.min(st.len, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(max_out * 2, 65_536)))
-    let chunk_size = std.num.min(cap, std.num.max<u64>(512, std.num.min<u64>(max_out + 1024, 16_384)))
+    let cap = std.num.min(st.len, std.num.min<u64>(MAX_DIRECT_COMPRESSED, std.u64.saturating_add(std.u64.saturating_mul(max_out, 2), 65_536)))
+    let chunk_size = std.num.min(cap, std.num.max<u64>(512, std.num.min<u64>(std.u64.saturating_add(max_out, 1024), 16_384)))
     let out: Vec<u8> = []
     loop {
         let compressed = read_exact_at(fd, 0, chunk_size)?
@@ -520,7 +555,7 @@ priv fn DirectReader.read_loose_prefix(mut r: DirectReader, id: ObjectId, max_pa
             if res is .Complete { .. } { return .None }
         }
         if chunk_size >= cap { return .None }
-        chunk_size = std.num.min(cap, chunk_size * 4)
+        chunk_size = std.num.min(cap, std.u64.saturating_mul(chunk_size, 4))
     }
 }
 
@@ -537,7 +572,7 @@ priv fn decode_varint(buf: [u8], mut at: u64) -> Option<u64> {
     let out: u64 = 0
     let shift: u64 = 0
     loop {
-        if at >= buf.len() || shift >= 64 { return .None }
+        if at >= buf.len() || shift >= 63 { return .None }
         let b = buf[at]
         at += 1
         out = out | ((b & 0x7f).to_u64() << shift)
@@ -568,12 +603,12 @@ priv fn apply_pack_delta(base: [u8], delta: [u8], max_out: u64) -> Option<Vec<u8
             if (cmd & 0x20) != 0 { if at >= delta.len() { return .None }; cp_size = cp_size | (delta[at].to_u64() << 8); at += 1 }
             if (cmd & 0x40) != 0 { if at >= delta.len() { return .None }; cp_size = cp_size | (delta[at].to_u64() << 16); at += 1 }
             if cp_size == 0 { cp_size = 0x1_0000 }
-            if cp_off > base.len() || cp_size > base.len() - cp_off || out.len() + cp_size > res_len { return .None }
+            if cp_off > base.len() || cp_size > base.len() - cp_off || cp_size > res_len - out.len() { return .None }
             // slice: checked `cp_off + cp_size <= base.len()`.
             out.push_bytes(base[cp_off..cp_off + cp_size])
         } else if cmd != 0 {
             let n = cmd.to_u64()
-            if n > delta.len() - at || out.len() + n > res_len { return .None }
+            if n > delta.len() - at || n > res_len - out.len() { return .None }
             // slice: checked `at + n <= delta.len()`.
             out.push_bytes(delta[at..at + n])
             at += n
@@ -643,21 +678,21 @@ priv fn parse_pack_header_in(buf: [u8], offset: u64, max_off: u64, hash_len: u64
         pos += 1
         ofs_neg = (d & 0x7f).to_u64()
         while (d & 0x80) != 0 {
-            if pos >= buf.len() || ofs_neg > (std.u64.MAX >> 7) { return .None }
+            if pos >= buf.len() || ofs_neg >= (std.u64.MAX >> 7) { return .None }
             d = buf[pos]
             pos += 1
             ofs_neg = ((ofs_neg + 1) << 7) | (d & 0x7f).to_u64()
         }
         if ofs_neg == 0 || ofs_neg > offset - 12 { return .None }
     } else if kind_code == PACK_REF_DELTA {
-        if pos + hash_len > buf.len() { return .None }
+        if pos > buf.len() || hash_len > buf.len() - pos { return .None }
         // slice: bounded by `pos + hash_len <= buf.len()`.
         ref_base = id_of_bytes(buf[pos..pos + hash_len])?
         pos += hash_len
     } else if kind_code < PACK_COMMIT || kind_code > PACK_TAG {
         return .None
     }
-    if offset + pos >= max_off || pos >= buf.len() { return .None }
+    if pos >= max_off - offset || pos >= buf.len() { return .None }
     .Some((PackHeader { kind_code, size, body_off: offset + pos, ofs_neg, ref_base }, pos))
 }
 
@@ -696,16 +731,46 @@ priv fn DirectReader.read_header(mut r: DirectReader, id: ObjectId) -> Option<(O
     .Some((kind, size))
 }
 
-/// Reads a whole object (up to `max_bytes`, capped at `MAX_DIRECT_OBJECT`), resolving pack deltas iteratively.
+/// Verifies that `kind` + `data` hash to `id` under Git's object header format (`"<kind> <len>\0"`).
+priv fn matches_object_id(id: ObjectId, kind: ObjectKind, data: [u8]) -> bool {
+    let hdr = std.bytes.Bytes.with_capacity(32)
+    hdr.push_str(match kind { .Commit => "commit ", .Tree => "tree ", .Blob => "blob ", .Tag => "tag " })
+    hdr.push_u64(data.len())
+    hdr.push_byte(0)
+    match id.hash() {
+        .Sha1 => {
+            let h = std.crypto.Sha1.new()
+            h.update(hdr)
+            h.update(data)
+            let got = h.finish()
+            for i in 0..20 { if got[i] != id.bytes[i] { return false } }
+            true
+        },
+        .Sha256 => {
+            let h = std.crypto.Sha256.new()
+            h.update(hdr)
+            h.update(data)
+            let got = h.finish()
+            for i in 0..32 { if got[i] != id.bytes[i] { return false } }
+            true
+        },
+    }
+}
+
+/// Reads a whole object (up to `max_bytes`, capped at `MAX_DIRECT_OBJECT`), resolving pack deltas
+/// iteratively and verifying the reconstructed object's digest against `id`.
 priv fn DirectReader.read_object(mut r: DirectReader, id: ObjectId, max_bytes: u64) -> Option<RawDirect> needs { std.sys.Fs } {
     if id.hash() != r.hash { return .None }
     let cap = std.num.min(max_bytes, MAX_DIRECT_OBJECT)
-    if r.locate(id) is .Some((pack_idx, offset)) {
-        return r.read_pack_at(pack_idx, offset, cap)
+    let obj = if r.locate(id) is .Some((pack_idx, offset)) {
+        r.read_pack_at(pack_idx, offset, cap)?
+    } else {
+        let (kind, size, bytes) = r.read_loose_prefix(id, cap)?
+        if size > cap || bytes.len() != size { return .None }
+        RawDirect { kind, data: bytes }
     }
-    let (kind, size, bytes) = r.read_loose_prefix(id, cap)?
-    if size > cap || bytes.len() != size { return .None }
-    .Some(RawDirect { kind, data: bytes })
+    if !matches_object_id(id, obj.kind, obj.data) { return .None }
+    .Some(obj)
 }
 
 priv fn DirectReader.read_pack_at(mut r: DirectReader, start_pack: u64, start_offset: u64, max_bytes: u64) -> Option<RawDirect> needs { std.sys.Fs } {
@@ -764,6 +829,8 @@ priv fn DirectReader.read_pack_at(mut r: DirectReader, start_pack: u64, start_of
 }
 
 /// Reads at most `most` bytes from the start of blob `id` (plus `LOOK_BYTES` when `check_binary` is true).
+/// Verifies the full blob digest whenever the complete object was loaded; partial prefix reads of large
+/// blobs rely on validated pack/idx checksums and stream integrity.
 priv fn DirectReader.read_blob_prefix(mut r: DirectReader, id: ObjectId, most: u64, check_binary: bool) -> Option<FilePart> needs { std.sys.Fs } {
     if id.hash() != r.hash { return .None }
     let need = if check_binary { std.num.max<u64>(most, LOOK_BYTES) } else { most }
@@ -773,13 +840,14 @@ priv fn DirectReader.read_blob_prefix(mut r: DirectReader, id: ObjectId, most: u
             let want = std.num.min(hdr.size, need)
             let bytes = if want == 0 { [] } else { r.inflate_pack_prefix(pack_idx, hdr.body_off, want)? }
             if bytes.len() < want { return .None }
+            if hdr.size <= need && !matches_object_id(id, .Blob, bytes) { return .None }
             let bin = if check_binary { is_binary(bytes) } else { false }
             if bytes.len() > most { bytes.truncate(most) }
             return .Some(FilePart { size: hdr.size, is_binary: bin, bytes })
         }
         if hdr.kind_code == PACK_OFS_DELTA || hdr.kind_code == PACK_REF_DELTA {
             let obj = r.read_pack_at(pack_idx, offset, MAX_DIRECT_OBJECT)?
-            if !(obj.kind is .Blob) { return .None }
+            if !(obj.kind is .Blob) || !matches_object_id(id, .Blob, obj.data) { return .None }
             let bin = if check_binary { is_binary(obj.data) } else { false }
             let keep = std.num.min(obj.data.len(), most)
             // slice: `keep <= obj.data.len()`.
@@ -789,6 +857,7 @@ priv fn DirectReader.read_blob_prefix(mut r: DirectReader, id: ObjectId, most: u
     }
     let (kind, size, bytes) = r.read_loose_prefix(id, need)?
     if !(kind is .Blob) { return .None }
+    if size <= need && !matches_object_id(id, .Blob, bytes) { return .None }
     let bin = if check_binary { is_binary(bytes) } else { false }
     if bytes.len() > most { bytes.truncate(most) }
     .Some(FilePart { size, is_binary: bin, bytes })
@@ -1061,7 +1130,7 @@ priv fn direct_check_extent(repo: Repository, old: Option<ObjectId>, new: Object
                 if c.trees.contains(id) { continue }
                 let (kind, size) = r.read_header(id)?
                 if !(kind is .Tree) { return .None }
-                c.kept += size
+                c.kept = std.u64.saturating_add(c.kept, size)
                 if c.kept > MOST_TREES { return .Some(.Err(.TooLarge { max: c.most })) }
                 let obj = r.read_object(id, MAX_DIRECT_OBJECT)?
                 c.trees.insert(id, obj.data)
