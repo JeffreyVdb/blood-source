@@ -12,7 +12,7 @@ namespace bs.mirrors
 
 pub bundle Syncing = {
     sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.vcs.Engine, bs.vcs.VersionControl, bs.worker.Builder, bs.pushes.Pushes, bs.repositories.Repositories, Turns,
-    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault, bs.repositories.Locks,
+    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault,
 }
 
 /// Before asking for a turn again: at least this long, and longer the more mirrors wait.
@@ -108,9 +108,8 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
         job = .Some(j.clone())
         run_job(l, o, j, mut out)?
         if o.direction == PULL {
-            // Only the local copy competes with forks and templates. Keep the fetched job while waiting for a place.
-            if !bs.repositories.Locks.begin_making(o.person, bs.vcs.Effort.long(1000).until) { return .Later { at: bs.db.now() + TURN_MS } }
-            defer bs.repositories.Locks.end_making(o.person)
+            // The mirror keeps its turn (one per person) until the refs are in.
+            // A fork or template can use its own places throughout.
             require_same(o)?
             take_in(l, o, j, out)?
         } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused], out.omitted) }

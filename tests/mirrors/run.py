@@ -321,9 +321,8 @@ def code_switch():
         here.close_gate("local", "before", "update-ref", here.directory(copy))
         here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": True}, 200)
         here.reached("local")
-        # A local copy already uses Bob's place, including for a fork or a second import.
-        here.ask("bob", "POST", "repos/ada/original/forks", {}, 503)
-        here.pull(address(there, "ada/src"), name="another", want=503)
+        # Even the person whose sync is applying refs can still make a fork.
+        here.ask("bob", "POST", "repos/ada/original/forks", {}, 202)
         here.open_gate("local")
         here.synced(copy)
         assert here.check(copy) == there.refs(src)

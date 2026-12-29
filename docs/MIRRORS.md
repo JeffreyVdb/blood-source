@@ -44,7 +44,7 @@ Passwords, tokens and private keys are encrypted with the installation key. The 
 
 [Configuration](CONFIGURATION.md) sets the size, time and silence limits, the free space to leave and the number of mirrors per owner. Setting `mirrors.per_owner` to zero stops both new and existing mirrors. Allow disk room for the incoming packs under `work/` and a separate copy plus indexes in the repository. The worker reserves 16 MiB for the list it fetches and 256 KiB for the result.
 
-Preparing the new repository and copying fetched objects into it share the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. Talking to a remote server takes a separate worker place so a slow server cannot hold up local copies.
+Preparing an empty repository shares the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. A sync keeps its own place from the start of the transfer until the objects and refs are in. Forks and templates keep both their places while mirrors sync.
 
 Three tasks can run at once, one per owner and per person, two per host. They have threads of their own, separate from packing. A Git process gets at most one sixth of the memory available to the worker service. A child of the server uses one eighteenth. Both also observe `git.memory_mb`. The service installed by default has a quarter of the machine's memory.
 
