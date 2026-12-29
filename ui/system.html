@@ -142,7 +142,20 @@ main>.page-title{margin-bottom:12px}
 <i class="kw">pub fn</i> <i class="fn">step_1</i>(s: <i class="ty">State</i>) -&gt; <i class="ty">State</i> {
     <i class="kw">let</i> level = s.level.<i class="fn">saturating_add</i>(<i class="nu">3</i>)
 }</pre></div></div></div></div>
-<div class="rendered"><h3>Build</h3><p>Run <code>make</code>, then read <a href="#lines">the notes on pressure</a>.</p><table><thead><tr><th>Part</th><th>What it does</th></tr></thead><tbody><tr><td>pump</td><td>Keeps the pressure</td></tr></tbody></table><blockquote><p>Measure before the valve, never behind it.</p></blockquote></div></div></section>
+<div class="rendered"><h3>Build</h3><p>Run <code>make</code>, then read <a href="#lines">the notes on pressure</a>.</p><div class="table" role="region" aria-label="Table" tabindex="0"><table><thead><tr><th>Part</th><th>What it does</th></tr></thead><tbody><tr><td>pump</td><td>Keeps the pressure</td></tr></tbody></table></div><blockquote><p>Measure before the valve, never behind it.</p></blockquote></div></div>
+<div class="sheet readme" style="margin-top:24px"><header><svg class="icon" aria-hidden="true"><use href="icons.svg#file"/></svg><span>README.md</span></header><div class="markdown"><div class="rendered">
+<div align="center"><h1>Pump Monitor<a class="anchor" href="#lines" aria-label="Link to this section: Pump Monitor"></a></h1><p>A <i>lightweight</i> monitor with <mark>clear thresholds</mark> and <kbd>Ctrl</kbd>+<kbd>K</kbd> navigation.</p><p><a class="remote-image" href="#lines">Image: build passing</a></p></div>
+<h2>Overview<a class="anchor" href="#lines" aria-label="Link to this section: Overview"></a></h2>
+<div class="code-block"><pre class="code"><code><i class="kw">fn</i> <i class="fn">check</i>(p: <i class="ty">u64</i>) { <i class="co">// pressure reading</i> }</code></pre><button class="icon-button code-copy" type="button" aria-label="Copy code" title="Copy code"><svg class="icon" aria-hidden="true"><use href="icons.svg#copy"/></svg></button></div>
+<div class="table" role="region" aria-label="Table" tabindex="0"><table><thead><tr><th align="left">Reading</th><th align="center">Unit</th><th align="right">Limit</th></tr></thead><tbody><tr><td align="left">Pressure</td><td align="center">kPa</td><td align="right">120</td></tr><tr><td align="left">Flow</td><td align="center">L/m</td><td align="right">42</td></tr></tbody></table></div>
+<ul><li class="task"><input type="checkbox" disabled checked aria-label="Done"> Calibrate the valve</li><li class="task"><p><input type="checkbox" disabled aria-label="Not done"> Record the baseline</p></li></ul>
+<details open><summary>Configuration</summary><dl><dt>Interval</dt><dd>Seconds between readings (H<sub>2</sub>O line<sup>1</sup>).</dd></dl></details>
+<div class="alert note"><p class="alert-title">Note</p><p>Keep logs on a separate volume.</p></div>
+<div class="alert tip"><p class="alert-title">Tip</p><p>Use <code>--dry-run</code> first.</p></div>
+<div class="alert important"><p class="alert-title">Important</p><p>Verify <abbr title="Transport Layer Security">TLS</abbr> before exposing the port.</p></div>
+<div class="alert warning"><p class="alert-title">Warning</p><p>High pressure stops the valve automatically.</p></div>
+<div class="alert caution"><p class="alert-title">Caution</p><p>Never bypass <code>check_limit</code> in production.</p></div>
+</div></div></div></section>
 
 <section id="icons"><h2 class="title">Icons</h2><ul class="set" id="set"></ul></section>
 

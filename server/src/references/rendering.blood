@@ -7,8 +7,8 @@ priv const MOST_WORDS: u64 = 5000
 priv const MOST_COMMITS: u64 = 300
 
 /// `reads` is what somebody needs to see the texts at all. What they speak of is looked up for `who` by itself, one kind after the other.
-priv fn render_texts(page: bs.settings.TrackerPage, who: bs.access.Subject, repository: i64, reads: bs.access.Action, texts: Vec<str>, site: str) -> Vec<str>
-    needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+priv fn render_texts(page: bs.settings.TrackerPage, who: bs.access.Subject, repository: i64, reads: bs.access.Action, texts: Vec<str>, site: str, max_proxy_urls: u64) -> Vec<str>
+    needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl, bs.images.ImageProxy } fails { bs.work.Failure } {
     let it = bs.work.allowed(who, repository, reads)?
     let all: std.Map<str, markdown.Candidate> = std.Map.new()
     let each: Vec<Vec<str>> = []
@@ -24,7 +24,14 @@ priv fn render_texts(page: bs.settings.TrackerPage, who: bs.access.Subject, repo
     let found = targets(who, it, all, site)?
     let branch = path_text(it.default_branch)
     let base = "/${it.owner}/${it.name}"
-    let place = markdown.Place { links: "$base/src/branch/$branch/", images: "$base/media/branch/$branch/", folder: "", attached: "/attachments/", site: site.clone() }
+    let place = markdown.Place {
+        links: "$base/src/branch/$branch/",
+        images: "$base/media/branch/$branch/",
+        folder: "",
+        attached: "/attachments/",
+        site: site.clone(),
+        proxy: bs.images.ImageProxy.markdown_proxy(max_proxy_urls),
+    }
     let finder = finder_of(page, who, it)?
     let out: Vec<str> = []
     for i in 0..texts.len() {

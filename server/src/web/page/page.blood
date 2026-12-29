@@ -203,7 +203,7 @@ pub fn page_cache_key_from(
     point_key: str,
     extra: str,
     seen: [bs.web.AuthorSeen],
-) -> str {
+) -> str needs { bs.images.ImageProxy } {
     let buf = std.bytes.Bytes.with_capacity(512)
     buf.push_str(kind)
     buf.push_byte(0)
@@ -212,6 +212,8 @@ pub fn page_cache_key_from(
     buf.push_str(point_key)
     buf.push_byte(0)
     buf.push_str(extra)
+    buf.push_byte(0)
+    buf.push_str(bs.images.ImageProxy.cache_mark())
     buf.push_byte(0)
     buf.push_str(std.json.encode(repo))
     buf.push_byte(0)

@@ -131,7 +131,7 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 - **Pages are fetched before the click**, when the pointer rests on a link, and are kept in memory. The server answers with an ETag.
 - **Page budgets and browser measurements** run by hand. See [PERFORMANCE.md](PERFORMANCE.md).
 - **Highlighting and Markdown** are packages of our own in `pkg/`, and work on the server. No code runs in the browser for them. [HIGHLIGHTING.md](HIGHLIGHTING.md) has the choice.
-- **Pictures and badges of other hosts** in a README become links. Loading them would tell the other host who reads the page.
+- **Pictures and badges of other hosts** in a README are fetched through the server's signed image proxy by default (falling back to links when `markdown.image_proxy` is off), preserving visitor privacy and the strict content security policy.
 - **Licences** are recognised from the texts of SPDX. A text that differs is a "Custom licence": it never guesses. [LICENCES.md](LICENCES.md).
 - **The heat map** counts the commits of the default branch by the day in the author's own time zone, and shows to each visitor only what that visitor may see. [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md) has the details.
 - **A deleted branch** can be brought back for 30 days. A tag cannot: its button says so.

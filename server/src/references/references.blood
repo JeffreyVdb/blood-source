@@ -45,6 +45,8 @@ pub service References {
     fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure };
     /// Markdown of an issue or comment as HTML that is safe to put into our page. `site` as in [[Source]].
     fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure };
+    /// Markdown preview with a cap on signed external image URLs per request.
+    fn render_preview(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure };
     /// The same for many texts of one repository, such as all comments of a page. Much faster than one by one.
     fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
     /// Parts of a plain text such as a commit message in pieces, with links to the issues of an external tracker. `None` if there are none.
@@ -55,15 +57,25 @@ pub service References {
     fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
 }
 
-pub layer References.Live: References needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl } {
+pub layer References.Live: References needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl, bs.images.ImageProxy } {
     // This layer is made once per request, also when a page asks for its timeline, reviews and title separately.
     let tracker: bs.settings.TrackerPage = bs.settings.tracker_page()
-
     fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure } { list_mentions(who, repository, number, page)? }
-    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } { render_texts(tracker, who, repository, .ReadIssues, [text.clone()], site)?[0].clone() }
-    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(tracker, who, repository, .ReadIssues, texts, site)? }
-    fn render_notes(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(tracker, who, repository, .ReadReleases, texts, site)? }
-    fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(tracker, who, repository, .ReadActions, texts, site)? }
+    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, [text.clone()], site, 0)?[0].clone()
+    }
+    fn render_preview(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, [text.clone()], site, bs.images.PREVIEW_MAX_URLS)?[0].clone()
+    }
+    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadIssues, texts, site, 0)?
+    }
+    fn render_notes(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadReleases, texts, site, 0)?
+    }
+    fn render_of_run(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } {
+        render_texts(tracker, who, repository, .ReadActions, texts, site, 0)?
+    }
     fn outside(who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> fails { bs.work.Failure } { outside_of(tracker, who, repository, texts)? }
 }
 
