@@ -170,7 +170,7 @@ priv fn tell_run(r: Run, state: str, words: str) needs { sql.Db, std.sys.Clock }
     if r.status_commit == "" { return }
     let context = context_of_run(r.name, r.event)
     // Only what waited has to be told that it does no more.
-    if state == "success" && bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = ${r.repository_id} AND commit_id = ${r.status_commit}
+    if state == "success" && bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE historical=0 AND repository_id = ${r.repository_id} AND commit_id = ${r.status_commit}
         AND context = $context AND creator_id IS NULL")? == 0 { return }
     let .Some(p) = place_of(r.repository_id)? else { return }
     bs.statuses.report(r.repository_id, r.status_commit, bs.statuses.New {

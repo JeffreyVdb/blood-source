@@ -145,7 +145,7 @@ priv fn ends_with_event(name: str) -> bool {
 /// Names under which the server reported about its own runs lately, to find out what a pattern is about.
 pub fn names_of_server(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
     [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM (SELECT context FROM commit_statuses
-        WHERE repository_id = $repository AND creator_id IS NULL AND target_url LIKE '/%' ORDER BY id DESC LIMIT $LATELY)")?]
+        WHERE historical=0 AND repository_id = $repository AND creator_id IS NULL AND target_url LIKE '/%' ORDER BY id DESC LIMIT $LATELY)")?]
 }
 
 /// Whether this server reported it itself, about one of its own runs. Then nobody else may: a job could say of another one
