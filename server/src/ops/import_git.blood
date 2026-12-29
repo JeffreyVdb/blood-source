@@ -136,7 +136,7 @@ priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash:
     let found = bs.vcs.recorded_commits(repo, commits)?
     for oid in commits {
         if !found.contains(oid) { absent.push(oid.clone()); continue }
-        let part = "refs/blood-source/import/$oid"
+        let part = "$IMPORTED_COMMITS$oid"
         import_parents(repo.dir, part)?
         write_file("${repo.dir}/$part", "$oid\n")?
     }

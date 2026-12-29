@@ -274,8 +274,11 @@ stops at a slash. In check names it becomes two stars to include slashes.
 For an uncertain pattern the report names a stricter rule on the literal
 prefix where possible, otherwise on all names. Unknown protected file
 patterns prevent pushes and merges, unknown file exceptions are dropped.
-Untranslatable required checks or code owners prevent merges. Review the
-administrator override and the reported changes before granting access.
+When different branch rules end up with the same pattern, the importer
+blocks both pushes and merges on that pattern. Untranslatable required
+checks or code owners prevent merges. They leave the push and force push
+rules in effect, as [observed on the old servers](OLD-LAYOUT.md#what-the-protection-rules-allowed).
+Review the administrator override and the reported changes before granting access.
 
 The command checks pictures for selected repositories and newly mapped
 accounts with the same isolated decoder the server uses for uploads.
@@ -294,6 +297,8 @@ and 50 deploy keys. Settings must fit in the 8 MiB plan.
 Repository webhooks and deploy keys arrive disabled. A webhook needs a
 new address, options and credentials. Only supported events survive.
 Nameless hooks get a name. Site and account webhooks and mirrors stay out.
+The plan names each pull mirror. Its local copy is an ordinary repository
+where writers can push when the archive setting and branch rules allow it.
 Only public deploy keys arrive. A fingerprint already held by a local
 account is a reported loss. Supply fresh secrets before turning on Actions.
 The plan lists valid, distinct secret names in capitals, at most 100 per
@@ -405,7 +410,10 @@ a review followed by its line comments in order. Changing a closing phrase
 around an existing reference leaves it historical.
 
 Title changes keep both titles. Old issue, comment and merge request
-references retain their direction and closing flag for display. Two
+references retain their direction and closing flag for display. A reopening
+instruction or unknown action becomes a plain historical link. A reference
+from a line comment points to its review here. The plan reports that change
+or says when there is no unique review to link to. Two
 repositories may arrive in either order. The link becomes visible only
 when both texts have been imported and the reader may see both sides.
 It cannot notify anyone or close an issue, even on a later merge.

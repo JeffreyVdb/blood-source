@@ -195,11 +195,17 @@ priv fn local_digest(id: i64, links: str, original: str) -> str needs { sql.Db }
 
 priv fn held_ref(name: str) -> bool { name.starts_with("refs/blood-source/") || name.starts_with("refs/pull/") }
 
+priv const LINK_COUNT: u64 = 210000
+priv const LINK_BYTES: u64 = 33554432
+
 /// Names cannot contain spaces or newlines. Sort before taking the writer.
 /// The explicit separators distinguish the repository, its wiki and LFS.
 priv fn incoming_links(ready: Ready, files: Vec<OldLarge>) -> str fails { bs.link.NotNow } {
     let digest = std.crypto.Sha256.new()
     let count = files.len()
+    let size: u64 = 0
+    for f in files { size += f.oid.len() }
+    if count > LINK_COUNT || size > LINK_BYTES { fail bad_input() }
     for refs in [ready.refs.clone(), ready.pages.clone()] {
         for held in [false, true] {
             let lines: Vec<str> = []
@@ -207,10 +213,14 @@ priv fn incoming_links(ready: Ready, files: Vec<OldLarge>) -> str fails { bs.lin
                 if line == "" { continue }
                 let parts = line.split(" ")
                 if parts.len() != 2 { fail bad_input() }
-                if held_ref(parts[1]) == held { lines.push("${parts[1]} ${parts[0]}\n") }
+                if held_ref(parts[1]) == held {
+                    size += line.len()
+                    if size > LINK_BYTES { fail bad_input() }
+                    lines.push("${parts[1]} ${parts[0]}\n")
+                }
             }
             count += lines.len()
-            if count > 210000 { fail bad_input() }
+            if count > LINK_COUNT { fail bad_input() }
             lines.sort()
             for line in lines { digest.update(std.bytes.of_str(line)) }
             digest.update(b"\n")
@@ -240,10 +250,10 @@ priv fn live_links(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem 
             }
             let rows = bs.db.all<LinkLine>(query)?
             count += rows.len()
-            if count > 210000 { return "" }
+            if count > LINK_COUNT { return "" }
             for row in rows {
                 size += row.entry.len()
-                if size > 33554432 { return "" }
+                if size > LINK_BYTES { return "" }
                 digest.update(std.bytes.of_str("${row.entry}\n"))
                 cursor = row.name.clone()
             }

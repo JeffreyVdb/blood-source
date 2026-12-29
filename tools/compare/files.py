@@ -222,10 +222,19 @@ def inspect(s, repo, path, wiki, rid, tmp):
     fmt = shadow(path, tmp)
     s.add(kind, repo, "object format", format=fmt)
     s.add(kind, repo, "HEAD", target=(tmp / "HEAD").read_bytes().strip().hex())
-    public_count = 0
+    public_count = imported_count = 0
     for line in lines(tmp, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"):
         ref, oid, symbolic = line.rstrip(b"\n").decode("utf-8", "surrogateescape").split("\0")
-        if not wiki and retained(s, repo, ref, oid, symbolic):
+        extra = not wiki and retained(s, repo, ref, oid, symbolic)
+        # A merge's first head is made here from the pull head and checked
+        # by retained(). Only refs brought over or added to retain old commits
+        # have a corresponding import_refs row.
+        generated = extra and ref.startswith("refs/blood-source/heads/")
+        if not s.old and not generated and ref.startswith(("refs/pull/", "refs/blood-source/")):
+            imported_count += 1
+            if s.one("select target from import_refs where repository_id=? and name=?", rid, ref) != oid:
+                s.problem(kind + " refs", repo, ref, "imported ref differs from Git")
+        if extra:
             continue
         s.add(kind + " refs", repo, ref, target=oid, symbolic=symbolic)
         if s.old and not wiki and re.fullmatch(r"refs/pull/[1-9][0-9]*/head", ref):
@@ -239,6 +248,8 @@ def inspect(s, repo, path, wiki, rid, tmp):
             if s.one("select target from refs where repository_id=? and name=?", rid, ref) != oid:
                 s.problem(kind + " refs", repo, ref, "database ref differs from Git")
     if not s.old:
+        if s.one("select count(*) from import_refs where repository_id=?", rid) != imported_count:
+            s.problem(kind + " refs", repo, "database", "imported ref count differs from Git")
         if s.one("""select count(*) from refs where repository_id=?
                     and (name glob 'refs/heads/*' or name glob 'refs/tags/*')""", rid) != public_count:
             s.problem(kind + " refs", repo, "database", "branch or tag count differs from Git")

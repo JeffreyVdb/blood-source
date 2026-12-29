@@ -169,13 +169,15 @@ def rule_order(top):
     old = top / "ordered"
     with contextlib.closing(example(old, "28.5.0")) as db:
         history(old, db)
-        for number, name, checks in ((4, "release/first", 0), (5, "old/[a]", 0), (6, "checked", 1)):
+        db.execute("UPDATE repository SET is_mirror=1 WHERE id=4")
+        for number, name, checks in ((4, "release/first", 0), (5, "old/**", 0), (6, "old/[a]", 0), (7, "checked", 1)):
             db.execute("INSERT INTO protected_branch SELECT * FROM protected_branch WHERE id=3")
             db.execute("""UPDATE protected_branch SET id=?,priority=?,branch_name=?,enable_status_check=?,
                        status_check_contexts='["build/?"]' WHERE rowid=last_insert_rowid()""", (number, number, name, checks))
         db.commit()
     cmd = [BINARY, "import", "plan", "--from", old, "--config", old / "app.ini", "--data", top / "empty", "--json"]
     plan = json.loads(subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout)
+    assert any("Ada/Red.Cell" in loss and "ordinary repository" in loss for loss in plan["losses"])
     options = plan["repositories"][3]["options"]
     rules = {b["pattern"]: b for b in options["branches"]}
     assert "release/*" in rules and "release/first" not in rules
@@ -243,7 +245,7 @@ def publication(top):
         db.execute("INSERT INTO project_board VALUES (1,1,'Ideas','',0,1600000000)")
         db.execute("UPDATE repo_unit SET default_permissions=1 WHERE repo_id=4 AND type=8")
         db.execute("DELETE FROM repo_unit WHERE repo_id=3 AND type IN (5,8)")
-        db.execute("UPDATE issue SET content='Closes #3 and !5' WHERE id=4")
+        db.execute("UPDATE issue SET content='Closes #3 and !5, @BoB' WHERE id=4")
         db.execute("UPDATE issue SET original_author='alice',poster_id=1 WHERE id=3")
         db.execute("UPDATE issue_assignees SET assignee_id=3")
         db.execute("UPDATE comment SET assignee_id=45 WHERE type=9")
@@ -313,6 +315,14 @@ def publication(top):
             if at != "full":
                 assert server.process.wait(10) == -signal.SIGKILL, at
             assert not rows("SELECT id FROM repositories"), at
+            if at == "2":
+                keys = rows("SELECT storage_key FROM import_staging ORDER BY storage_key")
+                assert len(keys) == 2
+                staged = contents(new / "repositories")
+                report = call("doctor", "--json", status=3).decode()
+                assert "unfinished import" in report and all(key in report for key, in keys), report
+                assert "No repository in the database uses" not in report
+                assert contents(new / "repositories") == staged and rows("SELECT storage_key FROM import_staging ORDER BY storage_key") == keys
         finally:
             server.stop()
     server = accounts.Server(new, **os.environ)
@@ -321,7 +331,21 @@ def publication(top):
         assert result["copied"] == 1, result
         assert rows("SELECT count(*) FROM repositories") == [(2,)]
         assert not rows("SELECT * FROM import_staging")
-        assert rows("SELECT target FROM import_refs WHERE name LIKE 'refs/blood-source/import/%' AND target=?", (hidden,)) == [(hidden,)]
+        [(ref, key)] = rows("""SELECT h.name,r.storage_key FROM import_refs h JOIN repositories r ON r.id=h.repository_id
+                               WHERE h.name LIKE 'refs/blood-source/import/%' AND h.target=?""", (hidden,))
+        backups = top / "backups"
+        backups.mkdir()
+        backup = Path(json.loads(call("backup", backups, "--json"))["path"])
+        packed = backup / "repositories" / key[:2] / (key + ".git") / "packed-refs"
+        packed.write_bytes(packed.read_bytes().replace(f"{hidden} {ref}\n".encode(), b""))
+        # Make the manifest agree so only the database can tell that the last ref is missing.
+        manifest = backup / "manifest.json"
+        data = json.loads(manifest.read_text())
+        record = next(f for f in data["files"] if f["path"] == str(packed.relative_to(backup)))
+        record.update(size=packed.stat().st_size, sha256=hashlib.sha256(packed.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(data))
+        (backup / "manifest.sha256").write_text(hashlib.sha256(manifest.read_bytes()).hexdigest() + "  manifest.json\n")
+        assert ref in call("backup", "verify", backup, "--json", status=3).decode()
         plan.write_bytes(call(*make, "--owner", "Vessel=alice", "--public", "Ada/Stamp"))
         result = json.loads(call(*apply))
         assert result["copied"] == 4 and result["unchanged"] == 1, result
@@ -456,9 +480,14 @@ def publication(top):
         assert server.ask("PATCH", base + "branch_protections/main", {"require_signed_commits": False}, **auth)[0] == 200
         status, result, _ = server.ask("POST", base + "pulls/4/merge", {"Do": "merge"}, **auth)
         assert status == 405 and result["code"] == "approvals-missing", (status, result)
-        change = {"body": "See #3 and !5 again"}
+        change = {"body": "See #3 and !5 again, @bob and @cy"}
         status, reply, _ = server.ask("PATCH", base + "pulls/4", change, **auth)
         assert status == 201, (status, reply)
+        with waiting.deadline("only new names in an edit count as mentions", 30):
+            while not rows("SELECT 1 FROM event_consumers WHERE name='following' AND position=(SELECT max(id) FROM events)"):
+                time.sleep(0.025)
+        assert rows("""SELECT a.name FROM subscriptions s JOIN accounts a ON a.id=s.account_id JOIN issues i ON i.id=s.issue_id
+                       WHERE i.number=4 AND s.reason='mention'""") == [("cy",)]
         assert rows("SELECT historical,closes FROM issue_references") == [(1, 1)]
         assert rows("SELECT detail->>'from',detail->>'to' FROM timeline WHERE kind='renamed'") == [("Before", "Second")]
         assert rows("SELECT changed FROM import_repositories WHERE old_id=4") == [(1,)]
