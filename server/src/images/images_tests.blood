@@ -320,7 +320,7 @@ test "blocks internal IPs, non-default ports, and own hostname/interface IPs eve
     st.with_mutex({ mut s => assert s.sends.is_empty() })
 }
 
-test "refuses fetches while configured own hostname has never resolved" {
+test "refuses fetches while configured own hostname has never resolved and backs off DNS retries" {
     let key = test_key()
     let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
     defer std.sync.Shared.release_atomic(move now_ns)
@@ -333,11 +333,31 @@ test "refuses fetches while configured own hostname has never resolved" {
 
     provide { FakeClock(now_ns), FakeWire(st) } {
         provide { ImageProxy.Live(Options { enabled: true, key: key.clone(), self_hosts: ["git.unresolvable.example"] }) } {
-            let (s, e) = signed_now("https://cdn.example.org/a.png")
-            assert release_res(try ImageProxy.fetch(s, e)) is .Err(.Blocked)
+            // Many requests inside the 15s failure backoff must refuse closed with only one self lookup.
+            for i in 0..20u64 {
+                let (s, e) = signed_now("https://cdn.example.org/p$i.png")
+                assert release_res(try ImageProxy.fetch(s, e)) is .Err(.Blocked)
+                if i < 14 { let _ = now_ns.with { a => a.fetch_add(1_000_000_000, .Release) } }
+            }
+            st.with_mutex({ mut s =>
+                assert s.lookups.len() == 1 && s.lookups[0].0 == "git.unresolvable.example"
+                assert s.sends.is_empty()
+            })
+
+            // After SELF_IP_RETRY_NS passes, a single retry happens; once DNS recovers, fetches succeed.
+            let _ = now_ns.with { a => a.fetch_add(2_000_000_000, .Release) }
+            let (s_retry, e_retry) = signed_now("https://cdn.example.org/a.png")
+            assert release_res(try ImageProxy.fetch(s_retry, e_retry)) is .Err(.Blocked)
+            st.with_mutex({ mut s =>
+                assert s.lookups.len() == 2
+                s.dns.push(("git.unresolvable.example", [.V4(std.sys.Ipv4Addr.from_octets([93, 184, 216, 40]))]))
+            })
+            let _ = now_ns.with { a => a.fetch_add(SELF_IP_RETRY_NS + 1_000_000_000, .Release) }
+            let ok = ImageProxy.fetch(s_retry, e_retry)?
+            assert ok.content_type == "image/png"
+            Fetched.release(move ok)
         }
     }
-    st.with_mutex({ mut s => assert s.sends.is_empty() })
 }
 
 test "follows relative and absolute redirects, blocks internal/self/non-default-port redirects, and caps hops" {
@@ -533,8 +553,8 @@ priv layer BlockingWire(entered: std.sync.Channel<u8>, gate: std.sync.Channel<u8
     fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
 }
 
-test "caps total concurrent fetches below workers and downloads and fails fast before queueing" {
-    assert max_concurrent_for(64, 16) == 8 && max_concurrent_for(64, 64) == 16 && max_concurrent_for(8, 16) == 2 && max_concurrent_for(1, 1) == 1 && max_concurrent_for(4096, 4096) == 16
+test "caps total concurrent fetches below workers and fails fast without sleeping" {
+    assert max_concurrent_for(64) == 8 && max_concurrent_for(16) == 4 && max_concurrent_for(8) == 2 && max_concurrent_for(1) == 1 && max_concurrent_for(4096) == 8
     assert cache_limit_for(128 * 1024 * 1024) == 16 * 1024 * 1024 && cache_limit_for(0) == 0 && cache_limit_for(8 * 1024 * 1024) == 2 * 1024 * 1024
     provide { std.tasks.PoolTasks } {
         let key = test_key()
@@ -556,9 +576,9 @@ test "caps total concurrent fetches below workers and downloads and fails fast b
                         })
                     }
                     for _ in 0..4u64 { let _ = try entered.recv() }
-                    // 5th concurrent fetch across a different host fails immediately on both lookup_cached (pre-lane) and fetch.
+                    // Direct 5th fetch fails immediately with TooBusy without sleeping; lookup_cached leaves queueing to Lane.Image.
                     let (sig_extra, enc_extra) = signed_now("https://host-extra.example.org/extra")
-                    assert release_opt(try ImageProxy.lookup_cached(sig_extra, enc_extra)) is .Err(.TooBusy)
+                    assert release_opt(try ImageProxy.lookup_cached(sig_extra, enc_extra)) == .Ok(false)
                     assert release_res(try ImageProxy.fetch(sig_extra, enc_extra)) is .Err(.TooBusy)
                     for _ in 0..4u64 { let _ = gate.send(1u8) }
                     for h in move holders { assert std.tasks.Task.join_ok(move h) }
@@ -607,12 +627,24 @@ priv layer BlockingDnsWire(
     fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
 }
 
-test "bounds image DNS concurrency, owner buckets, and singleflight own-address refresh" {
-    // 50 distinct hostnames must map strictly into {-2, -1} (max 8 of 24 copenssl owner slots).
-    for i in 0..50u64 {
-        let owner = lookup_owner("h$i.example.org")
+test "bounds image DNS concurrency across balanced owner buckets and singleflight own-address refresh" {
+    // Dynamic 2-bucket DNS slot allocator balances 4 slots in -1 and 4 slots in -2, refusing the 9th.
+    let probe = new_slots()
+    defer std.sync.Shared.release_mutex(move probe)
+    let b1: u64 = 0
+    let b2: u64 = 0
+    let got: Vec<i64> = []
+    for _ in 0..MAX_CONCURRENT_DNS {
+        let owner = try_enter_dns(probe) ?? 0
         assert owner == -1 || owner == -2
+        if owner == -1 { b1 += 1 } else { b2 += 1 }
+        got.push(owner)
     }
+    assert b1 == 4 && b2 == 4 && try_enter_dns(probe) is .None
+    for o in got { leave_dns(probe, o) }
+    assert try_enter_dns(probe) == .Some(-1)
+    leave_dns(probe, -1)
+
     provide { std.tasks.PoolTasks } {
         let key = test_key()
         let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
@@ -629,7 +661,7 @@ test "bounds image DNS concurrency, owner buckets, and singleflight own-address 
         defer std.sync.Shared.release_atomic(move block_self)
 
         provide { FakeClock(now_ns), BlockingDnsWire(entered, gate, lookups, self_lookups, block_self) } {
-            provide { ImageProxy.Live(Options { enabled: true, key: key.clone(), self_hosts: ["git.self.example"], max_concurrent: 16 }) } {
+            provide { ImageProxy.Live(Options { enabled: true, key: key.clone(), self_hosts: ["git.self.example"], max_concurrent: MAX_CONCURRENT_TOTAL }) } {
                 // Prime own-address resolution once.
                 let (sp, ep) = signed_now("https://prime.example.org/a.png")
                 let primed = ImageProxy.fetch(sp, ep)?

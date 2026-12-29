@@ -23,8 +23,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let img = match move cached {
         .Some(hit) => move hit,
         .None => {
-            // Move upstream fetches off Lane.Short so slow hosts never stall pages or health checks.
-            call.move_to(.Download)?
+            // Move upstream fetches to the dedicated Image lane so slow hosts never stall Short or Download.
+            call.move_to(.Image)?
             bs.images.ImageProxy.fetch(signature, target) catch {
                 p => {
                     reply_problem(mut call, p)?

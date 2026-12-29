@@ -233,6 +233,12 @@ test "picture scoping rejects negated media and never leaks across unclosed pict
     // Unclosed <picture> must not override a second <img> in the same paragraph or in the next block.
     same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"light.png\"><img alt=\"1\" src=\"a.png\"><img alt=\"2\" src=\"b.png\">\n\n<img alt=\"3\" src=\"c.png\">"),
         "<p><img src=\"/o/r/raw/branch/main/docs/light.png\" alt=\"1\" loading=\"lazy\"><img src=\"/o/r/raw/branch/main/docs/b.png\" alt=\"2\" loading=\"lazy\"></p>\n<img src=\"/o/r/raw/branch/main/docs/c.png\" alt=\"3\" loading=\"lazy\">\n")
+    // Dangling <picture> with no <img> in a top-level HTML block must not leak into a later block.
+    same(safe("<picture>\n<source media=\"(prefers-color-scheme: light)\" srcset=\"leak.png\">\n\n<img alt=\"4\" src=\"d.png\">"),
+        "\n\n<img src=\"/o/r/raw/branch/main/docs/d.png\" alt=\"4\" loading=\"lazy\">\n")
+    // Stray </picture> inside a nested element must not pop an outer <picture>.
+    same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"outer.png\"><b></picture></b><img alt=\"5\" src=\"e.png\"></picture>"),
+        "<p><b></b><img src=\"/o/r/raw/branch/main/docs/outer.png\" alt=\"5\" loading=\"lazy\"></p>\n")
 }
 
 test "image proxy max_urls caps signed external images in one render" {

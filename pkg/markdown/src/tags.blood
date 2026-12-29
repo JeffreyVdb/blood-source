@@ -30,7 +30,9 @@ priv fn put_html(mut p: Page, place: Place, s: [u8]) {
             // slice: `name_end` begins to look there.
             let name = lower_of(s[lt + 2..end])
             if name == "picture" {
-                if !p.pictures.is_empty() { let _ = p.pictures.pop() ?? (0, .None) }
+                if !p.pictures.is_empty() && p.pictures[p.pictures.len() - 1].0 == p.open.len() {
+                    let _ = p.pictures.pop() ?? (0, .None)
+                }
             } else if element_of(name) is .Some(el) { end_raw(mut p, el) }
             i = std.bytes.find_byte(s, end, s.len, '>') + 1
         } else {
