@@ -57,10 +57,12 @@
     min-height: var(--control);
     min-width: var(--control);
     padding: 0;
+    justify-content: end;
+    padding-inline-end: var(--s1);
   }
   .repo-name .follow-pair > a.num {
     min-height: var(--control);
-    min-width: 28px;
+    min-width: 24px;
     padding-inline: var(--s1);
     border: 0;
     border-radius: var(--r-control);

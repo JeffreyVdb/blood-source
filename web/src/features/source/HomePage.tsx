@@ -6,7 +6,6 @@ import type { EmptyData, WithoutCodeData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
 import { pointAddress, repoAddress } from '../../app/addresses';
-import { number } from '../../app/language';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -66,23 +65,29 @@ function Home(props: { data: HomeAnswer }) {
         point={props.data.point}
         path=""
         middle={
-          <a
-            class="count-link"
-            href={pointAddress(props.data.repo, props.data.point, '', 'commits')}
-          >
-            <Icon name="commit" />
-            <Show when={commits() !== null} fallback={repository.commits}>
-              <strong class="commit-total num" aria-hidden="true">
-                {number(commits() ?? 0)}
-              </strong>
-              <span class="commit-words">
-                {t.commits({
-                  count: commits() ?? 0,
-                  number: (words) => <strong class="num">{words}</strong>,
-                })}
-              </span>
+          <>
+            <a
+              class="count-link"
+              href={pointAddress(props.data.repo, props.data.point, '', 'commits')}
+            >
+              <Icon name="commit" />
+              <Show when={commits() !== null} fallback={repository.commits}>
+                <span>
+                  {t.commits({
+                    count: commits() ?? 0,
+                    number: (words) => <strong class="num">{words}</strong>,
+                  })}
+                </span>
+              </Show>
+            </a>
+            <Show when={!props.data.repo.description}>
+              <LicenceLinks
+                repo={props.data.repo}
+                point={props.data.point}
+                licences={props.data.licences}
+              />
             </Show>
-          </a>
+          </>
         }
       >
         <Show when={props.data.repo.template}>
@@ -111,16 +116,16 @@ function About(props: { data: HomeAnswer }) {
   };
   return (
     <div class="about">
-      <div class="repo-description">
-        <Show when={props.data.repo.description}>
+      <Show when={props.data.repo.description}>
+        <div class="repo-description">
           <span>{props.data.repo.description}</span>
-        </Show>
-        <LicenceLinks
-          repo={props.data.repo}
-          point={props.data.point}
-          licences={props.data.licences}
-        />
-      </div>
+          <LicenceLinks
+            repo={props.data.repo}
+            point={props.data.point}
+            licences={props.data.licences}
+          />
+        </div>
+      </Show>
       <Show when={website()}>
         {(address) => (
           <a class="address" href={address()} rel="nofollow noopener noreferrer external">

@@ -179,7 +179,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .last-commit a:hover{text-decoration:underline}
 .sheet>.last-commit{gap:var(--s3);font-weight:400}
 .last-subject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.last-when{display:flex;gap:var(--s3);flex:none;color:var(--muted)}
+.last-commit .last-when{display:flex;gap:var(--s3);flex:none;color:var(--muted)}
 
 /* People as cells, with their picture if they have one: the same form and ink for the same account */
 .cell{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:53% 47% 58% 42%/48% 56% 44% 52%;background:var(--cell);color:var(--cell-ink);font:700 .6875rem/1 var(--sans);letter-spacing:-.02em;text-transform:uppercase}
@@ -204,8 +204,8 @@ textarea.input{line-height:1.5;resize:vertical}
 /* The most recent commit, in the same vessel as the history. */
 .last-commit.on-clot{border:0}
 .last-commit.on-clot .cell{--control-edge:var(--blush)}
-.last-commit.on-clot .last-id{display:inline-flex;align-items:center;gap:var(--s2);color:var(--bone)}
-.last-commit.on-clot .last-id::before{content:"";width:20px;height:17px;border-radius:55% 45% 51% 49%/48% 55% 45% 52%;background:var(--dimple);border:5px solid var(--coral);transform:rotate(-18deg)}
+.last-commit.on-clot .last-id{color:var(--bone)}
+.last-commit.on-clot .last-when::before{content:"";width:20px;height:17px;border-radius:55% 45% 51% 49%/48% 55% 45% 52%;background:var(--dimple);border:5px solid var(--coral);transform:rotate(-18deg)}
 .last-commit.on-clot .last-when{align-items:center;gap:var(--s2)}
 .last-commit.on-clot .last-subject{color:var(--bone)}
 .font-choices .check{min-height:44px;padding-inline:var(--s3);border-radius:var(--r-control);cursor:pointer;font-family:var(--mono)}
@@ -281,7 +281,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .repo-head{display:grid;gap:var(--s2);min-width:0}
 .repo-name{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font-size:var(--t-title)}
 .repo-picture{flex:none;width:28px;height:28px;object-fit:cover;border-radius:6px;box-shadow:0 0 0 1px var(--control-edge)}
-.repo-name p{min-width:0;overflow-wrap:anywhere}
+.repo-name>p{min-width:0;overflow-wrap:anywhere}
 .repo-name a{color:var(--ink);text-decoration:none}
 .repo-name a:hover{text-decoration:underline}
 /* Star and watch: they come after the page, into a place that is kept for them */
@@ -301,7 +301,6 @@ textarea.input{line-height:1.5;resize:vertical}
 .ref-button{min-width:0;max-width:min(100%,360px);padding:0 14px}
 .ref-name{overflow:hidden;text-overflow:ellipsis}
 .count-link{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--control);color:var(--ink);text-decoration:none}
-.commit-total{display:none}
 .count-link:hover{color:var(--ink);text-decoration:underline}
 .clone{display:grid;gap:var(--s2);justify-items:start}
 .clone-line{display:flex;gap:var(--s1);width:100%}
@@ -548,13 +547,18 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .bar-link{justify-content:center;min-width:var(--control);padding:0 var(--s1)}
   .page:has(.repo-head){padding-top:var(--s2);gap:var(--s3)}
   .repo-head{gap:0}
-  .repo-name{min-height:36px;font-size:1.125rem;gap:var(--s1) var(--s2)}
+  .repo-name{min-height:36px;font-size:var(--t-body);gap:var(--s1) var(--s2)}
+  .repo-name>p{display:flex;align-items:center;gap:var(--s1);flex:1 1 0;white-space:nowrap}
+  .repo-name>p a{overflow:hidden;text-overflow:ellipsis}
+  .repo-name>p a:first-child{max-width:32%;flex:none}
+  .repo-name>.label{order:1}
+  .repo-name:has(>.label)>p{flex-basis:35%}
   .repo-head .tabs a,.merge-head .tabs a{font-size:var(--t-small);padding:0 var(--s2);gap:var(--s1)}
   .repo-head .tabs a[aria-current]{color:var(--act)}
   .repo-head .tabs .icon,.merge-head .tabs .icon{display:none}
   .source-tools{gap:var(--s1) var(--s2)}
   .source-tools .button{padding-inline:var(--s2);gap:var(--s1)}
-  .source-tools .count-link>.icon{display:none}
+  .source-tools>.count-link{display:none}
   .source-tools-end{gap:var(--s1)}
   .source-tools-end>.quiet{min-width:var(--control);padding-inline:0;border:0}
   .source-tools .crumbs{font-size:var(--t-body)}
@@ -575,15 +579,15 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   a.licence{text-decoration:underline}
   .last-when,.last-subject{font-size:var(--t-small)}
   .sheet>.last-commit.on-clot{padding-block:var(--s2)}
+  .last-commit.on-clot .author{flex:1 1 0}
+  .last-commit .last-when{min-height:28px;align-items:center}
   .dialog-body{padding-inline:var(--s4)}
   .readme .markdown,.sheet.file-sheet .markdown{padding:var(--s4) var(--s4) var(--s5)}
   .toasts{inset-inline-start:var(--s4);max-width:none}
 }
 @media (max-width:389px){
+  .repo-name{gap:var(--s1);font-size:.9375rem}
   .source-tools{column-gap:var(--s1)}
-  .source-tools .count-link>.icon,.commit-total{display:block}
-  .count-link .commit-words{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .last-commit.on-clot .last-id code{display:none}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media (forced-colors:active){.pill,.button,.sheet,.bell-count{border:1px solid}}

@@ -2,7 +2,7 @@ import { useLocation, useParams, type RouteSectionProps } from '@solidjs/router'
 import * as t from '#texts/repository';
 import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
 import { fetchPage } from '../../api/page';
-import type { OfRepo, Point, Repo } from '../../api/shapes';
+import type { HomeData, OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
 import { accountAddress, pointAddress, repoAddress, repoPicture } from '../../app/addresses';
 import { Extra } from '../../app/Extra';
@@ -22,7 +22,7 @@ const Follow = lazy(() => import('../following/Follow'));
 export default function RepoFrame(props: RouteSectionProps) {
   const params = useParams<{ owner: string; repo: string }>();
   const location = useLocation();
-  const page = usePage<OfRepo & { point?: Point }>();
+  const page = usePage<(OfRepo & { point?: Point }) | HomeData>();
   const home = () => `/${encodeURIComponent(params.owner)}/${encodeURIComponent(params.repo)}`;
 
   // Known from another page of the repository, when this one has no answer yet, or none at all.
@@ -65,9 +65,14 @@ export default function RepoFrame(props: RouteSectionProps) {
       });
     }
     if (now.has.code && !now.empty) {
+      // On phones, keep the total with Commits and leave the branch row for the licence.
+      const data = page().data;
+      const commits =
+        isPhone() && data && 'page' in data && data.page === 'home' ? data.commits : null;
       list.push(
         {
           words: t.commits,
+          count: commits ?? undefined,
           icon: 'commit',
           to: pointAddress(now, here, '', 'commits'),
           current: /^\/(commits?|graph)(\/|$)/.test(rest),
@@ -201,7 +206,7 @@ export default function RepoFrame(props: RouteSectionProps) {
       <Show when={repo()}>
         {(repo) => (
           <div class="repo-head">
-            <Name repo={repo()} atHome={path() === home()} />
+            <Name repo={repo()} atHome={path() === home() || path() === home() + '/'} />
             <Tabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
           </div>
         )}
@@ -221,7 +226,7 @@ function RepoPicture(props: { repo: Repo }) {
   return (
     <Show
       when={repoPicture(props.repo)}
-      fallback={<Icon name={props.repo.private ? 'lock' : 'repo'} />}
+      fallback={props.repo.private ? <Icon name="lock" /> : !isPhone() && <Icon name="repo" />}
     >
       {(address) => <img class="repo-picture" src={address()} alt="" width="28" height="28" />}
     </Show>
