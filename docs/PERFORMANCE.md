@@ -8,8 +8,8 @@ Historical page measurements and manual checks. Run [bench/update](../bench/READ
 
 | Page | Budget | On 2026-12-28 |
 |---|---|---|
-| Start page | 54 KB | 53.7 KB |
-| First page of a repository | 62 KB | 59.3 KB |
+| Start page | 54 KB | 53.8 KB |
+| First page of a repository | 62 KB | 61.2 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -22,6 +22,8 @@ The first page of a repository had 60 KB until phase 4. The tabs, addresses and 
 Noticing that the browser is signed in as somebody else now, so that nothing is changed in the name of another account, is needed on every page and took 0.5 KB. The budget of the start page went from 52 to 53 KB for it.
 
 The way to what waits for somebody and to their merge requests is in the menu of the account, on every page. That is two addresses and their names, 0.2 KB, and the budget of the start page went from 53 to 54 KB for it. Both pages load on demand.
+
+The bell is on every page of whoever is signed in, and star and watch are on every page of a repository. The number, the content of the account menu with signing out, and both buttons load after the page. With their texts moved out of the first files, the start page went from 53.9 to 53.8 KB and the first page of a repository from 61.0 to 61.2 KB. The list of notifications loads on demand.
 
 The board has 14.8 KB of JavaScript and 2.0 KB of CSS of its own, with gzip, which load only with its page. On the first pages it is a tab, an address and five icons. The CSS of issues (`ui/issues.css`) and of the heat map (`ui/heat.css`) loads with the pages that show them.
 

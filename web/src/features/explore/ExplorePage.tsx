@@ -2,26 +2,18 @@ import { useLocation } from '@solidjs/router';
 import { For, Match, Show, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as browse from '#texts/browse';
-import * as accounts from '#texts/accounts';
-import * as list from '#texts/list';
 import * as t from '#texts/explore';
-import type {
-  AccountLine,
-  AccountsData,
-  ExploreData,
-  RepositoriesData,
-} from '../../api/shapes-people';
+import type { AccountsData, ExploreData, RepositoriesData } from '../../api/shapes-people';
 import { Answered } from '../../app/Answered';
-import { accountAddress } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Page } from '../../app/Page';
 import { withQuery } from '../../app/query';
 import { useSession } from '../../app/session';
 import { usePage } from '../../app/use-page';
-import { Avatar } from '../../design/Avatar';
 import { RowsShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
 import { SearchList } from './ListTools';
+import { AccountRow } from './AccountRow';
 import { Pick, REPOSITORY_SORTS } from './Pick';
 import { Listed, RepositoryRows } from './Repositories';
 
@@ -165,45 +157,5 @@ function Accounts(props: { data: AccountsData }) {
         </ul>
       </Listed>
     </>
-  );
-}
-
-function AccountRow(props: { account: AccountLine }) {
-  return (
-    <li>
-      <Avatar
-        account={props.account.name}
-        name={props.account.full_name}
-        agent={props.account.kind === 'agent'}
-      />
-      <div class="entry">
-        <p class="entry-name">
-          <a href={accountAddress(props.account.name)}>{props.account.name}</a>
-          <Show when={props.account.full_name && props.account.full_name !== props.account.name}>
-            <span class="entry-full" dir="auto">
-              {props.account.full_name}
-            </span>
-          </Show>
-          <Show when={props.account.kind === 'agent'}>
-            <span class="agent">
-              {props.account.agent_of
-                ? accounts.agentOf({ person: props.account.agent_of })
-                : accounts.agent}
-            </span>
-          </Show>
-          <Show when={props.account.private}>
-            <span class="label">{list.isPrivate}</span>
-          </Show>
-          <Show when={props.account.disabled}>
-            <span class="label">{browse.disabled}</span>
-          </Show>
-        </p>
-        <Show when={props.account.description}>
-          <p class="entry-about" dir="auto">
-            {props.account.description}
-          </p>
-        </Show>
-      </div>
-    </li>
   );
 }

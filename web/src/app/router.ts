@@ -15,6 +15,7 @@ const loadAdministration = () => import('../features/administration/Administrati
 const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
 const loadIssues = () => import('../features/issues/IssuesPage');
+const loadFollowers = () => import('../features/following/FollowersPage');
 const loadWiki = () => import('../features/wiki/WikiPage');
 const releasePage = (name: keyof typeof import('../features/releases/pages')) => () =>
   import('../features/releases/pages').then((pages) => pages[name]());
@@ -59,6 +60,8 @@ const REPOSITORY = [
   page('/milestones', () => import('../features/issues/MilestonesPage')),
   page('/wiki', loadWiki),
   page('/wiki/*rest', loadWiki),
+  page('/stars', loadFollowers),
+  page('/watchers', loadFollowers),
   page('/generate', () => import('../features/new-repository/FromTemplatePage')),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
@@ -95,6 +98,10 @@ export const ROUTES = [
   ),
   page('/issues', () => import('../features/issues/AllIssuesPage')),
   page('/pulls', () => import('../features/merges/AllMergesPage')),
+  {
+    path: '/notifications',
+    component: lazy(() => import('../features/notifications/NotificationsPage')),
+  },
   page('/user/waiting', () => import('../features/merges/WaitingPage')),
   page('/:name', () => import('../features/account/AccountPage')),
   {

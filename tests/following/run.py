@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Following discussions, losing access, and a crash between batches. Run tests/following/run.py [binary] [name...]."""
 
+import json
 import sqlite3
 import sys
 import tempfile
@@ -45,6 +46,8 @@ class Following(unittest.TestCase):
         self.ask("ada", "PUT", f"{REPO}/subscription", want=200)
         self.ask("bob", "POST", f"{REPO}/issues", {"title": "Door", "body": "Hello @carol"})
         self.caught_up()
+        why = {who: self.ask(who, "GET", ONE + "/subscriptions/check")["reason"] for who in ("ada", "bob", "carol")}
+        self.assertEqual(why, {"ada": "watching", "bob": "author", "carol": "mention"})
         self.assertEqual(self.ask("bob", "GET", "notifications"), [])
         self.assertEqual(self.ask("ada", "GET", "notifications")[0]["reason"], "watching")
         [notice] = self.ask("carol", "GET", "notifications")
@@ -58,6 +61,7 @@ class Following(unittest.TestCase):
         self.assertEqual((again["id"], again["unread"], again["pinned"]), (notice["id"], True, True))
         self.ask("carol", "PUT", f"{REPO}/notifications", want=205)
         self.ask("carol", "DELETE", ONE + "/subscriptions/carol", want=201)
+        self.assertEqual(self.ask("carol", "GET", ONE + "/subscriptions/check")["reason"], "left")
         self.ask("bob", "POST", ONE + "/comments", {"body": "Again @carol"})
         self.caught_up()
         self.assertEqual(self.ask("carol", "GET", "notifications/new"), {"new": 0})
@@ -88,6 +92,27 @@ class Following(unittest.TestCase):
         hidden()
         for path in ("user/starred", "user/subscriptions"):
             self.assertEqual(self.ask("carol", "GET", path), [])
+
+    def test_own_lists(self):
+        self.w.create("tool", private=False)
+        self.ask("carol", "PUT", "user/starred/bob/tool", want=204)
+        self.ask("carol", "PUT", REPO + "/subscription")
+
+        def page(who, tab):
+            _, text, _ = self.w.raw("GET", "/api/blood-source/v1/page/carol?tab=" + tab, Authorization="token " + self.w.tokens[who])
+            answer = json.loads(text)
+            return answer["tab"], [one["name"] for one in answer["repositories"]["items"]]
+
+        self.assertEqual([page("carol", "stars"), page("carol", "watching")], [("stars", ["tool"]), ("watching", ["tool"])])
+        self.assertEqual([page("ada", "stars"), page("ada", "watching")], [("stars", ["tool"]), ("", [])])
+        self.w.server.stop()
+        with closing(sqlite3.connect(self.w.data / "blood-source.db")) as db, db:
+            db.execute("UPDATE accounts SET is_private = 1 WHERE name = 'carol'")
+        self.w.start()
+        self.assertEqual(page("carol", "stars"), ("stars", ["tool"]))
+        self.assertEqual([one["name"] for one in self.ask("carol", "GET", "user/subscriptions")], ["tool"])
+        self.assertEqual(self.ask("ada", "GET", REPO + "/stargazers"), [])
+        self.assertEqual(self.ask("ada", "GET", "users/carol/starred"), [])
 
     def test_restart(self):
         repo = self.w.create("tool", private=False)["id"]

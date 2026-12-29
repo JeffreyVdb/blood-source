@@ -21,6 +21,7 @@ import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
 import { TimeSpent } from '../discussion/TimeSpent';
 import { peopleIn, Timeline } from '../discussion/Timeline';
+import { IssueNotices } from '../following/IssueNotices';
 import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
 import { mergeAddress } from './addresses';
@@ -155,6 +156,7 @@ function Merge(props: { data: MergeData }) {
             time={props.data.time}
             manage={may().manage}
           />
+          <IssueNotices repo={repo()} number={merge().number} after={props.data} />
         </aside>
         <div class="issue-main">
           <Show when={props.data.talks.pending_review}>

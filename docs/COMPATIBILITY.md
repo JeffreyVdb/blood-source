@@ -25,7 +25,7 @@ Read from the installed T3 Code, nightly 0.1.18 of 2026-12-26. Its minified code
 - Redirects stay on the same origin and under `/api/v1/`
 - 401, 403, 404 and 429 are told apart; answers stay under 8 MiB
 - `refs/pull/{n}/head` can be fetched with Git
-- Web addresses as Forgejo has them: `/{owner}/{repo}/pulls/{n}`, `/issues/{n}`, `/commit/{sha}`, `/src/branch/...`
+- Web addresses as Forgejo has them: `/notifications`, `/{owner}/{repo}/stars`, `/{owner}/{repo}/watchers`, `/{owner}/{repo}/pulls/{n}`, `/issues/{n}`, `/commit/{sha}`, `/src/branch/...`
 
 ## 2. The command lines
 

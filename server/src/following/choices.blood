@@ -4,8 +4,10 @@ namespace bs.following
 @derive(std.Json, sql.Row)
 pub struct State { pub starred: bool, pub stars: i64, pub watch: str, pub watchers: i64, pub created_at: i64 }
 
-@derive(sql.Row, Copy)
-pub struct Choice { pub subscribed: bool, pub ignored: bool, pub created_at: i64 }
+/// `reason` says why: what brought somebody in, `watching` for the whole repository, `left`, `muted` for a
+/// repository of which they want nothing, or nothing if they have no part in it.
+@derive(sql.Row)
+pub struct Choice { pub subscribed: bool, pub ignored: bool, pub reason: str, pub created_at: i64 }
 
 @derive(Copy, Eq)
 pub enum People { Stars, Watchers, Subscribers(i64) }
@@ -118,7 +120,9 @@ priv fn conversation(who: bs.access.Subject, repository: i64, number: i64) -> i6
 
 priv fn current(me: i64, repository: i64, issue: i64) -> Choice needs { sql.Db } fails { bs.work.Failure } {
     bs.work.first<Choice>(sql"SELECT (mode <> 'none' AND reason <> 'ignored' AND (mode = 'all' OR reason <> '')) AS subscribed,
-        (mode = 'none' OR reason = 'ignored') AS ignored, created_at FROM
+        (mode = 'none' OR reason = 'ignored') AS ignored,
+        CASE WHEN mode = 'none' THEN 'muted' WHEN reason = 'ignored' THEN 'left' WHEN reason = '' AND mode = 'all' THEN 'watching' ELSE reason END AS reason,
+        created_at FROM
         (SELECT coalesce(w.mode, 'participating') AS mode, coalesce(u.reason, '') AS reason, coalesce(u.created_at, w.created_at, 0) AS created_at
         FROM (SELECT 1) LEFT JOIN watches w ON w.repository_id = $repository AND w.account_id = $me
         LEFT JOIN subscriptions u ON u.issue_id = $issue AND u.account_id = $me)")? ?? fail bs.work.Failure.NotFound

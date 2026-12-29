@@ -5,12 +5,14 @@ import { fetchPage } from '../../api/page';
 import type { OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
 import { accountAddress, pointAddress, repoAddress, repoPicture } from '../../app/addresses';
+import { Extra } from '../../app/Extra';
 import { RepoContext } from '../../app/repo';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { Tabs, type Tab } from '../../design/Tabs';
 
 const GoToFile = lazy(() => import('./GoToFile'));
+const Follow = lazy(() => import('../following/Follow'));
 
 /**
  * What all pages of a repository have around them: its name, who can see it, and the ways to its
@@ -191,7 +193,7 @@ export default function RepoFrame(props: RouteSectionProps) {
       <Show when={repo()}>
         {(repo) => (
           <div class="repo-head">
-            <Name repo={repo()} />
+            <Name repo={repo()} atHome={path() === home()} />
             <Tabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
           </div>
         )}
@@ -218,7 +220,7 @@ function RepoPicture(props: { repo: Repo }) {
   );
 }
 
-function Name(props: { repo: Repo }) {
+function Name(props: { repo: Repo; atHome: boolean }) {
   return (
     <div class="repo-name">
       <RepoPicture repo={props.repo} />
@@ -238,6 +240,12 @@ function Name(props: { repo: Repo }) {
       <Show when={props.repo.archived}>
         <span class="label">{t.archived}</span>
       </Show>
+      {/* Its place is kept, and on a phone it is only on the first page. */}
+      <div class={['follow', { 'wide-only': !props.atHome }]}>
+        <Extra>
+          <Follow repo={props.repo} />
+        </Extra>
+      </div>
     </div>
   );
 }

@@ -14,6 +14,8 @@ priv const ORGANISATION_HOOK: u32 = 8
 priv const ORGANISATION_DELIVERY: u32 = 9
 priv const ORGANISATION_TEAM: u32 = 10
 priv const GENERATE: u32 = 11
+priv const STARS: u32 = 12
+priv const WATCHERS: u32 = 13
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -22,6 +24,8 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/{owner}", ACCOUNT),
         bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
         bs.web.page.page_at("/{owner}/{repo}/generate", GENERATE),
+        bs.web.page.page_at("/{owner}/{repo}/stars", STARS),
+        bs.web.page.page_at("/{owner}/{repo}/watchers", WATCHERS),
         bs.web.page.page_at("/org/create", NEW_ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings", ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings/{section}", ORGANISATION_SECTION),
@@ -38,6 +42,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         ACCOUNT => account(mut call)?,
         NEW_REPOSITORY => new_repository(mut call)?,
         GENERATE => from_template(mut call)?,
+        STARS | WATCHERS => followers(mut call, id == STARS)?,
         NEW_ORGANISATION => {
             let _ = bs.web.signed_in(call)?
             bs.web.page.reply(mut call, bs.web.page.Name { page: "new-organisation" })?
@@ -243,15 +248,33 @@ priv fn explore(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
     let page = page_number(call)
     let found = bs.accounts.Accounts.list(who, filter, bs.db.Page { page, limit: ON_PAGE })?
     let items: Vec<AccountLine> = []
-    for a in found.items {
-        items.push(AccountLine {
-            name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word(), description: a.description.clone(), private: a.is_private,
-            agent_of: person_of(who, a)?, disabled: a.disabled_at is .Some(_), created_at: bs.web.time_text(a.created_at),
-        })
-    }
+    for a in found.items { items.push(account_line(who, a)?) }
     bs.web.page.reply(mut call, AccountsFound {
         page: "explore", section, q, sort: if filter.newest_first { "newest" } else { "name" }, show,
         accounts: AccountList { items, total: found.total, page, more: more_after(page, found.total) },
+    })?
+}
+
+priv fn account_line(who: bs.access.Subject, a: bs.accounts.Account) -> AccountLine needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    AccountLine {
+        name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word(), description: a.description.clone(), private: a.is_private,
+        agent_of: person_of(who, a)?, disabled: a.disabled_at is .Some(_), created_at: bs.web.time_text(a.created_at),
+    }
+}
+
+@derive(std.Json)
+priv struct Followers { page: str, repo: bs.web.page.RepoShape, accounts: AccountList }
+
+/// Who gave a repository a star, or watches everything in it. Private accounts are neither counted nor listed.
+priv fn followers(mut call: httpd.Call, stars: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let shown = bs.web.page.show(call, .SeeRepository)?
+    let page = page_number(call)
+    let which: bs.following.People = if stars { .Stars } else { .Watchers }
+    let found = bs.web.from_work(try bs.following.Following.people(shown.at.who, shown.at.it.id, which, bs.db.Page { page, limit: ON_PAGE }))?
+    let items: Vec<AccountLine> = []
+    for id in found.items { items.push(account_line(.Stranger, bs.accounts.Accounts.get(.Stranger, id)?)?) }
+    bs.web.page.reply(mut call, Followers {
+        page: if stars { "stars" } else { "watchers" }, repo: shown.repo, accounts: AccountList { items, total: found.total, page, more: more_after(page, found.total) },
     })?
 }
 

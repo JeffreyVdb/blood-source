@@ -14,6 +14,7 @@ import { Avatar } from '../../design/Avatar';
 import { Empty } from '../../design/Empty';
 import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
+import { Tabs } from '../../design/Tabs';
 import { Time } from '../../design/Time';
 import { SearchList } from '../explore/ListTools';
 import { Pick, REPOSITORY_SORTS } from '../explore/Pick';
@@ -54,6 +55,9 @@ function Shown(props: { data: AccountData }) {
       </Show>
       <div class={{ beside: hasAside(props.data) }}>
         <section class="stack" aria-labelledby="repositories">
+          <Show when={!isOrganisation()}>
+            <Tabs label={t.lists} tabs={tabsOf(props.data)} />
+          </Show>
           <div class="list-tools">
             <h2 class="title" id="repositories">
               {hasNone() ? t.repositories : browse.repositories({ count: repositories().total })}
@@ -74,9 +78,16 @@ function Shown(props: { data: AccountData }) {
             q={props.data.q}
             noSuch={browse.noSuchRepository}
             noneFits={browse.noRepositoryFits}
-            none={<NoRepositories data={props.data} />}
+            none={
+              <Show when={props.data.tab} fallback={<NoRepositories data={props.data} />}>
+                <p class="sheet panel">{noneIn(props.data)}</p>
+              </Show>
+            }
           >
-            <RepositoryRows items={repositories().items} without="owner" />
+            <RepositoryRows
+              items={repositories().items}
+              without={props.data.tab ? undefined : 'owner'}
+            />
           </Listed>
         </section>
         <Show when={hasAside(props.data)}>
@@ -98,6 +109,25 @@ function Shown(props: { data: AccountData }) {
 
 const hasAside = (data: AccountData) =>
   data.organisations.length > 0 || (data.members?.items.length ?? 0) > 0 || data.may.role !== null;
+
+/** What somebody watches is only on their own page. */
+function tabsOf({ account, may, tab }: AccountData) {
+  const at = accountAddress(account.name);
+  const one = (name: AccountData['tab'], words: string, icon: 'repo' | 'star' | 'bell') => ({
+    words,
+    icon,
+    to: name ? `${at}?tab=${name}` : at,
+    current: tab === name,
+  });
+  return [
+    one('', t.repositories, 'repo'),
+    one('stars', t.stars, 'star'),
+    ...(may.own ? [one('watching', t.watching, 'bell')] : []),
+  ];
+}
+
+const noneIn = ({ account, may, tab }: AccountData) =>
+  tab === 'watching' ? t.noWatching : may.own ? t.noStars : t.noStarsToSee({ name: account.name });
 
 const createAddress = (name: string) => `/repo/create?owner=${encodeURIComponent(name)}`;
 const settingsAddress = (account: Account) =>

@@ -1,0 +1,88 @@
+/* The list of notifications. What is unread has a dot, a heavier title and a word for screen readers. */
+.notice-tools > .notice-all {
+  margin-inline-start: auto;
+}
+.entries > .notice-row {
+  position: relative;
+  padding-inline-start: 28px;
+}
+.notice-row.unread::before {
+  position: absolute;
+  inset-block-start: 20px;
+  inset-inline-start: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-full);
+  background: var(--act);
+  content: '';
+}
+.rows .notice-title {
+  font-weight: 450;
+}
+.rows .unread .notice-title {
+  font-weight: 700;
+}
+.notice-row.gone {
+  color: var(--muted);
+}
+.notice-release {
+  flex: none;
+  margin-top: 2px;
+  color: var(--nucleus);
+}
+.notice-row > .state-icon {
+  margin-top: 2px;
+}
+.notice-pinned {
+  gap: 4px;
+  padding-inline: 6px 10px;
+}
+.notice-pinned > .icon {
+  width: 14px;
+  height: 14px;
+}
+.entries > .notice-row > .notice-end {
+  display: flex;
+}
+.notice-row [aria-busy='true'] {
+  opacity: 0.6;
+}
+.notice-row .entry > [role='alert'] {
+  margin-top: var(--s2);
+}
+.notice-row .entry > [role='alert']:empty {
+  display: none;
+}
+@media (max-width: 640px) {
+  .entries > .notice-row {
+    flex-wrap: nowrap;
+    gap: var(--s2);
+    padding-inline-end: var(--s1);
+  }
+  /* Below each other, so that the title keeps its room. */
+  .entries > .notice-row > .notice-end {
+    flex-basis: auto;
+    flex-direction: column;
+    margin-inline-start: auto;
+  }
+  .notice-tools > .segments {
+    flex: 1 0 100%;
+  }
+  .notice-tools > .segments a {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 38px;
+    padding-inline: 8px;
+  }
+}
+@media (forced-colors: active) {
+  .notice-tools > .segments a[aria-current] {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .notice-row.unread::before {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}

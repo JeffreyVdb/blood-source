@@ -170,7 +170,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Merging as soon as the checks pass** waits for the checks of the newest commit, also while there are none yet, if an earlier commit had some.
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
-- **Waiting** lists work that needs you. Notifications follow in phase 4b.
+- **Waiting** lists work that needs you. [Notifications](WEB.md#following) say what changed.
 - **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
@@ -627,7 +627,7 @@ From phase 4:
 From phase 4b:
 
 *Following*
-- The API works. The pages and header are still to come. No mail or webhooks for stars and watching.
+- No mail or webhooks for stars and watching.
 - No blocking people yet. A full inbox keeps what is there and stops taking new subjects until there is room.
 
 *Import*

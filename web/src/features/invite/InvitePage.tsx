@@ -7,7 +7,7 @@ import { createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-
 import { ApiError, inWords } from '../../api/client';
 import { acceptInvitation, lookUpInvitation, type Invitation } from '../../api/invitation';
 import { beginWithInvitation, getOffer, type Provider } from '../../api/sign-in';
-import { SignOutButton } from '../../app/AccountMenu';
+import { SignOutButton } from '../../app/OwnItems';
 import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
 import { Problem } from '../../app/Problem';

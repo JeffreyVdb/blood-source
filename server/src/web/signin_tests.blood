@@ -215,6 +215,9 @@ test "an answer says for whom it is, and a page of another account changes nothi
         assert refused.status == 412 && refused.text().contains("other-account")
         assert ask(from_here("DELETE", "session", "").with_header("Cookie", cookie).with_header(whom, "$ada"), db)?.status == 412
         assert who_is(db, his.secret)?.text().contains("\"bob\"")
+        // Nor does it learn how much news the other one has.
+        let count = from_here("GET", "session", "").with_header("Cookie", cookie)
+        assert ask(count.clone().with_header(whom, "$ada"), db)?.status == 412 && ask(count.with_header(whom, "$bob"), db)?.status == 200
         assert ask(rename.with_header(whom, "$bob"), db)?.status == 200
     }
 }

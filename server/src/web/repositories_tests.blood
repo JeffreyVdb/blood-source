@@ -385,6 +385,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /generate", 401, 422, 422, 422),
         // None of these is a template.
         ("PAGE /generate", 401, 404, 404, 404),
+        ("PAGE /stars", 200, 200, 200, 200),
+        ("PAGE /watchers", 200, 200, 200, 200),
         ("GET /sync_fork", 400, 400, 400, 400),
         ("POST /sync_fork", 401, 403, 400, 400),
         ("GET /sync_fork/{branch}", 400, 400, 400, 400),

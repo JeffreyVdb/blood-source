@@ -76,7 +76,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         CHECK => {
             let number = bs.web.number(call, "index")?
             let c = bs.web.from_work(try bs.following.Following.check(who, r, number))?
-            bs.web.reply_json(mut call, 200, Watch { subscribed: c.subscribed, ignored: c.ignored, reason: .None, created_at: bs.web.time_text(c.created_at),
+            let reason: Option<str> = if c.reason == "" { .None } else { .Some(c.reason.clone()) }
+            bs.web.reply_json(mut call, 200, Watch { subscribed: c.subscribed, ignored: c.ignored, reason, created_at: bs.web.time_text(c.created_at),
                 url: "$api/issues/$number/subscriptions", repository_url: api })?
         },
         JOIN | LEAVE => {

@@ -53,6 +53,9 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .bar-search kbd{padding:2px 8px;border-radius:var(--r-full);background:var(--ground);white-space:nowrap}
 .bar-end{display:flex;align-items:center;gap:var(--s1);margin-inline-start:auto}
 .bar-link{border:0;background:none;cursor:pointer;white-space:nowrap}
+/* News: how much of it is unread stands on the bell, and moves nothing beside it */
+.bell{position:relative;justify-content:center;min-width:var(--control)}
+.bell-count{position:absolute;top:0;inset-inline-start:calc(50% + 1px);min-width:20px;padding:0 5px;border-radius:var(--r-full);background:var(--plasma);color:var(--clot);font-size:.75rem;font-weight:700;line-height:20px;text-align:center}
 .bar-link[aria-expanded=true],.bar-link:has(+:popover-open){background:var(--hover)}
 /* Whoever is signed in. On a phone the name is only in the menu. */
 .account-button{padding-inline-start:6px}
@@ -270,6 +273,8 @@ textarea.input{line-height:1.5;resize:vertical}
 .repo-name p{min-width:0;overflow-wrap:anywhere}
 .repo-name a{color:var(--ink);text-decoration:none}
 .repo-name a:hover{text-decoration:underline}
+/* Star and watch: they come after the page, into a place that is kept for them */
+.follow{display:flex;flex-wrap:wrap;justify-content:end;gap:var(--s2);min-height:var(--control);margin-inline-start:auto}
 .repo-own{font-weight:700}
 .repo-slash,.crumb-slash{color:var(--muted)}
 /* A path as a heading, each part a link */
@@ -487,10 +492,12 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .tree .tree-time{width:8em}
   .sheet>.last-commit{flex-wrap:wrap;gap:2px var(--s3);padding-block:var(--s3)}
   .last-subject{order:3;flex:1 0 100%}
+  .follow{flex:1 0 100%}
+  .follow.wide-only{display:none}
   .source-tools>:is(.count-link,.crumbs){order:3;flex-basis:100%}
   .licence{min-height:var(--control)}
   .dialog-body{padding-inline:var(--s4)}
   .toasts{inset-inline-start:var(--s4);max-width:none}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
-@media (forced-colors:active){.pill,.button,.sheet{border:1px solid}}
+@media (forced-colors:active){.pill,.button,.sheet,.bell-count{border:1px solid}}

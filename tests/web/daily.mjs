@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openTab } from "./browser.mjs";
 
-test("sign in, read private code and an issue, merge, save settings, publish and write a wiki page", async () => {
+test("sign in, read private code and an issue, merge, save settings, publish, write a wiki page and hear of a mention", async () => {
   const browser = await launch();
   try {
     const page = await openTab(browser, { address: process.env.SITE });
@@ -41,6 +41,31 @@ test("sign in, read private code and an issue, merge, save settings, publish and
     await page.getByRole("textbox", { name: "Text" }).fill("Check the pump");
     await button("Save the page").click();
     await text("Check the pump");
+
+    await page.goto("/ada/engine");
+    await button("Star ada/engine").click();
+    await page.getByRole("button", { name: /^Starred/ }).waitFor();
+    await page.getByRole("button", { name: /^Watch:/ }).click();
+    await page.getByText("Every issue, merge request, comment and release.").click();
+    await page.getByRole("button", { name: /^Watching:/ }).waitFor();
+    const count = page.locator(".bell-count");
+    await fetch(`${process.env.SITE}/api/v1/repos/ada/engine/issues/${process.env.ISSUE}/comments`, {
+      method: "POST",
+      headers: { Authorization: `token ${process.env.BOB}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ body: "@ada please look" }),
+    }).then((answer) => assert.equal(answer.status, 201));
+    // The server delivers it in the background.
+    for (;;) {
+      const answer = await page.request.get("/api/v1/notifications/new");
+      if ((await answer.json()).new > 0) break;
+      await page.waitForTimeout(100);
+    }
+    await page.reload();
+    await count.getByText("1 unread").waitFor();
+    await page.getByRole("banner").getByRole("link", { name: /^Notifications/ }).click();
+    await page.getByRole("main").getByRole("link", { name: /Replace the valve/ }).click();
+    await text("@ada please look");
+    await count.waitFor({ state: "detached" });
     assert.deepEqual(page.problems, []);
   } finally {
     await browser.close();

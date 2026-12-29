@@ -158,12 +158,20 @@ export interface AccountData {
   may: May;
   q: string;
   sort: RepoSort;
+  /** Which repositories: their own, those with a star of theirs, or on one's own page those one watches. */
+  tab: '' | 'stars' | 'watching';
   repositories: ListOf<RepoLine>;
   organisations: OrganisationLine[];
   /** For an organisation. */
   members: ListOf<Member> | null;
   /** Null for an organisation: the page asks for it afterwards. */
   activity: Activity | null;
+}
+
+/** Who gave a repository a star, or watches everything in it. */
+export interface FollowersData extends OfRepo {
+  page: 'stars' | 'watchers';
+  accounts: ListOf<AccountLine>;
 }
 
 export interface NewRepositoryData {
