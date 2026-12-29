@@ -156,7 +156,7 @@ class Case(repos.Case):
         self.assertEqual(r.returncode, code, f"{words}: {r.stdout}{r.stderr}")
         for text in self.private:
             self.assertNotIn(text, r.stdout + r.stderr)
-        return r.stdout if code == 0 else r.stderr
+        return r.stdout if code in (0, 3, 8) else r.stderr
 
 
 class Values(Case):
@@ -618,6 +618,59 @@ class Life(Case):
 
     def workflow(self, text=LIFE):
         self.write(".forgejo/workflows/ci.yml", text.encode())
+
+    def test_rerun_failed_checks(self):
+        self.admin("person", "set-password", "bob", "--password-stdin", stdin=accounts.PASSWORD)
+        status, _, _ = self.raw(None, "POST", f"{OWN}/agents", {"name": "builder"}, Authorization=accounts.basic("bob"))
+        self.assertEqual(status, 201)
+        self.tokens["builder"] = self.admin("token", "create", "builder", "--name", "rerun", "--scopes", "write:repository,read:issue").strip()
+        self.workflow(LIFE.replace("[push, pull_request]", "pull_request"))
+        mr = self.propose()
+        head = mr["head"]["sha"]
+        build = self.take()
+        number = build["github"]["run_number"]
+        self.job(build, "start")
+        self.job(build, "lines", {"first": 0, "lines": [[int(time.time() * 1000), 0, "build broke"]]})
+        self.job(build, "finish", {"result": "failure", "steps": [{"number": 0, "name": "make", "state": "done", "result": "failure"}], "lines": 1})
+
+        def ended():
+            return self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", build["github"]["run_id"])
+
+        self.until(ended, "the failed build did not end the run")
+        # Both checks failed, but the matrix never started. One request restarts the build and its dependants.
+        checks = self.run_it("builder", "mr", "checks", mr["number"], code=3)
+        self.assertEqual(checks.count(f"blood-source run again {number} --failed --repo bob/tool"), 1, checks)
+        self.assertIn("build broke", self.run_it("builder", "run", "log", number, 0, "--tail", 50))
+        self.run_it("builder", "run", "again", number, "--failed", code=5)
+        self.ask("bob", "PUT", f"{ONE}/collaborators/builder", {"permission": "write"}, 204)
+        self.run_it("builder", "run", "again", number, "--failed", "--repo", "bob/tool")
+        self.crash()
+        attempt = json.loads(self.run_it("builder", "run", "show", number, "--json"))
+        self.assertEqual((attempt["attempt"], attempt["commit"]), (2, head))
+        matrix = "CI / test (pull_request)"
+        self.assertEqual(self.checks(head)[matrix], "pending")
+        again = self.take()
+        self.assertEqual((again["key"], again["github"]["triggering_actor"]), ("build", "builder"))
+        self.do(again)
+        self.do(self.take())
+        self.assertEqual(self.checks(head)[matrix], "pending")
+        failed = self.take()
+        self.do(failed, "failure")
+        self.until(ended, "the matrix did not finish")
+        self.assertEqual(self.checks(head)[matrix], "failure")
+
+        # gt takes the API id. This time only the failed entry needs a runner.
+        env = {"HOME": str(self.dir), "PATH": os.environ["PATH"], "GITEA_INSTANCE_URL": f"http://{self.server.address}",
+               "GITEA_TOKEN": self.tokens["bob"], "GITEA_CLI_NO_UPDATE_NOTIFIER": "1", "GITEA_CLI_NO_EXTENSIONS": "1"}
+        subprocess.run([CLIENTS / "gt", "run", "rerun", str(attempt["id"]), "--failed", "--repo", "bob/tool"],
+                       env=env, cwd=self.dir, check=True, timeout=30)
+        last = self.take()
+        self.assertEqual((last["key"], last["matrix"]), ("test", failed["matrix"]))
+        self.do(last)
+        self.until(ended, "the last attempt did not finish")
+        final = json.loads(self.run_it("bob", "mr", "checks", mr["number"], "--json"))
+        self.assertEqual(final["state"], "success", final)
+        self.assertEqual(self.checks(head)[matrix], "success")
 
     def test_a_whole_life_between_kills(self):
         self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": "a secret of bob"}, 201)

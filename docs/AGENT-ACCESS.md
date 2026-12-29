@@ -71,6 +71,22 @@ blood-source release create v1.2.0 --body-file notes.md --file build/tool.tar.gz
 
 The program uses our own HTTPS client in `pkg/copenssl`, which signing in with a provider already had. It learned plain HTTP and the other methods for this, instead of a second client.
 
+### Rerunning failed checks
+
+With the server and token set as above, start with the merge request. If a failed check links to `/ada/tide/actions/runs/34/jobs/0`, the run is 34 and the job is 0.
+
+```sh
+blood-source mr checks 12
+blood-source run show 34
+blood-source run log 34 0 --tail 50
+blood-source run again 34 --failed
+blood-source run show 34
+```
+
+`mr checks` exits with 3 when a check failed. With `--json`, read the links in `items[].url`. Several failures can come from one run. Check its commit and wait for it to finish before asking once per run. The new attempt runs the failed and cancelled jobs and those that depend on them, on the same commit. Other jobs keep their results. To pick one job and its dependants, use `--job 0` instead of `--failed`. Reruns require write access to Actions. A workflow job token cannot request one.
+
+To confirm that the request went through, compare `attempt` in `run show 34 --json` before and after. The run number stays the same. The compatible API and `gt run rerun ID --failed` take the `id` from that answer, which can differ from 34.
+
 ## Code search
 
 The query language is [Zoekt's](https://github.com/sourcegraph/zoekt/blob/main/doc/query_syntax.md), which agents and people may know already: regular expressions, `repo:`, `file:`, `lang:`, `branch:`, `sym:`, `case:`, `or`, and `-` to exclude.
