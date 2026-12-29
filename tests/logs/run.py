@@ -281,9 +281,9 @@ class Torment:
 
         def is_clean():
             files = [p for top in ("logs", "artifacts") for p in (world.data / top).rglob("*") if p.is_file()]
-            return {p.name for p in files} == ready
+            # The files of an unfinished artifact go before its directory.
+            return {p.name for p in files} == ready and not list((world.data / "artifacts" / "unfinished").iterdir())
         wait_until(world, is_clean, "cleanup left logs or unfinished artifacts")
-        assert not list((world.data / "artifacts" / "unfinished").iterdir())
         status, _, _ = world.raw("GET", f"/api/v1/repos/ada/r/actions/jobs/{writers[0].job.id}/logs", Authorization="token " + world.tokens["ada"])
         assert status == 410, status
         world.server.stop()

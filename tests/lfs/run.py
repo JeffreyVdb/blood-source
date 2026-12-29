@@ -59,7 +59,11 @@ class Exchange(Case):
                         self.assertEqual((there / file).read_bytes(), data)
                     w.lfs_commit(here, {"new.bin": b"new" * 1000})
                     w.git("bob", "push", url, "main", cwd=here)
-                    w.git("bob", "pull", "-q", cwd=there)
+                    # The filter of git-lfs can miss the end of a small download and wait forever.
+                    # Its own pull does not. See docs/LARGE-FILES.md, "A pull that never ends".
+                    w.git("bob", "pull", "-q", cwd=there, GIT_LFS_SKIP_SMUDGE="1")
+                    self.assertLess((there / "new.bin").stat().st_size, 200)
+                    w.git("bob", "lfs", "pull", cwd=there)
                     self.assertEqual((there / "new.bin").read_bytes(), b"new" * 1000)
                     self.assertEqual(w.git(None, "lfs", "fsck", cwd=there).stdout.strip(), "Git LFS fsck OK")
         self.assertEqual(w.server.problems(), [])
