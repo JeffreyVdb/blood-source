@@ -230,6 +230,17 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
             ruling = .Some(said)
         },
     }
+    // Git cannot create main/child beside main, or the reverse. Catch that while the pack is
+    // still private. With several changes Git can delete the other ref or accept part of the push.
+    if quarantine is .Some(_) && wanted.len() == 1 && wanted[0].old is .None {
+        let name = wanted[0].name
+        let below = "$name/"
+        for other in compared.refs.keys_view() {
+            if other.starts_with(below) || (name.len() > other.len() && name.byte(other.len()) == '/' && name.starts_with(other)) {
+                fail Failure.BadRef { name: name.clone() }
+            }
+        }
+    }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {
         // Rights are taken away without the lock. The rules are the same as above: see `between_changes`.

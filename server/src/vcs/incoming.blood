@@ -1,0 +1,88 @@
+/// The last step of pre-receive, after the server has allowed every ref. Git has synced the files,
+/// but would move the refs before anyone synced the directory that gives the files their names.
+namespace bs.vcs
+
+/// Git runs the hook in the bare repository. Never open a path from the environment. Check the
+/// whole spelling and open one component at a time from here, without following symbolic links.
+pub fn store_incoming(quarantine: str) needs { std.os.Libc, std.sys.Fs } fails { Error } {
+    if quarantine.is_empty() { return } // A deletion.
+    let here = std.sys.Fs.read_link("/proc/self/cwd") catch { e => fail system("find the repository of the push", e) }
+    let parts = quarantine.split("/")
+    let name = parts[parts.len() - 1]
+    if !name.starts_with("tmp_objdir-incoming-") || (quarantine != "$here/./objects/$name" && quarantine != "$here/objects/$name") {
+        fail invalid("Git named an unexpected directory for the incoming pack.")
+    }
+    try {
+        let objects = std.os.DirFd.open_dir_nofollow("objects")?
+        defer objects.close_quiet()
+        let incoming = objects.open_dir_at_nofollow(name)?
+        defer incoming.close_quiet()
+        if incoming_names(incoming)? != ["pack"] { fail unexpected_pack() }
+        let source = incoming.open_dir_at_nofollow("pack")?
+        defer source.close_quiet()
+        let files = incoming_names(source)?
+        if files.is_empty() { return } // A new ref to objects already here.
+        let pack = files[0].split(".")[0].clone()
+        if !is_hash_in(pack, "pack-", "") || !files.contains("$pack.pack") || !files.contains("$pack.idx") { fail unexpected_pack() }
+        let allowed: Vec<str> = ["$pack.pack", "$pack.rev", "$pack.idx", "$pack.keep"]
+        for file in files {
+            if !allowed.contains(file) { fail unexpected_pack() }
+            if !(std.sys.stat_meta(source.fstatat(file, std.os.AT_SYMLINK_NOFOLLOW)?).kind is .File) { fail unexpected_pack() }
+        }
+        let target = objects.open_dir_at_nofollow("pack")?
+        defer target.close_quiet()
+        // Leave .keep to Git. The index makes the pack visible, so give it its name last.
+        for ending in ["pack", "rev", "idx"] {
+            let file = "$pack.$ending"
+            if !files.contains(file) { continue }
+            let bytes = std.bytes.of_str(file)
+            source.link_at_bytes(bytes, target, bytes, 0) catch {
+                e => {
+                    if e.code != std.os.EEXIST { fail e }
+                    if !same_incoming(source, target, bytes)? { fail invalid("A file of the same name already has different contents.") }
+                },
+            }
+        }
+        // Also on a repeat after a crash between the last link and this sync.
+        target.sync()?
+    } catch {
+        std.os.Errno { code } => fail system("link or sync the incoming pack", std.sys.io_of(code, "")),
+        std.sys.IoError { kind, path } => fail system("compare the incoming pack", std.sys.io(kind, path)),
+        e => fail e,
+    }
+}
+
+priv fn unexpected_pack() -> Error { invalid("Expected one pack with its index in Git's incoming directory.") }
+
+/// Include even names that are not text, so no unexpected file can be missed.
+priv fn incoming_names(dir: std.os.DirFd) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno, Error } {
+    let names: Vec<str> = []
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    while cursor.next(dir, mut buf, 4096)? is .Some(entry) {
+        if names.len() == 4 { fail unexpected_pack() }
+        names.push(std.text.from_utf8_lossy(buf.view_range(entry.name_off, entry.name_off + entry.name_len)))
+    }
+    names
+}
+
+/// Never replace a file in use. Compare all its bytes, in bounded space, only on a collision.
+priv fn same_incoming(source: std.os.DirFd, target: std.os.DirFd, name: [u8]) -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let a = source.open_at_bytes(name, flags, 0)?
+    defer std.sys.Fs.close_quiet(move a)
+    let b = target.open_at_bytes(name, flags, 0)?
+    defer std.sys.Fs.close_quiet(move b)
+    let st = std.sys.Fs.stat_fd(b)?
+    if !(st.kind is .File) || st.len != std.sys.Fs.size(a)? { return false }
+    let (left, right) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let at = 0u64
+    while at < st.len {
+        left.clear()
+        right.clear()
+        let n = std.sys.Fs.read_at(a, at, std.num.min(COPY_BYTES, st.len - at), mut left)?
+        if n == 0 || std.sys.Fs.read_at(b, at, n, mut right)? != n || left.view_of() != right.view_of() { return false }
+        at += n
+    }
+    true
+}
