@@ -59,7 +59,7 @@ static int synced(const char *name, int fd) {
     }
     int (*real)(int) = dlsym(RTLD_NEXT, name);
     int rc = real(fd);
-    note("synced", path);
+    note(rc == 0 ? "synced" : "failed", path);
     return rc;
 }
 int mkdir(const char *path, mode_t mode) {

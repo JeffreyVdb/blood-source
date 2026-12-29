@@ -91,6 +91,7 @@ priv fn write(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, w: Wante
         bs.vcs.EditProblem.Changed { path } => fail Problem.Edit(.Changed { path }),
         bs.vcs.EditProblem.NotAFile { path } => fail Problem.Edit(.NotAFile { path }),
         bs.vcs.EditProblem.BadPath { path } => fail Problem.Edit(.BadPath { path }),
+        bs.vcs.EditProblem.TooManyDirectories { most } => fail Problem.Edit(.TooManyDirectories { most }),
         bs.vcs.EditProblem.NothingChanged => fail Problem.Edit(.NothingChanged),
         e => fail Problem.Git(e),
     }
