@@ -52,8 +52,9 @@ def content(s, kind, repo, oid, size):
 
 def attachment_target(s, row):
     if row["release_id"]:
-        sql = "select tag_name from release" if s.old else "select tag from releases"
-        return ["release", s.one(sql + " where id=?", row["release_id"])]
+        sql = "select repo_id,tag_name from release" if s.old else "select repository_id,tag from releases"
+        rid, tag = s.rows(sql + " where id=?", (row["release_id"],)).fetchone()
+        return ["release", s.repo(rid), tag]
     if s.old and row["comment_id"]:
         return ["comment", s.comment(row["comment_id"])]
     if not s.old:
@@ -63,7 +64,33 @@ def attachment_target(s, row):
     return ["issue", s.issue(row["issue_id"])] if row["issue_id"] else None
 
 
+def pictures(s):
+    # Re-encoding changes the bytes. Report that change without trusting file names or versions.
+    kind = "pictures"
+    if not s.old:
+        for account, rid, picture in s.rows("select account_id,repository_id,picture from avatars"):
+            s.add(kind, s.repo(rid), s.person(account), sha256=hashlib.sha256(picture).hexdigest())
+        return
+    for table, directory in (("user", "avatars"), ("repository", "repo-avatars")):
+        condition = "use_custom_avatar" if table == "user" else "coalesce(avatar,'')!=''"
+        for ident, name in s.rows(f"select id,avatar from {table} where {condition}"):
+            repo = s.repo(ident) if table == "repository" else ""
+            account = None if repo else s.person(ident)
+            with s.audit.check(kind, s, repo):
+                if not name or Path(name).name != name:
+                    raise Unavailable("invalid picture name")
+                base = folder(s, directory, "path", (directory, "data/" + directory, "gitea/" + directory))
+                path = s.path(base, name)
+                if path.is_file():
+                    sha = digest(s, kind, repo, account, path, path.stat().st_size)
+                    s.add(kind, repo, account, sha256=sha)
+                else:
+                    s.problem(kind, repo, account, "old picture missing")
+
+
 def compare_files(s):
+    with s.audit.check("pictures", s):
+        pictures(s)
     for rid, oid, size in pair(s, "LFS",
             "select repository_id,oid,size from lfs_meta_object",
             "select repository_id,sha256,size from lfs_files left join large_files using(sha256)"):

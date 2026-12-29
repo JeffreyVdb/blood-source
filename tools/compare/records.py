@@ -500,16 +500,23 @@ def rules(s, tag):
         r = dict(row)
         name = r["name_pattern" if tag else "branch_name"] if s.old else r["pattern"]
         repo = s.repo(r["repo_id" if s.old else "repository_id"])
-        allowed = []
+        allowed = set()
         if s.old:
             for prefix, section in ({"allowlist": "tag"} if tag else LISTS).items():
                 for uid in json.loads(r.get(prefix + "_user_i_ds") or "[]") or []:
-                    allowed.append([section, s.person(uid)])
-                if json.loads(r.get(prefix + "_team_i_ds") or "[]"):
-                    s.audit.unknown(kind, "Team allowlist has no direct equivalent.", repo)
+                    allowed.add((section, s.person(uid)))
+                for team in json.loads(r.get(prefix + "_team_i_ds") or "[]") or []:
+                    # Check the people covered today separately from the rule for future members.
+                    org, title = s.rows("select org_id,name from team where id=?", (team,)).fetchone()
+                    s.add("team rules", repo, [name, section, s.person(org), title])
+                    for uid, in s.rows("select uid from team_user where team_id=?", (team,)):
+                        allowed.add((section, s.person(uid)))
         else:
             for entry in s.rows(f"select * from {table}_lists where protection_id=?", (r["id"],)):
-                allowed.append(["tag" if tag else entry["what"], s.person(entry["account_id"]) or "role/" + entry["role"]])
+                who = s.person(entry["account_id"])
+                if who and who not in s.audit.joined:
+                    s.problem("access", repo, name, "listed person has no explicit join")
+                allowed.add(("tag" if tag else entry["what"], who or "role/" + entry["role"]))
         values = {}
         if not tag:
             values = {new: r[old if s.old else new] for old, new in BRANCH.items()}
@@ -535,7 +542,31 @@ def rules(s, tag):
         s.add(kind, repo, name, allowed=sorted(allowed), **values)
 
 
+def deploy_keys(s):
+    for r in pair(s, "deploy keys",
+                  """select d.*,k.content,k.type from deploy_key d left join public_key k on k.id=d.key_id""",
+                  "select * from deploy_keys"):
+        repo = s.repo(r["repo_id" if s.old else "repository_id"])
+        name = r["name" if s.old else "title"]
+        if s.old:
+            if r["type"] != 2 or r["mode"] not in (1, 2):
+                s.audit.unknown("deploy keys", "Unknown deploy key type or mode.", repo)
+            kind, content, *_ = r["content"].split()
+            write = int(r["mode"] == 2)
+        else:
+            kind, content, write = r["kind"], r["content"], r["can_write"]
+            if r["is_active"]:
+                s.problem("credentials", repo, name, "deploy key enabled")
+        s.add("deploy keys", repo, name, algorithm=kind, public=content, fingerprint=r["fingerprint"], write=write,
+              created=millis(r["created_unix"]) if s.old else r["created_at"])
+    if s.old:
+        for ident, in s.rows("select id from public_key where type!=2 or id not in (select key_id from deploy_key)"):
+            s.add("keys", "", ident)
+
+
 def settings(s):
+    with s.audit.check("deploy keys", s):
+        deploy_keys(s)
     for tag in (True, False):
         with s.audit.check("tag rules" if tag else "branch rules", s):
             rules(s, tag)
@@ -550,7 +581,12 @@ def settings(s):
                 s.audit.unknown("hooks", "Service-specific options.", repo)
         else:
             branch = r["branch_filter"]
-        s.add("hooks", repo, s.person(r["owner_id" if s.old else "account_id"]), url=r["url"],
+        owner = s.person(r["owner_id" if s.old else "account_id"])
+        if not s.old and r["is_active"]:
+            s.problem("work", repo, r["id"], "webhook enabled")
+        if r["url"]:
+            s.add("hook addresses", repo, owner, url=r["url"], events=sorted(events), branch=branch)
+        s.add("hooks", repo, owner,
               service=r["type"] if s.old else r["service"] or r["kind"], method=r["http_method" if s.old else "method"],
               content={1: "json", 2: "form"}.get(r["content_type"], r["content_type"]),
               events=sorted(events), branch=branch, name=dict(r).get("name", "") or "")
@@ -559,6 +595,8 @@ def settings(s):
         for r in pair(s, kind, f"select * from {table}", f"select * from action_values where kind='{what}'"):
             repo = s.repo(r["repo_id" if s.old else "repository_id"])
             owner = None if repo else s.person(r["owner_id" if s.old else "account_id"])
+            if not s.old and what == "secret" and (r["sealed"] is not None or r["value"] is not None):
+                s.problem("credentials", repo, r["name"], "secret has a value")
             s.add(kind, repo, [owner, r["name"]], description=dict(r).get("description") or "",
                   value=None if what == "secret" else r["data" if s.old else "value"])
     if not s.old:
@@ -568,7 +606,7 @@ def settings(s):
         return
     # Things that have no corresponding store, or must be recreated by their owners.
     for table, kind in {
-        "mirror": "mirrors", "push_mirror": "push mirrors", "public_key": "keys", "deploy_key": "deploy keys",
+        "mirror": "mirrors", "push_mirror": "push mirrors",
         "gpg_key": "signing keys", "package": "packages", "package_version": "package versions",
         "package_file": "package files", "project": "projects", "star": "stars", "watch": "watches",
         "issue_watch": "issue watches", "action_run": "old runs", "action_artifact": "old artifacts",
