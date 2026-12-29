@@ -7,18 +7,27 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/capability.h>
+#include <linux/fs.h>
+#include <linux/netfilter/nf_tables.h>
+#include <linux/netfilter/nfnetlink.h>
+#include <linux/netlink.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <shadow.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -78,15 +87,22 @@ int32_t bs_setup_connect(const char *address, uint32_t port, uint32_t limit_ms) 
     return -failed;
 }
 
-/* Tries many connections at once. `places` has `count` texts of "address@port", each with a NUL behind it. Sets out[i]
- * to 1 where somebody answered within the time for all of them. Answers how many could be tried, or an errno below zero. */
-int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint8_t *out, size_t count) {
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Tries the places together. 0 did not open, 1 opened. Only for the container's self-test, watch each open
+ * connection for observe_ms: 2 if a byte came, 3 if it closed without one. Never keep the byte. */
+int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint32_t observe_ms, uint8_t *out, size_t count) {
     size_t at = 0, left = 0;
     int32_t tried = 0;
-    struct timespec now;
-    if (count > 1000) return -EINVAL;
+    if (count > 1000 || limit_ms > 3000 || observe_ms > 1000) return -EINVAL;
+    int64_t until[1000];
     struct pollfd *all = calloc(count ? count : 1, sizeof *all);
     if (!all) return -ENOMEM;
+    int64_t end = monotonic_ms() + limit_ms;
     for (size_t i = 0; i < count; i++) all[i].fd = -1, out[i] = 0;
     for (size_t i = 0; i < count && at < len; i++) {
         char one[128];
@@ -110,28 +126,49 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
         }
         tried++;
         if (connect(fd, (struct sockaddr *)&to, to_len) == 0) out[i] = 1;
-        else if (errno == EINPROGRESS) {
-            all[i].fd = fd;
-            all[i].events = POLLOUT;
-            left++;
+        else if (errno != EINPROGRESS) {
+            close(fd);
             continue;
         }
-        close(fd);
+        all[i] = (struct pollfd){fd, out[i] ? POLLIN : POLLOUT, 0};
+        until[i] = out[i] ? monotonic_ms() + observe_ms : end;
+        left++;
     }
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int64_t end = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 + limit_ms;
     while (left) {
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        int64_t wait = end - ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
-        if (wait <= 0) break;
-        int ready = poll(all, count, (int)wait);
-        if (ready < 0 && errno != EINTR) break;
-        for (size_t i = 0; ready > 0 && i < count; i++) {
-            if (all[i].fd < 0 || !all[i].revents) continue;
-            int failed = 0;
-            socklen_t size = sizeof failed;
-            if (getsockopt(all[i].fd, SOL_SOCKET, SO_ERROR, &failed, &size) == 0 && failed == 0) out[i] = 1;
-            close(all[i].fd);
+        int64_t next = INT64_MAX;
+        for (size_t i = 0; i < count; i++)
+            if (all[i].fd >= 0 && until[i] < next) next = until[i];
+        int64_t wait = next - monotonic_ms();
+        if (poll(all, count, wait > 0 ? (int)wait : 0) < 0) {
+            if (errno == EINTR && wait > 0) continue;
+            tried = -errno;
+            break;
+        }
+        int64_t now = monotonic_ms();
+        for (size_t i = 0; i < count; i++) {
+            int fd = all[i].fd;
+            if (fd < 0 || (!all[i].revents && now < until[i])) continue;
+            if (all[i].revents && !out[i]) {
+                int failed = 0;
+                socklen_t size = sizeof failed;
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0) tried--;
+                else if (failed == 0) {
+                    out[i] = 1;
+                    if (observe_ms) {
+                        all[i].events = POLLIN;
+                        until[i] = now + observe_ms;
+                        continue;
+                    }
+                }
+            } else if (all[i].revents && observe_ms) {
+                unsigned char byte;
+                ssize_t n = recv(fd, &byte, 1, 0);
+                if (n > 0) out[i] = 2;
+                else if (!n || errno == ECONNRESET) out[i] = 3;
+                else if (errno != EINTR && errno != EAGAIN) tried--;
+                else if (now < until[i]) continue;
+            }
+            close(fd);
             all[i].fd = -1;
             left--;
         }
@@ -285,4 +322,134 @@ int32_t bs_setup_allow(const char *path, uint32_t capability) {
     rights.magic_etc = htole32(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE);
     rights.data[0].permitted = htole32(1u << capability);
     return setxattr(path, "security.capability", &rights, sizeof rights, 0) ? -errno : 0;
+}
+
+/* Gives a finished file or directory its name, and waits until that is on the disk. Without `replace` it fails with
+ * EEXIST if there is anything with this name, also if that came a moment ago. 0, or an errno below zero. */
+int32_t bs_setup_publish(const char *from, const char *to, int32_t replace) {
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, replace ? 0 : RENAME_NOREPLACE) != 0) {
+        struct stat st;
+        /* A file system that does not know the flag. A link does the same for files, and mkdir for directories. */
+        if (replace || errno != EINVAL || lstat(from, &st) != 0) return -errno;
+        if (S_ISDIR(st.st_mode)) {
+            /* rename() only ever replaces an empty directory, which is the one from the line above. */
+            if (mkdir(to, 0700) != 0 || rename(from, to) != 0) return -errno;
+        } else if (link(from, to) != 0 || unlink(from) != 0) return -errno;
+    }
+    char parent[4096];
+    const char *end = strrchr(to, '/');
+    size_t n = end ? (size_t)(end - to) : 0;
+    if (n == 0 || n >= sizeof parent) return -EINVAL;
+    memcpy(parent, to, n);
+    parent[n] = 0;
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int failed = fsync(fd) != 0 ? errno : 0;
+    close(fd);
+    return -failed;
+}
+
+/* Takes the lock of a directory until this process ends. 1 if it did, 0 if another process has it, or an errno
+ * below zero. It leaves nothing behind. */
+int32_t bs_setup_alone(const char *directory) {
+    int fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 1;
+    int failed = errno;
+    close(fd);
+    return failed == EWOULDBLOCK ? 0 : -failed;
+}
+
+/* Serialize with the tools that edit the account databases, also during recovery of their per-file locks. */
+int32_t bs_setup_lock_accounts(void) { return lckpwdf(); }
+void bs_setup_unlock_accounts(void) { ulckpwdf(); }
+
+/* Exchange a dead holder for our own number without ever exposing a free name. Only discard the inode
+ * read through fd. If someone got there first, put theirs back, keeping the name occupied throughout. */
+int32_t bs_setup_replace_lock(int32_t fd, const char *path, const char *ours) {
+    struct stat seen, taken;
+    if (fstat(fd, &seen) != 0) return -errno;
+    if (syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, path, RENAME_EXCHANGE) != 0)
+        return errno == ENOENT ? 0 : -errno;
+    if (!lstat(ours, &taken) && seen.st_dev == taken.st_dev && seen.st_ino == taken.st_ino)
+        return unlink(ours) == 0 ? 1 : -errno;
+    if (syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, path, RENAME_EXCHANGE) != 0) return -errno;
+    return 0;
+}
+
+/* No file with the memory of this process, or of what it starts, when one of them crashes. */
+int32_t bs_setup_no_cores(void) {
+    struct rlimit none = {0, 0};
+    return setrlimit(RLIMIT_CORE, &none) ? -errno : 0;
+}
+
+/* Tells systemd how it goes: 0 that it is ready, 1 that it loads again. Does nothing without systemd. */
+int32_t bs_setup_notify(int32_t what) {
+    const char *path = getenv("NOTIFY_SOCKET");
+    struct sockaddr_un to;
+    struct timespec now;
+    char text[96];
+    if (!path || (path[0] != '/' && path[0] != '@') || strlen(path) >= sizeof to.sun_path) return 0;
+    memset(&to, 0, sizeof to);
+    to.sun_family = AF_UNIX;
+    memcpy(to.sun_path, path, strlen(path));
+    if (path[0] == '@') to.sun_path[0] = 0;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int n = what == 0 ? snprintf(text, sizeof text, "READY=1") : snprintf(text, sizeof text, "RELOADING=1\nMONOTONIC_USEC=%lld", (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    ssize_t sent = sendto(fd, text, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&to, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path)));
+    int failed = sent < 0 ? errno : 0;
+    close(fd);
+    return -failed;
+}
+
+/* The number that the kernel raises with every change to any rule of nftables, or an errno below zero. Asking costs one
+ * message, so the rules themselves are only read when somebody changed something. Only for root. */
+int64_t bs_setup_generation(void) {
+    struct {
+        struct nlmsghdr head;
+        struct nfgenmsg gen;
+    } ask;
+    union {
+        struct nlmsghdr head;
+        uint8_t bytes[4096];
+    } said;
+    struct timeval limit = {2, 0};
+    struct sockaddr_nl kernel;
+    int64_t out = -EPROTO;
+    memset(&ask, 0, sizeof ask);
+    memset(&kernel, 0, sizeof kernel);
+    kernel.nl_family = AF_NETLINK;
+    ask.head.nlmsg_len = sizeof ask;
+    ask.head.nlmsg_type = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETGEN;
+    ask.head.nlmsg_flags = NLM_F_REQUEST;
+    ask.gen.nfgen_family = AF_UNSPEC;
+    ask.gen.version = NFNETLINK_V0;
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+    if (fd < 0) return -errno;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    ssize_t n = sendto(fd, &ask, sizeof ask, 0, (struct sockaddr *)&kernel, sizeof kernel);
+    if (n >= 0) n = recv(fd, &said, sizeof said, 0);
+    if (n < 0) out = -errno;
+    close(fd);
+    if (n < (ssize_t)sizeof(struct nlmsghdr) || said.head.nlmsg_len > (size_t)n) return out;
+    if (said.head.nlmsg_type == NLMSG_ERROR && said.head.nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr))) {
+        int32_t failed = ((struct nlmsgerr *)NLMSG_DATA(&said.head))->error;
+        return failed < 0 ? failed : -EPROTO;
+    }
+    if (said.head.nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWGEN)) return -EPROTO;
+    size_t at = NLMSG_LENGTH(sizeof(struct nfgenmsg));
+    while (at + sizeof(struct nlattr) <= said.head.nlmsg_len) {
+        struct nlattr one;
+        uint32_t id;
+        memcpy(&one, said.bytes + at, sizeof one);
+        if (one.nla_len < sizeof one || at + one.nla_len > said.head.nlmsg_len) break;
+        if ((one.nla_type & NLA_TYPE_MASK) == NFTA_GEN_ID && one.nla_len >= sizeof one + sizeof id) {
+            memcpy(&id, said.bytes + at + sizeof one, sizeof id);
+            return (int64_t)be32toh(id);
+        }
+        at += NLA_ALIGN(one.nla_len);
+    }
+    return -EPROTO;
 }

@@ -22,6 +22,11 @@ struct web_file {
 #endif
 #include "web.inc"
 
+#if !__has_include("installer.inc")
+#error "server/generated/installer.inc is missing. Run scripts/pack-installer."
+#endif
+#include "installer.inc"
+
 #define WEB_COUNT (sizeof web_files / sizeof web_files[0])
 
 /* The number of the file with this path, or the number of files if there is none. The table is sorted by path. */
@@ -72,4 +77,12 @@ uint64_t bs_web_hash(uint64_t file, uint64_t form, uint8_t *out, size_t room) {
   if (file >= WEB_COUNT || form >= 3) return 0;
   const char *hash = web_files[file].forms[form].hash;
   return copy(hash, strlen(hash), 0, out, room);
+}
+
+/* The byte length of the embedded install.sh. */
+uint64_t bs_web_installer_len(void) { return installer_len; }
+
+/* Copies bytes of the embedded install.sh from `at` on, and returns how many. 0 at the end. */
+uint64_t bs_web_installer_read(uint64_t at, uint8_t *out, size_t room) {
+  return copy(installer_bytes, installer_len, at, out, room);
 }

@@ -17485,7 +17485,7 @@ msgstr ""
 
 #. At a machine whose program has another version.
 msgctxt "runners.otherVersion"
-msgid "This server has version {version}. Set the runner up again to update it."
+msgid "This server has version {version}. Update it with sudo /var/lib/blood-source-runner/program/blood-source update."
 msgstr ""
 
 #. Whose jobs a machine takes: <name/> is an account or a repository.
@@ -17603,9 +17603,9 @@ msgctxt "runners.add"
 msgid "Add a runner"
 msgstr ""
 
-#. Below “Add a runner”. blood-source is the name of a program, and Podman of another.
+#. Below “Add a runner”. blood-source and Podman are names of programs.
 msgctxt "runners.addAbout"
-msgid "This needs a Linux machine with Podman. Put the program blood-source of version {version} into a directory there, and run one command in that directory. It says what it is going to do, and asks first."
+msgid "This needs a Linux machine with Podman. The command downloads the installer from this server, gets blood-source {version} from a signed release or from this server, and sets up the runner. It says what it is going to do, and asks first."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
@@ -17620,17 +17620,27 @@ msgstr ""
 
 #. The first words above a command.
 msgctxt "runners.pasteThis"
-msgid "Paste this on the machine, in the directory of the program."
+msgid "Paste this on the machine."
 msgstr ""
 
-#. After “Paste this on the machine, in the directory of the program.”
+#. After “Paste this on the machine.” install.sh is the name of the installer script.
 msgctxt "runners.pasteAbout"
-msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself."
+msgid "Run the command, then paste the code when asked. Keep it private. It works once and expires in an hour. Only run install.sh if you trust this server with root access."
 msgstr ""
 
 #. On a button.
 msgctxt "runners.copyCommand"
 msgid "Copy the command"
+msgstr ""
+
+#. On the button beside a runner code.
+msgctxt "runners.copyCode"
+msgid "Copy the code"
+msgstr ""
+
+#. Downloading the installer needs a secure connection.
+msgctxt "runners.needHttps"
+msgid "Set up HTTPS before downloading a program that runs as root. Over HTTP anyone on the way can replace it."
 msgstr ""
 
 #. In place of a button.

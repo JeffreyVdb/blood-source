@@ -70,7 +70,7 @@ use_blood() {
 # Writes the version and commit that the program reports. Outside a clone the commit is empty, which
 # is how the program, its API and the web interface say that nobody knows it. The file is not in Git.
 write_build_info() {
-    local version commit new
+    local version commit release_key new
     version=$(manifest_field "$root/server/package.blood" version)
     commit=
     # Git also looks in the directories above. An unpacked archive in somebody's clone is not of it.
@@ -80,6 +80,10 @@ write_build_info() {
     if [ -n "$commit" ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
         commit=$commit-dirty
     fi
+    release_key=
+    if [ -f "$root/install.sh" ]; then
+        release_key=$(sed -nE 's/^RELEASE_KEY="([^"]*)"$/\1/p' "$root/install.sh" | head -n 1)
+    fi
     new=$(
         cat <<END
 /// Which source this program was built from. Written by scripts/, do not edit.
@@ -87,6 +91,7 @@ namespace bs.build_info
 
 pub const VERSION: str = "$version"
 pub const COMMIT: str = "$commit"
+pub const RELEASE_KEY: str = "$release_key"
 END
     )
     if [ ! -f "$generated_file" ] || [ "$(cat "$generated_file")" != "$new" ]; then
