@@ -208,6 +208,7 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
 priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.worker.Mirrored) needs { Syncing } fails { Stop } {
     let since = bs.worker.Watch.new()
     let ended = loop {
+        if bs.worker.ticket_repeated(l, j.name) { fail Stop.Reason(bs.worker.REPEATED_TICKET.clone()) }
         if bs.worker.Builder.glance(l, j.name, mut since) is .Some(e) { break e }
         require_same(o)?
     }
@@ -216,6 +217,7 @@ priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.wor
         .Stopping => fail Stop.Halted,
         .Nobody { reason } => fail Stop.Ours(reason),
     }
+    if bs.worker.ticket_repeated(l, j.name) { fail Stop.Reason(bs.worker.REPEATED_TICKET.clone()) }
     let said = bs.worker.read_outcome(l, j.name) ?? fail Stop.Ours("another version of Blood Source did the work")
     require_same(o)?
     if said.failed is .Some(_) { fail Stop.Reason("The worker could not finish the job. Check its resources and free disk space.") }
