@@ -264,8 +264,7 @@ pub fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Track
         tracks_time: c.tracks_time ?? now.tracks_time, only_writers_track: c.only_writers_track ?? now.only_writers_track,
         has_releases: c.has_releases ?? now.has_releases,
         has_wiki: c.has_wiki ?? now.has_wiki,
-        wiki_address: if c.wiki_address is .Some(a) { wiki_address(a)? }
-            else if c.has_wiki == .Some(true) && now.has_wiki { .None } else { now.wiki_address.clone() },
+        wiki_address: if c.wiki_address is .Some(a) { wiki_address(a)? } else { now.wiki_address.clone() },
         wiki_is_open: c.wiki_is_open ?? now.wiki_is_open,
     }
     if !k.allows(k.default_method) {
