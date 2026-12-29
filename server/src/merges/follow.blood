@@ -46,6 +46,7 @@ priv fn follow_once(issue: i64) -> bool needs { Parts } fails { bs.work.Failure 
 priv fn note_gone(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let by: Option<i64> = if m.head_repository_id is .Some(from) { who_moved(from, m.head_branch, .None)? } else { .None }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !following(m.id)? { return }
         let now = bs.db.now()
         let written = bs.work.run(sql"UPDATE merge_requests SET head_gone_at = $now WHERE issue_id = ${m.id} AND head_gone_at IS NULL")?
         if written == 1 { let _ = bs.issues.note(m.id, "head-deleted", by, "{\"branch\":${json(m.head_branch)},\"commit\":${json(m.head_commit)}}")? }
@@ -55,6 +56,7 @@ priv fn note_gone(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.wo
 priv fn note_back(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let by: Option<i64> = if m.head_repository_id is .Some(from) { who_moved(from, m.head_branch, head_tip(m)?)? } else { .None }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !following(m.id)? { return }
         let written = bs.work.run(sql"UPDATE merge_requests SET head_gone_at = NULL WHERE issue_id = ${m.id} AND head_gone_at IS NOT NULL")?
         if written == 1 { let _ = bs.issues.note(m.id, "head-restored", by, "{\"branch\":${json(m.head_branch)},\"commit\":${json(m.head_commit)}}")? }
     } })?
@@ -103,7 +105,7 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
     bs.repositories.Locks.enter(m.repository_id)
     defer bs.repositories.Locks.leave(m.repository_id)
     let .Some(now) = load(m.id)? else { return false }
-    if now.is_merging || !now.is_open() || now.head_version != m.head_version || now.head_commit != m.head_commit { return false }
+    if !following(m.id)? || now.is_merging || !now.is_open() || now.head_version != m.head_version || now.head_commit != m.head_commit { return false }
     // Asked again: from here on nobody can change who reads this repository. The next look says that it stops.
     if now.head_repository_id is .Some(from) && admitted(way_in(now, from)?)? is .Some(_) { return false }
     let version = m.head_version + 1
@@ -217,10 +219,11 @@ priv fn note_by_hand(m: MergeRequest, d: Merged, claim: Option<Claim>) -> bool n
     bs.repositories.Locks.enter(m.repository_id)
     defer bs.repositories.Locks.leave(m.repository_id)
     bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } {
+        if !following(m.id)? { fail bs.work.Failure.NotFound }
         let now = again(m.id)?
         let is_same = !now.is_merging && now.is_open() && now.head_commit == m.head_commit && now.base_branch == m.base_branch
         if is_same && claim is .Some(c) {
-            let r = bs.work.allowed(c.who, m.repository_id, .WriteRepository)?
+            let r = open_to(c.who, m.repository_id, .WriteRepository)?
             match bs.protection.check_again(c.who, r, m.id, c.ruling, c.by_force)? {
                 .Same => (),
                 .Changed => return false,
@@ -240,7 +243,7 @@ priv fn hold_present(issue: i64) needs { Parts } fails { bs.work.Failure } {
     bs.repositories.Locks.enter(m.repository_id)
     defer bs.repositories.Locks.leave(m.repository_id)
     let now = even_deleted(issue)?
-    if is_held(git, now)? { return }
+    if !following(issue)? || is_held(git, now)? { return }
     hold_heads(git, now.number, now.head_version, id_of(now.head_commit)?)?
 }
 

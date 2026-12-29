@@ -109,7 +109,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
     }
     let repository = Repository {
         id: r.id, owner_id: r.owner_id, owner: r.owner, name: r.name, description: r.description, website: r.website,
-        is_private: r.is_private, default_branch: r.default_branch,
+        is_private: r.is_private, has_code: r.has_code, default_branch: r.default_branch,
         // The table takes no other names.
         object_format: bs.vcs.hash_named(r.object_format) ?? .Sha1, created_at: r.created_at, updated_at: r.updated_at,
         pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,

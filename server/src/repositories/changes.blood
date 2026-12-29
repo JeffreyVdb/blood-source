@@ -115,20 +115,51 @@ priv fn check_texts(description: str, website: str) fails { Failure } {
 
 /// The database first, then `HEAD` in Git. The database is right: if a crash comes in between, the
 /// next comparison of the repository in `bs.pushes` sets `HEAD` again.
-priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository
+    needs { sql.Db, Storage, Locks, bs.pushes.Underway, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     check_texts(c.description ?? "", c.website ?? "")?
     if c.default_branch is .Some(branch) && !is_branch_name(branch) { fail Failure.BadBranch }
-    let (after, wiki) = change_locked(who, id, c)?
+    let (after, wiki) = change_when_ready(who, id, c)?
     if wiki is .Some(w) { follow_branch(w)? }
     after
 }
 
-priv fn change_locked(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Option<i64>)
-    needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
-    Locks.enter(id)
-    defer Locks.leave(id)
+priv fn hides_wiki(c: Change) -> bool { c.settings.has_wiki == .Some(false) || (c.settings.wiki_address ?? "") != "" }
+
+priv fn current_wiki(id: i64) -> Option<i64> needs { sql.Db } fails { Failure } {
+    sql"SELECT id FROM repositories WHERE wiki_of = $id AND deleted_at IS NULL".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
+}
+
+/// The wiki has its own pushes. Wait for them first, and keep new ones out without holding two locks.
+priv fn change_when_ready(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Option<i64>)
+    needs { sql.Db, Storage, Locks, bs.pushes.Underway, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let waits = c.has_code == .Some(false) || c.settings.has_merge_requests == .Some(false) || c.settings.has_releases == .Some(false)
+    if !waits && !hides_wiki(c) {
+        Locks.enter(id)
+        defer Locks.leave(id)
+        return change_locked(who, id, c, .None)?
+    }
+    let _ = administrator(who, id, c)?
+    let wiki: Option<i64> = if hides_wiki(c) { current_wiki(id)? } else { .None }
+    if wiki is .Some(w) { bs.pushes.Underway.hold_off(w) }
+    defer { if wiki is .Some(w) { bs.pushes.Underway.let_on(w) } }
+    if wiki is .Some(w) {
+        let _ = bs.pushes.between_changes(w, || Result<bool, bs.work.Failure>.Ok(true)) catch { _ => fail Failure.Busy }
+    }
+    let changed = bs.pushes.between_changes(id, || Result<Result<(Repository, Option<i64>), Failure>, bs.work.Failure>.Ok(try change_locked(who, id, c, wiki))) catch {
+        _ => fail Failure.Busy,
+    }
+    changed?
+}
+
+priv fn change_locked(who: bs.access.Subject, id: i64, c: Change, waited: Option<i64>) -> (Repository, Option<i64>)
+    needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     let key = prepare_wiki(who, id, c)?
-    let (before, after, wiki) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c, key)? } }) catch {
+    let (before, after, wiki) = write({ tx => provide { sql.InTx(tx) } {
+        // A first page or a restore could have given the repository another wiki while we waited.
+        if hides_wiki(c) && current_wiki(id)? != waited { fail Failure.Busy }
+        change_in(who, id, c, key)?
+    } }) catch {
         e => {
             if key is .Some(unused) { give_up(unused) }
             fail e
