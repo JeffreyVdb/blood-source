@@ -67,7 +67,7 @@ test "creating makes the directory, the row and the event" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let r = Repositories.create(person(1), named("Tools"))?
             assert (r.owner.clone(), r.name.clone(), r.is_private, r.permission) == ("Ann", "Tools", true, bs.access.Permission.Owner)
             assert std.sys.Fs.read_text(std.path.join(l.repository(r.storage_key), "HEAD"))? == "ref: refs/heads/main\n"
@@ -108,7 +108,7 @@ test "another object format takes another directory, and only while a repository
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let made = Repositories.create(person(1), New { name: "a", default_branch: "trunk", object_format: .Sha256 })?
             assert made.object_format == .Sha256 && Repositories.create(person(1), named("b"))?.object_format == .Sha1
             let .Some(now) = change_format(person(1), made, .Sha1)? else { fail Failure.NotFound }
@@ -134,7 +134,7 @@ test "settings, and who may change which" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let id = Repositories.create(person(1), named("a"))?.id
             Repositories.set_collaborator(person(1), id, "bob", .Admin)?
             assert Repositories.collaborators(person(2), id)? == [Collaborator { account_id: 2, name: "bob", permission: .Admin }]
@@ -177,7 +177,7 @@ test "several changes at once are all made or none" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let id = Repositories.create(person(1), named("a"))?.id
             let _ = Repositories.create(person(1), named("taken"))?
             let both = Change { description: .Some("new"), name: .Some("taken") }
@@ -210,7 +210,7 @@ test "who has access, and who may know" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let id = Repositories.create(person(1), New { name: "a", owner: .Some("acme") })?.id
             Repositories.set_collaborator(person(1), id, "bot", .Write)?
             for (name, has) in [("ann", bs.access.Permission.Owner), ("bob", .Write), ("eve", .None), ("bot", .Write), ("root", .None)] {
@@ -242,7 +242,7 @@ test "administrators of the site create for others" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let root = account(6, true, .None, .Person)
             let r = Repositories.create(root, New { name: "a", owner: .Some("eve"), description: "Steam engine" })?
             assert r.owner == "eve" && r.is_empty
@@ -270,7 +270,7 @@ test "earlier names lead on, but only those who may read" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let id = Repositories.create(person(1), named("one"))?.id
             assert Repositories.rename(person(1), id, "One")?.name == "One"
             assert sql"SELECT count(*) FROM repository_redirects".scalar<i64>()? == 0
@@ -309,7 +309,7 @@ test "a deleted repository can come back until it is purged" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let r = Repositories.create(person(1), New { name: "a", is_private: false })?
             assert (try Repositories.delete(person(2), r.id)).err() == .Some(Failure.Refused(.Permission))
             Repositories.delete(person(1), r.id)?
@@ -352,7 +352,7 @@ test "taking back a new repository spares what somebody pushed" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             for (state, goes) in [("refused", true), ("failed", true), ("open", false), ("done", false), ("repaired", false)] {
                 let r = Repositories.create(person(1), named("a"))?
                 let _ = sql"INSERT INTO pushes (repository_id, via, started_at, state) VALUES (${r.id}, 'http', 1, $state)".exec()?
@@ -372,7 +372,7 @@ test "purging follows no links and spares what is in use" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let precious = tmp.join("precious")?
             std.sys.Fs.make_dir_all(precious)?
             std.sys.write_text(std.path.join(precious, "file"), "x")?
@@ -407,7 +407,7 @@ test "lists filter, sort and count" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             for name in ["beta", "Alpha", "a_c", "abc"] { let _ = Repositories.create(person(1), New { name: name.clone(), is_private: name != "beta" })? }
             let _ = Repositories.create(person(2), New { name: "abc", owner: .Some("acme") })?
             let all = Repositories.list(person(1), Filter {})?

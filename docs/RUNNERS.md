@@ -34,7 +34,7 @@ sudo ./blood-source runner setup --server https://git.example.com
 
 It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It also changes nothing if anything with one of its names is there already: an account, a group, a line in `/etc/subuid` or `/etc/subgid`, a unit or changes to one, a directory, or a table of nftables. It names what it found, and a person decides. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If the first setup fails, its changes are undone. Once setup has finished, a later failure leaves the installation in place. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
 
-Setup keeps a copy of the program in `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
+Setup keeps a copy of the program in `program/` under the data directory, usually `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
 
 An administrator then lets the machine in. On the server:
 
@@ -49,20 +49,33 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 |---|---|---|
 | `--server URL` | looked for with Tailscale | The address of the server |
 | `--name NAME` | the host name | What the server calls this machine |
+| `--data-dir DIR` | `/var/lib/blood-source-runner` | Where the disks, program and service root go. Use a directory such as `/mnt/ci/runner` on the disk you want |
 | `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. At least `3g`. It cannot be changed later. Logs get a disk beside it |
-| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together |
+| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together. Give a size such as `8g` and a number such as `1.5`, or `all` for either |
 | `--jobs N` | as many as have two processors and 4 GiB each | Jobs at once |
 | `--refuse NETWORK` | | Keep jobs away from this network too. May be repeated |
 | `--ca-file FILE` | | Trust these authorities for the server |
 | `--yes`, `--no-wait` | | Do not ask, and do not wait for the administrator. The exit code is then 8 while the machine waits |
 
+**Changing limits.** Run `sudo blood-source runner setup --memory 8g --cpus 4 --jobs 2` on the same machine. The runner keeps its registration, disks and secret. The new limits on all jobs together apply immediately, so wait for busy jobs to finish before lowering memory. Setup recalculates the number of jobs when you change memory or processors unless you give `--jobs`. If you edited `runner.toml`, setup leaves it alone. Change `slots` and the limits of individual jobs there yourself.
+
+**Using the whole machine can slow it down.** `--cpus all` removes the processor quota. `--memory all` leaves the system 10% of physical memory or 512 MiB, whichever is more, and gives the rest to the runner and its jobs together. Swap stays off. Setup calculates the reserve again each time you run it. Jobs can still ask for smaller limits. If a job without a separate memory limit exhausts the shared allowance and the kernel kills the runner, systemd restarts it automatically.
+
+**Choosing a directory.** Choose an empty directory or a new one with an existing parent. The directory and each parent up to `/` must belong to root, with no write permission for group or others and no symbolic links. For a new custom directory, use a local ext4, XFS or Btrfs disk that permits execution and set-user-ID programs. If a parent is listed in `/etc/fstab`, mount it before running setup, even if the entry has `nofail`. Give each runner a separate directory. For example, use `/mnt/ci/runner` on a disk mounted at `/mnt/ci`. Setup refuses shared roots such as `/mnt` and system directories such as `/var/lib` and its contents, except the default location.
+
+Inside the service only the program and the two disks appear at their usual paths under `/var/lib/blood-source-runner`, even if the host keeps them under `/home`, `/srv` or `/mnt`. The rest of the chosen directory stays outside.
+
+**Restoring storage.** Setup puts a random installation ID in both `setup.json` and `made-by-blood-source-runner-setup` in the data directory. Setup adds it to older installations on the next run. A restored disk image can have a different device number or file system UUID. Keep both files together with the original disks and directory structure. Removal checks the recorded parts individually and names any other files left in the directory.
+
+**Moving to another disk.** Setup remembers the path in `setup.json`. You can leave `--data-dir` out on subsequent runs. Setup refuses to move the files or resize the disk for jobs. Wait for jobs to finish and logs to reach the server. Keep a copy of the program outside the directory, run `sudo blood-source runner remove`, then set up and register a new runner. Removal discards both disks and leaves a directory that was there before setup.
+
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
 
 It needs systemd 254, Podman 4.9 and control groups version 2, or newer. Setup was tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2.1, systemd 263, Linux 7.3.11-arch1-2). The Arch guest used Netavark and aardvark-dns 2.1.0, passt 2026_12_23.4f22a85, crun 1.32 and nftables 1.1.7.
 
-On Fedora 45 Cloud (Podman 6.1.3, systemd 262) with SELinux enforcing, setup failed and undid its changes. Both network checks failed before the containers started. SELinux denied `pasta` permission to enter the `run` directory on the state disk. The audit log showed `pasta_t` asking for `search` on a directory labelled `unlabeled_t`.
+**New installations with SELinux enforcing are not supported yet.** Setup stops before changing the machine. You can still upgrade or remove an existing runner. On Fedora 45 Cloud (Podman 6.1.3, systemd 262), SELinux denied `pasta` permission to enter the `run` directory on the state disk. Both network checks failed before the containers started.
 
-What is there afterwards, all with the name `blood-source-runner`:
+What is there afterwards with the usual name and data directory:
 
 | What | Where |
 |---|---|
@@ -70,7 +83,7 @@ What is there afterwards, all with the name `blood-source-runner`:
 | `setup.json`, the record of what setup made. Settings, and the secret that the machine made itself. They belong to root, and the account may read them | `/etc/blood-source-runner/` |
 | The program, and copies of `newuidmap` and `newgidmap` with one right each | `/var/lib/blood-source-runner/program/` |
 | Two disks in files of fixed size: `home` for what jobs can fill, `state` for the state and the lines that the server has not got yet | `/var/lib/blood-source-runner/home.disk` and `state.disk` |
-| `blood-source-runner.service`, the runner. `blood-source-runner-jobs.service`, which holds the processes of jobs. `blood_source_runner.slice` with the limits of both. `blood-source-runner-fence.service`, which loads the rules and watches them, as root. Two units that mount the disks | `/etc/systemd/system/` |
+| `blood-source-runner.service`, the runner. `blood-source-runner-jobs.service`, which holds the processes of jobs. `blood_source_runner.slice` with the limits of both. `blood-source-runner-fence.service`, which loads the rules and watches them, as root. `blood-source-runner-storage.service` checks the installation ID and both disk files before two mount units mount the disks | `/etc/systemd/system/` |
 | The table `inet blood_source_runner` | nftables |
 
 ### Finding the server with Tailscale
@@ -108,7 +121,7 @@ A note that a connection closed without a byte and did not open again means the 
 - **The kernel is shared.** A hole in it is a way out that none of this stops. For code of strangers take a machine that has nothing else on it.
 - **Every site at the server’s address and port.** Jobs can reach the server. If a reverse proxy serves other sites at that same address and port, jobs can reach all of them too, with the runner machine’s own source address. Give Blood Source an address or a port of its own, or have the proxy ask for sign-in on private sites instead of trusting an address or a network. Give the runner the server’s public address. A site may show more at an address in a private network such as Tailscale.
 - **Names of a private network can be looked up**, because the name servers are those of the machine. The addresses cannot be reached.
-- **Your own public addresses elsewhere.** Only what is reached without a router counts as near. Another part of your IPv6 network behind the router does not, nor does a NAT64 with a prefix of its own. Add them with `--refuse`.
+- **Your own public addresses elsewhere.** Only what is reached without a router counts as near. This also applies to routes through a gateway on an interface that has a default route without one. Another part of your IPv6 network behind the router does not, nor does a NAT64 with a prefix of its own. Add them with `--refuse`.
 - **Abstract sockets of the machine**, which have a name and no file, can be reached by whoever gets out of a container, because the runner has to be in the network of the machine. Containers have a network of their own and do not see them. `ss --listening --family=unix` shows them with an `@`. Programs that use them have to look themselves at who calls.
 - **What everybody may read** in `/etc` and `/usr` can be read by whoever gets out of a container.
 - **NoNewPrivileges** is impossible, because `newuidmap` gets a right that its caller does not have. These options of systemd break rootless Podman and are left out: `PrivateDevices`, `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectHostname`, `ProtectControlGroups`, `ProcSubset=pid`, `RestrictSUIDSGID`. A filter of system calls is left out too: containers would inherit it.
@@ -118,6 +131,8 @@ A note that a connection closed without a byte and did not open again means the 
 - **Jobs of the same runner** share an account. Whoever gets out of one container reaches the other jobs and the secret of the runner.
 
 ## Updating
+
+If you chose `--data-dir`, substitute that directory for `/var/lib/blood-source-runner` in the commands below. The installer and `update --runner` read it from the record in `/etc`.
 
 ```sh
 sudo /var/lib/blood-source-runner/program/blood-source update --from-server https://git.example.com
@@ -145,18 +160,20 @@ It says how much still runs, asks, ends the jobs, tells the server, and removes 
 
 The server never takes the secret of a removed runner again. So the record says that a removal began before the server is told, and a setup after a removal that was cut short tells the server once more, makes a new secret and joins as a new runner. The same happens if an administrator removed the runner on the server and you run setup again. Both need a code or an approval, as the first time.
 
-Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/setup.json` before it makes anything, and then notes each thing as made. The thing itself has to show it too: units and `containers.conf` by their first line, the secret by how it begins, `ca.pem` by its hash in the record, the account by its number or its description, the table by its comment, the directory in `/var/lib` by a file in it, the group and the subordinate ids by the numbers in the plan. Only `runner.toml` may be changed as you like once setup has made it. Everything else with the same name stays, and the command names it. That includes files that somebody put beside those of the runner, and changes to its units. As long as they are there, a new setup refuses to begin.
+Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/setup.json` before it makes anything, and then notes each thing as made. The thing itself has to show it too: units and `containers.conf` by their first line, the secret by how it begins, `ca.pem` by its hash in the record, the account by its number or its description, the table by its comment, the data directory by a file in it, the group and the subordinate ids by the numbers in the plan. Only `runner.toml` may be changed as you like once setup has made it. Everything else with the same name stays, and the command names it. That includes files that somebody put beside those of the runner, and changes to its units. As long as they are there, a new setup refuses to begin.
 
 - **If a file that setup made was replaced or lost its first line**, setup changes nothing and names it. If somebody needs the file, move it away. If it is only damaged, delete it and run setup again, which writes a new one. `runner remove` leaves such a file where it is. To replace a changed `ca.pem`, move it aside and use `--ca-file`.
-- **If the directory in `/var/lib` lost the file `made-by-blood-source-runner-setup`**, setup says how to put it back. Without it, `runner remove` leaves the directory.
+- **If the data directory lost the file `made-by-blood-source-runner-setup`**, check that the original disk is mounted and restore the original file from backup.
 - **If the unit for one of the disks was replaced while the disk is mounted**, the command changes nothing, and says what to unmount.
 - **If somebody gave the account more subordinate ids**, the command changes nothing and names the lines, because they would go with the account.
-- **If `setup.json` is missing or damaged**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, the group with the same name as the account, and an empty directory in `/etc`. If removal cannot tell who made that group, give it another name first. Otherwise `userdel` could remove it with the account.
+- **If the recorded disk is missing**, startup, setup and removal stop. Mount the original disk and start the service again. For a separate disk, add its mount to `/etc/fstab` so systemd can mount it at boot. If the disk is permanently lost, use a separate copy of the program and run `sudo blood-source runner remove --forget-data`. This requires the setup record and both runner mounts to be inactive. It leaves the entire data directory, including privileged helpers. Keep that disk out of use until you have removed those files.
+- **If `setup.json` is missing or damaged and the units identify a custom directory**, the command names it and stops. Restore the original record before removing the runner.
+- **With the usual directory and a missing or damaged record**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, the group with the same name as the account, and an empty directory in `/etc`. If removal cannot tell who made that group, give it another name first. Otherwise `userdel` could remove it with the account.
 - **Installations of versions before this record** are repaired and removed in the same way. Those versions took over a group, subordinate ids or units for disks that had the same name. Nobody can tell that afterwards, so a group with the name and number of the account goes with it.
 
 ## The disks
 
-Both are files of fixed size in `/var/lib/blood-source-runner`, with a file system in each. The roots of both, `home` and `state`, belong to root (0755). Only root can change which directories systemd mounts. Setup gives the runner its own directories inside them (0700), including `home/tmp` for temporary files, `state/shm` for shared memory and `state/run` for Podman. The self-test writes `state/runner/check.json` and keeps the boot ID in `state/runner/boot`.
+Both are files of fixed size in the data directory, with a file system in each. The roots of both, `home` and `state`, belong to root (0755). Only root can change which directories systemd mounts. Setup gives the runner its own directories inside them (0700), including `home/tmp` for temporary files, `state/shm` for shared memory and `state/run` for Podman. The self-test writes `state/runner/check.json` and keeps the boot ID in `state/runner/boot`.
 
 | | `home.disk` | `state.disk` |
 |---|---|---|
@@ -174,13 +191,15 @@ To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB
 
 `--jobs` can grow later. The disk has room for two more jobs than at the first setup, or four jobs if you began with one. Above that number, setup gives the log of each job less, so that all still fit. It writes that as `limits.log` into the settings, unless you changed them.
 
-On btrfs, a snapshot of `/var/lib` needs new room for what is written after it, also for `state.disk`.
+On btrfs, a snapshot of the data directory needs new room for what is written after it, also for `state.disk`.
 
 ## Upgrading
 
 Copy the new program and run `sudo ./blood-source runner setup`. If the runner owns the roots of the disks, setup stops and disables the service that takes new jobs. Jobs already running go on in their own unit. Setup gives both roots to root, checks each directory, moves the boot ID so that running jobs keep their temporary files, then enables and starts the service. Workspaces, Podman storage and log lines waiting for the server stay in place.
 
-If interrupted, run the same command again. If it names a link or file where a directory should be, move it aside and restore the original directory before running setup again. Keep `state/runner` with its jobs and unsent logs. Leave the service stopped until setup finishes.
+If interrupted, run the same command again. Setup removes the old check report in `state/check.json`. Move any personal files out of the roots of both disks before upgrading, since those directories become readable by other accounts.
+
+If setup refuses the conversion, leave the runner stopped. Jobs already running still see the old mounts. Stop them with `sudo systemctl stop blood-source-runner-jobs.service` before inspecting the paths that setup named. Move aside a link or file where a directory should be and restore the original directory. Keep `state/runner` with its jobs and unsent logs. If both `state/boot` and `state/runner/boot` exist, move the latter aside so setup can move the old boot ID into place. Run setup again to finish the upgrade.
 
 ### From a version without the rules' own service
 
@@ -222,8 +241,8 @@ processors = 4
 | `ca_file` | that of the system | Certificates to trust for the server |
 | `slots` | 1 | How many jobs at once, up to 64 |
 | `[labels]` | `ubuntu-latest`, `ubuntu-24.04` and `docker`, all with `docker.io/library/node:24-bookworm` | Each label with its image. Whoever names one names all |
-| `limits.memory` | `"4g"` | For each job, and once more for its services and for an image that it builds. Without swap |
-| `limits.processors` | 2 | Also parts, such as 1.5 |
+| `limits.memory` | `"4g"` | For each job, and once more for its services and for an image that it builds. Without swap. `"all"` sets no separate memory limit for a job |
+| `limits.processors` | 2 | Also parts, such as 1.5, or `"all"` for no separate quota |
 | `limits.processes` | 2048 | |
 | `limits.minutes` | 360 | Longest time of a job. A workflow can only ask for less |
 | `limits.log` | `"256m"` | What a job may print, counted as it is written to the disk of the runner. There a line has about 20 bytes more, and a control character takes six. Setup writes less if the disk for logs is too small for that. The rest is dropped, and the job goes on. All that one job can put on the disk for the state is this and 64 MB more |
@@ -247,7 +266,7 @@ The sizes for images and actions are looked at when the service starts and every
 - An image needs nothing special. For JavaScript actions it needs Node.js. If that is missing or too old, the runner mounts the one of the usual image beside it.
 - `actions/checkout` needs `git` in the image.
 - The registry is asked for a newer one every 12 hours. If it does not answer, the copy that is there is used.
-- For images from a private registry, Podman reads `.config/containers/auth.json` in the home of the account, which is `/var/lib/blood-source-runner/home`. Only images for labels use that. Workflows bring their own `credentials:`.
+- For images from a private registry, Podman reads `.config/containers/auth.json` in the `home` disk under the data directory. Only images for labels use that. Workflows bring their own `credentials:`.
 - An image called `localhost/…` is one that is built on the machine, and nobody asks a registry for it. That works for a runner without setup, whose account can run `podman build`. Every workflow can name such an image, so put no secrets into it.
 
 ## What a workflow can ask of a container

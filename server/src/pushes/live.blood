@@ -65,7 +65,7 @@ priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } f
 /// Besides those who may write to it, that is whoever may write to the base of an open merge request, if
 /// its author allowed that: only to its branch, and not to delete it.
 priv fn writable(who: bs.access.Subject, repository: i64, changes: Option<Vec<Change>>) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
-    match try owned(who, repository) {
+    match try owned(who, repository, false) {
         .Ok(r) => return r.clone(),
         .Err(.Refused(.Permission)) => (),
         .Err(e) => fail e.clone(),
@@ -84,9 +84,10 @@ priv fn writable(who: bs.access.Subject, repository: i64, changes: Option<Vec<Ch
 }
 
 /// The repository, if `who` may write to it.
-priv fn owned(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+priv fn owned(who: bs.access.Subject, repository: i64, merging: bool) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
     let found = bs.repositories.look_up(who, repository) catch { e => fail database(e) }
     let .Some(k) = found else { fail Failure.NotFound }
+    if merging && bs.access.decide(who, .ReadMerges, .Repository(k.facts)) != .Allow { fail Failure.NotFound }
     match bs.access.decide(who, .WriteRepository, .Repository(k.facts)) {
         .Allow => k.repository.clone(),
         .Hide => fail Failure.NotFound,
@@ -215,7 +216,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     // Somebody changes the rules, and this asks the new ones.
     if !wanted.is_empty() && Underway.is_held_off(repository) { return .Some(wanted[0].name.clone()) }
     let who = still(running)?
-    let r = if aim is .Merge(_) { owned(who, repository)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
+    let r = if aim is .Merge(_) { owned(who, repository, true)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
     unlock(repository, path, push)
     // Records what happened to these refs before, so that the table has their present values.
@@ -229,6 +230,17 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
             if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
             ruling = .Some(said)
         },
+    }
+    // Git cannot create main/child beside main, or the reverse. Catch that while the pack is
+    // still private. With several changes Git can delete the other ref or accept part of the push.
+    if quarantine is .Some(_) && wanted.len() == 1 && wanted[0].old is .None {
+        let name = wanted[0].name
+        let below = "$name/"
+        for other in compared.refs.keys_view() {
+            if other.starts_with(below) || (name.len() > other.len() && name.byte(other.len()) == '/' && name.starts_with(other)) {
+                fail Failure.BadRef { name: name.clone() }
+            }
+        }
     }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {
@@ -257,7 +269,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
 /// Git took a while to say whether the rules allow the merge, and who may do it, what the rules say, or who approved
 /// can be another thing now.
 priv fn still_allowed(who: bs.access.Subject, repository: i64, m: Merge, said: bs.protection.Ruling) needs { sql.Db } fails { Failure } {
-    let r = owned(who, repository)?
+    let r = owned(who, repository, true)?
     match try bs.protection.check_again(who, r, m.issue, said, m.by_force) {
         .Ok(.Same) => (),
         .Ok(.Changed) => fail Failure.MergeChanged,

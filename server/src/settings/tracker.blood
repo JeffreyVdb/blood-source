@@ -66,13 +66,17 @@ priv struct TrackerRow { url: str, format: str, style: str, pattern: str }
 
 /// Asks for no rights.
 pub fn tracker_of(repository: i64) -> Option<Tracker> needs { sql.Db } fails { bs.work.Failure } {
-    let .Some(r) = bs.work.first<TrackerRow>(sql"SELECT url, format, style, pattern FROM trackers WHERE repository_id = $repository")? else { return .None }
+    saved_tracker(repository, false)?
+}
+
+priv fn saved_tracker(repository: i64, also_off: bool) -> Option<Tracker> needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(r) = bs.work.first<TrackerRow>(sql"SELECT url, format, style, pattern FROM trackers WHERE repository_id = $repository AND (is_on = 1 OR $also_off)")? else { return .None }
     .Some(Tracker { url: r.url, format: r.format, style: style_named(r.style) ?? .Numeric, pattern: r.pattern })
 }
 
 priv fn keep_tracker(repository: i64, t: Tracker) needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.run(sql"INSERT INTO trackers (repository_id, url, format, style, pattern) VALUES ($repository, ${t.url}, ${t.format}, ${t.style.word()}, ${t.pattern})
-        ON CONFLICT (repository_id) DO UPDATE SET url = excluded.url, format = excluded.format, style = excluded.style, pattern = excluded.pattern")?
+        ON CONFLICT (repository_id) DO UPDATE SET is_on = 1, url = excluded.url, format = excluded.format, style = excluded.style, pattern = excluded.pattern")?
 }
 
 /// Finds the issues of one tracker in the texts of one page.

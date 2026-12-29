@@ -123,6 +123,7 @@ priv linear struct Lot {
     priv spawned_uploads: u64 = 0,
     priv spawned_costly: u64 = 0,
     priv spawned_waiting: u64 = 0,
+    priv spawned_images: u64 = 0,
     priv short_times: Vec<u64>,
     priv short_enqueued: u64 = 0,
 }
@@ -649,6 +650,7 @@ priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hu
     let _ = hub.uploads.drain(mut waiting)
     let _ = hub.costly.drain(mut waiting)
     let _ = hub.waiting.drain(mut waiting)
+    let _ = hub.images.drain(mut waiting)
     let removed = waiting.len_linear()
     for c in move waiting {
         if c.link.place is .Some(place) {
@@ -828,6 +830,9 @@ priv fn ensure_lane_worker(mut lot: Lot, lane: Lane, hub: Hub, config: Config) {
         },
         .Waiting => while lot.spawned_waiting < need && lot.spawned_waiting < config.waiting {
             if hub.spawn_req.send(.Waiting).is_ok() { lot.spawned_waiting += 1 } else { break }
+        },
+        .Image => while lot.spawned_images < need && lot.spawned_images < config.images {
+            if hub.spawn_req.send(.Image).is_ok() { lot.spawned_images += 1 } else { break }
         },
         .Short => (),
     }

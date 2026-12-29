@@ -190,19 +190,28 @@ priv fn publish_links(source: str, key: str, id: i64, issue: i64, entry: i64, li
 priv fn publish_uploads(source: str, r: OldRepository, key: str, id: i64, issue: i64, entry: i64, review: i64, line: i64) needs {
     sql.Db,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
+    let release = sequence("releases")?
+    let _ = bs.db.run(sql"INSERT INTO releases(id,repository_id,tag,target,title,body,is_draft,is_prerelease,hides_archives,
+            author_id,created_at,updated_at,published_at,tag_target)
+        SELECT $release+d.ordinal,$id,d.detail->>'branch',d.detail->>'base',d.title,d.body,d.detail->>'done',d.code,d.detail->>'locked',
+            coalesce(a.account_id,a.history_id),d.created,max(d.updated,d.created),CASE WHEN d.detail->>'done'=0 THEN d.updated END,
+            CASE WHEN d.detail->>'done'=0 THEN nullif(d.detail->>'commit','') END
+        FROM import_rows d JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor
+        WHERE d.storage_key=$key AND d.kind='release'")?
     for u in r.discussion.uploads {
-        let n = bs.db.run(sql"INSERT INTO attachments(uuid,repository_id,sha256,name,uploader_id,created_at,downloads)
-            SELECT ${u.uuid},$id,f.sha256,d.title,coalesce(a.account_id,a.history_id),d.created,d.detail->>'downloads'
+        let n = bs.db.run(sql"INSERT INTO attachments(uuid,repository_id,sha256,name,uploader_id,created_at,downloads,is_asset)
+            SELECT ${u.uuid},$id,f.sha256,d.title,coalesce(a.account_id,a.history_id),d.created,d.detail->>'downloads',d.number!=0
             FROM import_rows d JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor
             JOIN import_files f ON f.storage_key=$key AND f.sha256=${u.file.oid}
             WHERE d.storage_key=$key AND d.kind='attachment' AND d.old_id=${u.old_id} AND d.detail->>'uuid'=${u.uuid}")?
         if n != 1 { fail mismatch() }
     }
-    let linked = bs.db.run(sql"INSERT INTO attachment_uses(attachment_id,issue_id,timeline_id,review_id,line_id,place,added_at)
+    let linked = bs.db.run(sql"INSERT INTO attachment_uses(attachment_id,issue_id,timeline_id,review_id,line_id,release_id,place,added_at)
         SELECT a.id,$issue+i.ordinal,CASE WHEN c.code=0 THEN $entry+c.ordinal END,$review+v.ordinal,
-            CASE WHEN c.code=21 THEN $line+c.ordinal END,'listed',d.created
+            CASE WHEN c.code=21 THEN $line+c.ordinal END,$release+r.ordinal,'listed',d.created
         FROM import_rows d JOIN attachments a ON a.uuid=d.detail->>'uuid' AND a.repository_id=$id
-        JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue
+        LEFT JOIN import_rows r ON r.storage_key=$key AND r.kind='release' AND r.old_id=d.number
+        LEFT JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue
         LEFT JOIN import_rows c ON c.storage_key=$key AND c.kind='comment' AND c.old_id=d.peer AND c.issue=d.issue
         LEFT JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=c.peer AND c.code IN (21,22)
         WHERE d.storage_key=$key AND d.kind='attachment'")?

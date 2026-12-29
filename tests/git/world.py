@@ -216,7 +216,7 @@ class World:
             except subprocess.TimeoutExpired:
                 # Take the snapshot while Git, its filters and the server are still alive.
                 try:
-                    client = waiting.state(None, job)
+                    client = waiting.state(None, job, git_timeout=True)
                     server = self.server.state() if self.server else ""
                     raise waiting.Expired(f"git timed out after {timeout} s\n{client}\n{server}") from None
                 finally:
@@ -384,9 +384,12 @@ class Gate:
 fi"""
 
     def before_update_ref(self):
+        return self.before_git("update-ref")
+
+    def before_git(self, command):
         """A Git to start the server with, for what the server changes by itself."""
         write_program(self.program, f"""#!/bin/sh
-case " $* " in *" update-ref "*)
+case " $* " in *" {command} "*)
 {self.wait} ;;
 esac
 exec {shutil.which("git")} "$@"

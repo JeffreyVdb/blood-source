@@ -98,3 +98,163 @@ test "a page that is too long or grows too much is plain text" {
 priv fn picked(names: [str]) -> str {
     if pick_readme(names) is .Some(r) { "${names[r.index]} ${r.is_markdown}" } else { "none" }
 }
+
+test "HMAC-SHA256 matches RFC 4231 and OpenSSL vectors" {
+    let first = Vec.filled<u8>(20, 11)
+    same(std.enc.hex_str(hmac_sha256(first, "Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    same(std.enc.hex_str(hmac_sha256("Jefe", "what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+    let long = Vec.filled<u8>(131, 170)
+    same(std.enc.hex_str(hmac_sha256(long, "Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+    same(std.enc.hex_str(hmac_sha256("", "")), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")
+}
+
+priv fn sign_raw_bytes(key: [u8], target: [u8]) -> (str, str) {
+    (proxy_signature(key, target), std.enc.base64_str(target, .UrlNoPad))
+}
+
+test "image proxy key derivation, signing and verification" {
+    let key = derive_proxy_key(b"secret-one")
+    let other_key = derive_proxy_key(b"secret-two")
+    assert key.len() == 32 && key != other_key
+    same(std.enc.hex_str(key), std.enc.hex_str(derive_proxy_key(b"secret-one")))
+    let proxy = ImageProxy { prefix: IMAGE_PROXY_PREFIX, key: key.clone() }
+    let target = "https://img.shields.io/badge/License-MIT-red?style=flat"
+    let signed = proxy_url(proxy, target) ?? ""
+    let rest = signed[IMAGE_PROXY_PREFIX.len()..signed.len()]
+    let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    let sig = rest[0..slash]
+    let encoded = rest[slash + 1..rest.len()]
+    assert verify_proxy_target(key, sig, encoded) == .Some(target.clone())
+    assert verify_proxy_target(other_key, sig, encoded) is .None
+    assert verify_proxy_target([], sig, encoded) is .None
+    let upper_sig = std.text.upper(sig)
+    assert verify_proxy_target(key, upper_sig, encoded) is .None
+    let bad_sig = "${if sig.starts_with("a") { "b" } else { "a" }}${sig[1..sig.len()]}"
+    assert verify_proxy_target(key, bad_sig, encoded) is .None
+    assert verify_proxy_target(key, sig[0..63], encoded) is .None
+    let other_enc = std.enc.base64_str(b"https://evil.example/x.png", .UrlNoPad)
+    assert verify_proxy_target(key, sig, other_enc) is .None
+    assert verify_proxy_target(key, sig, "") is .None
+    assert verify_proxy_target(key, sig, std.text.repeat("A", 2733)) is .None
+    assert verify_proxy_target(key, sig, "not!valid*base64") is .None
+    assert proxy_url(ImageProxy { prefix: "", key: key.clone() }, target) is .None
+    assert proxy_url(ImageProxy { prefix: IMAGE_PROXY_PREFIX, key: [] }, target) is .None
+    assert proxy_url(proxy, "") is .None
+    let max_url = "https://e.org/${std.text.repeat("a", MAX_PROXY_URL - 14)}"
+    let max_signed = proxy_url(proxy, max_url) ?? ""
+    let max_rest = max_signed[IMAGE_PROXY_PREFIX.len()..max_signed.len()]
+    let max_slash = std.bytes.find_byte(max_rest, 0, max_rest.len(), '/')
+    assert verify_proxy_target(key, max_rest[0..max_slash], max_rest[max_slash + 1..max_rest.len()]) == .Some(max_url.clone())
+    assert proxy_url(proxy, "${max_url}b") is .None
+    // Even validly signed targets with controls, whitespace, fragments or invalid UTF-8 are refused.
+    let bad_targets: [[u8]; 7] = [
+        b"https://e.org/a\nb.png", b"https://e.org/a b.png", b"https://e.org/a\tb.png", b"https://e.org/a\x00b.png",
+        b"https://e.org/a\x7fb.png", b"https://e.org/a#frag", b"https://e.org/\xff",
+    ]
+    for bad in bad_targets {
+        let (bsig, benc) = sign_raw_bytes(key, bad)
+        assert verify_proxy_target(key, bsig, benc) is .None
+    }
+}
+
+test "external images proxy when configured and keep fallback otherwise" {
+    let proxy = test_proxy()
+    let mit = "https://img.shields.io/badge/License-MIT-red"
+    let ci = "https://img.shields.io/badge/ci-pass-green?style=flat&logo=git"
+    let p_mit = proxy_url(proxy, mit) ?? ""
+    let p_ci = proxy_url(proxy, ci) ?? ""
+    let p_rel = proxy_url(proxy, "https://img.shields.io/badge/proto-ok-blue") ?? ""
+    let p_frag = proxy_url(proxy, "https://e.org/pic.png") ?? ""
+    same(safe_proxied("![Pic](https://e.org/pic.png#top \"T\")"),
+        "<p><img src=\"$p_frag\" alt=\"Pic\" title=\"T\" loading=\"lazy\"></p>\n")
+    same(safe_proxied("[![License: MIT]($mit)](LICENSE)[![ci]($ci)](https://a.co)"),
+        "<p><a href=\"/o/r/src/branch/main/docs/LICENSE\"><img src=\"$p_mit\" alt=\"License: MIT\" loading=\"lazy\"></a><a href=\"https://a.co\" rel=\"nofollow noopener noreferrer\"><img src=\"$p_ci\" alt=\"ci\" loading=\"lazy\"></a></p>\n")
+    same(safe_proxied("![Proto](//img.shields.io/badge/proto-ok-blue)"),
+        "<p><img src=\"$p_rel\" alt=\"Proto\" loading=\"lazy\"></p>\n")
+    let too_long = "https://e.org/${std.text.repeat("a", MAX_PROXY_URL)}"
+    let rel = "rel=\"nofollow noopener noreferrer\""
+    same(safe_proxied("![Big]($too_long)"),
+        "<p><a class=\"remote-image\" href=\"$too_long\" $rel>Image: Big</a></p>\n")
+    same(safe_proxied("[![Big]($too_long)](LICENSE)"),
+        "<p><a href=\"/o/r/src/branch/main/docs/LICENSE\"><span class=\"remote-image\">Big</span></a></p>\n")
+    // Without a proxy, external images stay links.
+    same(safe("![Pic](https://e.org/pic.png)"),
+        "<p><a class=\"remote-image\" href=\"https://e.org/pic.png\" $rel>Image: Pic</a></p>\n")
+}
+
+test "GitHub theme fragments filter dark images and strip light fragments" {
+    let proxy = test_proxy()
+    let p_ext = proxy_url(proxy, "https://e.org/logo-light.png") ?? ""
+    let rel = "rel=\"nofollow noopener noreferrer\""
+    same(safe("![Dark](logo-dark.png#gh-dark-mode-only)![Light](logo-light.png#gh-light-mode-only)"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"Light\" loading=\"lazy\"></p>\n")
+    same(safe("![Dark](logo-dark.png#GH-Dark-Mode-Only)![Light](logo-light.png#GH-Light-Mode-Only)"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"Light\" loading=\"lazy\"></p>\n")
+    same(safe("<img src=\"logo-dark.png#gh-dark-mode-only\" alt=\"D\"><img src=\"logo-light.png#gh-light-mode-only\" alt=\"L\">"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"L\" loading=\"lazy\"></p>\n")
+    same(safe("![Dark](https://e.org/logo-dark.png#gh-dark-mode-only)![Light](https://e.org/logo-light.png#gh-light-mode-only)"),
+        "<p><a class=\"remote-image\" href=\"https://e.org/logo-light.png\" $rel>Image: Light</a></p>\n")
+    same(safe_proxied("![Dark](https://e.org/logo-dark.png#gh-dark-mode-only)![Light](https://e.org/logo-light.png#gh-light-mode-only)"),
+        "<p><img src=\"$p_ext\" alt=\"Light\" loading=\"lazy\"></p>\n")
+}
+
+test "picture elements choose the light source and drop unsafe markup" {
+    let proxy = test_proxy()
+    let p_light = proxy_url(proxy, "https://e.org/light.png") ?? ""
+    let dark_fallback = "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"logo-dark.png\"><source media=\"(prefers-color-scheme: light)\" srcset=\"logo-light.png 1x, logo-light-2x.png 2x\"><img alt=\"Logo\" src=\"logo-dark.png\" width=\"200\"></picture>"
+    same(safe(dark_fallback),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"Logo\" width=\"200\" loading=\"lazy\"></p>\n")
+    let light_fallback = "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"logo-dark.png\"><img alt=\"Logo\" src=\"logo-light.png\"></picture>"
+    same(safe(light_fallback),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"Logo\" loading=\"lazy\"></p>\n")
+    let ext_picture = "<picture><source media=\"( PREFERS-COLOR-SCHEME : LIGHT )\" srcset=\"  https://e.org/light.png, https://e.org/light2.png 2x\"><img alt=\"L\" src=\"https://e.org/dark.png\"></picture>"
+    same(safe_proxied(ext_picture),
+        "<p><img src=\"$p_light\" alt=\"L\" loading=\"lazy\"></p>\n")
+    same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"javascript:alert(1) 1x\"><img alt=\"Safe\" src=\"logo-dark.png\"></picture>"),
+        "<p>Safe</p>\n")
+    same(safe("<picture><source media=\"(prefers-color-scheme: light), (prefers-color-scheme: dark)\" srcset=\"evil.png\"><img alt=\"Safe\" src=\"logo-light.png\"></picture>"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/logo-light.png\" alt=\"Safe\" loading=\"lazy\"></p>\n")
+    same(safe("<img src=\"logo.png\" srcset=\"https://evil.org 1x\" alt=\"No\">"),
+        "<img src=\"/o/r/raw/branch/main/docs/logo.png\" alt=\"No\" loading=\"lazy\">\n")
+}
+
+test "table width and trimmed case-insensitive size attributes" {
+    same(safe("<table width=\"100%\"><tr><td><img src=\"a.png\" width=\" 120PX \" height=\"\t50% \"></td></tr></table>"),
+        "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table width=\"100%\"><tbody><tr><td><img src=\"/o/r/raw/branch/main/docs/a.png\" alt=\"\" width=\"120\" height=\"50%\" loading=\"lazy\"></td></tr></tbody></table></div>\n")
+    // Size bounds: percents capped at 1..100, pixels capped at 1..2000.
+    same(safe("<table width=\"9999%\"><tr><td><img src=\"a.png\" width=\"2000px\" height=\"9999\"><img src=\"b.png\" width=\"0\" height=\"101%\"></td></tr></table>"),
+        "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table><tbody><tr><td><img src=\"/o/r/raw/branch/main/docs/a.png\" alt=\"\" width=\"2000\" loading=\"lazy\"><img src=\"/o/r/raw/branch/main/docs/b.png\" alt=\"\" loading=\"lazy\"></td></tr></tbody></table></div>\n")
+}
+
+test "picture scoping rejects negated media and never leaks across unclosed picture or later imgs" {
+    // Negated light media must not be selected.
+    same(safe("<picture><source media=\"not (prefers-color-scheme: light)\" srcset=\"dark.png\"><img alt=\"A\" src=\"fallback.png\"></picture>"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/fallback.png\" alt=\"A\" loading=\"lazy\"></p>\n")
+    // Unclosed <picture> must not override a second <img> in the same paragraph or in the next block.
+    same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"light.png\"><img alt=\"1\" src=\"a.png\"><img alt=\"2\" src=\"b.png\">\n\n<img alt=\"3\" src=\"c.png\">"),
+        "<p><img src=\"/o/r/raw/branch/main/docs/light.png\" alt=\"1\" loading=\"lazy\"><img src=\"/o/r/raw/branch/main/docs/b.png\" alt=\"2\" loading=\"lazy\"></p>\n<img src=\"/o/r/raw/branch/main/docs/c.png\" alt=\"3\" loading=\"lazy\">\n")
+    // Dangling <picture> with no <img> in a top-level HTML block must not leak into a later block.
+    same(safe("<picture>\n<source media=\"(prefers-color-scheme: light)\" srcset=\"leak.png\">\n\n<img alt=\"4\" src=\"d.png\">"),
+        "\n\n<img src=\"/o/r/raw/branch/main/docs/d.png\" alt=\"4\" loading=\"lazy\">\n")
+    // Stray </picture> inside a nested element must not pop an outer <picture>.
+    same(safe("<picture><source media=\"(prefers-color-scheme: light)\" srcset=\"outer.png\"><b></picture></b><img alt=\"5\" src=\"e.png\"></picture>"),
+        "<p><b></b><img src=\"/o/r/raw/branch/main/docs/outer.png\" alt=\"5\" loading=\"lazy\"></p>\n")
+}
+
+test "image proxy max_urls caps signed external images in one render" {
+    let key = derive_proxy_key(b"secret-key-for-proxy-cap")
+    let px = ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone(), max_urls: 2 }
+    let md = "![1](https://e.org/1.png) ![2](https://e.org/2.png) ![3](https://e.org/3.png)"
+    let got = render(md, Place { links: "/o/r/src/branch/main/", images: "/o/r/raw/branch/main/", folder: "", proxy: .Some(px) })
+    let p1 = proxy_url(ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone() }, b"https://e.org/1.png") ?? ""
+    let p2 = proxy_url(ImageProxy { prefix: IMAGE_PROXY_PREFIX.clone(), key: key.clone() }, b"https://e.org/2.png") ?? ""
+    same(got, "<p><img src=\"$p1\" alt=\"1\" loading=\"lazy\"> <img src=\"$p2\" alt=\"2\" loading=\"lazy\"> <a class=\"remote-image\" href=\"https://e.org/3.png\" rel=\"nofollow noopener noreferrer\">Image: 3</a></p>\n")
+}
+
+test "epoch proxy key derivation isolates epochs and handles empty keys" {
+    let base = derive_proxy_key(b"secret-key-for-epochs")
+    let e1 = derive_epoch_key(base, 100)
+    let e2 = derive_epoch_key(base, 101)
+    assert e1.len() == 32 && e2.len() == 32 && e1 != e2 && e1 != base
+    assert derive_epoch_key([], 100).is_empty()
+}

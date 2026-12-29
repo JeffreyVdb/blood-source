@@ -46,11 +46,10 @@ needs { sql.Db, Storage, Copies, Locks, bs.secrets.Secrets, std.sys.Clock } fail
     check_texts(new.description, "")?
     if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
     let owner = room_for(who, new)?
-    let person = person_of(who) ?? fail Failure.Refused(.SignIn)
-    if !Locks.begin_making(person, effort.until) { fail if effort.is_over() { too_slow(w) } else { Failure.Busy } }
+    let person = begin_copy(who, effort, too_slow(w))?
     defer Locks.end_making(person)
-    if effort.is_over() { fail too_slow(w) }
-    let key = new_key()
+    let key = reserve_copy()?
+    errdefer abandon_copy(key)
     let begun = Begun { commit: .None, pointers: [], size: 0 }
     if w.copied.files {
         let start = Start {
@@ -71,12 +70,11 @@ needs { sql.Db, Storage, Copies, Locks, bs.secrets.Secrets, std.sys.Clock } fail
     } else {
         Storage.create(key, new.default_branch, new.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
     }
-    write({ tx => provide { sql.InTx(tx) } { insert_made(who, from, w, key, begun, effort)? } }) catch {
-        e => {
-            give_up(key)
-            fail e
-        },
-    }
+    write({ tx => provide { sql.InTx(tx) } {
+        let made = insert_made(who, from, w, key, begun, effort)?
+        finish_making(key, effort, too_slow(w))?
+        made
+    } })?
 }
 
 priv fn too_slow(w: FromTemplate) -> Failure { Failure.TooSlow { seconds: w.limit_ms / 1000 } }
@@ -108,6 +106,7 @@ priv fn new_from(from: Repository, w: FromTemplate) -> New {
 priv fn usable_template(who: bs.access.Subject, id: i64, w: FromTemplate) -> Repository needs { sql.Db } fails { Failure } {
     let from = allowed(who, id, if w.copied.files { .ReadRepository } else { .SeeRepository })?
     if who is .Stranger { fail Failure.Refused(.SignIn) }
+    if !from.has_code { fail Failure.NotFound }
     let marked = sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1".scalar<i64>() catch { e => fail Failure.Database(e) }
     if marked == 0 { fail Failure.NotATemplate }
     if w.copied == (Copied {}) { fail Failure.NothingToCopy }

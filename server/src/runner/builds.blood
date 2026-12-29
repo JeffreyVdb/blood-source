@@ -26,10 +26,12 @@ pub fn Job.build(mut j: Job, signs: Signs, image: str, source: str, root: str, b
     let network = j.podman.call(why, ["inspect", "--type=container", "--format=$format", j.podman.name(j.given.id, "router")], 60_000)?.split("\n")
     if network.len() != 2 || !network[0].starts_with("/") || network[1] == "" || !only(network[1], ".") { fail Trouble { what: why } }
     let words = Words.of([
-        "build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--layers=false", "--authfile=$auth", "--memory=${b.memory}", "--memory-swap=${b.memory}",
+        "build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--layers=false", "--authfile=$auth",
         "--network=ns:${network[0]}", "--dns=${network[1]}",
-        "--cpu-period=100000", "--cpu-quota=${std.num.max<u64>(b.processors * 100, 1000)}", "--add-host=${j.podman.name(j.given.id, "build")}:127.0.0.1",
+        "--add-host=${j.podman.name(j.given.id, "build")}:127.0.0.1",
     ])
+    if b.memory > 0 { words.own(["--memory=${b.memory}", "--memory-swap=${b.memory}"]) }
+    if b.processors > 0 { words.own(["--cpu-period=100000", "--cpu-quota=${std.num.max<u64>(b.processors * 100, 1000)}"]) }
     for l in j.podman.labels(j.given.id) { words.own([l.clone(), l.replace("--label=", "--layer-label=")]) }
     words.theirs("the path of an action", "$root/", below)
     let _ = j.open_words(words)?
@@ -66,16 +68,26 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
         std.sys.Fs.create_dir_mode(g.path, PROGRAM_FILE) ?? ()
         // Podman makes a new group for each RUN, below this one. This one keeps its limits.
         for c in ["cpu", "memory", "pids"] { write_setting("${g.path}/cgroup.subtree_control", "+$c") }
-        for (file, text) in [("memory.max", "${b.memory}"), ("memory.swap.max", "0"), ("cpu.max", "$quota 100000"), ("pids.max", "${b.processes}")] { write_setting("${g.path}/$file", text) }
+        if b.memory > 0 {
+            write_setting("${g.path}/memory.max", "${b.memory}")
+            write_setting("${g.path}/memory.swap.max", "0")
+        }
+        if b.processors > 0 { write_setting("${g.path}/cpu.max", "$quota 100000") }
+        write_setting("${g.path}/pids.max", "${b.processes}")
         made = .Some((g.path, "$around/${j.podman.name(j.given.id, "build")}/run"))
     } else if own != "" {
         // Without dashes, which would mean groups in groups.
         let g = Group { path: "", unit: "${j.podman.name(j.given.id, "build").replace("-", "_")}.slice" }
         write_durable("${j.place}/group", std.json.encode<Group>(g))?
+        let properties: Vec<str> = ["TasksMax", "t", "${b.processes}"]
+        if b.memory > 0 { properties.append_cloned(["MemoryMax", "t", "${b.memory}", "MemorySwapMax", "t", "0"]) }
+        if b.processors > 0 { properties.append_cloned(["CPUQuotaPerSecUSec", "t", "${b.processors * 1000}"]) }
         let words: Vec<str> = [
             "/usr/bin/busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", g.unit.clone(), "fail",
-            "4", "TasksMax", "t", "${b.processes}", "MemoryMax", "t", "${b.memory}", "MemorySwapMax", "t", "0", "CPUQuotaPerSecUSec", "t", "${b.processors * 1000}", "0",
+            "${properties.len() / 3}",
         ]
+        words.append_cloned(properties)
+        words.push("0")
         let _ = try run_program(Program { words, env: j.podman.env.clone() }, 30_000, 65_536)
         let until = now_ms() + 10_000
         while g.path == "" && now_ms() < until {
@@ -89,6 +101,7 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
     if made is .Some((path, parent)) {
         let is_held = true
         for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes), ("cpu.max", b.processors)] {
+            if most == 0 { continue }
             let text: Option<str> = try std.sys.Fs.read_text("$path/$file")
             let limit = limit_in(text ?? "") ?? std.u64.MAX
             if limit > most { is_held = false }

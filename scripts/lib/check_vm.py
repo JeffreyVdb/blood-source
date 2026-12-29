@@ -134,7 +134,7 @@ def main():
                 run(*ssh, f"sudo timedatectl set-ntp false && sudo date --utc -s '{day} 12:00:00'")
             run("python3", "tests/install/run.py", "build/linux-x64/blood-source", "--old", "build/install-old", "--prepare", releases)
             files = [releases, "tests/install/inside.py", "tests/runner_setup", "tests/runner/fake_server.py", "tests/accounts/run.py", "tests/waiting.py",
-                     "tests/ports.py", "build/linux-x64/blood-source", "build/runner-alpine.tar"]
+                     "tests/ports.py", "build/helpers/test_programs", "build/linux-x64/blood-source", "build/runner-alpine.tar"]
             with subprocess.Popen(["tar", "cf", "-", *files], stdout=subprocess.PIPE) as archive:
                 run(*ssh, "tar xf -", stdin=archive.stdout)
                 if archive.wait():

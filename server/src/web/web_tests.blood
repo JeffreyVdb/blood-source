@@ -171,11 +171,19 @@ pub layer TestTraffic: bs.large.Traffic {
     fn leave(_: str) {}
 }
 
+pub layer TestImageProxy: bs.images.ImageProxy {
+    fn markdown_proxy(_max_urls: u64) -> Option<markdown.ImageProxy> { .None }
+    fn cache_mark() -> str { "p0" }
+    fn admit_preview(_person: i64) -> Option<i64> { .None }
+    fn lookup_cached(_sig: str, _enc: str) -> Option<bs.images.Fetched> fails { bs.images.Problem } { fail .InvalidSignature }
+    fn fetch(_sig: str, _enc: str) -> bs.images.Fetched fails { bs.images.Problem } { fail .InvalidSignature }
+}
+
 bundle TestShared = {
     NoProvider, TestEngine, bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
     NoCache, bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
     bs.setup.Door.Live, TestWaiting, Quiet, bs.logs.Memory.Live,
-    bs.artifacts.Turns.Live, TestWatching, TestDownloads, TestTraffic,
+    bs.artifacts.Turns.Live, TestWatching, TestDownloads, TestTraffic, TestImageProxy,
     NoVault, NoWire, NoPayloads, WebRouter.Live,
 }
 

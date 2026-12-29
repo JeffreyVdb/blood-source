@@ -43,11 +43,11 @@ test "the pages of Actions say who may do what, and nothing to anybody else" {
         provide { bs.ops.Spaces.Live, bs.logs.Logs.On(l) } { let _ = bs.logs.Logs.append(id, 1, [bs.logs.Line { at: 1, step: 0, text: words.clone() }])? }
         for path in [lines, "/api/v1/repos/bob/vault/actions/jobs/$id/logs"] { assert expect(t, v.dave, "GET", "$path?q=${words}bbb", "", 200)?.contains(words) }
 
-        // Off: whoever could switch them on is told what they are, and there is nothing for others. Pages that are kept hear of it.
+        // Off for the owner as well. The switch is still in settings.
         assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":true"#)
         let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"has_actions":false}"#, 200)?
-        assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":false"#) && page_of(t, t.bob, "/bob/vault", 200)?.contains(r#""actions":true"#)
-        assert page_of(t, t.bob, "/bob/vault/actions", 200)?.contains(r#""on":false"#)
+        assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":false"#) && page_of(t, t.bob, "/bob/vault", 200)?.contains(r#""actions":false"#)
+        let _ = page_of(t, t.bob, "/bob/vault/actions", 404)?
         for (who, path) in [(v.dave.clone(), ""), (v.erin.clone(), ""), (t.bob.clone(), "/runs/1"), (t.bob.clone(), "/workflows")] { let _ = page_of(t, who, "/bob/vault/actions$path", 404)? }
         let _ = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 404)?
         assert page_of(t, t.bob, "/bob/vault/settings/actions", 200)?.contains(r#""on":false,"trusted":[],"artifact_days":90,"log_days":365"#)

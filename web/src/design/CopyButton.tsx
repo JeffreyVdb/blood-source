@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 const SAID_MS = 2000;
 
 /** Copies something, and says whether that worked. `label` says what: 'Copy the address'. */
-export function CopyButton(props: { text: string; label: string }) {
+export function CopyButton(props: { text: string; label: string; class?: string }) {
   const [said, setSaid] = createSignal<'copied' | 'notCopied'>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
@@ -17,8 +17,9 @@ export function CopyButton(props: { text: string; label: string }) {
   };
   return (
     <button
-      class="icon-button"
+      class={['icon-button', props.class]}
       type="button"
+      data-state={said()}
       aria-label={props.label}
       title={props.label}
       onClick={copy}

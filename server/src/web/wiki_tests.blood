@@ -68,7 +68,7 @@ test "a wiki that is off or elsewhere is missing for everybody" {
         assert shape.contains("\"has_wiki\":true") && shape.contains("\"external_wiki\":{\"external_wiki_url\":\"https://wiki.example/a\"}")
         assert shape.contains("\"wiki_clone_url\":\"\"") && shape.contains("\"has_wiki_contents\":false")
         // Nothing went away meanwhile.
-        let _ = expect(t, t.bob, "PATCH", one, r#"{"has_wiki":true}"#, 200)?
+        let _ = expect(t, t.bob, "PATCH", one, r#"{"external_wiki":{"external_wiki_url":""}}"#, 200)?
         assert field(expect(t, stranger(), "GET", "$one/wiki/page/Home", "", 200)?, "content_base64") == "b25lCg=="
         for bad in ["javascript:alert(1)", "ftp://a.example", "https://", "https://me@a.example/", "https://a.example/ b", "//a.example", "https:///a", "/x"] {
             let said = expect(t, t.bob, "PATCH", one, "{\"external_wiki\":{\"external_wiki_url\":\"$bad\"}}", 422)?

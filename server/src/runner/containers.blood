@@ -246,7 +246,11 @@ priv fn with_numbers(all: Vec<(str, workflow.Container)>) -> Vec<(u64, (str, wor
 priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: workflow.Container, count: u64) needs { Host } fails { Trouble } {
     let image = j.whole_image(c.image)?
     let b = j.config.bounds
-    let part = Bounds { memory: b.memory / count, processors: std.num.max<u64>(b.processors / count, 100), processes: std.num.max<u64>(b.processes / count, 64) }
+    let part = Bounds {
+        memory: if b.memory == 0 { 0 } else { std.num.max<u64>(b.memory / count, 1) },
+        processors: if b.processors == 0 { 0 } else { std.num.max<u64>(b.processors / count, 100) },
+        processes: std.num.max<u64>(b.processes / count, 64),
+    }
     let asked = wishes_of(c.options, part)?
     let (w, options) = asked
     let ports: Vec<Port> = []

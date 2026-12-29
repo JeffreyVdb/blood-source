@@ -35,6 +35,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         return
     }
     let at = bs.web.repository_at(call, .ReadRepository)?
+    if id != TEMPLATES && !bs.web.from_work(try bs.settings.Settings.get(at.who, at.it.id))?.has_issues { fail bs.web.missing() }
     let found = bs.web.from_work(try bs.templates.Templates.all(at.who, at.it.id))?
     match id {
         TEMPLATES => { let shape = page(call, at, found)?; bs.web.reply_json(mut call, 200, shape)? },

@@ -112,9 +112,10 @@ Runner options (with --runner):
   --code CODE           visible in the process list. Prefer --code-file -
   --code-file FILE      read the code from FILE, or from standard input with -
   --name NAME           what this machine is called on the server [default: its host name]
+  --data-dir DIR        directory for the runner program and disks
   --disk SIZE           the disk for jobs, such as 60g
-  --memory SIZE         memory for all jobs together, such as 8g
-  --cpus N              processors for all jobs together, such as 2 or 1.5
+  --memory SIZE         memory for all jobs together, such as 8g, or all except the system reserve
+  --cpus N              processors for all jobs together, such as 2 or 1.5, or all
   --jobs N              how many jobs at once
   --refuse NETWORK      keep jobs away from this network too. May be repeated
   --ca-file FILE        trust the authorities in FILE for HTTPS instead of those of the system
@@ -1548,6 +1549,9 @@ has_server_unit() {
 refuse_managed_server_target() { # target_path
     local target=$1 real_target real_program id_target id_program
     real_target=$(realpath -m -- "$target") || die "Cannot resolve $target."
+    if [[ $real_target == */program/blood-source ]] && [ -f "${real_target%/program/blood-source}/made-by-blood-source-runner-setup" ]; then
+        die "$target belongs to a runner. Use --runner instead of --binary. Nothing was changed."
+    fi
     if [[ $real_target =~ ^/var/lib/([a-z][a-z0-9-]{0,30})/program/blood-source$ ]]; then
         local name=${BASH_REMATCH[1]}
         if [ "$name" = blood-source-runner ] || [ -e "/etc/$name/setup.json" ] || [ -L "/etc/$name/setup.json" ]; then
@@ -1713,6 +1717,49 @@ run_interactive() {
     return "$status"
 }
 
+# Only the record in /etc can tell us to run an installed copy elsewhere.
+# In particular, never execute a file found under a proposed --data-dir.
+runner_program() {
+    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here='' storage_id='' pending='' record='' sign disk
+    local -a parts
+    mark=/etc/$name/setup.json
+    check_path "/etc/$name"
+    check_path "$mark"
+    data=
+    if [ -f "$mark" ]; then
+        record=$(head -c 65536 < "$mark")
+        data=$(json_text data_dir "$record") || data=
+        storage_id=$(json_text storage_id "$record") || storage_id=
+        pending=$(json_text pending_id "$record") || pending=
+    fi
+    data=${data:-/var/lib/$name}
+    [[ $data =~ ^(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+$ ]] || die "Invalid data directory in $mark."
+    IFS=/ read -ra parts <<< "${data#/}/program/blood-source"
+    for part in "${parts[@]}"; do
+        here=$here/$part
+        check_path "$here"
+        if [ "$here" = "$data" ] && [ -n "$record" ]; then
+            sign=$data/made-by-blood-source-runner-setup
+            if [[ -n $storage_id || ( -n $pending && ( -e $sign || -L $sign || $record == *'"is_done":true'* ) ) ]]; then
+                local id=${storage_id:-$pending} missing="The recorded storage at $data is missing. Mount it before continuing."
+                [[ $id =~ ^[0-9a-f]{32}$ && ! -L $sign && -f $sign ]] || die "$missing"
+                check_path "$sign"
+                local marker
+                marker=$(< "$sign")
+                if [ "$marker" != "Made by blood-source runner setup $id" ]; then
+                    [ -z "$storage_id" ] && [ "$marker" = "Made by blood-source runner setup" ] || die "$missing"
+                fi
+            fi
+            if [[ $record == *'"is_done":true'* ]]; then
+                for disk in "$data/home.disk" "$data/state.disk"; do
+                    [ ! -L "$disk" ] && [ -f "$disk" ] || die "The recorded disk at $disk is missing. Mount it before continuing."
+                done
+            fi
+        fi
+    done
+    printf '%s\n' "$here"
+}
+
 install_runner() {
     local args=(runner setup) net status=0
     resolve_fetch_mode
@@ -1721,10 +1768,13 @@ install_runner() {
     local name=${RUNNER_AS_NAME:-blood-source-runner}
     lock_installation "/run/blood-source-update-$name.lock"
     step "Getting Blood Source"
-    acquire_binary yes "/var/lib/$name/program/blood-source" 8<&-
+    local installed
+    installed=$(runner_program 8<&-)
+    acquire_binary yes "$installed" 8<&-
     [ -z "$SERVER_URL" ] || args+=(--server "$SERVER_URL")
     [ -z "$CODE_WORK_FILE" ] || args+=(--code-file "$CODE_WORK_FILE")
     [ -z "$RUNNER_NAME" ] || args+=(--name "$RUNNER_NAME")
+    [ -z "$RUNNER_DATA_DIR" ] || args+=(--data-dir "$RUNNER_DATA_DIR")
     [ -z "$RUNNER_DISK" ] || args+=(--disk "$RUNNER_DISK")
     [ -z "$RUNNER_MEMORY" ] || args+=(--memory "$RUNNER_MEMORY")
     [ -z "$RUNNER_CPUS" ] || args+=(--cpus "$RUNNER_CPUS")
@@ -1741,10 +1791,9 @@ install_runner() {
 
 uninstall_runner() {
     local as_name=${RUNNER_AS_NAME:-blood-source-runner}
-    local bin=/var/lib/$as_name/program/blood-source
-    local args=(runner remove) status=0
+    local bin args=(runner remove) status=0
     lock_installation "/run/blood-source-update-$as_name.lock"
-    check_path "$bin" 8<&-
+    bin=$(runner_program 8<&-)
     [ ! -L "$bin" ] && [ -f "$bin" ] && [ -x "$bin" ] || die "No runner program was found at $bin. Nothing was changed."
     [ "$RUNNER_YES" = no ] || args+=(--yes)
     [ -z "$RUNNER_AS_NAME" ] || args+=(--as-name "$RUNNER_AS_NAME")
@@ -1804,7 +1853,7 @@ main() {
     BIN="" BIN_STAGED="" BIN_DIR="" FETCH_MODE=""
     SERVER_URL="" FROM_SERVER=no ALLOW_HTTP=no CA_FILE=""
     CODE="" CODE_FILE="" CODE_WORK_FILE=""
-    RUNNER_NAME="" RUNNER_DISK="" RUNNER_MEMORY="" RUNNER_CPUS="" RUNNER_JOBS="" RUNNER_REFUSE=()
+    RUNNER_NAME="" RUNNER_DATA_DIR="" RUNNER_DISK="" RUNNER_MEMORY="" RUNNER_CPUS="" RUNNER_JOBS="" RUNNER_REFUSE=()
     RUNNER_YES=no RUNNER_NO_WAIT=no RUNNER_AS_NAME=""
     SET_PUBLIC_URL=no SET_BACKUP_DIR=no SET_WAIT=no
     value_of() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value. See --help."; }
@@ -1826,6 +1875,7 @@ main() {
             --ca-file) value_of "$@"; CA_FILE=$2; shift ;;
             --allow-http) ALLOW_HTTP=yes ;;
             --name) value_of "$@"; RUNNER_NAME=$2; shift ;;
+            --data-dir) value_of "$@"; RUNNER_DATA_DIR=$2; shift ;;
             --disk) value_of "$@"; RUNNER_DISK=$2; shift ;;
             --memory) value_of "$@"; RUNNER_MEMORY=$2; shift ;;
             --cpus) value_of "$@"; RUNNER_CPUS=$2; shift ;;
@@ -1873,6 +1923,7 @@ main() {
     fi
     if [ "$mode_kind" != runner ]; then
         if [ -n "$RUNNER_NAME" ]; then die "--name is only for --runner. See --help."; fi
+        if [ -n "$RUNNER_DATA_DIR" ]; then die "--data-dir is only for --runner. See --help."; fi
         if [ -n "$RUNNER_DISK" ]; then die "--disk is only for --runner. See --help."; fi
         if [ -n "$RUNNER_MEMORY" ]; then die "--memory is only for --runner. See --help."; fi
         if [ -n "$RUNNER_CPUS" ]; then die "--cpus is only for --runner. See --help."; fi

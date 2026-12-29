@@ -14,7 +14,17 @@ import { jobAddress } from '../actions/places';
 import { placeOf, type Place } from '../actions/settings-place';
 import { createAct } from '../settings/act';
 import { ActButton, Confirm, NotOffered, Part, ShownOnce } from '../settings/parts';
+import {
+  buildAddCommand,
+  defaultSetupValues,
+  firstErrorField,
+  hasErrors,
+  isAdvancedField,
+  validateSetup,
+  type SetupValues,
+} from './command';
 import { ChangeRunner, LetIn } from './RunnerForms';
+import { SetupOptions } from './SetupOptions';
 import './runners.css';
 
 /** The machines that do the jobs of Actions: which there are, which ask to become one, and how to add one. */
@@ -315,40 +325,64 @@ function Stands(props: { of: Machine }) {
   );
 }
 
-/** Setup puts the program there, and nowhere in the PATH. */
-const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
+/** Assumes blood-source is installed on PATH; standalone installs use <data-dir>/program/blood-source. */
+const REMOVE = 'sudo blood-source runner remove';
 
 /** Paste the code at the prompt so it stays out of shell history and process lists. */
 function Add(props: { place: Place; machines: Machines }) {
   const { run, busy, error } = createAct();
+  const [values, setValues] = createSignal<SetupValues>(defaultSetupValues('add'));
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const [showErrors, setShowErrors] = createSignal(false);
   const [code, setCode] = createSignal<string>();
+  let optionsRoot: HTMLDivElement | undefined;
+
+  const errors = () => validateSetup(values(), 'add');
+  const invalid = () => hasErrors(errors());
+  const command = () =>
+    buildAddCommand(
+      props.machines.site ?? window.location.origin,
+      props.machines.has_release_key,
+      values(),
+    );
+
   const make = () => {
+    const first = firstErrorField(errors());
+    if (first) {
+      setShowErrors(true);
+      if (isAdvancedField(first)) setAdvancedOpen(true);
+      queueMicrotask(() => {
+        optionsRoot?.querySelector<HTMLElement>(`[data-setup-field="${first}"]`)?.focus();
+      });
+      return;
+    }
+    setShowErrors(false);
     const { runners } = props.place;
     return run('code', async () => {
       const read = (json: unknown) => readText(json, 'token');
       setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
     });
   };
-  const command = () => {
-    try {
-      const site = new URL(props.machines.site ?? window.location.origin);
-      const local = ['localhost', '127.0.0.1', '[::1]'].includes(site.hostname);
-      if (site.protocol !== 'https:' && !(local && site.protocol === 'http:')) return;
-      const origin = site.origin;
-      if (origin.includes("'")) return;
-      const protocol = local ? "--noproxy '*'" : "--proto '=https'";
-      const source = props.machines.has_release_key === false ? ' --from-server' : '';
-      return `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner${source} --server '${origin}' --code-file /dev/tty`;
-    } catch {
-      return;
-    }
-  };
+
+  const formError = () =>
+    error() || ((showErrors() || Boolean(code())) && invalid() ? t.fixOptions : undefined);
+
   return (
-    <>
-      <Show when={command()} fallback={<NotOffered>{t.needHttps}</NotOffered>}>
+    <Show when={command()} fallback={<NotOffered>{t.needHttps}</NotOffered>}>
+      <div class="runner-add">
+        <SetupOptions
+          mode="add"
+          values={values()}
+          errors={errors()}
+          onChange={setValues}
+          advancedOpen={advancedOpen()}
+          onAdvancedToggle={setAdvancedOpen}
+          refRoot={(element) => (optionsRoot = element)}
+        />
         <Show when={code()} keyed>
-          {(code) => (
-            <>
+          {(one) => (
+            // Keep mounted while invalid so typing past an intermediate value never steals focus.
+            <div class={{ 'runner-hidden': invalid() }}>
               <ShownOnce
                 title={t.pasteThis}
                 about={t.pasteAbout}
@@ -356,21 +390,21 @@ function Add(props: { place: Place; machines: Machines }) {
                 copy={t.copyCommand}
               />
               <div class="shown-once-line">
-                <code>{code}</code>
-                <CopyButton text={code} label={t.copyCode} />
+                <code>{one}</code>
+                <CopyButton text={one} label={t.copyCode} />
               </div>
-            </>
+            </div>
           )}
         </Show>
-        <FormError text={error()} />
+        <FormError text={formError()} />
         <ActButton busy={busy('code')} onClick={() => void make()}>
           <Show when={!busy('code')}>
             <Icon name="plus" />
           </Show>
           {code() ? t.anotherCommand : t.showCommand}
         </ActButton>
-      </Show>
-    </>
+      </div>
+    </Show>
   );
 }
 

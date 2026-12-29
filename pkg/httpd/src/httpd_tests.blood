@@ -405,11 +405,29 @@ test "a waiting download only makes room in the download lane" {
     assert control.with { c => c.meters.cut[0].load(.Relaxed) == 0 && c.meters.cut[1].load(.Relaxed) == 1 }
 }
 
+test "a waiting image only makes room in the image lane" {
+    let config = Config { exchanges: 1, downloads: 1, uploads: 1, costly: 1, waiting: 1, images: 1 }
+    let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
+    defer release_control(move control)
+    let lanes = new_lanes(config)
+    for i in 0..places_of(config) {
+        lanes_take(mut lanes, i, "client", 0, control)
+        control.with { c => c.meters.waited[i].store(SILENT_NS / 1_000_000, .Relaxed) }
+    }
+    lanes_wait(mut lanes, 9, .Image)
+    lanes_look(mut lanes, control, SILENT_NS)
+    let img_place = places_of(config) - 1
+    for i in 0..img_place { assert control.with { c => c.meters.cut[i].load(.Relaxed) == 0 } }
+    assert control.with { c => c.meters.cut[img_place].load(.Relaxed) == 1 }
+}
+
 test "overflow inflight reservation spawns second worker even if first already dequeued" {
     provide { std.sys.Host, Io.Memory, TestSite } {
         let config = Config { workers: 8, exchanges: 1, downloads: 1, costly: 1 }
         let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
         defer release_control(move control)
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
         let lot = new_lot(config, 4)
         let hub = Hub {
             short: std.sync.Channel.new<Call>(16),
@@ -419,6 +437,7 @@ test "overflow inflight reservation spawns second worker even if first already d
             uploads: std.sync.Channel.new<Call>(16),
             costly: std.sync.Channel.new<Call>(16),
             waiting: std.sync.Channel.new<Call>(16),
+            images: std.sync.Channel.new<Call>(16),
             returned: std.sync.Channel.new<Parked>(16),
             spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
         }
@@ -451,11 +470,19 @@ test "overflow inflight reservation spawns second worker even if first already d
         assert lot.spawned_overflow == 2
         assert control.with { ctl => ctl.overflow_busy.value.load(.Acquire) } == 2
         assert hub.spawn_req.len() == 2
-        if move popped is .Some(item) { close_call(move item) }
+        // Shutdown must drain both the remaining overflow call and an image.
+        if move popped is .Some(item) {
+            match hub.images.try_send(move item) {
+                .Ok(_) => (),
+                .Err(.Full { item }) | .Err(.Closed { item }) => { close_call(move item); assert false },
+            }
+        }
+        control.with { ctl => ctl.active.value.store(2, .Release); ctl.open.value.store(2, .Release) }
+        assert refuse_waiting(mut poll, mut lot, 0, hub, control, config) == 2
         let Lot { slots, overflow_short, .. } = move lot
         drop_call_queue(move overflow_short)
         for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
-        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, returned, spawn_req } = move hub
+        let Hub { short, short_overflow, exchanges, downloads, uploads, costly, waiting, images, returned, spawn_req } = move hub
         std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
@@ -463,6 +490,7 @@ test "overflow inflight reservation spawns second worker even if first already d
         std.sync.Channel.close_drain(move uploads) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move waiting) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move images) { move x => close_call(move x) }
         std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
         std.sync.Channel.close_drain(move spawn_req) { move _ => () }
     }

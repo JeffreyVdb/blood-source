@@ -1,0 +1,168 @@
+/// Receivers regenerate pictures with the normal isolated decoder. The
+/// transfer and decoding complete before entering either publication write.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct OldPicture { pub name: str, pub oid: str, pub size: u64 }
+
+priv fn picture_name(name: str) -> bool {
+    if name.len() != 32 && name.len() != 64 { return false }
+    for i in 0..name.len() { if std.enc.hex_nibble(name.byte(i)) is .None { return false } }
+    true
+}
+
+priv fn picture_bytes(root: i32, dir: str, name: str) -> Option<std.bytes.Bytes> needs { Disk } {
+    if !picture_name(name) { return .None }
+    let path = "$dir/$name"
+    let none = std.bytes.Bytes.new()
+    let n = Disk.import_read(root, path, mut none.slice_mut(0, 0))
+    if n <= 0 || n.to_u64() > bs.avatars.MOST_UPLOAD { return .None }
+    let bytes = std.bytes.Bytes.zeroed(n.to_u64())
+    if Disk.import_read(root, path, mut bytes.slice_mut(0, bytes.len())) != n { return .None }
+    .Some(move bytes)
+}
+
+priv fn make_picture(move buf: std.bytes.Bytes) -> Option<Vec<u8>> needs { bs.vcs.Machine } {
+    let image = bs.browse.picture_of(buf.view_of())?
+    if image.format == "AVIF" { return .None }
+    let bytes = buf.into_vec()
+    let made: Option<bs.previews.Made> = try bs.previews.import_square(bs.avatars.EDGE, move bytes)
+    match move made {
+        .Some(.Small(b)) => if b.is_empty() || b.len() > 1048576 { .None } else { .Some(move b) },
+        _ => .None,
+    }
+}
+
+priv fn inspect_picture(root: i32, dir: str, name: str, mut received: u64, mut made: u64) -> Option<OldPicture> needs { Disk, bs.vcs.Machine } {
+    let bytes = picture_bytes(root, dir, name)?
+    let size = bytes.len()
+    received += size
+    if received > 268435456 { return .None }
+    let oid = std.enc.hex_str(std.crypto.sha256(bytes.view_of()))
+    let square = make_picture(move bytes)?
+    made += square.len()
+    if made > 33554432 { return .None }
+    .Some(OldPicture { name: name.clone(), oid, size })
+}
+
+/// Inventory reads just the names. Wait for selection, joins and the
+/// destination check before opening a file or starting a decoder.
+priv fn old_portraits(mut plan: ImportPlan) needs { sql.Db } fails { Error } {
+    for i in 0..plan.accounts.len() {
+        let id = plan.accounts[i].id
+        let name = sql"SELECT coalesce(substr(avatar,1,65),'') FROM user WHERE id=$id AND use_custom_avatar=1".scalar_opt<str>() catch {
+            _ => fail cannot_send(),
+        }
+        if name is .Some(n) { plan.accounts[i].picture = .Some(OldPicture { name: n.clone(), oid: "", size: 0 }) }
+    }
+}
+
+priv fn review_pictures(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { Machine, bs.vcs.Engine } {
+    let start = std.sys.Clock.now()
+    let received: u64 = 0
+    let made: u64 = 0
+    for i in 0..plan.accounts.len() {
+        let a = plan.accounts[i]
+        let .Some(p) = a.picture else { continue }
+        let eligible = a.join != "" || (a.kind == "organisation" && a.owner != "")
+        let picture: Option<OldPicture> = if eligible && elapsed_ms(start) < 30000 && received < 268435456 && made < 33554432 {
+            inspect_picture(root, paths.accounts, p.name, mut received, mut made)
+        } else { .None }
+        if picture is .Some(ok) { plan.file_bytes += ok.size }
+        else if eligible {
+            plan.losses.push("${a.name}: account picture left out. Missing, unsafe, undecodable or over time or size limits.")
+            plan.accounts[i].missing_picture = true
+        } else { plan.losses.push("${a.name}: picture left out without a mapped account.") }
+        plan.accounts[i].picture = picture
+    }
+    for i in 0..plan.repositories.len() {
+        let r = plan.repositories[i]
+        let .Some(p) = r.picture else { continue }
+        let size: u64 = 0
+        let output: u64 = 0
+        let picture: Option<OldPicture> = if r.selected && elapsed_ms(start) < 60000 {
+            inspect_picture(root, paths.pictures, p.name, mut size, mut output)
+        } else { .None }
+        if picture is .Some(ok) { plan.file_bytes += ok.size }
+        else if r.selected { plan.losses.push("${r.name}: repository picture left out. Missing, unsafe, undecodable or over time or size limits.") }
+        plan.repositories[i].picture = picture
+    }
+}
+
+priv fn same_picture(found: Option<OldPicture>, reviewed: Option<OldPicture>) -> bool {
+    let .Some(p) = reviewed else { return true }
+    found is .Some(f) && f.name == p.name && picture_name(p.name) && bs.store.is_sha256(p.oid) && p.size > 0 && p.size <= bs.avatars.MOST_UPLOAD
+}
+
+priv fn send_picture(fd: std.os.Fd, root: i32, dir: str, p: OldPicture) needs { Disk, std.sys.Net } fails { Error } {
+    if picture_bytes(root, dir, p.name) is .Some(buf) && buf.len() == p.size && std.enc.hex_str(std.crypto.sha256(buf.view_of())) == p.oid {
+        send_note(fd, std.json.encode(Piece { name: p.oid.clone(), size: p.size }))?
+        let at: u64 = 0
+        while at < p.size {
+            let end = std.num.min(at + IMPORT_CHUNK, p.size)
+            send_bytes(fd, buf.view_range(at, end))?
+            at = end
+        }
+    } else { send_note(fd, "omit")? }
+}
+
+priv fn take_picture(s: bs.link.Stream, p: OldPicture, decode: bool) -> Vec<u8> needs { bs.link.Wire, bs.vcs.Machine } fails { bs.link.NotNow } {
+    let header = note_from(s, 1024)? ?? fail bad_input()
+    if header == "omit" { return [] }
+    let part = std.json.decode<Piece>(header) catch { _ => fail bad_input() }
+    if part.name != p.oid || !bs.store.is_sha256(p.oid) || part.size != p.size || p.size == 0 || p.size > bs.avatars.MOST_UPLOAD { fail bad_input() }
+    let buf = std.bytes.Bytes.with_capacity(p.size)
+    while buf.len() < p.size {
+        let n = s.read(mut buf, std.num.min(p.size - buf.len(), IMPORT_CHUNK)) catch { _ => fail bad_input() }
+        if n == 0 { fail bad_input() }
+    }
+    if !decode || std.enc.hex_str(std.crypto.sha256(buf.view_of())) != p.oid { return [] }
+    make_picture(move buf) ?? []
+}
+
+priv fn wanted_portraits(begin: Introduction) -> Vec<i64> needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if begin.accounts.len() > 10000 { fail bad_input() }
+    let source = bs.db.first<Source>(sql"SELECT id,digest FROM import_sources WHERE marks=${begin.roster.marks}")?
+    if source is .Some(old) && bs.store.is_sha256(old.digest) { fail decline(EARLIER_IMPORT) }
+    let wanted: Vec<i64> = []
+    for a in begin.accounts {
+        if a.picture is .None || (a.joined_id == 0 && (a.kind != "organisation" || a.owner_id == 0)) { continue }
+        if source is .Some(old) && bs.db.number(sql"SELECT count(*) FROM import_accounts
+            WHERE source=${old.id} AND old_id=${a.id} AND account_id IS NOT NULL")? != 0 { continue }
+        if a.joined_id > 0 && bs.db.number(sql"SELECT count(*) FROM avatars WHERE account_id=${a.joined_id}")? > 0 { continue }
+        wanted.push(a.id)
+    }
+    wanted
+}
+
+priv fn take_portraits(s: bs.link.Stream, begin: Introduction, mut omitted: Vec<i64>) -> std.Map<i64, Vec<u8>> needs {
+    bs.link.Wire, bs.vcs.Machine, sql.Db, std.sys.Clock,
+} fails { bs.link.NotNow } {
+    let wanted = wanted_portraits(begin) catch {
+        bs.link.NotNow { message } => fail decline(message),
+        _ => fail decline("Cannot check existing portraits."),
+    }
+    acknowledge(s, std.json.encode(wanted))?
+    let needed: std.Set<i64> = std.Set.new()
+    for id in wanted { needed.insert(id) }
+    let pictures: std.Map<i64, Vec<u8>> = std.Map.new()
+    let total: u64 = 0
+    let received: u64 = 0
+    let start = std.sys.Clock.now()
+    for a in begin.accounts {
+        if a.picture is .Some(p) && needed.contains(a.id) {
+            let bytes = take_picture(s, p, elapsed_ms(start) < 30000 && total < 33554432 && received < 268435456)?
+            received += p.size
+            total += bytes.len()
+            if received > 268435456 || total > 33554432 || bytes.is_empty() { omitted.push(a.id); continue }
+            pictures.insert(a.id, move bytes)
+        }
+    }
+    pictures
+}
+
+priv fn publish_picture(account: Option<i64>, repository: Option<i64>, picture: Vec<u8>, at: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let version = std.enc.hex_str(std.crypto.sha256(picture))[0..16].clone() // slice: 64 ASCII hex digits
+    let _ = bs.db.run(sql"INSERT INTO avatars(account_id,repository_id,version,picture,changed_at)
+        VALUES($account,$repository,$version,$picture,$at) ON CONFLICT DO NOTHING")?
+}

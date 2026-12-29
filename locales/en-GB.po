@@ -3549,6 +3549,11 @@ msgctxt "source.withoutCode"
 msgid "You can see parts of this repository, but not its code."
 msgstr ""
 
+#. For somebody who may change the settings. <link> goes there.
+msgctxt "source.codeIsOff"
+msgid "The code of this repository is switched off. It is kept, and comes back when you <link>switch it on</link>."
+msgstr ""
+
 msgctxt "source.withoutCodeAsk"
 msgid "Ask an owner of {organisation} if you need more."
 msgstr ""
@@ -3652,6 +3657,11 @@ msgstr ""
 #. In place of a README that is too large, or not text.
 msgctxt "source.readmeNotShown"
 msgid "It can’t be shown here. <link>Open the file</link>"
+msgstr ""
+
+#. On a button over a code block in rendered Markdown.
+msgctxt "source.copyCode"
+msgid "Copy code"
 msgstr ""
 
 #. Below the pictures of a directory. {count} is how many there are, and {shown} how many of them the page has.
@@ -10348,34 +10358,103 @@ msgctxt "organisation-settings.labels"
 msgid "Labels"
 msgstr ""
 
-#. A section of the settings, and what one chooses there: where the issues are.
+#. A box to tick: whether the repository has issues.
 msgctxt "repository-settings.issues"
 msgid "Issues"
 msgstr ""
 
+#. Heading of the section repository-settings.partsShort.
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues, merge requests, board and releases"
+msgid "Parts of the repository"
 msgstr ""
 
-#. Heading.
+#. In the list of sections: what the repository has, such as code, issues and a wiki.
+msgctxt "repository-settings.partsShort"
+msgid "Parts"
+msgstr ""
+
+#. Heading above the switches for code, issues, merge requests and so on.
 msgctxt "repository-settings.parts"
-msgid "What this repository has"
+msgid "On or off"
 msgstr ""
 
 msgctxt "repository-settings.partsAbout"
-msgid "What is switched off is hidden, also in the API. Nothing is deleted: everything is there again when you switch it on."
+msgid "What is switched off is hidden from everybody, also from you and in the API. Nothing is deleted: everything is there again when you switch it on."
+msgstr ""
+
+#. After the name of a part that nobody can change now, such as “Wiki”.
+msgctxt "repository-settings.isOn"
+msgid "On"
+msgstr ""
+
+#. After the name of a part that nobody can change now, such as “Wiki”.
+msgctxt "repository-settings.isOff"
+msgid "Off"
+msgstr ""
+
+#. A box to tick: whether the repository has files and a history.
+msgctxt "repository-settings.code"
+msgid "Code"
+msgstr ""
+
+msgctxt "repository-settings.codeHint"
+msgid "Files, commits, branches and tags. Without it nobody can clone or push, and merge requests, releases, Actions and forks are hidden too. What you chose for them is kept."
+msgstr ""
+
+#. Below a box that is ticked, such as “Releases”.
+msgctxt "repository-settings.waitsForCode"
+msgid "Hidden while code is off"
+msgstr ""
+
+#. Below the box “Board”, which is ticked.
+msgctxt "repository-settings.waitsForCards"
+msgid "Hidden until there are merge requests or issues on this server"
+msgstr ""
+
+#. Title of a dialog. Jobs are work of Actions.
+msgctxt "repository-settings.stopTitle"
+msgid "Stop the jobs of this repository?"
+msgstr ""
+
+#. In the dialog, when the box “Actions” was cleared.
+msgctxt "repository-settings.stopAbout"
+msgid "Without Actions, jobs that run or wait are cancelled when you save, and they do not begin again by themselves. Logs and artifacts are kept for as long as usual."
+msgstr ""
+
+#. In the dialog, when the box “Code” was cleared.
+msgctxt "repository-settings.stopWithCode"
+msgid "Actions need the code. Jobs that run or wait are cancelled when you save, and they do not begin again by themselves. Logs and artifacts are kept for as long as usual."
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "repository-settings.stopIt"
+msgid "Save and stop jobs"
 msgstr ""
 
 msgctxt "repository-settings.issuesHint"
 msgid "To collect what is broken, missing or to be decided, with labels and milestones."
 msgstr ""
 
-#. A choice for repository-settings.issues.
+#. Heading, and the name of a choice.
+msgctxt "repository-settings.issuesWhere"
+msgid "Where the issues are"
+msgstr ""
+
+msgctxt "repository-settings.issuesAreOff"
+msgid "Issues are off. When you switch them on, they are where they were before: on this server or in another tracker."
+msgstr ""
+
+#. Below the choice repository-settings.issuesHere, while the issues are still in another tracker.
+msgctxt "repository-settings.issuesHereForgets"
+msgid "When you save this, the address of the other tracker is forgotten."
+msgstr ""
+
+#. A choice for repository-settings.issuesWhere.
 msgctxt "repository-settings.issuesHere"
 msgid "On this server"
 msgstr ""
 
-#. A choice for repository-settings.issues.
+#. A choice for repository-settings.issuesWhere.
 msgctxt "repository-settings.issuesElsewhere"
 msgid "In another tracker"
 msgstr ""
@@ -10383,11 +10462,6 @@ msgstr ""
 #. About repository-settings.issuesElsewhere.
 msgctxt "repository-settings.issuesElsewhereHint"
 msgid "“Issues” leads there, and so do the numbers of issues in texts, titles and commits. The issues on this server are hidden, not deleted."
-msgstr ""
-
-#. A choice for repository-settings.issues.
-msgctxt "repository-settings.issuesNone"
-msgid "No issues"
 msgstr ""
 
 #. A field: the address of another issue tracker.
@@ -10446,7 +10520,7 @@ msgid "Board"
 msgstr ""
 
 msgctxt "repository-settings.boardHint"
-msgid "Shows issues and merge requests in columns, by how far they are."
+msgid "Shows issues and merge requests in columns, by how far they are. It needs merge requests or the issues on this server."
 msgstr ""
 
 #. A switch.
@@ -10477,6 +10551,11 @@ msgstr ""
 #. About repository-settings.timeByWriters.
 msgctxt "repository-settings.timeByWritersHint"
 msgid "Otherwise everybody can who may comment."
+msgstr ""
+
+#. Heading above switches for issues and merge requests.
+msgctxt "repository-settings.working"
+msgid "Dependencies and time"
 msgstr ""
 
 msgctxt "repository-settings.savedParts"
@@ -15013,13 +15092,14 @@ msgctxt "wiki-settings.rules"
 msgid "Wiki"
 msgstr ""
 
-#. Something that is on or off.
-msgctxt "wiki-settings.on"
-msgid "Use the wiki"
+#. “Parts” is repository-settings.partsShort.
+msgctxt "wiki-settings.isOn"
+msgid "The wiki is on. You can switch it off under <link>Parts</link>."
 msgstr ""
 
-msgctxt "wiki-settings.onHint"
-msgid "When it is off, nobody can read or change it, with Git either. Its pages stay and are there again when you switch it on."
+#. “Parts” is repository-settings.partsShort.
+msgctxt "wiki-settings.isOff"
+msgid "The wiki is off: nobody can read or change it, with Git either. Its pages stay. You can switch it on under <link>Parts</link>."
 msgstr ""
 
 #. Something that is on or off.
@@ -15555,7 +15635,11 @@ msgid "Releases"
 msgstr ""
 
 msgctxt "repository-settings.releasesHint"
-msgid "Shows versions with their notes and files. Switching this off hides existing releases without deleting them; tags stay."
+msgid "Versions with their notes and files. The tags stay when this is off."
+msgstr ""
+
+msgctxt "repository-settings.wikiHint"
+msgid "Pages that people write together. They have a Git repository of their own and do not need the code."
 msgstr ""
 
 #. Heading.
@@ -16938,7 +17022,7 @@ msgctxt "repository-settings.actions"
 msgid "Actions"
 msgstr ""
 
-#. A heading, above the box that switches Actions on.
+#. A heading.
 msgctxt "repository-settings.useActions"
 msgid "Work that machines do"
 msgstr ""
@@ -16950,7 +17034,22 @@ msgstr ""
 
 #. Below the box “Actions”. A runner is a machine that does the work.
 msgctxt "repository-settings.actionsHint"
-msgid "Workflows run on your runners. When you switch this off, what runs now is stopped, and nothing is deleted."
+msgid "Workflows run on your runners. When you switch this off, what runs now is stopped, and nothing is deleted. Schedules that are missed are not made up for."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsAreOn"
+msgid "Actions are on. You can switch them off under <link>Parts</link>."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsAreOff"
+msgid "Actions are off. You can switch them on under <link>Parts</link>."
+msgstr ""
+
+#. “Parts” is repository-settings.partsShort.
+msgctxt "repository-settings.actionsWait"
+msgid "Actions are on, but hidden while code is off. You can change both under <link>Parts</link>."
 msgstr ""
 
 #. A heading.
@@ -17471,7 +17570,7 @@ msgstr ""
 
 #. Before a machine is removed. <command/> is a command.
 msgctxt "runners.removeAbout"
-msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away."
+msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away (or use /var/lib/blood-source-runner/program/blood-source, or your custom data directory’s program/blood-source, if blood-source is not on PATH)."
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -17516,7 +17615,7 @@ msgstr ""
 
 #. Below “Add a runner”. blood-source and Podman are names of programs.
 msgctxt "runners.addAbout"
-msgid "This needs a Linux machine with Podman. The command downloads the installer from this server, gets blood-source {version} from a signed release or from this server, and sets up the runner. It says what it is going to do, and asks first."
+msgid "This needs a Linux machine with Podman. The command downloads the installer from this server, gets blood-source {version} from a signed release or from this server, and sets up the runner with the options you choose. By default it says what it is going to do, and asks first."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
@@ -17542,6 +17641,261 @@ msgstr ""
 #. On a button.
 msgctxt "runners.copyCommand"
 msgid "Copy the command"
+msgstr ""
+
+#. The heading of the radio group that picks how much memory and how many processors a runner may use.
+msgctxt "runners.resources"
+msgid "Resources"
+msgstr ""
+
+#. A radio choice when adding a runner: use the default half of the machine.
+msgctxt "runners.resourcesDefault"
+msgid "Half of the machine"
+msgstr ""
+
+#. Below “Half of the machine”.
+msgctxt "runners.resourcesDefaultHint"
+msgid "Leaves half of memory and processors for everything else. Good for a shared computer."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: use all memory and processors.
+msgctxt "runners.resourcesAll"
+msgid "The whole machine"
+msgstr ""
+
+#. Below “The whole machine”.
+msgctxt "runners.resourcesAllHint"
+msgid "Jobs can use all processors. The system keeps 10% of memory or 512 MiB, whichever is more. This can slow the machine down."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: specify memory and processors manually.
+msgctxt "runners.resourcesCustom"
+msgid "Custom limits"
+msgstr ""
+
+#. Below “Custom limits”.
+msgctxt "runners.resourcesCustomHint"
+msgid "Choose exact memory and processor ceilings for all jobs together."
+msgstr ""
+
+#. A radio choice when updating an existing runner: leave memory and processors unchanged.
+msgctxt "runners.resourcesKeep"
+msgid "Keep current"
+msgstr ""
+
+#. Below “Keep current”.
+msgctxt "runners.resourcesKeepHint"
+msgid "Leaves memory and processors as they are on the machine."
+msgstr ""
+
+#. The label of a field for the memory ceiling of a runner.
+msgctxt "runners.memory"
+msgid "Memory"
+msgstr ""
+
+#. Below “Memory”. 8g, 512m and all are values typed on the command line and stay as they are.
+msgctxt "runners.memoryHint"
+msgid "Such as 8g or 512m. With all, the system keeps 10% or 512 MiB, whichever is more. The machine may slow down."
+msgstr ""
+
+#. Example value inside the empty “Memory” field.
+msgctxt "runners.memoryPlaceholder"
+msgid "16g"
+msgstr ""
+
+#. Error below the “Memory” field.
+msgctxt "runners.memoryBad"
+msgid "Enter a size such as 8g or 512m, or all."
+msgstr ""
+
+#. The label of a field for the processor ceiling of a runner.
+msgctxt "runners.cpus"
+msgid "Processors"
+msgstr ""
+
+#. Below “Processors”. 4, 1.5 and all are values typed on the command line and stay as they are.
+msgctxt "runners.cpusHint"
+msgid "Such as 4 or 1.5. With all, jobs can use every processor and slow the machine down."
+msgstr ""
+
+#. Example value inside the empty “Processors” field.
+msgctxt "runners.cpusPlaceholder"
+msgid "8"
+msgstr ""
+
+#. Error below the “Processors” field.
+msgctxt "runners.cpusBad"
+msgid "Enter a number such as 4 or 1.5, or all."
+msgstr ""
+
+#. The label of a field for how many jobs may run in parallel on a runner.
+msgctxt "runners.jobs"
+msgid "Jobs at once"
+msgstr ""
+
+#. Below “Jobs at once”.
+msgctxt "runners.jobsHint"
+msgid "Leave empty to choose from memory and processors, or enter 1 to 64."
+msgstr ""
+
+#. Below “Jobs at once” when updating an existing runner.
+msgctxt "runners.jobsHintEdit"
+msgid "Leave empty to keep the current count (or recalculate if you change memory or processors), or enter 1 to 64."
+msgstr ""
+
+#. Example value inside the empty “Jobs at once” field.
+msgctxt "runners.jobsPlaceholder"
+msgid "3"
+msgstr ""
+
+#. Error below the “Jobs at once” field.
+msgctxt "runners.jobsBad"
+msgid "Enter a whole number from 1 to 64."
+msgstr ""
+
+#. Toggle that reveals less commonly changed runner setup options.
+msgctxt "runners.advanced"
+msgid "Advanced options"
+msgstr ""
+
+#. The label of a field for where runner files and disks are stored on the machine.
+msgctxt "runners.dataDir"
+msgid "Data directory"
+msgstr ""
+
+#. Below “Data directory”. The paths stay as they are.
+msgctxt "runners.dataDirHint"
+msgid "Defaults to /var/lib/blood-source-runner. Choose a new or empty directory on a local disk, such as /mnt/ci/runner. Only root may own or write to the directory and its parents. Changing it later requires removing the runner."
+msgstr ""
+
+#. Example path inside the empty “Data directory” field.
+msgctxt "runners.dataDirPlaceholder"
+msgid "/var/lib/blood-source-runner"
+msgstr ""
+
+#. Error below the “Data directory” field. The paths stay as they are.
+msgctxt "runners.dataDirBad"
+msgid "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /usr."
+msgstr ""
+
+#. The label of a field for the runner disk image size.
+msgctxt "runners.disk"
+msgid "Disk size for jobs"
+msgstr ""
+
+#. Below “Disk size for jobs”. 100g and 60 GiB are sizes and stay as they are.
+msgctxt "runners.diskHint"
+msgid "Maximum size for workspaces, images and caches, such as 100g. Leave empty for a quarter of free space up to 60 GiB. Can’t be changed later."
+msgstr ""
+
+#. Example size inside the empty “Disk size for jobs” field.
+msgctxt "runners.diskPlaceholder"
+msgid "60g"
+msgstr ""
+
+#. Error below the “Disk size for jobs” field.
+msgctxt "runners.diskBad"
+msgid "Enter a size such as 60g or 100g, at least 3g."
+msgstr ""
+
+#. The label of a field for the name passed to --name when setting up a runner.
+msgctxt "runners.setupName"
+msgid "Runner name"
+msgstr ""
+
+#. Below “Runner name”.
+msgctxt "runners.setupNameHint"
+msgid "Shown on every run, including in public repositories. Leave empty to use the host name."
+msgstr ""
+
+#. Error below the “Runner name” field.
+msgctxt "runners.setupNameBad"
+msgid "Use at most 100 bytes of plain text and avoid a leading dash."
+msgstr ""
+
+#. The label of a field for extra IP addresses or CIDR ranges blocked from jobs.
+msgctxt "runners.refuseNetworks"
+msgid "Extra blocked networks"
+msgstr ""
+
+#. Below “Extra blocked networks”. 203.0.113.0/24 is an example CIDR range and stays as it is.
+msgctxt "runners.refuseNetworksHint"
+msgid "Extra addresses or CIDR ranges jobs must not reach, such as 203.0.113.0/24. Put commas or new lines between them."
+msgstr ""
+
+#. Below “Extra blocked networks” when updating an existing runner.
+msgctxt "runners.refuseNetworksHintEdit"
+msgid "Replaces any blocked networks set earlier. Leave empty to keep what is there now. Put commas or new lines between them."
+msgstr ""
+
+#. Example CIDR range inside the empty “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksPlaceholder"
+msgid "203.0.113.0/24"
+msgstr ""
+
+#. Error below the “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksBad"
+msgid "Enter addresses or CIDR ranges without spaces, such as 203.0.113.0/24."
+msgstr ""
+
+#. The label of a field for a custom CA certificate path on the runner machine.
+msgctxt "runners.caFile"
+msgid "CA certificate file"
+msgstr ""
+
+#. Below “CA certificate file”.
+msgctxt "runners.caFileHint"
+msgid "Path on the machine to trust for HTTPS instead of the system store."
+msgstr ""
+
+#. Example path inside the empty “CA certificate file” field.
+msgctxt "runners.caFilePlaceholder"
+msgid "/etc/ssl/certs/local-ca.pem"
+msgstr ""
+
+#. Error below the “CA certificate file” field.
+msgctxt "runners.caFileBad"
+msgid "Enter a file path without a leading dash, line breaks or control characters."
+msgstr ""
+
+#. Label of a checkbox that adds --yes to the generated command.
+msgctxt "runners.yes"
+msgid "Do not ask before making changes"
+msgstr ""
+
+#. Below “Do not ask before making changes”. --yes is a command-line flag and stays as it is.
+msgctxt "runners.yesHint"
+msgid "Passes --yes so setup runs without prompting."
+msgstr ""
+
+#. Toggle in the edit runner dialog for generating a reconfiguration command.
+msgctxt "runners.machineSettings"
+msgid "Resources on the machine"
+msgstr ""
+
+#. Introduction inside “Resources on the machine”.
+msgctxt "runners.machineSettingsAbout"
+msgid "Memory, processors and concurrency live on the runner itself. Choose what to change and run this command on the machine — jobs that are running go on. If blood-source is not on PATH, use /var/lib/blood-source-runner/program/blood-source (or program/blood-source inside your custom data directory)."
+msgstr ""
+
+#. Label above the generated update command inside the edit runner dialog.
+msgctxt "runners.machineCommandLabel"
+msgid "Command to update this runner"
+msgstr ""
+
+#. Accessible label and tooltip on the copy button for the update command.
+msgctxt "runners.copyUpdateCommand"
+msgid "Copy the update command"
+msgstr ""
+
+#. Note shown inside advanced options when updating an existing runner.
+msgctxt "runners.diskCannotChange"
+msgid "Disk size and data directory can’t be changed in place. Remove the runner first to move or resize them."
+msgstr ""
+
+#. Form-level error shown when one or more setup options are invalid.
+msgctxt "runners.fixOptions"
+msgid "Fix the highlighted options before copying the command."
 msgstr ""
 
 #. On the button beside a runner code.

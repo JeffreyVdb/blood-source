@@ -77,11 +77,14 @@ class Pushing(Case):
         second = w.commit(here, "second")
         for who in ("bob", "ada", "carol"):
             self.push(w, who, way, here, "main", says='The branch "main" is protected, and you may not push to it.')
-        self.assertEqual(w.check(made)["refs/heads/main"], first)
-        self.push(w, "carol", way, here, "main:topic")
-        # One refusal refuses all.
+        # One refusal keeps the whole push in quarantine, even what the other branch would allow.
         self.push(w, "carol", way, here, "main:other", "main:main", says="is protected")
-        self.assertNotIn("refs/heads/other", w.check(made))
+        self.assertEqual(w.check(made), {"refs/heads/main": first})
+        w.ask("dave", "GET", f"{ONE}/git/commits/{second}", want=404)
+        page = f"/api/blood-source/v1/page/bob/tool/commit/{second}?patient=1"
+        self.assertEqual(w.raw("GET", page, Authorization="token " + w.tokens["dave"])[0], 404)
+        self.push(w, "carol", way, here, "main:topic")
+        self.assertEqual(w.raw("GET", page, Authorization="token " + w.tokens["dave"])[0], 200)
 
         # Only those in the list.
         change(enable_push=True, enable_push_whitelist=True, push_whitelist_usernames=["carol"])
@@ -276,6 +279,22 @@ class Tightening(Case):
         answer, at_the_answer, after = gate.tightened(change, tighten, lambda: w.refs(made))
         self.assertEqual(at_the_answer, after)
         return answer, after
+
+    def test_switching_code_off(self):
+        w = self.world(ssh=False)
+        gate = w.gate()
+        gate.after_the_hook()
+        made, here = self.tool(w)
+
+        def push():
+            w.git("carol", "push", w.url("bob/tool", "carol", "http"), "main:refs/heads/topic", cwd=here)
+
+        def switch(sent):
+            w.ask("bob", "PATCH", ONE, {"has_code": False}, 200, sent=sent)
+
+        _, at_the_answer, after = gate.tightened(push, switch, lambda: w.query("SELECT target FROM refs WHERE repository_id = ? AND name = 'refs/heads/topic'", made))
+        self.assertEqual(at_the_answer, [(w.check(made)["refs/heads/topic"],)])
+        self.assertEqual(after, at_the_answer)
 
     def test_what_the_server_changes_itself(self):
         w = self.world(ssh=False)
