@@ -114,10 +114,11 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
     let created = creation(r.created)?
     let updated = creation(r.updated)?
     let archived: Option<i64> = if r.archived { .Some(creation(r.archived_at)?) } else { .None }
+    let settings = r.options.settings ?? fail bad_input()
     let id = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,description,is_private,default_branch,
-        object_format,created_at,updated_at,archived_at,is_template,import_hold,stays_private,fork_of)
+        object_format,created_at,updated_at,archived_at,is_template,has_code,has_actions,import_hold,stays_private,fork_of)
         VALUES($key,$owner,${r.target},${bs.names.key(r.target)},${r.description},${r.private},${r.branch},
-            ${r.format},$created,$updated,$archived,${r.template},1,${r.fork != 0},
+            ${r.format},$created,$updated,$archived,${r.template},${settings.code},0,1,${r.fork != 0},
             (SELECT p.id FROM import_repositories m JOIN repositories p ON p.id=m.repository_id
                 WHERE m.source=$source AND m.old_id=${r.fork} AND p.deleted_at IS NULL AND p.object_format=${r.format})) RETURNING id", .NameTaken)?
     publish_refs(id, refs)?

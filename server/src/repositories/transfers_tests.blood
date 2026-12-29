@@ -22,7 +22,7 @@ test "an offer changes nothing until the receiver accepts it" {
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let _ = bs.db.look_at_clock(0)?
             let (ann, bob, eve, bot, root) = (person(1), person(2), person(3), account(4, false, .Some(1), .Person), account(6, true, .None, .Person))
             let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
@@ -89,7 +89,7 @@ test "an organisation takes what its owners and writers accept, and its owners g
         let l = bs.store.Layout.new(tmp.path())
         prepare(l)?
         add_accounts()?
-        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+        provide { PlainGit, Storage.On(l), Locks.Live, bs.pushes.Underway.Live, TestSecrets, Repositories.Live } {
             let (ann, bob, eve, root) = (person(1), person(2), person(3), account(6, true, .None, .Person))
             let _ = bs.db.look_at_clock(0)?
             let _ = sql"INSERT INTO teams (id, organisation_id, name, name_key, code, created_at) VALUES (9, 5, 'crew', 'crew', 1, 1)".exec()?

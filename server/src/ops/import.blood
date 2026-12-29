@@ -72,6 +72,7 @@ pub struct OldRepository {
     pub selected: bool = false,
     pub allowed_public: bool = false,
     pub board_off: bool = false,
+    pub wiki_off: bool = false,
     pub git: str = "",
     pub wiki_git: str = "",
     pub wiki_branch: str = "",
@@ -168,6 +169,9 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
         if !r.selected { continue }
         if r.picture is .Some { pictures += 1 }
         hooks += r.options.hooks.len()
+        for k in r.options.keys {
+            if !r.omitted_keys.contains(k.id) { plan.changes.push("${r.name}: deploy key ${k.id} disabled, public key only.") }
+        }
     }
     if pictures > 0 { plan.changes.push("Pictures re-encoded as square JPEG images: $pictures.") }
     if hooks > 0 { plan.changes.push("Nameless repository webhooks given a name: $hooks.") }
@@ -184,7 +188,7 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     }
     let joins = [a.id for a in plan.accounts if a.join != ""]
     plan.losses.push("Joined people: ${joins.len()}. Local profiles, email, administrator status and account dates stay unchanged.")
-    plan.losses.push("Webhooks need new addresses and credentials. Deploy keys, Actions and schedules remain off.")
+    plan.losses.push("Webhooks need new addresses and credentials. Actions and schedules remain off.")
     plan.limits = [
         "Only a plan. Apply verifies Git and large files before publication.",
         "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",

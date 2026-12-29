@@ -244,6 +244,7 @@ pub fn try_auto_merge(issue: i64, host: str) -> Attempt needs { Following } {
 }
 
 priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails { bs.work.Failure } {
+    if !following(issue)? { return .Waits { missing: .HeadNotFollowed } }
     // A push by somebody else ends it here.
     catch_up(issue)?
     let m = again(issue)?

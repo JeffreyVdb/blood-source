@@ -125,6 +125,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .choice input{flex:none;width:20px;height:20px;margin:2px 0 0}
 .choice>span,.check>span,.notice>:is(p,div){min-width:0}
 .choice .hint{display:block}
+.choice .pill{min-height:0;margin-block:var(--s1);padding-block:3px;white-space:normal}
 
 /* Sheets and rows */
 .sheet{background:var(--sheet);color:var(--ink);border:1px solid var(--line);border-radius:var(--r-sheet);overflow:hidden}

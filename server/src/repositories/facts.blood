@@ -10,6 +10,7 @@ priv struct Row {
     owns: bool, role: Option<str>, given: Option<str>, teams: Option<str>,
     person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>, person_teams: Option<str>,
     in_token: bool, in_job: bool, key_writes: Option<bool>,
+    has_code: bool, has_issues: bool, uses_tracker: bool, has_merge_requests: bool, has_releases: bool, has_board: bool, has_actions: bool, wiki_on: bool,
     wiki_of: Option<i64>, has_wiki: bool, is_open_wiki: bool,
 }
 
@@ -54,6 +55,10 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
             pm.role AS person_role, pc.permission AS person_given, ${bs.access.team_rights_column(person)} AS person_teams,
             EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = COALESCE(r.wiki_of, r.id)) AS in_token,
             COALESCE(r.wiki_of, r.id) = $of_job AS in_job, r.wiki_of,
+            r.has_code, r.import_hold = 0 AND r.has_actions = 1 AS has_actions, COALESCE(s.has_issues, 1) AS has_issues,
+            EXISTS (SELECT 1 FROM trackers x WHERE x.repository_id = r.id AND x.is_on = 1) AS uses_tracker,
+            COALESCE(s.has_merge_requests, 1) AS has_merge_requests, COALESCE(s.has_releases, 1) AS has_releases, COALESCE(s.has_board, 1) AS has_board,
+            COALESCE(s.has_wiki, 1) AS wiki_on,
             COALESCE(s.has_wiki = 1 AND s.wiki_address IS NULL, TRUE) AS has_wiki, COALESCE(s.wiki_is_open, FALSE) AS is_open_wiki,
             (SELECT d.can_write FROM deploy_keys d WHERE d.repository_id = r.id AND d.fingerprint = $key AND d.is_active = 1) AS key_writes
         FROM repositories r
@@ -97,11 +102,14 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
         in_token: r.in_token,
         given_to_key: if r.key_writes is .Some(writes) { if writes { .Write } else { .Read } } else { .None },
         in_job: r.in_job,
+        parts: bs.access.Parts {
+            code: r.has_code, issues: r.has_issues, tracker: r.uses_tracker, merges: r.has_merge_requests, releases: r.has_releases, projects: r.has_board, actions: r.has_actions, wiki: r.wiki_on,
+        },
         is_wiki: r.wiki_of is .Some(_), has_wiki: r.has_wiki, is_open_wiki: r.is_open_wiki,
     }
     let repository = Repository {
         id: r.id, owner_id: r.owner_id, owner: r.owner, name: r.name, description: r.description, website: r.website,
-        is_private: r.is_private, default_branch: r.default_branch,
+        is_private: r.is_private, has_code: r.has_code, default_branch: r.default_branch,
         // The table takes no other names.
         object_format: bs.vcs.hash_named(r.object_format) ?? .Sha1, created_at: r.created_at, updated_at: r.updated_at,
         pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,

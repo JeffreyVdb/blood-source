@@ -235,6 +235,7 @@ def publication(top):
         db.execute("INSERT INTO project VALUES (1,4,'','',0)")
         db.execute("INSERT INTO project_board VALUES (1,1,'Ideas','',0,1600000000)")
         db.execute("UPDATE repo_unit SET default_permissions=1 WHERE repo_id=4 AND type=8")
+        db.execute("DELETE FROM repo_unit WHERE repo_id=3 AND type IN (5,8)")
         db.execute("UPDATE issue SET content='Closes #3 and !5' WHERE id=4")
         db.execute("UPDATE issue SET original_author='alice',poster_id=1 WHERE id=3")
         db.execute("UPDATE issue_assignees SET assignee_id=3")
@@ -256,9 +257,10 @@ def publication(top):
             path = old / "data/attachments/0/0" / uuid
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(bytes([number]) * 5)
-        for column in ("owner_id", "repo_id", "name", "data"):
+        # Exercise the optional description column observed on Gitea 28.
+        for column in ("owner_id", "repo_id", "name", "data", "description"):
             db.execute(f"ALTER TABLE action_variable ADD COLUMN {column}")
-        db.execute("INSERT INTO action_variable VALUES (1,0,4,'WHERE_TO','example-private-value')")
+        db.execute("INSERT INTO action_variable VALUES (1,0,4,'WHERE_TO','example-private-value',' Staging site ')")
         db.execute("UPDATE repository SET avatar=? WHERE id=3", ("b" * 32,))
         (old / "data/repo-avatars" / ("b" * 32)).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(25))
         db.execute("INSERT INTO issue SELECT * FROM issue WHERE id=2")
@@ -344,7 +346,8 @@ def publication(top):
         assert rows("""SELECT r.tag,a.name FROM attachment_uses u JOIN attachments a ON a.id=u.attachment_id
                        JOIN releases r ON r.id=u.release_id WHERE a.is_asset ORDER BY a.id""") == [
                            ("v1", "notes.txt"), ("v1", "notes-3.txt"), ("v1", "notes-2.txt"), ("v2", "draft.txt")]
-        assert rows("SELECT name,value FROM action_values WHERE kind='variable'") == [("WHERE_TO", "example-private-value")]
+        assert rows("SELECT name,value,description FROM action_values WHERE kind='variable'") == [
+            ("WHERE_TO", "example-private-value", "Staging site")]
         assert rows("SELECT count(*) FROM revisions") == [(3,)]
         assert rows("SELECT name,sealed FROM action_values WHERE kind='secret'") == [("BUILD_KEY", None)]
         assert rows("SELECT title,is_active,can_write FROM deploy_keys") == [("Build", 0, 0)]
@@ -359,7 +362,8 @@ def publication(top):
         assert rows("SELECT count(account_id),count(repository_id) FROM avatars") == [(2, 1)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
         assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
-        assert server.ask("GET", "/api/v1/repos/alice/Stamp")[0] == 200
+        status, stamp, _ = server.ask("GET", "/api/v1/repos/alice/Stamp")
+        assert status == 200 and stamp["has_code"] and not any(stamp[k] for k in ("has_wiki", "has_projects", "has_actions")), stamp
         assert not rows("SELECT id FROM accounts WHERE name_key='cy'")
         call("admin", "person", "create", "cy", status=2)
     finally:
@@ -464,6 +468,9 @@ def publication(top):
     # A local administrator who could not read the variable on the old server.
     call("admin", "person", "create", "bob", "--admin")
     make.remove("--with-rights")
+    with contextlib.closing(sqlite3.connect(old / "data/gitea.db")) as db:
+        db.execute("DELETE FROM repo_unit WHERE repo_id=4 AND type IN (1,4)")
+        db.commit()
     plan.write_bytes(call(*make, "--owner", "Vessel=alice"))
     server = accounts.Server(new, **os.environ)
     try:
@@ -472,7 +479,20 @@ def publication(top):
         assert rows("SELECT push FROM protected_branches WHERE pattern='release/*'") == [("listed",)]
         assert not rows("SELECT 1 FROM protected_branch_lists")
         assert not rows("SELECT 1 FROM action_values WHERE kind='variable'")
-        for table in ("collaborators", "team_members", "team_repositories"):
+        # Bring back code and then releases. The old release must be intact
+        # and neither switch may lift the hold on Actions.
+        token = call("admin", "token", "create", "alice", "--name", "owner", "--scopes", "all").decode().strip().splitlines()[-1]
+        auth = {"Authorization": "token " + token}
+        release = base + "releases/tags/v1"
+        status, repo, _ = server.ask("GET", base[:-1], **auth)
+        assert status == 200 and not any(repo[k] for k in ("has_code", "has_pull_requests", "has_releases"))
+        status, repo, _ = server.ask("PATCH", base[:-1], {"has_code": True}, **auth)
+        assert status == 200 and repo["has_pull_requests"] and server.ask("GET", release, **auth)[0] == 404
+        assert server.ask("PATCH", base[:-1], {"has_releases": True}, **auth)[0] == 200
+        status, restored, _ = server.ask("GET", release, **auth)
+        assert status == 200 and restored["tag_name"] == "v1" and len(restored["assets"]) == 3
+        assert not rows("SELECT 1 FROM repositories WHERE import_hold<>1 OR has_actions<>0")
+        for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "collaborators", "team_members", "team_repositories"):
             assert not rows(f"SELECT 1 FROM {table}"), table
     finally:
         server.stop()

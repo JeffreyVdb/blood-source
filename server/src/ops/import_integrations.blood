@@ -33,7 +33,6 @@ priv fn old_integrations(id: i64, mut o: Options) needs { sql.Db } fails { sql.E
         public.line = if words.len() >= 2 { "${words[0]} ${words[1]}" } else { "" }
         if valid_key(public) && seen.insert(public.line.clone()) {
             o.keys.push(public)
-            o.notes.push("Deploy key ${k.id}: disabled, public key only.")
         } else { o.losses.push("Deploy key ${k.id}: invalid or repeated public key or title.") }
     }
     if sql"SELECT count(*) FROM webhook WHERE is_system_webhook=0 AND repo_id=$id AND length(cast(events AS blob))>65536".scalar<i64>()? > 0 { fail sql.Error.Internal }

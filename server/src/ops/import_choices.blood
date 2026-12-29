@@ -124,10 +124,12 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         // Missing and duplicate units cannot establish public access either.
         let parts = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (1,2,3,5)".scalar<i64>()?
         let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
+        // The bare wiki can still be there when the owner switched the unit off.
+        plan.repositories[i].wiki_off = wiki_units != 1
         if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
         let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
+        plan.repositories[i].board_off = board != 1
         if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
-            plan.repositories[i].board_off = true
             plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
         }
         let releases = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=4".scalar<i64>()?
@@ -301,11 +303,12 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
         let name = bs.names.key(r.target)
         if r.selected && !r.options.variables.is_empty() {
             let names = std.text.join(r.options.variables, ", ")
-            if keep_variables(r, plan.accounts, id)? {
+            let reason = variable_refusal(r, plan.accounts, id)?
+            if reason == "" {
                 plan.repositories[i].copy_variables = true
                 plan.changes.push("${r.name}: copy Actions variables $names. Actions stay off.")
             } else {
-                plan.losses.push("${r.name}: Actions variables $names left out. A local owner or administrator may have wider access.")
+                plan.losses.push("${r.name}: Actions variables $names left out. $reason Only active, unrestricted source owners and site administrators qualify. Repository administration alone is insufficient.")
             }
         }
         if r.selected {

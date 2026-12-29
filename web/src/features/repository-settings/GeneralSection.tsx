@@ -45,7 +45,9 @@ export default function GeneralSection(props: { data: GeneralData }) {
             </Show>
           </PictureForm>
         </Part>
-        <Template data={props.data} />
+        <Show when={repo().has.code}>
+          <Template data={props.data} />
+        </Show>
         <Topics data={props.data} />
         <Name data={props.data} />
       </Show>
@@ -76,7 +78,9 @@ function About(props: { data: GeneralData }) {
       changeRepo(repo(), {
         description: values.description.trim(),
         website: values.website.trim(),
-        ...(repo().empty ? {} : { default_branch: values['default-branch'].trim() }),
+        ...(repo().empty || !repo().has.code
+          ? {}
+          : { default_branch: values['default-branch'].trim() }),
       }),
     saved: t.saved,
     explain: (error) => {
@@ -112,7 +116,14 @@ function About(props: { data: GeneralData }) {
           value={repo().website}
           error={at('website')}
         />
-        <Show when={!repo().empty} fallback={<p class="muted">{t.noBranches}</p>}>
+        <Show
+          when={!repo().empty && repo().has.code}
+          fallback={
+            <Show when={repo().has.code}>
+              <p class="muted">{t.noBranches}</p>
+            </Show>
+          }
+        >
           <Show
             when={!branches().more}
             fallback={
@@ -267,26 +278,30 @@ function Facts(props: { data: GeneralData }) {
           <dt>{fields.whoCanSee}</dt>
           <dd>{repo().private ? t.visibleToRoles : t.visibleToAll}</dd>
         </div>
-        <div>
-          <dt>{t.objectFormat}</dt>
-          <dd>{FORMATS[repo().object_format]}</dd>
-        </div>
-        <div>
-          <dt>{t.size}</dt>
-          <dd class="num">{repo().empty ? settings.empty : measuredInWords(facts().size)}</dd>
-        </div>
+        <Show when={repo().has.code}>
+          <div>
+            <dt>{t.objectFormat}</dt>
+            <dd>{FORMATS[repo().object_format]}</dd>
+          </div>
+          <div>
+            <dt>{t.size}</dt>
+            <dd class="num">{repo().empty ? settings.empty : measuredInWords(facts().size)}</dd>
+          </div>
+        </Show>
         <div>
           <dt>{t.created}</dt>
           <dd>{dayInWords(facts().created_at)}</dd>
         </div>
-        <div>
-          <dt>{t.tidied}</dt>
-          <dd>
-            <Show when={facts().packed_at ?? facts().packed_all_at} fallback={t.notTidied}>
-              {(at) => <Time at={at()} />}
-            </Show>
-          </dd>
-        </div>
+        <Show when={repo().has.code}>
+          <div>
+            <dt>{t.tidied}</dt>
+            <dd>
+              <Show when={facts().packed_at ?? facts().packed_all_at} fallback={t.notTidied}>
+                {(at) => <Time at={at()} />}
+              </Show>
+            </dd>
+          </div>
+        </Show>
         <Show when={facts().failed_at}>
           {(at) => (
             <div>

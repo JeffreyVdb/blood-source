@@ -149,7 +149,7 @@ class Settings(Case):
 
         # What we would not keep to is refused, and then nothing else changes either.
         for body, code in [({"allow_squash_merge": False}, "no-merge-method"), ({"default_merge_style": "rebase"}, "usual-method-off"), ({"default_merge_style": "octopus"}, "bad-merge-style"),
-                           ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
+                           ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"),
                            ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:

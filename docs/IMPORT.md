@@ -192,7 +192,8 @@ Options that name people or repositories can be repeated.
   `--public OWNER/NAME` requires eligible anonymous access, including the
   code, issues, merge requests, releases and any wiki, a public unrestricted owner
   and a non-fork. When access to projects was restricted or uncertain,
-  imported board data stays behind a disabled board. Check
+  imported board data stays behind a disabled board. A disabled board
+  or built-in wiki stays off, even if its data is still present. Check
   environment overrides and all the old permissions before using it. Forks
   must stay private. Each records its old parent and links it here if
   already imported and present. A wiki shares access with its repository.
@@ -239,6 +240,14 @@ Organisations start private, including those that were public. After all
 repositories are in place, an owner can send `{"visibility":"public"}` to
 `PATCH /api/v1/orgs/{org}` using the new organisation name. Public
 repositories have their own visibility.
+
+The importer saves the switches for code, issues, merge requests, the
+board, releases and the built-in wiki independently. Turning a part off
+does not discard its contents. Turning it on restores access subject to
+[the other switches and permissions](SETTINGS.md#what-a-switch-does).
+The plan names parts that stay hidden because code is off or the board
+has neither local issues nor visible merge requests. Packages have no
+switch here. The plan records the source Actions switch for review only.
 
 Review topics, website, enabled parts, time tracking, dependencies, merge
 methods and defaults. Automatic detection of manual merges stays off.
@@ -307,7 +316,9 @@ Actions is enabled. No job starts on import.
 The plan contains names and a digest, never the values. Protect the plan.
 The limit is 10,000 source variables. For each repository the importer
 keeps up to 100 valid distinct names, 64 KiB per value and 1 MiB together.
-It reports refused names and values by name only.
+When present, variable descriptions go through the same single-line,
+255-character check as a new variable. The plan reports refused names,
+values and descriptions by variable name only.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -506,9 +517,11 @@ Repacking on the old side can change the file digest even with equal refs.
 
 Import does not append ordinary events or create jobs, schedules or
 mirrors. Imported webhooks and deploy keys are inactive. Actions are
-off. A durable hold is checked by the common Actions gate, including
-followers and schedules. The owner's explicit switch starts at the current
-event boundary. Maintenance, packing and file cleanup continue with their
+off even if enabled on the source. A durable hold is checked by the
+common Actions gate, including followers and schedules. Only explicitly
+enabling Actions lifts the hold. Switching code or releases on leaves
+it in place. Runs start at the current event boundary once code and
+Actions are both on. Maintenance, packing and file cleanup continue with their
 usual checks. Later integrations need their own explicit switch and a fresh
 event boundary. They must never replay history.
 

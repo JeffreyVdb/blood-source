@@ -4,7 +4,7 @@ namespace bs.ops
 
 @derive(std.Json, sql.Row)
 pub struct OldSettings {
-    pub issues: bool, pub merges: bool, pub board: bool, pub releases: bool, pub wiki: bool,
+    pub code: bool, pub actions: bool, pub issues: bool, pub merges: bool, pub board: bool, pub releases: bool, pub wiki: bool,
     pub dependencies: bool, pub tracks_time: bool, pub only_writers: bool,
     pub merge: bool, pub rebase: bool, pub combine: bool, pub squash: bool, pub fast: bool,
     pub manual: bool, pub detect: bool, pub blanks: bool, pub update_rebase: bool,
@@ -41,9 +41,10 @@ priv fn options_for(r: OldRepository, product: str) -> Options needs { sql.Db } 
     if configs != 0 { fail sql.Error.Internal }
     let rows = sql"WITH units AS (SELECT type,config FROM repo_unit WHERE repo_id=$id),
         settings AS (SELECT (SELECT config FROM units WHERE type=2) AS i,(SELECT config FROM units WHERE type=3) AS p)
-        SELECT EXISTS(SELECT 1 FROM units WHERE type=2) AS issues,EXISTS(SELECT 1 FROM units WHERE type=3) AS merges,
-            EXISTS(SELECT 1 FROM units WHERE type=8) AS board,EXISTS(SELECT 1 FROM units WHERE type=4) AS releases,
-            EXISTS(SELECT 1 FROM units WHERE type=5) AS wiki,
+        SELECT (SELECT count(*)=1 FROM units WHERE type=1) AS code,(SELECT count(*)=1 FROM units WHERE type=10) AS actions,
+            (SELECT count(*)=1 FROM units WHERE type=2) AS issues,(SELECT count(*)=1 FROM units WHERE type=3) AS merges,
+            (SELECT count(*)=1 FROM units WHERE type=8) AS board,(SELECT count(*)=1 FROM units WHERE type=4) AS releases,
+            (SELECT count(*)=1 FROM units WHERE type=5) AS wiki,
             coalesce(i->>'EnableDependencies',0) AS dependencies,coalesce(i->>'EnableTimetracker',0) AS tracks_time,
             coalesce(i->>'AllowOnlyContributorsToTrackTime',1) AS only_writers,
             coalesce(p->>'AllowMerge',p IS NULL) AS merge,coalesce(p->>'AllowRebase',0) AS rebase,
@@ -55,6 +56,7 @@ priv fn options_for(r: OldRepository, product: str) -> Options needs { sql.Db } 
             coalesce(p->>'DefaultUpdateStyle','merge') AS \"update\" FROM settings".query_as<OldSettings>()?
     let k = rows[0].clone()
     if r.board_off { k.board = false }
+    if r.wiki_off { k.wiki = false }
     if !k.merge && !k.rebase && !k.combine && !k.squash && !k.fast {
         k.merges = false
         k.merge = true
@@ -73,6 +75,24 @@ priv fn options_for(r: OldRepository, product: str) -> Options needs { sql.Db } 
         o.notes.push("Default branch update unavailable. Using merge.")
     }
     if k.detect { k.detect = false; o.notes.push("Automatic detection of manual merges left off.") }
+    let off: Vec<str> = []
+    for (enabled, part) in [(k.code,"code"), (k.issues,"issues"), (k.merges,"merge requests"), (k.board,"board"),
+        (k.releases,"releases"), (k.wiki,"wiki"), (k.actions,"Actions")] {
+        if !enabled { off.push(part.clone()) }
+    }
+    if !off.is_empty() { o.notes.push("Switched off here, keeping stored content: ${std.text.join(off, ", ")}.") }
+    if !k.code {
+        o.notes.push("Without code, Git, LFS and forks are hidden here.")
+        if k.merges { o.notes.push("Merge requests stay enabled but hidden until code is on.") }
+        if k.releases { o.notes.push("Releases stay enabled but hidden until code is on.") }
+    }
+    if k.board && !k.issues && !(k.code && k.merges) {
+        o.notes.push("The board stays enabled but hidden until local issues or merge requests are visible.")
+    }
+    if k.actions { o.notes.push("Actions were enabled. They stay held here until explicitly enabled, and require code.") }
+    if sql"SELECT EXISTS(SELECT 1 FROM repo_unit WHERE repo_id=$id AND type=9)".scalar<i64>()? != 0 {
+        o.notes.push("The packages switch is unavailable here.")
+    }
     o.settings = .Some(k)
     if sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (6,7)".scalar<i64>()? != 0 {
         o.losses.push("External wiki or issue tracker omitted, including its address.")
@@ -99,7 +119,7 @@ priv fn publish_settings(source: str, r: OldRepository, id: i64, rights: Grants,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
     let o = r.options
     let k = o.settings ?? fail bad_input()
-    if !safe_website(o.website) || o.topics.len() > bs.topics.MOST || k.detect || (r.board_off && k.board) { fail bad_input() }
+    if !safe_website(o.website) || o.topics.len() > bs.topics.MOST || k.detect || (r.board_off && k.board) || (r.wiki_off && k.wiki) { fail bad_input() }
     let _ = bs.db.run(sql"UPDATE repositories SET website=${o.website} WHERE id=$id")?
     let _ = bs.db.run(sql"INSERT INTO repository_settings(repository_id,has_issues,has_merge_requests,has_board,has_releases,has_wiki,
         has_dependencies,tracks_time,only_writers_track,allow_merge,allow_rebase,allow_rebase_merge,allow_squash,allow_fast_forward,
@@ -121,7 +141,7 @@ priv fn publish_settings(source: str, r: OldRepository, id: i64, rights: Grants,
 priv fn settings_digest(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
     let digest = std.crypto.Sha256.new()
     for part in [
-        sql"SELECT json_array(website,has_actions,actions_since,most_in_commit) AS entry FROM repositories WHERE id=$id",
+        sql"SELECT json_array(website,has_code,has_actions,actions_since,most_in_commit) AS entry FROM repositories WHERE id=$id",
         sql"SELECT json_array(has_issues,has_merge_requests,has_board,has_releases,has_wiki,wiki_address,wiki_is_open,
             has_dependencies,tracks_time,only_writers_track,allow_merge,allow_rebase,allow_rebase_merge,allow_squash,allow_fast_forward,
             allow_by_hand,find_merged_by_hand,ignore_blanks,allow_update_rebase,delete_branch,maintainers_may_edit,default_method,default_update)
