@@ -329,7 +329,6 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     let has_disk = (try std.sys.Fs.lstat(n.disk())) is .Ok(_)
     let w = if old is .Some(o) { o.clone() } else { bs.runner.setup.usual(room) }
     w.data_dir = n.dir.clone()
-    w.filesystem = n.filesystem.clone()
     if old is .None { w.keep_base = n.dir != "" && exists }
     let bad: Vec<str> = []
     if a.memory is .Some(t) {

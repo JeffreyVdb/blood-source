@@ -190,14 +190,18 @@ pub fn storage_text(n: Names, w: Wanted) -> str {
 
 [Unit]
 Description=Check the disks of NAME
+# Every mount start checks again, including a repair after a disk was restored.
+StartLimitIntervalSec=0
 DefaultDependencies=no
 After=local-fs-pre.target
 RequiresMountsFor=BASE
 
 [Service]
 Type=oneshot
-ExecStart=:/bin/sh -ec 'test "$(/usr/bin/stat -f -c %%i BASE)" = "FILESYSTEM"'
-"#.replace("NAME", n.name).replace("FILESYSTEM", w.filesystem).replace("BASE", n.base())
+ExecStart=/usr/bin/test ! -L BASE/SIGN
+ExecStart=/usr/bin/test -f BASE/SIGN
+ExecStart=:/bin/sh -ec 'test "$(/usr/bin/cat BASE/SIGN)" = "MARKER"'
+"#.replace("NAME", n.name).replace("SIGN", SIGN_FILE).replace("MARKER", sign_text(w.storage_id).trim()).replace("BASE", n.base())
     for m in n.mounts() {
         out.push("ExecStart=/usr/bin/test ! -L ${m.disk}\nExecStart=/usr/bin/test -f ${m.disk}\n")
         if w.part("data", m.disk) is .Some(p) {

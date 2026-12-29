@@ -48,7 +48,7 @@ pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.
 pub const USUAL_NAME: str = "blood-source-runner"
 
 /// Everything that belongs to one installation has its name. What of it setup made is in the record: [[Names.mark]].
-pub struct Names { pub name: str, pub dir: str = "", pub filesystem: str = "", pub forget_data: bool = false }
+pub struct Names { pub name: str, pub dir: str = "", pub forget_data: bool = false }
 
 /// Reserved or conflicting system directories that `--data-dir` may never be or live inside.
 priv const RESERVED_DATA_DIRS: [str; 20] = [

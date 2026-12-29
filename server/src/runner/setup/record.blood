@@ -8,7 +8,7 @@ namespace bs.runner.setup
 
 @derive(std.Json, Eq, Show)
 pub struct Part {
-    /// `file`, `directory`, `data`, `group`, `account`, `subuid`, `subgid` or `table`.
+    /// `file`, `directory`, `data`, `mount`, `group`, `account`, `subuid`, `subgid` or `table`.
     pub kind: str,
     /// Its path or name.
     pub name: str,
@@ -114,7 +114,11 @@ pub fn Part.is_marked(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
             lines_of("/etc/passwd", p.name).any({ l => l.split(":").len() == 7 && l.split(":")[4] == COMMENT })
         },
         "table" => is_table_ours(table_text(p.name)),
-        "directory" => is_directory(p.name) && is_plain("${p.name}/$SIGN_FILE") && text_of("${p.name}/$SIGN_FILE").trim() == COMMENT,
+        "directory" => {
+            if !is_directory(p.name) || !is_plain("${p.name}/$SIGN_FILE") { return false }
+            let sign = text_of("${p.name}/$SIGN_FILE")
+            sign.trim() == COMMENT || sign.starts_with("$COMMENT ")
+        },
         "file" => {
             if !is_plain(p.name) { return false }
             let text = text_of(p.name)
@@ -178,7 +182,7 @@ pub fn with_parts(n: Names, w: Wanted) -> Wanted needs { bs.system.Programs, std
     let account = account_of(n)
     let range = range_of(n)
     for p in parts_of(n, w.has_ca) {
-        if !p.is_there() || p.name == n.fence_file() || p.name == n.storage_file() { continue }
+        if (n.forget_data && p.kind == "directory") || !p.is_there() || p.name == n.fence_file() || p.name == n.storage_file() { continue }
         let detail = match p.kind {
             "group" | "account" => if account is .Some(a) { if p.kind == "group" { "${a.gid}" } else { "${a.uid}:${a.gid}" } } else { continue },
             "subuid" | "subgid" => if range is .Some(r) { if r.count != RANGE { continue } else { "${r.first}:${r.count}" } } else { continue },
@@ -238,8 +242,34 @@ priv fn data_identity(path: str) -> str needs { std.sys.Fs } {
     "${st.inode}"
 }
 
-priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
-    if n.dir == "" || n.forget_data { return }
+priv fn sign_text(id: str) -> str { if id == "" { "$COMMENT\n" } else { "$COMMENT $id\n" } }
+
+/// The record may describe an upgrade interrupted on either side of the
+/// atomic sign change. Only the old sign or the planned one is valid then.
+priv fn check_storage(n: Names, w: Wanted) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let path = "${n.base()}/$SIGN_FILE"
+    if !w.is_leaving && w.is_done && (!is_plain(n.disk()) || !is_plain(n.state_disk())) { fail missing_drive(n) }
+    if is_there(path) {
+        let raw = std.os.lstat(path) ?? fail foreign(path)
+        if !is_plain(path) || std.sys.stat_uid(raw) != 0 || std.sys.stat_meta(raw).mode & 18 != 0 { fail foreign(path) }
+    }
+    if w.storage_id == "" && w.pending_id == "" {
+        if is_there(path) && text_of(path) != sign_text("") { fail missing_drive(n) }
+        return
+    }
+    if w.is_leaving && w.storage_released && !is_there(path) && !data_paths(n, w).any({ p => is_there(p) }) { return }
+    let id = if w.storage_id == "" { w.pending_id.clone() } else { w.storage_id.clone() }
+    if id.len() != 32 || !bs.runner.is_hex(id) { fail foreign(n.mark()) }
+    if w.storage_id == "" && !w.is_done && !is_there(path) && (!is_there(n.base()) || waiting_for_sign(w, n)) { return }
+    if !is_plain(path) { fail missing_drive(n) }
+    let sign = text_of(path)
+    if sign != sign_text(id) && !(w.storage_id == "" && w.is_done && sign == sign_text("")) { fail missing_drive(n) }
+}
+
+priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
+    if n.forget_data { return }
+    check_storage(n, w)?
+    if n.dir == "" && w.storage_id == "" && w.pending_id == "" { return }
     for path in [n.home(), n.state()] {
         if is_there(path) && !is_directory(path) { fail foreign(path) }
     }
@@ -252,6 +282,8 @@ priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
             continue
         }
         let current = if found { path.clone() } else { staged.clone() }
+        let raw = std.os.lstat(current) ?? fail foreign(current)
+        if std.sys.stat_uid(raw) != 0 { fail foreign(current) }
         let p = w.part("data", path) ?? fail foreign(current)
         if !found && !p.is_made && p.detail == "" && data_identity(staged) != "" {
             let st = std.sys.Fs.lstat(staged) catch { _ => fail foreign(staged) }
@@ -263,21 +295,23 @@ priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
 
 /// Nothing that setup will use may already be in a directory provided by the operator.
 /// Until the sign is in place a kill can leave only the plan and an unfinished sign.
-priv fn occupied(n: Names, first: bool) -> Vec<str> needs { std.sys.Fs } {
+priv fn occupied(n: Names, first: bool, pending: str = "") -> Vec<str> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(n.base()) ?? return [n.base()]
     let out: Vec<str> = []
     for entry in entries {
         let path = "${n.base()}/${entry.name}"
-        if !first && entry.name == staged_for(SIGN_FILE) && is_plain(path) && "$COMMENT\n".starts_with(text_of(path)) { continue }
+        if !first && entry.name == staged_for(SIGN_FILE) && is_plain(path) && sign_text(pending).starts_with(text_of(path)) { continue }
         out.push(path)
     }
     out
 }
 
-priv fn data_paths(n: Names) -> Vec<str> {
+priv fn data_paths(n: Names, w: Wanted) -> Vec<str> {
     let paths = permanent_data(n)
     paths.append_cloned([n.home(), n.state(), "${n.disk()}.new", "${n.state_disk()}.new"])
-    if n.dir != "" { paths.append_cloned(["${n.root()}.new", "${n.base()}/program.new"]) }
+    for path in [n.root(), "${n.base()}/program"] {
+        if w.part("data", path) is .Some(_) { paths.push("$path.new") }
+    }
     paths
 }
 
@@ -298,7 +332,7 @@ pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, cop
         for p in parts_of(n, w.has_ca || takes_ca) {
             if !p.is_there() { continue }
             if p.kind == "directory" && waiting_for_sign(w, n) {
-                out.append_cloned(occupied(n, false))
+                out.append_cloned(occupied(n, false, w.pending_id))
                 continue
             }
             let known = w.part(p.kind, p.name) ?? p.clone()

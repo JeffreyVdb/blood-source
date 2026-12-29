@@ -1720,7 +1720,7 @@ run_interactive() {
 # Only the record in /etc can tell us to run an installed copy elsewhere.
 # In particular, never execute a file found under a proposed --data-dir.
 runner_program() {
-    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here='' filesystem='' record
+    local name=${RUNNER_AS_NAME:-blood-source-runner} mark data part here='' storage_id='' pending='' record='' sign disk
     local -a parts
     mark=/etc/$name/setup.json
     check_path "/etc/$name"
@@ -1729,7 +1729,8 @@ runner_program() {
     if [ -f "$mark" ]; then
         record=$(head -c 65536 < "$mark")
         data=$(json_text data_dir "$record") || data=
-        filesystem=$(json_text filesystem "$record") || filesystem=
+        storage_id=$(json_text storage_id "$record") || storage_id=
+        pending=$(json_text pending_id "$record") || pending=
     fi
     data=${data:-/var/lib/$name}
     [[ $data =~ ^(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+$ ]] || die "Invalid data directory in $mark."
@@ -1737,10 +1738,23 @@ runner_program() {
     for part in "${parts[@]}"; do
         here=$here/$part
         check_path "$here"
-        if [ "$here" = "$data" ] && [ -n "$filesystem" ]; then
-            local source=$data
-            [ -d "$source" ] || source=$(dirname -- "$source")
-            [ "$(stat -f -c %i -- "$source")" = "$filesystem" ] || die "The recorded disk at $data is missing. Mount it before continuing."
+        if [ "$here" = "$data" ] && [ -n "$record" ]; then
+            sign=$data/made-by-blood-source-runner-setup
+            if [[ -n $storage_id || ( -n $pending && ( -e $sign || -L $sign || $record == *'"is_done":true'* ) ) ]]; then
+                local id=${storage_id:-$pending} missing="The recorded storage at $data is missing. Mount it before continuing."
+                [[ $id =~ ^[0-9a-f]{32}$ && ! -L $sign && -f $sign ]] || die "$missing"
+                check_path "$sign"
+                local marker
+                marker=$(< "$sign")
+                if [ "$marker" != "Made by blood-source runner setup $id" ]; then
+                    [ -z "$storage_id" ] && [ "$marker" = "Made by blood-source runner setup" ] || die "$missing"
+                fi
+            fi
+            if [[ $record == *'"is_done":true'* ]]; then
+                for disk in "$data/home.disk" "$data/state.disk"; do
+                    [ ! -L "$disk" ] && [ -f "$disk" ] || die "The recorded disk at $disk is missing. Mount it before continuing."
+                done
+            fi
         fi
     done
     printf '%s\n' "$here"

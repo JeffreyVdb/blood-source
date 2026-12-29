@@ -216,7 +216,8 @@ class Installer(accounts.Case):
         if b'\nRELEASE_KEY=""\n' in installer:
             refused = sudo("bash", script, "--runner", "--server", url, "--as-name", NAME, "--yes")
             self.assertTrue(refused.returncode and "--from-server" in refused.stderr, refused.stderr)
-        data = "/mnt/runner-store"
+        # /mnt may be reserved in fstab for an absent optional drive.
+        data = "/srv/runner-store"
         self.assertFalse(os.path.lexists(data))
         args = ["sudo", "-n", "bash", str(script), "--runner", "--from-server", "--server", url, "--data-dir", data,
                 "--as-name", NAME, "--yes", "--no-wait", *Machine.options, "--code-file", "-"]
@@ -405,6 +406,15 @@ class Machine(unittest.TestCase):
         if said.returncode:
             raise AssertionError(said.stderr)
 
+    def cut_setup(self, setup, point):
+        trial = self.directory / "setup_trial"
+        if not trial.exists():
+            shutil.copyfile(os.environ.get("BLOOD_SOURCE_TEST_PROGRAMS", ROOT / "build/helpers/test_programs"), trial)
+            trial.chmod(0o755)
+        said = sudo("env", f"BS_TEST_STEP={point}", trial, "runner", *setup, "--yes", "--as-name", NAME)
+        self.assertIn(f"Reached: {point}", said.stderr.splitlines(), said.stderr)
+        self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
+
     def interrupted(self, event, *words):
         """Kill the command after the server changes its records, before it sends its reply."""
         server = self.server
@@ -542,8 +552,14 @@ class Installed(Machine):
         sudo("chown", f"{NAME}:{NAME}", home, state, check=True)
         sudo("chmod", "700", home, state, check=True)
 
+        # Leave the old sign, then the new one, with only the intent in /etc.
+        for point in ("record", "storage signed"):
+            self.cut_setup(["setup", "--no-wait"], point)
         runner("setup", "--yes", "--no-wait", check=True)
         current = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertRegex(current["storage_id"], "^[a-f0-9]{32}$")
+        sign = sudo("cat", f"{BASE}/made-by-blood-source-runner-setup", check=True).stdout
+        self.assertEqual(sign, f"Made by blood-source runner setup {current['storage_id']}\n")
         self.assertEqual((current["version"], current["uuid"]), (2, self.server.runners[registration]["uuid"]))
         self.assertEqual(list(self.server.runners), [registration])
         self.assertEqual(sudo("stat", "-c%i", f"{state}/runner/boot", check=True).stdout, boot)
@@ -749,14 +765,24 @@ class DataDirectory(Machine):
             self.assertIn(why, said.stderr)
             self.assertEqual(left(), [])
 
-    def cut_setup(self, setup, point):
-        trial = self.directory / "setup_trial"
-        if not trial.exists():
-            shutil.copyfile(os.environ.get("BLOOD_SOURCE_TEST_PROGRAMS", ROOT / "build/helpers/test_programs"), trial)
-            trial.chmod(0o755)
-        said = sudo("env", f"BS_TEST_STEP={point}", trial, "runner", *setup, "--yes", "--as-name", NAME)
-        self.assertIn(f"Reached: {point}", said.stderr.splitlines(), said.stderr)
-        self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
+    def test_skipped_mount(self):
+        # A parent drop-in applies to a whole family of mounts. A skipped start
+        # returns zero and the unit is gone by the time setup reports the error.
+        parent = Path(sudo("mktemp", "-d", "/srv/bsciXXXXXX", check=True).stdout.strip())
+        self.addCleanup(sudo, "rmdir", parent, check=True)
+        drop = Path(f"/run/systemd/system/srv-{parent.name}-.mount.d")
+        sudo("mkdir", drop, check=True)
+        self.addCleanup(sudo, "systemctl", "daemon-reload", check=True)
+        self.addCleanup(sudo, "rmdir", drop, check=True)
+        condition = f"ConditionPathExists={parent}/absent"
+        command(["sudo", "-n", "tee", drop / "condition.conf"], input=f"[Unit]\n{condition}\n", text=True, check=True, stdout=subprocess.DEVNULL)
+        self.addCleanup(sudo, "unlink", drop / "condition.conf", check=True)
+        self.addCleanup(self.clear)
+        refused = runner("setup", "--server", self.server.url, *self.options, "--data-dir", parent / "runner", "--yes", "--no-wait")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(condition, refused.stderr)
+        self.assertEqual(left(), [])
+        sudo("test", "!", "-e", parent / "runner", check=True)
 
     def test_custom_directory(self):
         # A separate disk in a part of the host that must remain invisible to the service.
@@ -828,8 +854,10 @@ class DataDirectory(Machine):
         finally:
             sudo("mv", "-T", saved, program, check=True)
         sudo("systemctl", "stop", NAME, f"{NAME}-jobs", f"{NAME}-fence", *units, check=True)
-        sudo("umount", drive, check=True)
-        try:
+        sudo("systemctl", "stop", f"{TABLE}.slice", check=True)
+        record = sudo("cat", mark, check=True).stdout
+
+        def missing():
             self.assertNotEqual(sudo("systemctl", "start", NAME).returncode, 0)
             for name in (NAME, f"{NAME}-fence", *units):
                 self.assertNotEqual(sudo("systemctl", "is-active", name).returncode, 0, name)
@@ -837,13 +865,36 @@ class DataDirectory(Machine):
                 refused = runner(action, "--yes")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn("missing", refused.stderr)
-            self.assertEqual(sudo("ls", "-A", drive, check=True).stdout, "")
-            sudo("test", "-f", mark, check=True)
+            self.assertEqual(sudo("cat", mark, check=True).stdout, record)
+
+        sudo("umount", drive, check=True)
+        missing()
+        self.assertEqual(sudo("ls", "-A", drive, check=True).stdout, "")
+        # A block copy retains the runner's files even when the device and UUID change.
+        copy = self.directory / "copy.ext4"
+        command(["cp", "--sparse=always", disk, copy], check=True)
+        command(["tune2fs", "-U", "random", copy], check=True, stdout=subprocess.DEVNULL)
+        sudo("mount", "-o", "loop", copy, drive, check=True)
+        sign = data / "made-by-blood-source-runner-setup"
+        saved = data / "original"
+        sudo("mv", sign, saved, check=True)
+        try:
+            missing()
+            other = json.loads(record)["storage_id"].translate(str.maketrans("0123456789abcdef", "123456789abcdef0"))
+            command(["sudo", "-n", "tee", sign], input=f"Made by blood-source runner setup {other}\n", text=True, check=True, stdout=subprocess.DEVNULL)
+            missing()
         finally:
-            sudo(*mount, check=True)
-        runner("remove", "--yes", check=True)
+            sudo("mv", "-T", saved, sign, check=True)
+        extra = data / "other"
+        sudo("touch", extra, check=True)
+        self.addCleanup(sudo, "unlink", extra, check=True)
+        sudo("systemctl", "start", NAME, check=True)
+        runner("setup", "--yes", "--no-wait", check=True)
+        removed = runner("remove", "--yes", check=True)
+        self.assertIn(str(extra), removed.stderr)
+        self.assertIn(str(sentinel), removed.stderr)
         self.assertEqual((left(), self.server.runners), ([], {}))
-        self.assertEqual(sudo("ls", "-A", data, check=True).stdout.splitlines(), ["keep"])
+        self.assertEqual(sudo("ls", "-A", data, check=True).stdout.splitlines(), ["keep", "other"])
         self.assertEqual(sudo("stat", "-c%i %a %u %g", data, check=True).stdout, before)
         sudo("cmp", "/etc/os-release", sentinel, check=True)
 

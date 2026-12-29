@@ -248,10 +248,17 @@ priv fn local_disk(path: str, mounts: str, executable: bool) fails { Trouble } {
     }
 }
 
-priv fn filesystem_of(path: str) -> str needs { bs.system.Programs } fails { Trouble } {
-    let id = call("Cannot identify the file system at $path", ["/usr/bin/stat", "-f", "-c", "%i", path.clone()])?.trim().clone()
-    if id == "" || id == "0" { fail Trouble { what: "No file system ID at $path" } }
-    id
+/// A configured but absent disk would hide everything made in its place.
+priv fn require_mounts(n: Names, mounts: str) needs { std.sys.Fs } fails { Trouble } {
+    for line in text_of("/etc/fstab").split("\n") {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 3 || fields[0].starts_with("#") { continue }
+        let at = fields[1].clone()
+        if at != n.base() && !n.base().starts_with("$at/") { continue }
+        if !mounts.contains(" $at ") {
+            fail Trouble { what: "The disk for $at in /etc/fstab is missing", next: "Mount $at before setup or choose a directory on a mounted disk. Nothing was changed." }
+        }
+    }
 }
 
 priv fn separate_directory(n: Names) needs { std.sys.Fs, std.os.Libc } fails { Trouble } {
@@ -292,10 +299,8 @@ priv fn check_lost_record(n: Names) needs { std.sys.Fs } fails { Trouble } {
     }
 }
 
-/// The fence runs in a private mount namespace where systemd itself sets
-/// nosuid. Check execution flags on the host before entering that namespace.
 @derive(Copy, Eq)
-pub enum HostUse { Inspect, Setup, Fence, Forget }
+pub enum HostUse { Inspect, Setup, Forget }
 
 /// Read the host path only from the record in /etc or an explicit first setup.
 /// Never look through a component before checking it, even on repair or removal.
@@ -322,7 +327,7 @@ pub fn host_names(n: Names, use_for: HostUse = .Inspect, requested: Option<str> 
         fail Trouble { what: "${n.mark()} does not identify this data directory", next: "Restore the original record before continuing." }
     }
     if use_for == .Forget {
-        if !(old is .Some(w) && w.version == VERSION && w.part("directory", host.base()) is .Some(_)) {
+        if !(old is .Some(w) && (w.version == 1 || w.version == VERSION && (w.forget_data || w.part("directory", host.base()) is .Some(_)))) {
             fail Trouble { what: "--forget-data needs an intact setup record" }
         }
         host.forget_data = true
@@ -330,7 +335,8 @@ pub fn host_names(n: Names, use_for: HostUse = .Inspect, requested: Option<str> 
     }
     if old is .Some(w) && w.forget_data { fail Trouble { what: "Finish removal with --forget-data. The data at ${host.base()} will stay." } }
     let at = "/"
-    let mounts = text_of("/proc/self/mounts")
+    let fresh = use_for == .Setup && old is .None && host.dir != ""
+    let mounts = if use_for == .Setup { text_of("/proc/self/mounts") } else { "" }
     require_parent(at, false)?
     for part in host.base().split("/") {
         if part == "" { continue }
@@ -338,7 +344,7 @@ pub fn host_names(n: Names, use_for: HostUse = .Inspect, requested: Option<str> 
             fail Trouble { what: "--data-dir is inside another runner at $at", next: "Choose a separate directory for each runner." }
         }
         at = std.path.join(at, part)
-        local_disk(at, mounts, use_for != .Fence && at == host.base())?
+        if fresh { local_disk(at, mounts, at == host.base())? }
         if (try require_parent(at, at == host.base())) is .Err(t) {
             if old is .Some(_) && !is_there(at) { fail missing_drive(host) }
             fail t
@@ -346,19 +352,16 @@ pub fn host_names(n: Names, use_for: HostUse = .Inspect, requested: Option<str> 
     }
     let exists = is_there(host.base())
     if use_for == .Setup {
+        require_mounts(host, mounts)?
         separate_directory(host)?
-        if old is .None && host.dir != "" && exists && !occupied(host, true).is_empty() {
+        if fresh && exists && !occupied(host, true).is_empty() {
             fail Trouble { what: "--data-dir ${host.base()} must be empty for a new runner", next: "Choose an empty directory or a new one." }
         }
     }
-    local_disk("${host.base()}/program", mounts, use_for != .Fence)?
-    let source = if exists { host.base() } else { parent_dir(host.base()) }
-    host.filesystem = filesystem_of(source)?
     if old is .Some(w) {
-        if w.filesystem != "" && host.filesystem != w.filesystem { fail missing_drive(host) }
-        if !w.is_leaving && w.is_done && (!exists || !is_plain(host.disk()) || !is_plain(host.state_disk())) { fail missing_drive(host) }
-        if given != "" && !w.is_leaving && w.part("directory", host.base()) is .Some(p) && p.is_made && !is_plain("${host.base()}/$SIGN_FILE") { fail missing_drive(host) }
         check_data(host, w)?
+    } else if exists && is_plain("${host.base()}/$SIGN_FILE") && text_of("${host.base()}/$SIGN_FILE").starts_with("$COMMENT ") {
+        fail Trouble { what: "Restore ${host.mark()} to identify the storage at ${host.base()}. Nothing was changed." }
     }
     host
 }
