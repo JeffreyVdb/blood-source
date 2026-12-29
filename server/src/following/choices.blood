@@ -38,10 +38,17 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
             }
             if watch is .Some(mode) {
                 if mode != "all" && mode != "participating" && mode != "none" { fail bs.work.Failure.Bad(.BadOperation) }
-                let _ = bs.work.run(sql"INSERT INTO watches (repository_id, account_id, mode, since_event, created_at)
-                    VALUES ($repository, $me, $mode, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
-                    ON CONFLICT (repository_id, account_id) DO UPDATE SET mode = excluded.mode, since_event = excluded.since_event, created_at = excluded.created_at
-                    WHERE watches.mode <> excluded.mode")?
+                if mode == "participating" {
+                    // Once earlier events have gone by, the absence of a watch means the same thing.
+                    let _ = bs.work.run(sql"UPDATE watches SET mode = 'participating', since_event = (SELECT coalesce(max(id), 0) FROM events)
+                        WHERE repository_id = $repository AND account_id = $me AND mode <> 'participating'")?
+                    let _ = bs.work.run(sql"DELETE FROM watches WHERE repository_id = $repository AND account_id = $me AND ${spent_reset()}")?
+                } else {
+                    let _ = bs.work.run(sql"INSERT INTO watches (repository_id, account_id, mode, since_event, created_at)
+                        VALUES ($repository, $me, $mode, (SELECT coalesce(max(id), 0) FROM events), ${bs.db.now()})
+                        ON CONFLICT (repository_id, account_id) DO UPDATE SET mode = excluded.mode, since_event = excluded.since_event, created_at = excluded.created_at
+                        WHERE watches.mode <> excluded.mode")?
+                }
             }
             check_room(me)?
         } })?
@@ -83,6 +90,11 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
             was.subscribed != yes
         } })?
     }
+}
+
+priv fn spent_reset() -> sql.Query {
+    sql"mode = 'participating' AND since_event <= (SELECT position FROM event_consumers WHERE name = 'following')
+        AND NOT EXISTS (SELECT 1 FROM notice_work j WHERE j.repository_id = watches.repository_id AND j.attempts < 4 AND j.event_id <= watches.since_event)"
 }
 
 priv fn check_room(me: i64) needs { sql.Db } fails { bs.work.Failure } {

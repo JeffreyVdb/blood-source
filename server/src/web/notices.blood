@@ -61,8 +61,10 @@ priv fn values(call: httpd.Call, key: str) -> Vec<str> {
 
 priv fn filter_of(call: httpd.Call, id: u32, repository: Option<i64>) -> bs.following.Filter fails { bs.web.Refusal } {
     if id == ONE || id == CHANGE { return bs.following.Filter { thread: .Some(bs.web.number(call, "id")?) } }
-    let states = values(call, "status-types")
-    if states.is_empty() && !bs.web.flag(call, "all", false) {
+    let given = values(call, "status-types")
+    let specified = !given.is_empty()
+    let states: Vec<str> = [word.clone() for word in given if word == "read" || word == "unread" || word == "pinned"]
+    if !specified && !bs.web.flag(call, "all", false) {
         states.push("unread")
         if id == LIST || id == HERE { states.push("pinned") }
     }
@@ -75,13 +77,14 @@ priv fn filter_of(call: httpd.Call, id: u32, repository: Option<i64>) -> bs.foll
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    bs.web.say_for_whom(mut call)
     let (who, repository): (bs.access.Subject, Option<i64>) = if id == HERE || id == MARK_HERE {
         let at = bs.web.repository_at(call, .SeeRepository)?
         (at.who, .Some(at.it.id))
     } else { (bs.web.who_asks(call)?.subject(), .None) }
     let site = bs.web.site_url(call)
     let writing = id == CHANGE || id == MARK || id == MARK_HERE
-    let _ = call.set_header("Cache-Control", "private, no-cache")
     if writing {
         let f = filter_of(call, id, repository)?
         let total = bs.web.from_work(try bs.following.Inbox.mark(who, f, call.query("to-status") ?? "read"))?

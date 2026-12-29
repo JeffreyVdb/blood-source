@@ -102,8 +102,14 @@ priv fn mark_in(who: bs.access.Subject, f: Filter, state: str) -> i64 needs { sq
         "pinned" => sql"unread = 0, pinned = 1",
         _ => fail bs.work.Failure.Bad(.BadOperation),
     }
-    let marked = bs.work.run(sql"UPDATE notifications SET $change WHERE id IN (SELECT n.id $q)")?
-    if marked == 0 && f.thread is .Some(_) { fail bs.work.Failure.NotFound }
+    let different = match state {
+        "read" => if f.thread is .Some(_) { sql"n.unread = 1 OR n.pinned = 1" } else { sql"n.unread = 1" },
+        "unread" => sql"n.unread = 0",
+        "pinned" => sql"n.unread = 1 OR n.pinned = 0",
+        _ => fail bs.work.Failure.Bad(.BadOperation),
+    }
+    let marked = bs.work.run(sql"UPDATE notifications SET $change WHERE id IN (SELECT n.id $q AND ($different))")?
+    if marked == 0 && f.thread is .Some(_) && bs.work.number(sql"SELECT count(*) $q")? == 0 { fail bs.work.Failure.NotFound }
     let me = bs.work.doer(who)?
     if state == "pinned" && bs.work.number(sql"SELECT count(*) FROM notifications WHERE account_id = $me AND pinned = 1")? > 100 {
         fail bs.work.Failure.Bad(.TooMany { what: .PinnedNotifications, most: 100 })

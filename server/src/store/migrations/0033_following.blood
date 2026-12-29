@@ -45,6 +45,7 @@ CREATE TABLE watches (
     PRIMARY KEY (repository_id, account_id)
 ) STRICT;
 CREATE INDEX watches_by_person ON watches (account_id, mode, repository_id);
+CREATE INDEX pending_resets ON watches (since_event) WHERE mode = 'participating';
 CREATE INDEX watching_all ON watches (repository_id, account_id) WHERE mode = 'all';
 
 CREATE TABLE subscriptions (
@@ -138,22 +139,32 @@ CREATE TRIGGER count_old_stars AFTER DELETE ON stars BEGIN
     UPDATE following_size SET stars = stars - 1 WHERE id = 1;
 END;
 
-CREATE TRIGGER count_new_watches AFTER INSERT ON watches BEGIN
+CREATE TRIGGER count_changed_watches AFTER UPDATE OF mode ON watches WHEN (old.mode = 'all') <> (new.mode = 'all') BEGIN
+    INSERT INTO following_totals (account_id, watches) VALUES (new.account_id, (new.mode = 'all') - (old.mode = 'all'))
+        ON CONFLICT (account_id) DO UPDATE SET watches = watches + excluded.watches;
+    UPDATE following_size SET watches = watches + (new.mode = 'all') - (old.mode = 'all') WHERE id = 1;
+END;
+CREATE TRIGGER count_new_watches AFTER INSERT ON watches WHEN new.mode = 'all' BEGIN
     INSERT INTO following_totals (account_id, watches) VALUES (new.account_id, 1)
         ON CONFLICT (account_id) DO UPDATE SET watches = watches + 1;
     UPDATE following_size SET watches = watches + 1 WHERE id = 1;
 END;
-CREATE TRIGGER count_old_watches AFTER DELETE ON watches BEGIN
+CREATE TRIGGER count_old_watches AFTER DELETE ON watches WHEN old.mode = 'all' BEGIN
     UPDATE following_totals SET watches = watches - 1 WHERE account_id = old.account_id;
     UPDATE following_size SET watches = watches - 1 WHERE id = 1;
 END;
 
-CREATE TRIGGER count_new_subscriptions AFTER INSERT ON subscriptions BEGIN
+CREATE TRIGGER count_changed_subscriptions AFTER UPDATE OF reason ON subscriptions WHEN (old.reason <> 'ignored') <> (new.reason <> 'ignored') BEGIN
+    INSERT INTO following_totals (account_id, subscriptions) VALUES (new.account_id, (new.reason <> 'ignored') - (old.reason <> 'ignored'))
+        ON CONFLICT (account_id) DO UPDATE SET subscriptions = subscriptions + excluded.subscriptions;
+    UPDATE following_size SET subscriptions = subscriptions + (new.reason <> 'ignored') - (old.reason <> 'ignored') WHERE id = 1;
+END;
+CREATE TRIGGER count_new_subscriptions AFTER INSERT ON subscriptions WHEN new.reason <> 'ignored' BEGIN
     INSERT INTO following_totals (account_id, subscriptions) VALUES (new.account_id, 1)
         ON CONFLICT (account_id) DO UPDATE SET subscriptions = subscriptions + 1;
     UPDATE following_size SET subscriptions = subscriptions + 1 WHERE id = 1;
 END;
-CREATE TRIGGER count_old_subscriptions AFTER DELETE ON subscriptions BEGIN
+CREATE TRIGGER count_old_subscriptions AFTER DELETE ON subscriptions WHEN old.reason <> 'ignored' BEGIN
     UPDATE following_totals SET subscriptions = subscriptions - 1 WHERE account_id = old.account_id;
     UPDATE following_size SET subscriptions = subscriptions - 1 WHERE id = 1;
 END;

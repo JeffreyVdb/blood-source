@@ -39,12 +39,17 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 @derive(std.Json)
+priv struct Subscription { subscribed: Option<bool>, ignored: Option<bool> }
+
+@derive(std.Json)
 priv struct Change { starred: Option<bool>, watch: Option<str> }
 
 @derive(std.Json)
 priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, created_at: str, url: str, repository_url: str }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    bs.web.say_for_whom(mut call)
     if id <= THEIR_WATCHES {
         let who = bs.web.who_asks(call)?.subject()
         let person = if id == MINE || id == WATCHED {
@@ -65,7 +70,13 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let found = bs.web.from_work(try bs.following.Following.people(who, r, which, page))?
             bs.web.set_page_headers(mut call, page, found.total)
             let users: Vec<bs.web.UserShape> = []
-            for account in found.items { users.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, account)?, "", bs.web.site_url(call))) }
+            for account in found.items {
+                match try bs.accounts.Accounts.get(.Stranger, account) {
+                    .Ok(a) => users.push(bs.web.user_shape(a, "", bs.web.site_url(call))),
+                    .Err(.NotFound) => (),
+                    .Err(e) => fail e,
+                }
+            }
             bs.web.reply_json(mut call, 200, users)?
         },
         STAR | UNSTAR | STOP => {
@@ -87,7 +98,14 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         _ => {
             if id == START || id == CHANGE {
-                let change = if id == START { Change { starred: .None, watch: .Some("all") } } else {
+                let change = if id == START {
+                    let bytes = call.read_all(65536)?
+                    let mode = if bytes.len() == 0 { "all" } else {
+                        let given = bs.web.decode_json<Subscription>(move bytes)?
+                        if given.ignored == .Some(true) { "none" } else if given.subscribed == .Some(false) { "participating" } else { "all" }
+                    }
+                    Change { starred: .None, watch: .Some(mode) }
+                } else {
                     let _ = at.signed_in()?
                     bs.web.read_json<Change>(mut call)?
                 }
@@ -99,8 +117,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
                 return bs.web.reply_nothing(mut call)?
             }
             if id == STATE || id == CHANGE { return bs.web.reply_json(mut call, 200, s)? }
-            if s.watch != "all" { fail bs.web.missing() }
-            bs.web.reply_json(mut call, 200, Watch { subscribed: true, ignored: false, reason: .None, created_at: bs.web.time_text(s.created_at),
+            if id == WATCH && s.watch == "participating" { fail bs.web.missing() }
+            bs.web.reply_json(mut call, 200, Watch { subscribed: s.watch == "all", ignored: s.watch == "none", reason: .None, created_at: bs.web.time_text(s.created_at),
                 url: "$api/subscription", repository_url: api })?
         },
     }

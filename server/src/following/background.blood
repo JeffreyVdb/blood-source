@@ -247,6 +247,7 @@ priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure 
 /// Old notices are disposable. Neither removal nor a change of state makes another event.
 pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let gone: i64 = 0
+    gone += bs.db.run(sql"DELETE FROM watches WHERE rowid IN (SELECT rowid FROM watches WHERE ${spent_reset()} LIMIT 1000)")?
     let periods: Vec<(i64, i64)> = [(0, 30 * bs.db.DAY), (1, 180 * bs.db.DAY)]
     for (unread, grace) in periods {
         let before = bs.db.aged(grace)? - grace

@@ -58,7 +58,9 @@ class Following(unittest.TestCase):
 
     def test_follow(self):
         self.w.create("tool", private=False)
-        self.ask("ada", "PUT", f"{REPO}/subscription", want=200)
+        watch = f"{REPO}/subscription"
+        self.assertFalse(self.ask("ada", "PUT", watch, {"subscribed": False})["subscribed"])
+        self.assertTrue(self.ask("ada", "PUT", watch, {"subscribed": True})["subscribed"])
         self.ask("bob", "POST", f"{REPO}/issues", {"title": "Door", "body": "Hello @carol"})
         self.caught_up()
         why = {who: self.ask(who, "GET", ONE + "/subscriptions/check")["reason"] for who in ("ada", "bob", "carol")}
@@ -128,6 +130,22 @@ class Following(unittest.TestCase):
         self.assertEqual([one["name"] for one in self.ask("carol", "GET", "user/subscriptions")], ["tool"])
         self.assertEqual(self.ask("ada", "GET", REPO + "/stargazers"), [])
         self.assertEqual(self.ask("ada", "GET", "users/carol/starred"), [])
+
+    def test_opt_out_at_capacity(self):
+        self.w.create("tool", private=False)
+        self.ask("bob", "POST", REPO + "/issues", {"title": "Door"})
+        self.caught_up()
+        self.w.server.stop()
+        with closing(sqlite3.connect(self.w.data / "blood-source.db")) as db, db:
+            db.execute("INSERT INTO following_totals(account_id, watches, subscriptions) SELECT id, 10000, 10000 FROM accounts WHERE name='carol'")
+            db.execute("UPDATE following_size SET watches=10000000, subscriptions=10000000")
+        self.w.start()
+        self.ask("carol", "DELETE", ONE + "/subscriptions/carol", want=200)
+        self.assertEqual(self.ask("carol", "GET", ONE + "/subscriptions/check")["reason"], "left")
+        self.ask("carol", "PUT", REPO + "/subscription", {"ignored": True})
+        self.assertTrue(self.ask("carol", "GET", REPO + "/subscription")["ignored"])
+        self.ask("carol", "DELETE", REPO + "/subscription", want=204)
+        self.assertFalse(self.w.query("SELECT 1 FROM watches"))
 
     def test_delivery_continues(self):
         repo = self.w.create("tool", private=False)["id"]
