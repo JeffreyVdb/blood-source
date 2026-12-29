@@ -28,13 +28,40 @@ CREATE TRIGGER resume_release_news AFTER UPDATE OF has_releases ON repository_se
         ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
 END;
 
+-- Keep the public count used for sorting. As for lists, a disabled person hides the agent's stars too.
+CREATE VIEW public_stars_by AS SELECT a.id FROM accounts a
+    WHERE a.id > 0 AND a.kind <> 'organisation' AND a.is_private = 0 AND a.deleted_at IS NULL AND a.disabled_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL));
+CREATE TABLE star_counts (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    total INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE stars (
+    counted INTEGER NOT NULL DEFAULT 0,
     repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
     account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (repository_id, account_id)
 ) STRICT;
 CREATE INDEX stars_by_person ON stars (account_id, repository_id);
+
+CREATE TRIGGER show_new_star AFTER INSERT ON stars WHEN EXISTS (SELECT 1 FROM public_stars_by WHERE id = new.account_id) BEGIN
+    UPDATE stars SET counted = 1 WHERE repository_id = new.repository_id AND account_id = new.account_id;
+END;
+CREATE TRIGGER show_changed_stars AFTER UPDATE OF is_private, deleted_at, disabled_at, owner_id ON accounts
+WHEN old.is_private <> new.is_private OR old.deleted_at IS NOT new.deleted_at OR old.disabled_at IS NOT new.disabled_at OR old.owner_id IS NOT new.owner_id BEGIN
+    UPDATE stars SET counted = EXISTS (SELECT 1 FROM public_stars_by WHERE id = stars.account_id)
+        WHERE account_id IN (SELECT new.id UNION ALL SELECT id FROM accounts WHERE owner_id = new.id)
+        AND counted <> EXISTS (SELECT 1 FROM public_stars_by WHERE id = stars.account_id);
+END;
+CREATE TRIGGER count_changed_star AFTER UPDATE OF counted ON stars WHEN old.counted <> new.counted BEGIN
+    INSERT INTO star_counts (repository_id, total) VALUES (new.repository_id, new.counted - old.counted)
+        ON CONFLICT (repository_id) DO UPDATE SET total = total + excluded.total;
+END;
+CREATE TRIGGER hide_old_star AFTER DELETE ON stars WHEN old.counted = 1 BEGIN
+    UPDATE star_counts SET total = total - 1 WHERE repository_id = old.repository_id;
+END;
 
 CREATE TABLE watches (
     repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,

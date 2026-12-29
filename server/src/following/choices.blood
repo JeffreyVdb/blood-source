@@ -160,4 +160,7 @@ priv fn visible(repository: sql.Query, stars: bool) -> sql.Query {
     sql"FROM $table x JOIN accounts a ON a.id = x.account_id WHERE x.repository_id = $repository AND $chosen AND a.is_private = 0 AND ${bs.accounts.acting()}"
 }
 
-pub fn count_for(repository: sql.Query, stars: bool) -> sql.Query { sql"(SELECT count(*) ${visible(repository, stars)})" }
+pub fn count_for(repository: sql.Query, stars: bool) -> sql.Query {
+    if stars { sql"coalesce((SELECT total FROM star_counts WHERE repository_id = $repository), 0)" }
+    else { sql"(SELECT count(*) ${visible(repository, false)})" }
+}

@@ -121,6 +121,8 @@ class Following(unittest.TestCase):
         self.w.create("tool", private=False)
         self.ask("carol", "PUT", "user/starred/bob/tool", want=204)
         self.ask("carol", "PUT", REPO + "/subscription")
+        self.assertEqual(self.ask("ada", "GET", "users/carol")["starred_repos_count"], 1)
+        self.assertEqual(self.ask("ada", "GET", REPO)["stars_count"], 1)
 
         def page(who, tab):
             _, text, _ = self.w.raw("GET", "/api/blood-source/v1/page/carol?tab=" + tab, Authorization="token " + self.w.tokens[who])
@@ -136,6 +138,7 @@ class Following(unittest.TestCase):
         self.assertEqual(page("carol", "stars"), ("stars", ["tool"]))
         self.assertEqual([one["name"] for one in self.ask("carol", "GET", "user/subscriptions")], ["tool"])
         self.assertEqual(self.ask("ada", "GET", REPO + "/stargazers"), [])
+        self.assertEqual(self.ask("ada", "GET", REPO)["stars_count"], 0)
         self.assertEqual(self.ask("ada", "GET", "users/carol/starred"), [])
 
     def test_opt_out_at_capacity(self):

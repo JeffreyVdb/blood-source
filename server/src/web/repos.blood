@@ -88,7 +88,11 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
     }
     let at = bs.web.repository_at(call, action)?
     match id {
-        GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
+        GET => {
+            let _ = call.set_header("Cache-Control", "private, no-cache")
+            bs.web.say_for_whom(mut call)
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?
+        },
         CHANGE => {
             let e = bs.web.read_json<Edited>(mut call)?
             let change = bs.repositories.Change { settings: read_settings(e)?, has_code: e.has_code, has_actions: e.has_actions, wiki_branch: or_usual(e.wiki_branch, ""), ..read_change(e)? }
