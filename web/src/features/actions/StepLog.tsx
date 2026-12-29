@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import * as t from '#texts/actions-log';
 
 import { clockTime } from '../../app/language';
@@ -106,7 +106,7 @@ function Rows(props: Parameters<typeof StepLog>[0]) {
     () => rows().length,
     (length) => {
       all.style.setProperty('height', `${length * LINE}px`);
-      look();
+      untrack(look);
     },
   );
   createEffect(
@@ -117,17 +117,15 @@ function Rows(props: Parameters<typeof StepLog>[0]) {
     () => {
       const { first, last } = range();
       const now = rows();
-      return last > first && first < now.length
-        ? { from: now.lineAt(first), to: now.lineAt(Math.min(last, now.length) - 1) + 1 }
-        : undefined;
+      return last > first && first < now.length ? { now, first, last } : undefined;
     },
     (wanted) => {
       // Between them can be a long group that is folded. Nobody sees its lines.
       if (!wanted) return;
-      const now = rows();
-      let from = wanted.from;
+      const { now, first, last } = wanted;
+      let from = now.lineAt(first);
       let before = from;
-      for (let row = (now.rowOf(from) ?? 0) + 1; row < range().last && row < now.length; row += 1) {
+      for (let row = first + 1; row < last && row < now.length; row += 1) {
         const line = now.lineAt(row);
         if (line !== before + 1) {
           props.log.need({ from, to: before + 1 });

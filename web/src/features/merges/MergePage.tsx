@@ -26,6 +26,7 @@ import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
 import { mergeAddress } from './addresses';
 import { useAskingAgain } from './ask-again';
+import { MergeChecks } from './Checks';
 import { GiveReview } from './GiveReview';
 import { createHere, waitingIn } from './here';
 import { MergeBox } from './MergeBox';
@@ -134,31 +135,14 @@ function Merge(props: { data: MergeData }) {
     <>
       <MergeHead repo={repo()} merge={merge()} whole={props.data} />
       <div class="issue-page">
-        <aside class="issue-beside" aria-label={t.facts}>
-          <Reviewers data={props.data} />
-          <Facts
-            repo={repo()}
-            of={merge()}
-            may={may().manage}
-            open={merge().state === 'open'}
-            onChange={changeFact}
-            list="pulls"
-          />
-          <Dependencies
-            repo={repo()}
-            number={merge().number}
-            links={props.data.links}
-            may={may().manage}
-          />
-          <TimeSpent
-            repo={repo()}
-            number={merge().number}
-            time={props.data.time}
-            manage={may().manage}
-          />
-          <IssueNotices repo={repo()} number={merge().number} after={props.data} />
-        </aside>
         <div class="issue-main">
+          <div class="merge-overview">
+            <MergeChecks data={props.data} />
+            <a href="#merge-details">
+              {t.details}
+              <Icon name="down" />
+            </a>
+          </div>
           <Show when={props.data.talks.pending_review}>
             <div class="notice wait merge-notice">
               <Icon name="wait" />
@@ -241,6 +225,30 @@ function Merge(props: { data: MergeData }) {
             </CommentForm>
           </Show>
         </div>
+        <aside class="issue-beside" id="merge-details" tabindex="-1" aria-label={t.facts}>
+          <Reviewers data={props.data} />
+          <Facts
+            repo={repo()}
+            of={merge()}
+            may={may().manage}
+            open={merge().state === 'open'}
+            onChange={changeFact}
+            list="pulls"
+          />
+          <Dependencies
+            repo={repo()}
+            number={merge().number}
+            links={props.data.links}
+            may={may().manage}
+          />
+          <TimeSpent
+            repo={repo()}
+            number={merge().number}
+            time={props.data.time}
+            manage={may().manage}
+          />
+          <IssueNotices repo={repo()} number={merge().number} after={props.data} />
+        </aside>
       </div>
       <Show when={isReviewing()}>
         <GiveReview here={here} onClose={() => setReviewing(false)} />

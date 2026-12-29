@@ -203,18 +203,24 @@
 
 @media (max-width: 640px) {
   .file-head {
-    padding-inline-start: var(--s4);
+    padding-block: 0;
+    gap: var(--s1);
   }
-  .file-tools {
-    flex: 1 0 100%;
-    margin-inline: calc(-1 * var(--s3)) calc(-1 * var(--s1));
+  .file-facts {
+    gap: 2px var(--s2);
   }
-  .file-tools > .icon-button:first-of-type {
-    margin-inline-start: auto;
+  .file-sheet > .last-commit {
+    min-height: 44px;
+    padding-block: var(--s1);
+    flex-wrap: nowrap;
+    font-size: var(--t-small);
   }
-  .tool {
-    gap: 4px;
-    padding: 0 6px;
+  .file-sheet .last-subject {
+    order: 0;
+    flex: 1;
+  }
+  .file-sheet .author {
+    max-width: 35%;
   }
 }
 /* In a language from right to left: names and what a file is keep their own order. */

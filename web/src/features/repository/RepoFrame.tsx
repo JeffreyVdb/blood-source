@@ -9,6 +9,7 @@ import { Extra } from '../../app/Extra';
 import { RepoContext } from '../../app/repo';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
+import { isPhone } from '../../design/media';
 import { Tabs, type Tab } from '../../design/Tabs';
 
 const GoToFile = lazy(() => import('./GoToFile'));
@@ -166,6 +167,13 @@ export default function RepoFrame(props: RouteSectionProps) {
         current: rest.startsWith('/settings'),
         keys: 'g s',
       });
+    }
+    if (isPhone()) {
+      const first = ['folder', 'pull', 'run', 'issue'];
+      const rank = (tab: Tab) => first.indexOf(tab.icon ?? '');
+      return list.toSorted(
+        (a, b) => (rank(a) < 0 ? first.length : rank(a)) - (rank(b) < 0 ? first.length : rank(b)),
+      );
     }
     return list;
   });

@@ -40,7 +40,7 @@ typography:
     fontWeight: 450
     lineHeight: 1.5
   code:
-    fontFamily: "Commit Mono, ui-monospace, SF Mono, Menlo, Consolas, monospace"
+    fontFamily: "Ubuntu Sans Mono, ui-monospace, SF Mono, Menlo, Consolas, monospace"
     fontWeight: 400
 ---
 
@@ -159,9 +159,9 @@ Names, operators and brackets stay plain Clot. Weight tells keywords and functio
 
 **Display Font:** Bagel Fat One, a fat rounded face whose strokes swell and end like vessels.
 **Body Font:** Hanken Grotesk, plain and sturdy.
-**Code Font:** Commit Mono, for hashes, code, paths and commands.
+**Code Font:** Ubuntu Sans Mono for hashes, code, paths and commands. The file menu and command palette also offer Commit Mono and the device’s monospace font. The choice stays in this browser.
 
-All three are under the SIL Open Font License and are served from `ui/fonts/`. The scale is in `ui/tokens.css`, as `--t-*`.
+The forge serves the fonts from `ui/fonts/`. Canonical’s original Ubuntu Sans Mono webfont is under the Ubuntu Font Licence 1.0. Bagel Fat One, Hanken Grotesk and Commit Mono use the SIL Open Font License. The scale is in `ui/tokens.css`, as `--t-*`.
 
 ### Named Rules
 **The Poster Voice Rule.** The display face is for the wordmark, page headlines and release names. It is never used below 24px, for labels, buttons or data.
@@ -204,7 +204,8 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Field**: label above, hint or error below. An error has an icon, a heavier edge and says what to do.
 - **State** and **pill**: icon and word, always both.
 - **Sheet**, **rows**, **tabs**, **notice**, **code**, **diff**, **empty**: the parts of a working page. Sheets do not lie in sheets.
-- **Repository head**, **crumbs**, **tree**: owner and name, the path as a heading of links, and files with who last changed them. On a phone the commits beside the files are left out.
+- **Repository head**, **crumbs**, **tree**: owner and name, the path as a heading of links, and files with who last changed them. The latest commit sits on Clot above the tree with a red cell beside its hash. On a phone the commits beside the files are left out. A compact licence link or detection status follows the description for every code reader.
+- **Review on a phone** puts the checks summary and conversation before the repository details. Failed checks lead the list. Job logs keep search and a job switcher in reach, and link back to the checks when the run belongs to a merge request.
 - **Menu**, **dialog**, **palette**, **toast**: what lies above a page. A toast says what was done, never what went wrong.
 - **Cell**: somebody with their initials. Form and colour come from the account's name.
 - **Heat map**: a year of commits as one vessel, a row for each weekday with Monday first, a cell for each day. The end is closed where it is today, as the tip of a branch is, and open where a year is over and time went on. The steps are fixed (1, 2, 5, 10 and 25 commits for a person; 1, 5, 20, 50 and 200 for an organisation), so a cell means the same for everybody, in every year and for everybody who looks. Quantiles would make a quiet year look like a busy one. Size says the same as brightness, for every kind of colour vision and for forced colours. The legend, the sentence with the total and the longest streak, and the table of months say it in words. It is one stop for the Tab key: arrows go by day and week, Home and End to the first and the last day. Nothing in it moves.
@@ -217,7 +218,7 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Conversation at lines**: a sheet below the last of its lines, or in the timeline with a piece of the code above it. One that is resolved is a single line that opens. One whose lines have changed says "Outdated" and shows the lines as they were, in the timeline and at the end of the changes, never at a line that it does not belong to. A comment that was not sent has the Plasma pill for waiting.
 - **Lines to comment on**: a "+" at the line under the pointer or the one chosen, always there on a phone. The arrow keys choose a line, with Shift several, and Enter or `c` writes. Whoever does not see the lines types their numbers. Once a review has begun, everything goes into it unless they say otherwise, and a bar at the lower edge counts what was not sent.
 - **Rule**: a rule for branches is a sentence about what it does, not a list of switches. Its form opens in its place.
-- **Star and watch**: two quiet buttons at the end of the repository head, each with its number in the same frame. The number is a link to the accounts. The icon is filled once it is chosen, and the word changes with it. On a phone they have a line of their own, on the first page of a repository only.
+- **Star and watch**: two quiet buttons at the end of the repository head, each with its number in the same frame. The number is a link to the accounts. The icon is filled once it is chosen, and the word changes with it. On the first page of a repository on a phone, the icons and counts fit beside the name when there is room.
 - **Bell**: always in the bar for whoever is signed in. The number of what is unread stands on it in Plasma, up to 99+, and there is none at zero. It appears and changes without a movement and is not read out.
 - **Notifications**: entries with the state of the thing as an icon, the place, the reason in words and the time. What is unread has an Act dot and a heavier title. What fails or is gone says so in its own row, and the row stays where it is until the list is loaded again.
 - **Entries**: rows with a name, a sentence and a time, for repositories, accounts and members. On a phone the time goes below.

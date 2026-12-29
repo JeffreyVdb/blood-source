@@ -1,6 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import * as t from '#texts/source';
-import { createMemo, createSignal, For, lazy, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, For, lazy, onSettled, Show, untrack } from 'solid-js';
 import { pageAddress } from '../../api/page';
 import type { Entry, Tree } from '../../api/shapes';
 import { commitAddress, encodePath, repoAddress, shortId } from '../../app/addresses';
@@ -49,7 +49,7 @@ export function Entries(props: { tree: Tree; path: string }) {
   return (
     <div class="sheet tree">
       <Show when={props.tree.last}>
-        {(last) => <LastCommitLine repo={props.tree.repo} commit={last()} />}
+        {(last) => <LastCommitLine vessel repo={props.tree.repo} commit={last()} />}
       </Show>
       <Show when={hasManyPictures(props.tree.entries)}>
         <nav class="tree-views" aria-label={t.showAs}>
@@ -121,8 +121,7 @@ function Piece(props: {
   above?: string;
   only: boolean;
 }) {
-  // eslint-disable-next-line solid/reactivity -- a piece never becomes another one
-  const isFirst = props.from === 0;
+  const isFirst = untrack(() => props.from === 0);
   const [ready, setReady] = createSignal(isFirst);
   const rows = createMemo(() =>
     ready()

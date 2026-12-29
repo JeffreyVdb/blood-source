@@ -21,7 +21,11 @@ export function Tabs(props: { label: string; tabs: Tab[] }) {
     () => props.tabs.find((tab) => tab.current)?.words,
     () => {
       const current = nav?.querySelector<HTMLElement>('[aria-current]');
-      if (nav && current) nav.scrollLeft = current.offsetLeft - nav.clientWidth / 3;
+      if (!nav || !current) return;
+      const tab = current.getBoundingClientRect();
+      const bounds = nav.getBoundingClientRect();
+      if (tab.left < bounds.left || tab.right > bounds.right)
+        nav.scrollLeft += (tab.left + tab.right - bounds.left - bounds.right) / 2;
     },
   );
   return (

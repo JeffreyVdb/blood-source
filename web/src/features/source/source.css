@@ -81,3 +81,29 @@
   text-align: -webkit-match-parent;
   text-align: match-parent;
 }
+
+.repo-description {
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+.repo-description .licences {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.repo-description > span + .licences {
+  margin-inline-start: var(--s3);
+  max-width: calc(100% - var(--s3));
+}
+@media (max-width: 640px) {
+  .about {
+    gap: var(--s1) var(--s3);
+  }
+  .repo-description .licences {
+    display: inline;
+  }
+  .repo-description .licence {
+    vertical-align: middle;
+    margin-inline-end: var(--s2);
+  }
+}

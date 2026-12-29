@@ -30,6 +30,14 @@ export function standingOf({ merge, merging, checks }: Known): Standing {
   return merging.obstacles.length > 0 || isWaiting ? 'blocked' : 'ready';
 }
 
+/** Rules can ask for checks that have not reported anything yet. */
+export function missingChecks({ merging, checks }: Pick<Known, 'merging' | 'checks'>) {
+  return merging.obstacles
+    .filter(({ kind }) => kind === 'checks')
+    .flatMap(({ names }) => names)
+    .filter((name) => !checks.items.some(({ context }) => context === name));
+}
+
 /** What the form for merging offers. */
 export interface Offer {
   /** Merge it now. */

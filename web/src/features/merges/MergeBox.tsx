@@ -17,9 +17,9 @@ import { Person } from '../discussion/Person';
 import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
 import { headName } from './addresses';
-import { CheckLines, checksInWords, lookOf } from './Checks';
+import { checksInWords, lookOf } from './Checks';
 import { MergeForm } from './MergeForm';
-import { offerOf, quoted, standingOf, type Standing } from './standing';
+import { missingChecks, offerOf, quoted, standingOf, type Standing } from './standing';
 
 type Method = 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
@@ -369,22 +369,18 @@ function Fit(props: { data: MergeData }) {
 /** What machines said about the last commit, and what a rule still waits for. */
 function Checks(props: { data: MergeData }) {
   const checks = () => props.data.checks;
-  const awaited = () =>
-    props.data.merging.obstacles
-      .filter(({ kind }) => kind === 'checks')
-      .flatMap(({ names }) => names)
-      .filter((name) => !checks().items.some(({ context }) => context === name));
+  const awaited = () => missingChecks(props.data);
   return (
     <>
-      <Show when={checks().state}>
-        {(state) => (
-          <Point look={lookOf(state())}>
-            <details open={state() !== 'success'}>
-              <summary>{checksInWords(checks())}</summary>
-              <CheckLines items={checks().items} />
-            </details>
-          </Point>
-        )}
+      <Show when={checks().state && (!awaited().length || checks().state === 'failure')}>
+        <Point look={lookOf(checks().state)}>
+          <a
+            href="#checks"
+            onClick={() => document.getElementById('checks')?.setAttribute('open', '')}
+          >
+            {checksInWords(checks())}
+          </a>
+        </Point>
       </Show>
       <Show when={awaited().length > 0}>
         <Point look="running">

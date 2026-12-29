@@ -3552,7 +3552,7 @@ msgstr ""
 
 #. Where the licence would stand.
 msgctxt "source.noLicence"
-msgid "No licence"
+msgid "No licence detected"
 msgstr ""
 
 msgctxt "source.withoutCode"
@@ -3570,11 +3570,6 @@ msgstr ""
 
 msgctxt "source.nothingToShow"
 msgid "There is nothing to show here yet for what you may see."
-msgstr ""
-
-#. After source.noLicence. “This” is that sentence. “Push” is what one does with Git.
-msgctxt "source.onlyWritersSee"
-msgid "Only those who can push see this."
 msgstr ""
 
 #. What a choice is for: a list or pictures, a preview or the source. For screen readers.
@@ -12225,6 +12220,12 @@ msgid_plural "All {count} checks passed"
 msgstr[0] ""
 msgstr[1] ""
 
+msgctxt "merging.checked"
+msgid "{passed} of {count} check passed"
+msgid_plural "{passed} of {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
 msgctxt "merging.checksWarned"
 msgid "The checks passed with warnings"
 msgstr ""
@@ -12232,20 +12233,20 @@ msgstr ""
 #. {passed} is how many of all checks passed.
 msgctxt "merging.checksRunning"
 msgid "The check is still running"
-msgid_plural "{passed} of {count} checks passed, and the rest are not finished yet"
+msgid_plural "Running · {passed} of {count} checks passed"
 msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "merging.checksFailed"
 msgid "The check failed"
-msgid_plural "{passed} of {count} checks passed, and at least one failed"
+msgid_plural "Failed · {passed} of {count} checks passed"
 msgstr[0] ""
 msgstr[1] ""
 
 #. {names} are the names of checks.
 msgctxt "merging.checksMissing"
-msgid "The rules wait for {count} check that has not reported yet: {names}"
-msgid_plural "The rules wait for {count} checks that have not reported yet: {names}"
+msgid "Waiting for {count} required check: {names}"
+msgid_plural "Waiting for {count} required checks: {names}"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -19567,4 +19568,39 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.push-mirrors"
 msgid "One repository can be sent to at most {most} other servers."
+msgstr ""
+
+#. Opens the font choices for source, diffs and logs.
+msgctxt "common.codeFont"
+msgid "Code font"
+msgstr ""
+
+#. The fixed-width font of the device.
+msgctxt "common.systemMono"
+msgid "System monospace"
+msgstr ""
+
+#. Below the code font choices.
+msgctxt "common.fontAbout"
+msgid "Applies to code, diffs and logs in this browser."
+msgstr ""
+
+#. Opens a menu for the current log.
+msgctxt "actions-log.tools"
+msgid "Log options"
+msgstr ""
+
+#. Link back to the checks on a merge request. {number} is its number.
+msgctxt "run.backChecks"
+msgid "Checks for #{number}"
+msgstr ""
+
+#. A required check has not reported yet.
+msgctxt "merging.missing"
+msgid "Waiting for required checks"
+msgstr ""
+
+#. Jump to reviewers, labels and other details of a merge request.
+msgctxt "one-merge.details"
+msgid "Details"
 msgstr ""

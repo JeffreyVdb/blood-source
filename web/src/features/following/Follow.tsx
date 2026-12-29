@@ -113,7 +113,7 @@ export default function Follow(props: { repo: Repo }) {
                     onClick={() => void choose('star', { starred: !state().starred })}
                   >
                     <Icon name="star" />
-                    {state().starred ? t.starred : t.star}
+                    <span class="wide-words">{state().starred ? t.starred : t.star}</span>
                   </button>
                 </Show>
                 <a
@@ -138,8 +138,10 @@ export default function Follow(props: { repo: Repo }) {
                       button={
                         <>
                           <Icon name={busy('watch') ? 'wait' : 'bell'} />
-                          {WATCH[watch()].words}
-                          <Icon name="down" />
+                          <span class="wide-words">{WATCH[watch()].words}</span>
+                          <span class="wide-words">
+                            <Icon name="down" />
+                          </span>
                         </>
                       }
                     >
@@ -224,7 +226,7 @@ function SignIn(props: { icon: 'star' | 'bell'; words: string; label: string }) 
       title={props.label}
     >
       <Icon name={props.icon} />
-      {props.words}
+      <span class="wide-words">{props.words}</span>
     </a>
   );
 }

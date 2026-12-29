@@ -112,11 +112,7 @@ export function MergeHead(props: { repo: Repo; merge: Merge; whole?: MergeData }
               <span class="muted num issue-number">#{props.merge.number}</span>
             </Heading>
             <Show when={props.whole?.may.change}>
-              <button class="button quiet" type="button" onClick={() => setEditing(true)}>
-                <WritingIcon name="pencil" />
-                {one.changeTitle}
-              </button>
-              <MoreMenu data={props.whole!} />
+              <MoreMenu data={props.whole!} onEdit={() => setEditing(true)} />
             </Show>
           </div>
         }
@@ -141,7 +137,7 @@ export function MergeHead(props: { repo: Repo; merge: Merge; whole?: MergeData }
   );
 }
 
-function MoreMenu(props: { data: MergeData }) {
+function MoreMenu(props: { data: MergeData; onEdit: () => void }) {
   const { run, error, busy } = createAct();
   const [asked, setAsked] = createSignal<'base' | 'lock'>();
   const repo = () => props.data.repo;
@@ -168,6 +164,10 @@ function MoreMenu(props: { data: MergeData }) {
           };
           return (
             <>
+              <button type="button" onClick={item(props.onEdit)}>
+                <WritingIcon name="pencil" />
+                {one.changeTitle}
+              </button>
               <Show when={isOpen()}>
                 <button
                   type="button"

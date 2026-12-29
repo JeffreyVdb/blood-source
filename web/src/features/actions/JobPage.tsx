@@ -8,6 +8,8 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { matches } from '../../design/media';
+import { Menu } from '../../design/Menu';
 import { inText, Name } from '../../design/Name';
 import { Rendered } from '../../design/Rendered';
 import { RowsShape } from '../../design/Shape';
@@ -20,10 +22,12 @@ import { useLookingAgain, useSeconds } from './look-again';
 import { StateMark, Waiting } from './parts';
 import { changeRuns, jobAddress, ours, runAddress, theirs } from './places';
 import { Remarks } from './Remarks';
-import { RunHead } from './RunHead';
+import { BackToChecks, RunHead } from './RunHead';
 import { lookOfJob, reasonInWords, tookInWords } from './words';
 import './actions.css';
 import './log.css';
+
+const narrow = matches('(max-width:900px)');
 
 /** `/{owner}/{repo}/actions/runs/{number}/jobs/{place}`: one job, and what it said. */
 export default function JobPage() {
@@ -76,6 +80,45 @@ function Job(props: { data: JobData }) {
     const at = `${ours(here)}/runs/${run().number}/jobs/${job().place}/cancel`;
     return act('cancel', () => changeRuns(here, 'POST', at), t.stops);
   };
+
+  const JobLinks = () => (
+    <>
+      <a href={runAddress(repo(), run().number, attempt())} class="act-whole">
+        <Icon name="run" />
+        {t.wholeRun}
+      </a>
+      <Show when={narrow()}>
+        <BackToChecks data={props.data} />
+      </Show>
+      <For each={others()} keyed={({ job }) => job.place}>
+        {(one) => (
+          <a
+            class="act-switch"
+            href={jobAddress(repo(), run().number, one().job.place, attempt())}
+            aria-current={one().job.place === props.data.place ? 'page' : undefined}
+          >
+            <StateMark look={lookOfJob(one().job)} />
+            <Name of={one().job.name} />
+          </a>
+        )}
+      </For>
+    </>
+  );
+  const JobMenu = () => (
+    <Show when={narrow()}>
+      <Menu
+        class="button act-switcher"
+        button={
+          <>
+            {t.jobs}
+            <Icon name="down" />
+          </>
+        }
+      >
+        <JobLinks />
+      </Menu>
+    </Show>
+  );
 
   const Do = () => (
     <Show when={isOpen() ? mayWrite() : mayDecide()}>
@@ -145,26 +188,14 @@ function Job(props: { data: JobData }) {
           </p>
         )}
       </Show>
-      <div class={{ 'act-beside': others().length > 1 }}>
-        <Show when={others().length > 1}>
+      <div class={{ 'act-beside': !narrow() && others().length > 1 }}>
+        <Show when={!narrow() && others().length > 1}>
           <nav class="act-others" aria-label={t.jobs}>
-            <For each={others()} keyed={({ job }) => job.place}>
-              {(one) => (
-                <a
-                  href={jobAddress(repo(), run().number, one().job.place, attempt())}
-                  aria-current={one().job.place === props.data.place ? 'page' : undefined}
-                >
-                  <StateMark look={lookOfJob(one().job)} hidden />
-                  <span class="cut">
-                    <Name of={one().job.name} />
-                  </span>
-                </a>
-              )}
-            </For>
-            <a href={runAddress(repo(), run().number)} class="act-whole">
-              {t.wholeRun}
-            </a>
+            <JobLinks />
           </nav>
+        </Show>
+        <Show when={!logOf() || props.data.log.gone_at}>
+          <JobMenu />
         </Show>
         <div class="stack">
           <Show when={props.data.remarks.length > 0}>
@@ -189,7 +220,7 @@ function Job(props: { data: JobData }) {
                 </Show>
               }
             >
-              {(id) => <LogView job={id} data={props.data} now={now()} />}
+              {(id) => <LogView navigation={<JobMenu />} job={id} data={props.data} now={now()} />}
             </Show>
           </Show>
           <Show when={props.data.summary}>

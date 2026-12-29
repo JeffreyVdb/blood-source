@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { useLocation, useNavigate } from '@solidjs/router';
 import {
   createEffect,
@@ -11,9 +12,12 @@ import {
   untrack,
 } from 'solid-js';
 import * as t from '#texts/actions-log';
+import * as common from '#texts/common';
+import { setOverlay } from '../../app/overlay';
 import { inWords } from '../../api/client';
 import type { JobData, Step } from '../../api/shapes-actions';
 import { remember, remembered, useActions } from '../../app/actions';
+import { Menu } from '../../design/Menu';
 import { Icon } from '../../design/Icon';
 import { readRange, writeRange, type Range } from '../../design/lines';
 import { Log } from './log';
@@ -51,7 +55,12 @@ function stepsWithLines(steps: Step[], log: Log): Shown[] {
  * page, so a hundred thousand of them are as fast as ten. It is as high as all of them, and the
  * window scrolls: the bar at its side says where one is.
  */
-export function LogView(props: { data: JobData; job: number; now: number }) {
+export function LogView(props: {
+  data: JobData;
+  job: number;
+  now: number;
+  navigation: JSX.Element;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
   const job = untrack(() => props.job);
@@ -257,6 +266,7 @@ export function LogView(props: { data: JobData; job: number; now: number }) {
         <h2 id="log" class="sr" tabindex="-1">
           {t.title}
         </h2>
+        {props.navigation}
         <search class="act-search">
           <Icon name="search" />
           <input
@@ -293,36 +303,55 @@ export function LogView(props: { data: JobData; job: number; now: number }) {
             <Icon name="down" />
           </button>
         </Show>
-        <div class="act-log-ends">
-          <button
-            class="icon-button"
-            type="button"
-            aria-pressed={hasTimes() ? 'true' : 'false'}
-            aria-label={t.times}
-            title={t.times}
-            onClick={turnTimes}
-          >
-            <Icon name="history" />
-          </button>
-          <button
-            class="icon-button"
-            type="button"
-            aria-label={areAllOpen() ? t.foldAll : t.unfoldAll}
-            title={areAllOpen() ? t.foldAll : t.unfoldAll}
-            onClick={turnAll}
-          >
-            <Icon name="unfold" />
-          </button>
-          <a
-            class="icon-button"
-            href={download()}
-            download
-            aria-label={t.download}
-            title={t.download}
-          >
-            <Icon name="download" />
-          </a>
-        </div>
+        <Menu
+          class="icon-button act-options"
+          align="end"
+          label={t.tools}
+          button={<Icon name="more" />}
+        >
+          {(close) => (
+            <>
+              <button
+                type="button"
+                aria-pressed={hasTimes() ? 'true' : 'false'}
+                onClick={() => {
+                  close();
+                  turnTimes();
+                }}
+              >
+                <Icon name="history" />
+                {t.times}
+                <Show when={hasTimes()}>
+                  <Icon name="check" />
+                </Show>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  turnAll();
+                }}
+              >
+                <Icon name="unfold" />
+                {areAllOpen() ? t.foldAll : t.unfoldAll}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  setOverlay('font');
+                }}
+              >
+                <Icon name="gear" />
+                {common.codeFont}
+              </button>
+              <a href={download()} download>
+                <Icon name="download" />
+                {t.download}
+              </a>
+            </>
+          )}
+        </Menu>
       </header>
       <Show when={wrong() ?? (log.trouble() && inWords(log.trouble()))}>
         {(words) => (
