@@ -31,7 +31,7 @@ priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish)
 
 /// Whether this can go away without anybody changing the merge request.
 priv fn can_pass(c: bs.errors.Code) -> bool {
-    c is .ApprovalsMissing { .. } | .ChangesAsked | .ReviewsOpen | .MergeBehind | .ChecksMissing { .. } | .NoChecks
+    c is .ApprovalsMissing { .. } | .ChangesAsked | .ReviewsOpen | .MergeBehind | .CommitsUnsigned { .. } | .ChecksMissing { .. } | .NoChecks | .DependenciesOpen { .. }
 }
 
 /// Writes down that it is to merge as soon as it can.
@@ -105,6 +105,7 @@ priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wi
     defer bs.vcs.VersionControl.release(git)
     let new = make_commits(r, git, m, id_of(base)?, method, w, s)?
     if new == base { fail bs.work.Failure.Forbidden(.NothingToMerge) }
+    if !w.by_force && ruling.rule is .Some(rule) && rule.require_signed && new != m.head_commit { require_signed(git, id_of(new)?, [id_of(base)?, id_of(m.head_commit)?])? }
     let change = bs.pushes.Change { name: "$BRANCHES${m.base_branch}", old: .Some(base), new: .Some(new.clone()) }
     let what = bs.pushes.Merge { issue, method: method.word(), head: head.clone(), delete_branch: w.delete_branch ?? s.delete_branch, by_force: w.by_force, order: w.order }
     match try bs.pushes.Pushes.merge(who, m.repository_id, change, what) {
@@ -117,6 +118,12 @@ priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wi
         .Err(.MergeBlocked) => .Again(bs.work.Failure.Forbidden(.MergeBlocked)),
         .Err(e) => fail of_push(e),
     }
+}
+
+/// What the server made is signed too, or it is not merged.
+priv fn require_signed(git: bs.vcs.Repository, new: bs.vcs.ObjectId, without: Vec<bs.vcs.ObjectId>) needs { Parts } fails { bs.work.Failure } {
+    let .Some(commits) = asked(try bs.signing.signed_in(git, new, without))? else { fail bs.work.Failure.Forbidden(.TooManyToCheck { most: bs.signing.MOST_CHECKED }) }
+    if bs.signing.doubt_in(commits)? is .Some(_) { fail bs.work.Failure.Forbidden(.CannotSign) }
 }
 
 /// How many checks of the head did not pass, whatever the rules say about them. If an earlier head had checks and this
@@ -143,6 +150,9 @@ priv fn code_of(o: bs.protection.Obstacle) -> bs.errors.Code {
         .Behind => .MergeBehind,
         .Checks { missing } => if missing.is_empty() { .NoChecks } else { .ChecksMissing { count: missing.len().to_i64() } },
         .ProtectedFiles { paths } => .ProtectedFiles { count: paths.len().to_i64() },
+        .Dependencies { count } => .DependenciesOpen { count },
+        .Signatures { count, .. } => .CommitsUnsigned { count },
+        .TooManyCommits => .TooManyToCheck { most: bs.signing.MOST_CHECKED },
     }
 }
 

@@ -63,6 +63,8 @@ pub struct Rule {
     pub block_on_changes: bool,
     pub block_on_requests: bool,
     pub block_on_outdated: bool,
+    /// Every new commit has a signature that says who made it, see `bs.signing`.
+    pub require_signed: bool,
     pub needs_checks: bool,
     pub checks: Vec<str>,
     pub protected_files: str,
@@ -81,7 +83,8 @@ pub struct Rule {
 priv struct RuleRow {
     id: i64, repository_id: i64, pattern: str, priority: i64, push: Holders, force_push: Holders, deletion: Holders, merge: Holders, approve: Holders, bypass: Holders,
     approvals: i64, dismiss_stale: bool, ignore_stale: bool, ignore_pusher: bool, block_on_changes: bool, block_on_requests: bool, block_on_outdated: bool,
-    needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool, push_deploy_keys: bool, force_push_deploy_keys: bool, created_at: i64, updated_at: i64,
+    require_signed: bool, needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool,
+    push_deploy_keys: bool, force_push_deploy_keys: bool, created_at: i64, updated_at: i64,
 }
 
 @derive(sql.Row)
@@ -90,7 +93,7 @@ priv struct ListRow { protection_id: i64, what: str, account_id: Option<i64>, na
 /// All rules of a repository in the order in which they count: names first, then patterns.
 priv fn rules_of(repository: i64) -> Vec<Rule> needs { sql.Db } fails { bs.work.Failure } {
     let rows = bs.work.all<RuleRow>(sql"SELECT id, repository_id, pattern, priority, push, force_push, deletion, merge, approve, bypass, approvals, dismiss_stale,
-            ignore_stale, ignore_pusher, block_on_changes, block_on_requests, block_on_outdated, needs_checks, checks, protected_files, unprotected_files,
+            ignore_stale, ignore_pusher, block_on_changes, block_on_requests, block_on_outdated, require_signed, needs_checks, checks, protected_files, unprotected_files,
             applies_to_admins, push_deploy_keys, force_push_deploy_keys, created_at, updated_at
         FROM protected_branches WHERE repository_id = $repository ORDER BY instr(pattern, '*') > 0, priority, id")?
     if rows.is_empty() { return [] }
@@ -116,7 +119,7 @@ priv fn rule_from(r: RuleRow, listed: [ListRow]) -> Rule {
         merge: r.merge, approve: r.approve, bypass: r.bypass, approvals: r.approvals, dismiss_stale: r.dismiss_stale, ignore_stale: r.ignore_stale,
         ignore_pusher: r.ignore_pusher,
         block_on_changes: r.block_on_changes, block_on_requests: r.block_on_requests, block_on_outdated: r.block_on_outdated,
-        needs_checks: r.needs_checks, checks: std.json.decode<Vec<str>>(r.checks) ?? [], protected_files: r.protected_files.clone(),
+        require_signed: r.require_signed, needs_checks: r.needs_checks, checks: std.json.decode<Vec<str>>(r.checks) ?? [], protected_files: r.protected_files.clone(),
         unprotected_files: r.unprotected_files.clone(), applies_to_admins: r.applies_to_admins, push_keys: r.push_deploy_keys,
         force_push_keys: r.force_push_deploy_keys, created_at: r.created_at, updated_at: r.updated_at, lists,
     }
@@ -180,4 +183,4 @@ priv fn is_listed(repository: i64, people: [(i64, str)], roles: [bs.access.Role]
 @derive(sql.Row, Copy)
 priv struct RoleRow { role: bs.access.Role }
 
-priv fn height(r: bs.access.Role) -> u32 { match r { .Reader => 1, .Writer => 2, .Owner => 3 } }
+priv fn height(r: bs.access.Role) -> u32 { match r { .Member => 0, .Reader => 1, .Writer => 2, .Owner => 3 } }

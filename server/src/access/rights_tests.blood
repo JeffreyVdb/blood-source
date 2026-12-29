@@ -1,0 +1,143 @@
+/// What teams give, for each part of a repository. Written down by hand, as in `access_tests`.
+namespace bs.access
+
+priv const MEMBER: i64 = 21
+priv const HELPER: i64 = 22
+
+priv fn in_person_as(id: i64, belongs_to: Option<i64>) -> Subject {
+    Subject.Known { account: Account { id, is_admin: false, belongs_to }, credential: .Person }
+}
+
+priv fn mark(v: Verdict) -> str { match v { .Allow => "+", .Hide => "H", .Refuse(.Archived) => "A", .Refuse(.TokenScope { .. }) => "T", .Refuse(_) => "-" } }
+
+/// Every action that is about one part: its name for the table, and the kind it is about.
+priv fn actions_of(p: Part) -> Vec<(Action, About)> {
+    match p {
+        .Code => [(.ReadRepository, .Either), (.ReadStatuses, .Either), (.WriteRepository, .Either), (.WriteStatuses, .Either)],
+        .Issues => [(.ReadIssues, .Issue), (.Discuss, .Issue), (.ManageIssues, .Issue)],
+        .Merges => [(.ReadIssues, .Merge), (.Discuss, .Merge), (.ManageIssues, .Merge), (.ReadMerges, .Either), (.Propose, .Either), (.ManageMerges, .Either)],
+        .Releases => [(.ReadReleases, .Either), (.WriteReleases, .Either)],
+        .Wiki => [(.ReadWiki, .Either), (.WriteWiki, .Either)],
+        .Projects => [(.ReadProjects, .Either), (.WriteProjects, .Either)],
+        .Packages => [(.ReadPackages, .Either), (.WritePackages, .Either)],
+        .Actions => [(.ReadActions, .Either), (.WriteActions, .Either), (.ApproveRuns, .Either)],
+    }
+}
+
+/// The verdicts for one part, in the order of [[actions_of]].
+priv fn verdicts(who: Subject, r: Repository, p: Part) -> str {
+    let out = ""
+    for (action, about) in actions_of(p) { out = "$out${mark(decide(who, action, .Repository(Repository { about, ..r })))}" }
+    out
+}
+
+/// What the table wants for a member of a team that gives `level` for the part, and nobody else's rights.
+priv fn wanted(p: Part, level: Level) -> str {
+    let (reads, writes): (str, str) = match p {
+        .Code => ("++--", "++++"),
+        .Issues => ("++-", "+++"),
+        .Merges => ("++-++-", "++++++"),
+        .Releases | .Wiki | .Projects | .Packages => ("+-", "++"),
+        .Actions => ("+--", "+++"),
+    }
+    match level { .Read => reads, .Write => writes, .None => reads.replace("+", "H").replace("-", "H") }
+}
+
+/// Taking part needs a name, which everybody in these tests has. So what is public is as if a team gave reading.
+priv fn at_least_read(l: Level) -> Level { if l == .None { .Read } else { l } }
+
+test "a team gives each part by itself, and merge requests also require code" {
+    let all: Vec<Rights> = [Rights {}, Rights { code: .Read, merges: .Write }]
+    for part in all_parts() {
+        for level in [Level.Read, .Write] { all.push(Rights {}.with(part, level)) }
+    }
+    let me = in_person_as(MEMBER, .None)
+    for rights in all {
+        for is_private in [false, true] {
+            let r = Repository { is_private, ties: Ties { role: .Some(.Member), teams: rights } }
+            for p in all_parts() {
+                let given = if is_private { rights.of(p) } else { at_least_read(rights.of(p)) }
+                // Merge requests show code.
+                let level: Level = if p == .Merges && is_private && rights.code == .None { .None } else { given }
+                assert (rights, is_private, p, verdicts(me, r, p)) == (rights, is_private, p, wanted(p, level))
+                assert right(me, r, p) == level
+            }
+            // Whoever reads any part may know that the repository is there. No team looks after its settings.
+            let is_there = !is_private || rights.with(.Merges, .None) != Rights {}
+            assert (rights, mark(decide(me, .SeeRepository, .Repository(r)))) == (rights, if is_there { "+" } else { "H" })
+            for a in [Action.AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository] {
+                assert (rights, a, mark(decide(me, a, .Repository(r)))) == (rights, a, if is_there { "-" } else { "H" })
+            }
+            assert decide(me, .SeeRepository, .Repository(Repository { is_deleted: true, ..r })) == .Hide
+        }
+    }
+}
+
+test "a team adds to a role and to what a collaborator was given, and takes nothing" {
+    let me = in_person_as(MEMBER, .None)
+    let others: Vec<(Ties, Level)> = [
+        (Ties {}, .None), (Ties { role: .Some(.Member) }, .None), (Ties { role: .Some(.Reader) }, .Read), (Ties { given: .Read }, .Read),
+        (Ties { role: .Some(.Writer) }, .Write), (Ties { given: .Write }, .Write), (Ties { given: .Admin }, .Write), (Ties { role: .Some(.Owner) }, .Write), (Ties { owns: true }, .Write),
+    ]
+    for (ties, level) in others {
+        for part in all_parts() {
+            for given in [Level.None, .Read, .Write] {
+                let r = Repository { is_private: true, ties: Ties { teams: Rights {}.with(part, given), ..ties } }
+                for p in all_parts() {
+                    let want = if p == .Merges && level == .None { level } else if p == part && given.includes(level) { given } else { level }
+                    assert (ties, (part, given, p), verdicts(me, r, p)) == (ties, (part, given, p), wanted(p, want))
+                }
+            }
+        }
+    }
+}
+
+test "an agent has for each part the lower right of its own and its person's" {
+    let helper = in_person_as(HELPER, .Some(MEMBER))
+    for part in all_parts() {
+        for other in all_parts() {
+            for own in [Level.None, .Read, .Write] {
+                for persons in [Level.None, .Read, .Write] {
+                    // Without the code there would be no merge requests to compare.
+                    let base = if part == .Merges || other == .Merges { Rights { code: .Read } } else { Rights {} }
+                    let (mine, theirs) = (base.with(part, own), base.with(other, persons))
+                    let r = Repository { is_private: true, ties: Ties { teams: mine }, person_ties: Ties { teams: theirs } }
+                    let is_there = false
+                    for p in all_parts() {
+                        let (a, b) = (mine.of(p), theirs.of(p))
+                        let both: Level = if a == .None || b == .None { .None } else if a == .Read || b == .Read { .Read } else { .Write }
+                        if p == .Merges && (mine.code == .None || theirs.code == .None) { both = .None }
+                        if both != .None { is_there = true }
+                        assert ((part, other), (own, persons), verdicts(helper, r, p)) == ((part, other), (own, persons), wanted(p, both))
+                    }
+                    assert mark(decide(helper, .SeeRepository, .Repository(r))) == if is_there { "+" } else { "H" }
+                }
+            }
+        }
+    }
+    // Its person administers the site or owns the repository: then only its own right counts.
+    for ties in [Ties { is_admin: true }, Ties { owns: true }] {
+        let r = Repository { is_private: true, ties: Ties { teams: Rights { issues: .Read } }, person_ties: ties }
+        assert verdicts(helper, r, .Issues) == "++-" && verdicts(helper, r, .Code) == "HHHH"
+    }
+}
+
+priv fn with_token(scopes: Vec<Scope>, limited: bool) -> Subject {
+    Subject.Known { account: Account { id: MEMBER, is_admin: false, belongs_to: .None }, credential: .Token { scopes: scopes.clone(), limited } }
+}
+
+test "without the right for a part, no scope, archive or missing kind says that it is there" {
+    let r = Repository { is_private: true, ties: Ties { teams: Rights { issues: .Write } } }
+    let blind = with_token([Scope { area: .User, write: true }], false)
+    assert verdicts(blind, r, .Code) == "HHHH" && verdicts(blind, r, .Merges) == "HHHHHH" && verdicts(blind, r, .Issues) == "TTT"
+    // A token for named repositories has nothing in the others.
+    let some = with_token([Scope { area: .Issue, write: true }], true)
+    assert verdicts(some, r, .Issues) == "HHH" && verdicts(some, Repository { in_token: true, ..r }, .Issues) == "+++"
+    let me = in_person_as(MEMBER, .None)
+    let old = Repository { is_archived: true, ..r }
+    assert verdicts(me, old, .Issues) == "+AA" && verdicts(me, old, .Code) == "HHHH"
+    // As long as nobody knows whether it is an issue or a merge request, the higher right of the two counts.
+    assert decide(me, .ReadIssues, .Repository(r)) == .Allow && decide(me, .ManageIssues, .Repository(r)) == .Allow
+    let merges = Repository { is_private: true, ties: Ties { teams: Rights { code: .Read, merges: .Read } } }
+    assert decide(me, .ReadIssues, .Repository(merges)) == .Allow && decide(me, .ReadIssues, .Repository(Repository { about: .Issue, ..merges })) == .Hide
+}

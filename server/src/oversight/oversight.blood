@@ -101,8 +101,8 @@ priv fn count() -> Counts needs { sql.Db } fails { bs.accounts.Problem } {
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'agent') AS agents,
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'organisation') AS organisations,
         (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND disabled_at IS NOT NULL) AS disabled,
-        (SELECT count(*) FROM repositories WHERE deleted_at IS NULL) AS repositories,
-        (SELECT count(*) FROM repositories WHERE deleted_at IS NOT NULL) AS deleted,
+        (SELECT count(*) FROM repositories WHERE deleted_at IS NULL AND wiki_of IS NULL) AS repositories,
+        (SELECT count(*) FROM repositories WHERE deleted_at IS NOT NULL AND wiki_of IS NULL) AS deleted,
         (SELECT COALESCE(sum(size), 0) FROM repositories) AS bytes,
         (SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()) AS database_bytes")?
         ?? fail bs.accounts.Problem.Database(.Internal)
@@ -112,7 +112,8 @@ priv fn count() -> Counts needs { sql.Db } fails { bs.accounts.Problem } {
 priv fn troubles(table: str) -> Vec<Trouble> needs { sql.Db } fails { bs.accounts.Problem } {
     bs.db.all<Trouble>(sql"SELECT a.name AS owner, r.name AS name, t.last_error AS reason, COALESCE(t.last_error_at, 0) AS at, t.failures AS failures
         FROM ${sql.unsafe_raw(table)} t JOIN repositories r ON r.id = t.repository_id JOIN accounts a ON a.id = r.owner_id
-        WHERE t.last_error IS NOT NULL AND r.deleted_at IS NULL ORDER BY t.last_error_at DESC, r.id LIMIT ${MOST_TROUBLES}")?
+        WHERE t.last_error IS NOT NULL AND r.deleted_at IS NULL AND ($table <> 'commit_count_work' OR r.wiki_of IS NULL)
+        ORDER BY t.last_error_at DESC, r.id LIMIT ${MOST_TROUBLES}")?
 }
 
 /// What the subject of a task means depends on its kind: a repository, a merge request, or a delivery of a

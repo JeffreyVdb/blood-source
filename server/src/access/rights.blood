@@ -1,0 +1,145 @@
+/// What somebody may do with each part of a repository.
+///
+/// Whoever owns a repository, has a role in its organisation or was invited has the same right for every part.
+/// Teams give a right for each: a team can read issues and know nothing of the code. Only merge requests are nothing
+/// without the code, because their commits, changes and reviews show it.
+namespace bs.access
+
+/// A part of a repository that can have a right of its own. Some do not exist yet.
+@derive(Copy, Eq, Show)
+pub enum Part { Code, Issues, Merges, Releases, Wiki, Projects, Packages, Actions }
+
+pub fn all_parts() -> Vec<Part> { [.Code, .Issues, .Merges, .Releases, .Wiki, .Projects, .Packages, .Actions] }
+
+/// The right for each part.
+@derive(Copy, Eq, Show)
+pub struct Rights {
+    pub code: Level = Level.None,
+    pub issues: Level = Level.None,
+    pub merges: Level = Level.None,
+    pub releases: Level = Level.None,
+    pub wiki: Level = Level.None,
+    pub projects: Level = Level.None,
+    pub packages: Level = Level.None,
+    pub actions: Level = Level.None,
+}
+
+pub fn Rights.of(r: Rights, part: Part) -> Level {
+    match part {
+        .Code => r.code, .Issues => r.issues, .Merges => r.merges, .Releases => r.releases,
+        .Wiki => r.wiki, .Projects => r.projects, .Packages => r.packages, .Actions => r.actions,
+    }
+}
+
+/// The same rights with this one for `part`.
+pub fn Rights.with(r: Rights, part: Part, level: Level) -> Rights {
+    match part {
+        .Code => Rights { code: level, ..r }, .Issues => Rights { issues: level, ..r }, .Merges => Rights { merges: level, ..r },
+        .Releases => Rights { releases: level, ..r }, .Wiki => Rights { wiki: level, ..r }, .Projects => Rights { projects: level, ..r },
+        .Packages => Rights { packages: level, ..r }, .Actions => Rights { actions: level, ..r },
+    }
+}
+
+/// Whether there is a part that may be read.
+pub fn Rights.has_any(r: Rights) -> bool { all_parts().any({ p => r.of(p).includes(.Read) }) }
+
+priv fn higher_level(a: Level, b: Level) -> Level { if a.includes(b) { a } else { b } }
+priv fn lower_level(a: Level, b: Level) -> Level { if a.includes(b) { b } else { a } }
+
+/// What a permission for the whole repository is for one part.
+priv fn level_of(p: Permission) -> Level { match p { .None => .None, .Read => .Read, .Write | .Admin | .Owner => .Write } }
+
+/// The right for one part that these facts give.
+priv fn part_from(t: Ties, part: Part) -> Level { higher_level(level_of(whole_from(t)), t.teams.of(part)) }
+
+/// What `who` may do with one part of a repository, before looking at scopes, archiving or deletion.
+/// For showing it. To decide something, ask [[decide]].
+pub fn right(who: Subject, r: Repository, part: Part) -> Level {
+    // What a job may do with merge requests, its `permissions:` say by themselves.
+    if part == .Merges && !is_job(who) && !given_for(who, r, .Code).includes(.Read) { return .None }
+    given_for(who, r, part)
+}
+
+/// The right for a part, whatever the other parts are.
+priv fn given_for(who: Subject, r: Repository, part: Part) -> Level {
+    let open: Level = if r.is_private { .None } else { .Read }
+    // Each kind by name: another one must not get by itself what is open to all.
+    let (account, credential) = match who {
+        .Stranger => return open,
+        // For Git only, and not even what is public: see [[permission]].
+        .DeployKey { .. } => return if part == .Code { level_of(permission(who, r)) } else { .None },
+        .Known { account, credential } => (account.clone(), credential.clone()),
+    }
+    match credential {
+        .Job { rights, .. } => if r.in_job { higher_level(open, of_a_job(rights, part)) } else { open },
+        .Token { limited: true, .. } if !r.in_token => open,
+        _ => {
+            if account.belongs_to is .None { return higher_level(open, part_from(r.ties, part)) }
+            // An agent never has more than its person, and never administers the site.
+            let own = part_from(Ties { is_admin: false, ..r.ties }, part)
+            higher_level(open, lower_level(own, part_from(r.person_ties, part)))
+        },
+    }
+}
+
+/// [[right]] for each part.
+pub fn rights_of(who: Subject, r: Repository) -> Rights {
+    let out = Rights {}
+    for part in all_parts() { out = out.with(part, right(who, r, part)) }
+    out
+}
+
+/// Whether `who` may know that the repository is there: that takes the right to read any part of it.
+priv fn may_see(who: Subject, r: Repository) -> bool { all_parts().any({ p => right(who, r, p).includes(.Read) }) }
+
+/// Which part an action is about, and what it takes there. `None` for what takes a permission for the whole.
+priv fn need_of(action: Action, about: About) -> Option<(Part, Level)> {
+    match action {
+        .ReadRepository | .ReadStatuses => .Some((.Code, .Read)),
+        .WriteRepository | .WriteStatuses => .Some((.Code, .Write)),
+        .ReadIssues | .Discuss => .Some((if about == .Merge { .Merges } else { .Issues }, .Read)),
+        .ManageIssues => .Some((if about == .Merge { .Merges } else { .Issues }, .Write)),
+        .ReadMerges | .Propose => .Some((.Merges, .Read)),
+        .ManageMerges => .Some((.Merges, .Write)),
+        .ReadProjects => .Some((.Projects, .Read)),
+        .WriteProjects => .Some((.Projects, .Write)),
+        .ReadActions => .Some((.Actions, .Read)),
+        .WriteActions | .ApproveRuns => .Some((.Actions, .Write)),
+        .ReadReleases => .Some((.Releases, .Read)),
+        .WriteReleases | .ReadDrafts => .Some((.Releases, .Write)),
+        .ReadWiki => .Some((.Wiki, .Read)),
+        .WriteWiki => .Some((.Wiki, .Write)),
+        .ReadPackages => .Some((.Packages, .Read)),
+        .WritePackages => .Some((.Packages, .Write)),
+        _ => .None,
+    }
+}
+
+/// The right for the part that an action is about. Where nobody knows yet whether it is an issue or a merge
+/// request, the higher one of the two counts, and whoever finds out has to ask again.
+priv fn right_for(who: Subject, r: Repository, part: Part) -> Level {
+    if part == .Issues && r.about == .Either { return higher_level(right(who, r, .Issues), right(who, r, .Merges)) }
+    right(who, r, part)
+}
+
+/// What the teams of the account give in the repository `r`, as a column: a digit for each part in the order of
+/// [[all_parts]], the highest of all teams. NULL without a team. [[team_rights]] reads it.
+pub fn team_rights_column(account: i64) -> sql.Query {
+    sql"(SELECT max(t.code) || max(t.issues) || max(t.merges) || max(t.releases) || max(t.wiki) || max(t.projects) || max(t.packages) || max(t.actions)
+        FROM ${teams_of(account)})"
+}
+
+pub fn team_rights(column: Option<str>) -> Rights {
+    let out = Rights {}
+    let digits = std.bytes.of_str(column ?? "")
+    let parts = all_parts()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        out = out.with(part, match digits.get_view(i) { .Some('1') => .Read, .Some('2') => .Write, _ => .None })
+    }
+    out
+}
+
+/// The number of a level in the database.
+pub fn Level.number(l: Level) -> i64 { height(l).to_i64() }
+pub fn level_numbered(n: i64) -> Level { match n { 1 => .Read, 2 => .Write, _ => .None } }

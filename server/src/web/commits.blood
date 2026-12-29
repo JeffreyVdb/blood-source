@@ -95,6 +95,7 @@ pub fn show(call: httpd.Call, at: bs.web.At, all: Vec<bs.vcs.Commit>, site: str)
     let files = bs.web.flag(call, "files", true)
     let verify = bs.web.flag(call, "verification", true)
     let authors = bs.web.Authors.new(site)
+    if verify { bs.web.from_work(try authors.check(at.git, all))? }
     let until = std.sys.Clock.now() + LOOK_MS * 1_000_000
     let out: Vec<bs.web.CommitShape> = []
     for c in all {

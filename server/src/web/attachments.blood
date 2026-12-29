@@ -46,7 +46,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let site = bs.web.site_url(call)
     match id {
         GET_HERE => return send(mut call, at.who, .Some(at.it.id))?,
-        UPLOAD => return upload(mut call, at, .None)?,
+        UPLOAD => return upload(mut call, at, .Loose)?,
         ABOUT => return bs.web.reply_json(mut call, 200, bs.web.attachment_shape(from(try bs.attachments.Attachments.find(at.who, bs.web.word(call, "uuid")?, .Some(at.it.id)))?, site))?,
         UNDELETE => return bs.web.reply_json(mut call, 200, bs.web.attachment_shape(from(try bs.attachments.Attachments.undelete(at.who, at.it.id, bs.web.word(call, "uuid")?))?, site))?,
         _ => (),
@@ -54,7 +54,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let is_comment = id >= LIST + ON_COMMENT
     let on: bs.issues.On = if is_comment { .Comment(bs.web.number(call, "id")?) } else { .Issue(bs.web.number(call, "index")?) }
     let what = if is_comment { id - ON_COMMENT } else { id }
-    if what == ADD { return upload(mut call, at, .Some(on))? }
+    if what == ADD { return upload(mut call, at, .Text(on))? }
     if what == LIST { return bs.web.reply_json(mut call, 200, [bs.web.attachment_shape(a, site) for a in from(try bs.attachments.Attachments.on(at.who, at.it.id, on))?])? }
     let one = bs.web.number(call, "attachment_id")?
     match what {
@@ -91,6 +91,7 @@ priv fn refusal(f: bs.attachments.Failure) -> bs.web.Refusal {
         .Work(e) => bs.web.refusal_of_work(e),
         .TooLarge { most } => bs.web.refuse(413, .TooLargeAttachment { most }),
         .Full { most } => bs.web.refuse(507, .AttachmentsFull { most }),
+        .OwnerFull { most } => bs.web.refuse(507, .AssetsFull { most }),
         .TooMany => bs.web.refuse(422, .TooMany { what: .Attachments, most: bs.attachments.MOST_ON_ONE }),
         .TooManyLoose => bs.web.refuse(422, .TooMany { what: .LooseAttachments, most: bs.attachments.MOST_LOOSE }),
         .InText => bs.web.refuse(422, .AttachmentInText),
@@ -109,18 +110,37 @@ priv const PIECE: u64 = 262_144
 /// What a form may have beside its file: before it, and behind it.
 priv const AROUND: u64 = bs.web.MOST_BEFORE_FILE + 8192
 
+/// Where an uploaded file goes.
+pub enum Aim {
+    /// Some text will name it.
+    Loose,
+    Text(bs.issues.On),
+    /// It becomes an asset of this release.
+    Release(i64),
+}
+
 /// Takes a file from the field `attachment` of a form, or as the whole body. `name` in the address says what it is called.
-priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     if (call.query("updated_at") ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .OwnTimes }) }
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail bs.web.refuse(415, .BadUpload) }
+    if aim is .Release(_) && is_plain_form(call) { refuse_plain_form(mut call)? }
     let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
-    let most = bs.attachments.Attachments.limits().file
+    let most = if aim is .Release(_) { bs.releases.Releases.asset_limits().file } else { bs.attachments.Attachments.limits().file }
     let around: u64 = if form.is_form() { AROUND } else { 0 }
     if call.body_len() is .Some(n) && n > most + around { fail refusal(.TooLarge { most }) }
     let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
     // Who they are, what they may and whether they have too many going: all before a byte is read, and before this takes a place
     // from others. It is asked again when the name is known, and once more at the end.
-    bs.attachments.Attachments.check(at.who, bs.attachments.Upload { repository: at.it.id, on, name: "" }, size) catch { f => fail refusal(f) }
+    let given = call.query("name") ?? ""
+    let is_asset = aim is .Release(_)
+    // Forgejo's API lets an asset be an address elsewhere. Ours are files, so one that comes with an address is refused and not kept without it.
+    if is_asset && (call.query(bs.web.LINK) ?? "") != "" { fail bs.web.refuse(422, .NoLinkedAssets) }
+    let new = bs.attachments.Upload { repository: at.it.id, on: if aim is .Text(on) { .Some(on) } else { .None }, name: given.clone() }
+    let asset = bs.attachments.NewAsset { repository: at.it.id, release: if aim is .Release(id) { id } else { 0 }, name: given.clone() }
+    // Of a form, this much can be what stands around the file. Nobody pays for that.
+    let least: Option<u64> = if size is .Some(n) { .Some(std.u64.saturating_sub(n, around)) } else { .None }
+    if is_asset { bs.releases.Releases.check_asset(at.who, asset, least) catch { f => fail refusal(f) } }
+        else { bs.attachments.Attachments.check(at.who, new, size) catch { f => fail refusal(f) } }
     call.limit_body(.Some(most + around))
     call.move_to(.Upload)?
     let piece = std.bytes.Bytes.with_capacity(PIECE)
@@ -129,14 +149,22 @@ priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) ne
     while form.name is .None {
         piece.clear()
         let n = call.read(mut piece, PIECE) catch { e => match e { .BodyTooLarge { .. } => fail refusal(.TooLarge { most }), _ => fail e } }
+        if is_asset && form.has_link { fail bs.web.refuse(422, .NoLinkedAssets) }
         if n == 0 { fail bs.web.refuse(400, .BadUpload) }
         form.take(piece, mut out) catch { _ => fail bs.web.refuse(400, .BadUpload) }
     }
-    let given = call.query("name") ?? ""
-    let new = bs.attachments.Upload { repository: at.it.id, on, name: if given != "" { given.clone() } else { (form.name ?? "").clone() } }
-    let incoming = bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) }
+    let name: str = if given != "" { given.clone() } else { (form.name ?? "").clone() }
+    new.name = name.clone()
+    asset.name = name
+    let incoming = if is_asset { bs.releases.Releases.begin_asset(at.who, asset, size, around) catch { f => fail refusal(f) } }
+        else { bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) } }
     let start = std.bytes.Bytes.new()
-    match try take(mut call, mut form, mut out, mut start, mut incoming, most) {
+    let read = try take(mut call, mut form, mut out, mut start, mut incoming, most)
+    if is_asset && form.has_link {
+        bs.large.Store.give_up(move incoming)
+        fail bs.web.refuse(422, .NoLinkedAssets)
+    }
+    match read {
         .Ok(_) => (),
         .Err(e) => {
             bs.large.Store.give_up(move incoming)
@@ -148,8 +176,47 @@ priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) ne
             }
         },
     }
+    let site = bs.web.site_url(call)
+    if is_asset {
+        let made = from(try bs.releases.Releases.keep_asset(at.who, asset, bs.browse.picture_of(start), move incoming))?
+        // The release can be gone by now, but the file is there.
+        let on = bs.web.from_work(try bs.releases.Releases.get(at.who, at.it.id, asset.release))?
+        return bs.web.reply_json(mut call, 201, bs.web.releases.asset_shape(at.it, on, made, site))?
+    }
     let made = from(try bs.attachments.Attachments.keep(at.who, new, bs.browse.picture_of(start), move incoming))?
-    bs.web.reply_json(mut call, 201, bs.web.attachment_shape(made, bs.web.site_url(call)))?
+    bs.web.reply_json(mut call, 201, bs.web.attachment_shape(made, site))?
+}
+
+/// How much of a plain form is read, to see what it asks for.
+priv const MOST_PLAIN_FORM: u64 = 65_536
+
+priv fn is_plain_form(call: httpd.Call) -> bool { std.text.ascii_lower_str((call.header("Content-Type") ?? "").split(";")[0].trim()) == "application/x-www-form-urlencoded" }
+
+/// A body of this type is never a file of a release: an address elsewhere can be in it, and it is nobody's to guess which of both was meant. `curl`
+/// gives this type to every body if nobody names another one, so the answer says what to do.
+priv fn refuse_plain_form(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error, bs.web.Refusal } {
+    call.move_to(.Upload)?
+    let (piece, body) = (std.bytes.Bytes.with_capacity(PIECE), std.bytes.Bytes.new())
+    while body.len() < MOST_PLAIN_FORM {
+        piece.clear()
+        if call.read(mut piece, MOST_PLAIN_FORM - body.len())? == 0 { break }
+        body.push_bytes(piece)
+    }
+    fail bs.web.refuse(422, if has_link(std.text.from_utf8_lossy(body)) { .NoLinkedAssets } else { .FormIsNoFile })
+}
+
+/// Whether a plain form has [[bs.web.LINK]], however its name is written, with something in it.
+priv fn has_link(form: str) -> bool {
+    form.split("&").any({ part =>
+        let at = std.bytes.find_byte(part, 0, part.len(), '=')
+        // slice: `=` is one byte, and it is there.
+        at + 1 < part.len() && std.text.from_utf8_lossy(bs.web.unescape(part[0..at])) == bs.web.LINK
+    })
+}
+
+test "an address in a plain form" {
+    for form in ["external_url=x", "a=b&external_url=https%3A%2F%2Fexample.org", "external%5Furl=x", "%65xternal_url=x&", "a&external_url=x=y"] { assert has_link(form) }
+    for form in ["", "external_url", "external_url=", "=x", "external_urls=x", "a=external_url=x", "name=external_url", "%zz=x"] { assert !has_link(form) }
 }
 
 priv enum Broken { Client(httpd.Error), Store(bs.large.Failure), Form, Over }
@@ -180,6 +247,11 @@ priv fn take(mut call: httpd.Call, mut form: bs.web.FormFile, mut out: std.bytes
 /// uploaded, and this is the address where people are signed in.
 priv fn send(mut call: httpd.Call, who: bs.access.Subject, repository: Option<i64>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let a = from(try bs.attachments.Attachments.find(who, call.param_named("uuid") ?? "", repository))?
+    send_file(mut call, a)?
+}
+
+/// For a file that somebody was just allowed to see.
+pub fn send_file(mut call: httpd.Call, a: bs.attachments.Attachment) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let file = a.file()
     let read = bs.files.read_large(file, LOOK_BYTES) catch { e => fail bs.web.broken("$e") }
     let start = read ?? fail lost(file)

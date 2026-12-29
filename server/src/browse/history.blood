@@ -312,7 +312,7 @@ pub struct Whole {
     /// Without the blank lines at its ends.
     pub message: str,
     pub is_cut: bool,
-    /// The kind of the signature, or nothing. Nobody has checked it.
+    /// The kind of the signature, or nothing. [[proofs_of]] says more.
     pub signature: str,
 }
 
@@ -324,7 +324,7 @@ pub fn whole(p: Place, id: bs.vcs.ObjectId) -> Whole needs { Reading } fails { b
         =>
         let c = bs.vcs.VersionControl.commits(p.git, [id])?[0].clone()
         let (message, is_cut) = shortened(c.message)
-        Whole { line: line_of(c), message, is_cut: is_cut || c.is_cut, signature: signature_kind(c.signature) }
+        Whole { line: line_of(c), message, is_cut: is_cut || c.is_cut, signature: if c.signature is .Some(armor) { bs.vcs.signature_kind(armor.lossy()) } else { "" } }
     })?
 }
 
@@ -334,15 +334,6 @@ pub fn shortened(message: bs.vcs.Text) -> (str, bool) {
     // slice: bytes, and half a character is taken off.
     let text = if raw.len() > LONGEST_MESSAGE { std.text.from_utf8_lossy(whole_characters(raw[0..LONGEST_MESSAGE])) } else { std.text.from_utf8_lossy(raw) }
     (text.trim(), raw.len() > LONGEST_MESSAGE)
-}
-
-priv fn signature_kind(s: Option<bs.vcs.Text>) -> str {
-    let .Some(text) = s else { return "" }
-    let start = text.lossy()
-    if start.contains("BEGIN SSH SIGNATURE") { return "SSH" }
-    if start.contains("BEGIN SIGNED MESSAGE") || start.contains("BEGIN CERTIFICATE") { return "X.509" }
-    if start.contains("BEGIN PGP") { return "OpenPGP" }
-    "unknown"
 }
 
 /// What an annotated tag says.
@@ -369,7 +360,7 @@ pub fn tag_texts(p: Place, ids: [bs.vcs.ObjectId]) -> std.Map<str, TagText> need
         let at = message.len()
         let kind = ""
         for start in ["-----BEGIN PGP SIGNATURE-----", "-----BEGIN SSH SIGNATURE-----", "-----BEGIN SIGNED MESSAGE-----"] {
-            if (try message.find(start)) is .Ok(n) && n < at { at = n; kind = signature_kind(.Some(bs.vcs.Text.of(start))) }
+            if (try message.find(start)) is .Ok(n) && n < at { at = n; kind = bs.vcs.signature_kind(start) }
         }
         let one = TagText { message: message[0..at].trim(), is_cut: is_cut || t.is_cut, signature: kind, tagger: if t.tagger is .Some(who) { .Some(signature(who)) } else { .None } }
         Cache.put(key_of(p, "tag", missing[i].hex(), []), std.bytes.of_str(std.json.encode(one)))

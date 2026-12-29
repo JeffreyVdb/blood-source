@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openTab } from "./browser.mjs";
 
-test("sign in, read private code and an issue, merge and save settings", async () => {
+test("sign in, read private code and an issue, merge, save settings, publish and write a wiki page", async () => {
   const browser = await launch();
   try {
     const page = await openTab(browser, { address: process.env.SITE });
@@ -28,8 +28,19 @@ test("sign in, read private code and an issue, merge and save settings", async (
 
     await page.goto("/ada/engine/settings");
     await field("Description").fill("Pump and valve");
-    await button("Save").click();
+    await page.getByRole("region", { name: "About this repository" }).getByRole("button", { name: "Save" }).click();
     await text("The settings are saved.");
+    await page.goto("/ada/engine/releases/new");
+    await page.locator("#tag").fill("v1");
+    await field("Notes").fill("Valve kit");
+    await button("Publish").click();
+    await text("Valve kit");
+
+    await page.goto("/ada/engine/wiki");
+    await page.getByRole("link", { name: "Write the first page" }).click();
+    await page.getByRole("textbox", { name: "Text" }).fill("Check the pump");
+    await button("Save the page").click();
+    await text("Check the pump");
     assert.deepEqual(page.problems, []);
   } finally {
     await browser.close();

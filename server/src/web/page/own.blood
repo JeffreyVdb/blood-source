@@ -145,7 +145,7 @@ priv fn tokens_of(me: bs.identify.Caller, account: i64) -> Vec<TokenShape> needs
 priv fn names_of(me: bs.identify.Caller, ids: Vec<i64>) -> Vec<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
     let out: Vec<str> = []
     for id in ids {
-        match try bs.repositories.Repositories.get(me.subject, id, .ReadRepository) {
+        match try bs.repositories.Repositories.get(me.subject, id, .SeeRepository) {
             .Ok(r) => out.push("${r.owner}/${r.name}"),
             .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
             .Err(_) => (),

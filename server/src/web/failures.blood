@@ -24,6 +24,8 @@ pub fn refusal_of_work(f: bs.work.Failure) -> Refusal {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
         .Bad(code) => refuse(422, code.clone()),
+        // What Forgejo and Gitea answer to this one.
+        .Conflict(.DependenciesOpen { count }) => refuse(412, .DependenciesOpen { count }),
         .Conflict(code) => refuse(409, code.clone()),
         .Forbidden(code) => refuse(403, code.clone()),
         .Busy => Refusal { status: 503, code: f.code(), wait: .Some(1) },
@@ -38,9 +40,10 @@ pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator | .StaysPrivate | .OwnFork => refuse(422, code),
-        .NameTaken | .AlreadyForked => refuse(409, code),
-        .Busy => Refusal { status: 503, code, wait: .Some(5) },
+        .BadSetting(_) | .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .TooManyOffers { .. } | .NoTeams | .NoSuchTeam | .BadCollaborator | .StaysPrivate | .OwnFork
+        | .NotATemplate | .NothingToCopy | .Unusable(_) => refuse(422, code),
+        .NameTaken | .AlreadyForked | .OfferedAlready => refuse(409, code),
+        .Busy | .TooSlow { .. } => Refusal { status: 503, code, wait: .Some(5) },
         .DiskFull => Refusal { status: 507, code, reason: .Some("there is no room on the disk for a copy of a repository") },
         .NoSuchAccount => refuse(404, code),
         .Storage { reason } => broken(reason),
@@ -60,6 +63,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
         .Outdated { .. } | .MergeChanged => refuse(409, code),
         .FileTooLarge { .. } => refuse(422, code),
         .MergeBlocked => refuse(405, code),
+        .Release(why) => refusal_of_work(why),
         .Busy { .. } => Refusal { status: 503, code, wait: .Some(1) },
         .OtherFormat { .. } | .Undecided => refuse(409, code),
         .TooMany => Refusal { status: 503, code, wait: .Some(5) },

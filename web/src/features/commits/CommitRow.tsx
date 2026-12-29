@@ -1,7 +1,7 @@
 import * as t from '#texts/commits';
 import { For, Show } from 'solid-js';
 import type { Repo, Someone } from '../../api/shapes';
-import type { CommitRow as Row, RefName } from '../../api/shapes-history';
+import type { CommitRow as Row, RefName, Signed } from '../../api/shapes-history';
 import { commitAddress, encodePath, pointAddress, repoAddress, shortId } from '../../app/addresses';
 import { Author } from '../../design/Avatar';
 import { CopyButton } from '../../design/CopyButton';
@@ -12,6 +12,9 @@ import { number } from '../../app/language';
 /** Git lets people leave their name out. */
 export const named = <T extends Someone>(who: T): T =>
   who.name ? who : { ...who, name: t.noName };
+
+/** Always with the name: a commit can say that somebody else wrote it. */
+const signedBy = (of: Signed) => (of.account ? t.signedBy({ name: of.account }) : t.signedByServer);
 
 /** So many names of branches and tags stand in a row. A number stands for the others. */
 const NAMES = 2;
@@ -40,7 +43,17 @@ export function CommitRow(props: { repo: Repo; row: Row; path?: string }) {
         </Show>
       </div>
       <div class="commit-who">
-        <Author of={named(props.row.author)} />
+        <span class="commit-author">
+          <Author of={named(props.row.author)} />
+          <Show when={props.row.signed}>
+            {(signed) => (
+              <span class="commit-signed" title={signedBy(signed())}>
+                <Icon name="key" />
+                <span class="sr">{signedBy(signed())}</span>
+              </span>
+            )}
+          </Show>
+        </span>
         <Time at={props.row.committed_at} />
       </div>
       <div class="commit-tools">

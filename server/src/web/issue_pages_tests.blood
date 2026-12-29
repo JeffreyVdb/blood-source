@@ -80,7 +80,7 @@ test "a list of issues is what its address says" {
 
         let all = page_of(t, v.dave, "/bob/vault/issues", 200)?
         assert field(all, "total") == "4" && all.contains(r#""open":4,"closed":1"#) && times(all, "\"title\":\"Pinned\"") == 2
-        assert all.contains(r#""has":{"issues":true,"merge_requests":true,"board":true,"actions":true},"open":{"issues":4"#)
+        assert all.contains(r#""has":{"code":true,"issues":true,"merge_requests":true,"board":true,"releases":true,"wiki":true,"actions":true,"tracker":null},"open":{"issues":4"#)
         for (query, total, open, closed) in [
             ("state=closed", "1", "4", "1"), ("state=all", "5", "4", "1"), ("labels=$bug", "1", "1", "1"), ("labels=$bug,$late", "1", "1", "0"), ("labels=0", "3", "3", "0"),
             ("milestone=$milestone", "1", "1", "0"), ("milestone=0", "3", "3", "1"), ("assignee=erin", "1", "1", "0"), ("assignee=0", "3", "3", "1"),
@@ -115,7 +115,7 @@ test "a list of issues is what its address says" {
         // A part that is off is not there for anybody.
         let _ = expect(t, t.bob, "PATCH", VAULT, r#"{"has_issues":false}"#, 200)?
         for path in ["/issues", "/issues/new", "/issues/4"] { assert page_of(t, t.bob, "/bob/vault$path", 404)? == page_of(t, t.bob, "/bob/nothing$path", 404)? }
-        assert page_of(t, t.bob, "/bob/vault", 200)?.contains("\"has\":{\"issues\":false,\"merge_requests\":true,\"board\":true,\"actions\":true},\"open\":{\"issues\":0")
+        assert page_of(t, t.bob, "/bob/vault", 200)?.contains("\"has\":{\"code\":true,\"issues\":false,\"merge_requests\":true,\"board\":true,\"releases\":true,\"wiki\":true,\"actions\":true,\"tracker\":null},\"open\":{\"issues\":0")
         assert field(page_of(t, v.dave, "/issues?type=created_by", 200)?, "total") == "0"
     }
 }

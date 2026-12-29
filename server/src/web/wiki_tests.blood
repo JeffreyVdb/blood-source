@@ -1,0 +1,103 @@
+/// Who gets what at each address of a wiki, and what its pages answer. What a wiki does with Git and after a crash is in
+/// tests/wiki/run.py.
+namespace bs.web
+
+/// As `repository_decisions`: a stranger if the repository is public, then a reader, a writer and an administrator of a private one.
+priv fn wiki_decisions() -> Vec<(str, u16, u16, u16, u16)> {
+    [
+        ("GET /wiki/pages", 200, 200, 200, 200),
+        ("GET /wiki/page/{pageName}", 200, 200, 200, 200),
+        ("GET /wiki/revisions/{pageName}", 200, 200, 200, 200),
+        ("GET /wiki/raw/{filepath}", 200, 200, 200, 200),
+        ("POST /wiki/new", 401, 403, 201, 201),
+        ("PATCH /wiki/page/{pageName}", 401, 403, 200, 200),
+        ("DELETE /wiki/page/{pageName}", 401, 403, 204, 204),
+        ("POST /wiki/rendered", 401, 403, 200, 200),
+        ("DELETE /wiki", 401, 403, 403, 204),
+        ("GET /deleted-wikis", 401, 403, 403, 200),
+        ("POST /deleted-wikis/{id}/undelete", 401, 403, 403, 404),
+        ("PAGE /wiki", 200, 200, 200, 200),
+        ("PAGE /wiki/{rest}", 200, 200, 200, 200),
+    ]
+}
+
+/// A repository of Bob whose wiki has one page. Its text is the one that `sha` in the usual body names.
+priv fn furnish_wiki(t: Town, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
+    let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
+    let one = "/api/v1/repos/bob/$name"
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+    let _ = expect(t, t.bob, "POST", "$one/wiki/new", r#"{"title":"Home","content_base64":"b25lCg=="}"#, 201)?
+}
+
+test "every address of a wiki has a decision about everybody" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        for name in ["vault", "square"] { let _ = expect(v.town, v.town.bob, "POST", "/api/v1/repos/bob/$name/wiki/new", r#"{"title":"Home","content_base64":"b25lCg=="}"#, 201)? }
+        check_everybody(v, wiki_decisions(), [r.clone() for r in all_routes() if is_about_wiki(r)], 0, 1)?
+    }
+}
+
+test "a wiki that is off or elsewhere is missing for everybody" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        furnish_wiki(t, "open", false)?
+        let one = "/api/v1/repos/bob/open"
+        let never = send(t, t.bob, "GET", "/api/v1/repos/bob/never/wiki/pages", "")?.text().clone()
+        let addresses = [
+            "$one/wiki/pages", "$one/wiki/page/Home", "$one/wiki/page/Nope", "$one/wiki/revisions/Home", "/bob/open/wiki/raw/Home.md",
+            "/api/blood-source/v1/page/bob/open/wiki", "/api/blood-source/v1/page/bob/open/wiki/Home?action=_edit",
+        ]
+        for off in [r#"{"has_wiki":false}"#, r#"{"has_wiki":true,"external_wiki":{"external_wiki_url":"https://wiki.example/a"}}"#] {
+            let _ = expect(t, t.bob, "PATCH", one, off, 200)?
+            for who in [t.bob.clone(), t.ada.clone(), stranger()] {
+                for path in addresses { assert expect(t, who, "GET", path, "", 404)? == never }
+            }
+            assert expect(t, t.bob, "POST", "$one/wiki/new", r#"{"title":"X"}"#, 404)? == never
+        }
+        let shape = expect(t, stranger(), "GET", one, "", 200)?
+        assert shape.contains("\"has_wiki\":true") && shape.contains("\"external_wiki\":{\"external_wiki_url\":\"https://wiki.example/a\"}")
+        assert shape.contains("\"wiki_clone_url\":\"\"") && shape.contains("\"has_wiki_contents\":false")
+        // Nothing went away meanwhile.
+        let _ = expect(t, t.bob, "PATCH", one, r#"{"has_wiki":true}"#, 200)?
+        assert field(expect(t, stranger(), "GET", "$one/wiki/page/Home", "", 200)?, "content_base64") == "b25lCg=="
+        for bad in ["javascript:alert(1)", "ftp://a.example", "https://", "https://me@a.example/", "https://a.example/ b", "//a.example", "https:///a", "/x"] {
+            let said = expect(t, t.bob, "PATCH", one, "{\"external_wiki\":{\"external_wiki_url\":\"$bad\"}}", 422)?
+            assert field(said, "code") == "bad-wiki-address"
+        }
+    }
+}
+
+test "a wiki that everybody may write is written by everybody with a name" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        for (name, is_private) in [("open", false), ("closed", true)] {
+            furnish_wiki(t, name, is_private)?
+            let one = "/api/v1/repos/bob/$name"
+            let page = r#"{"title":"By Dave"}"#
+            let _ = expect(t, v.dave, "POST", "$one/wiki/new", page, 403)?
+            let _ = expect(t, t.bob, "PATCH", one, r#"{"globally_editable_wiki":true}"#, 200)?
+            let _ = expect(t, v.dave, "POST", "$one/wiki/new", page, 201)?
+            // Reading is asked first, and the code is no more open than before.
+            let _ = expect(t, t.carol, "POST", "$one/wiki/new", r#"{"title":"By Carol"}"#, if is_private { 404 } else { 201 })?
+            let _ = expect(t, stranger(), "POST", "$one/wiki/new", r#"{"title":"By nobody"}"#, if is_private { 404 } else { 401 })?
+            let _ = expect(t, t.reader, "POST", "$one/wiki/new", r#"{"title":"By a token"}"#, 403)?
+            let _ = expect(t, v.dave, "POST", "$one/contents/x", r#"{"content":""}"#, 403)?
+            let _ = expect(t, v.dave, "DELETE", "/api/blood-source/v1/repos/bob/$name/wiki", "", 403)?
+        }
+    }
+}

@@ -32,6 +32,14 @@ priv fn differs() -> Vec<(str, u16)> {
         ("POST /attachments/{uuid}/undelete", 403),
         ("POST /issues/{index}/assets", 403),
         ("POST /large-files/setup", 403),
+        // No word of `permissions:` is about teams, answers to offers, or making repositories.
+        ("GET /teams", 403),
+        ("GET /teams/{team}", 403),
+        ("PUT /teams/{team}", 403),
+        ("DELETE /teams/{team}", 403),
+        ("POST /transfer/accept", 403),
+        ("POST /transfer/reject", 403),
+        ("POST /generate", 403),
     ]
 }
 
@@ -45,7 +53,7 @@ priv fn elsewhere() -> Vec<(str, u16)> {
         ("POST /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact", 200), ("POST /twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts", 200),
         ("GET /api/v1/user/repos", 200), ("GET /api/blood-source/v1/deleted-repositories", 200),
         // Lists of what belongs to the account: they are empty.
-        ("GET /api/v1/user/projects", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/page/issues", 200),
+        ("GET /api/v1/user/projects", 200), ("GET /api/v1/user/times", 200), ("GET /api/v1/user/stopwatches", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/transfers", 200), ("GET /api/blood-source/v1/page/issues", 200),
         ("GET /api/blood-source/v1/page/pulls", 200), ("GET /api/blood-source/v1/page/user/waiting", 200),
         // A page with nothing in it but its name.
         ("GET /api/blood-source/v1/page/org/create", 200),
@@ -93,6 +101,26 @@ test "a job gets what a writer gets in its repository, and administers nothing" 
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         check_job(settle_village(store.handle(), tmp.join("data")?)?.town, "vault", "shed", false)?
+    }
+}
+
+test "a job publishes a release, but not with a tag that a rule protects" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let (all, job) = ("/api/v1/repos/bob/vault/releases", worker(t, "vault", true, "{\"contents\":\"write\"}")?)
+        // Everybody who can be listed is: a job is none of them, and no role that somebody has counts for it.
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/tag_protections", r#"{"name_pattern":"v*","whitelist_usernames":["bob","dave","erin"]}"#, 201)?
+        let _ = expect(t, job, "POST", all, r#"{"tag_name":"w1"}"#, 201)?
+        let refused = expect(t, job, "POST", all, r#"{"tag_name":"v1"}"#, 403)?
+        assert field(refused, "code") == "tag-protected"
+        let draft = field(expect(t, job, "POST", all, r#"{"tag_name":"v1","draft":true}"#, 201)?, "id")
+        assert field(expect(t, job, "PATCH", "$all/$draft", r#"{"draft":false}"#, 403)?, "code") == "tag-protected"
+        assert field(expect(t, t.bob, "GET", "$all/$draft", "", 200)?, "draft") == "true"
+        let _ = expect(t, t.bob, "GET", "/api/v1/repos/bob/vault/tags/v1", "", 404)?
     }
 }
 

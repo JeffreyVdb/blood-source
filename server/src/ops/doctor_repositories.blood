@@ -22,6 +22,7 @@ priv struct Known {
 
 /// The first version of the database that counts commits.
 priv const WITH_ACTIVITY: i64 = 4
+priv const WITH_WIKIS: i64 = 29
 
 /// A repository with something that does not work.
 @derive(Eq, sql.Row)
@@ -55,10 +56,11 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
             out.failing = sql"SELECT a.name AS owner, r.name, m.failures, m.last_error FROM maintenance m JOIN repositories r ON r.id = m.repository_id
                 JOIN accounts a ON a.id = r.owner_id WHERE m.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
             if version < WITH_ACTIVITY { return out }
+            let ordinary = if version < WITH_WIKIS { sql"1 = 1" } else { sql"r.wiki_of IS NULL" }
             out.uncounted = sql"SELECT a.name AS owner, r.name, w.failures, w.last_error FROM commit_count_work w JOIN repositories r ON r.id = w.repository_id
-                JOIN accounts a ON a.id = r.owner_id WHERE w.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
+                JOIN accounts a ON a.id = r.owner_id WHERE w.failures > 0 AND r.deleted_at IS NULL AND $ordinary ORDER BY r.id".query_as<Failing>()?
             out.never_counted = sql"SELECT COUNT(*) FROM repositories r JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/' || r.default_branch
-                WHERE r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM commit_tallies t WHERE t.repository_id = r.id)
+                WHERE r.deleted_at IS NULL AND $ordinary AND NOT EXISTS (SELECT 1 FROM commit_tallies t WHERE t.repository_id = r.id)
                 AND NOT EXISTS (SELECT 1 FROM commit_count_work w WHERE w.repository_id = r.id AND w.failures > 0)".scalar<i64>()?
             out
         } catch {

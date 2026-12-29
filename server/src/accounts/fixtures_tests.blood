@@ -4,14 +4,14 @@ namespace bs.fixtures
 /// All services around accounts, on a database in memory and a clock that the test moves.
 pub bundle World = {
     csqlite.Sys, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, bs.secrets.Secrets, bs.secrets.SecretsControl, bs.access.Operator,
-    bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens, bs.keys.Keys,
+    bs.accounts.Accounts, bs.organisations.Organisations, bs.organisations.Teams, bs.sessions.Sessions, bs.tokens.Tokens, bs.keys.Keys,
     bs.invitations.Invitations, bs.signin.SignIn, bs.identify.Identify,
 }
 
 /// To provide together with `csqlite.Open("", .{ access: .Memory })`.
 pub bundle Live = {
     csqlite.Sys, std.sys.Clock.Test, bs.secrets.Secrets.Testing, bs.access.Operator.Local,
-    bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
+    bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.organisations.Teams.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
     bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
 }
 

@@ -24,11 +24,11 @@ priv const MOST_PROBLEMS: i64 = 100
 
 /// Which repositories a name means: `OWNER/NAME`, or all without one.
 priv fn meant(name: Option<str>) -> sql.Query {
-    let .Some(text) = name else { return sql"(r.deleted_at IS NULL)" }
+    let .Some(text) = name else { return sql"(r.wiki_of IS NULL AND r.deleted_at IS NULL)" }
     let parts = text.split("/")
     if parts.len() != 2 { return sql"(0 = 1)" }
     let (owner, key) = (bs.names.key(parts[0]), bs.names.key(parts[1]))
-    sql"(r.deleted_at IS NULL AND r.name_key = $key AND r.owner_id IN (SELECT id FROM accounts WHERE name_key = $owner AND deleted_at IS NULL))"
+    sql"(r.wiki_of IS NULL AND r.deleted_at IS NULL AND r.name_key = $key AND r.owner_id IN (SELECT id FROM accounts WHERE name_key = $owner AND deleted_at IS NULL))"
 }
 
 /// Asks for a new count, which the server makes soon. A restart does not forget it. Answers how many

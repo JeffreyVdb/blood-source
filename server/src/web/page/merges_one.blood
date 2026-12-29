@@ -6,6 +6,9 @@ namespace bs.web.page.merges
 priv struct MergeShape {
     @std.Json(flatten)
     line: bs.web.page.issues.IssueLine,
+    /// The title in pieces, if some of them lead to an external tracker.
+    @std.Json(omit_empty)
+    title_parts: Option<Vec<bs.references.Piece>>,
     base: str,
     /// Null if the base branch is gone.
     base_tip: Option<str>,
@@ -132,7 +135,8 @@ priv struct ConversationPage {
     may: MayWithMerge, timeline: bs.web.page.issues.TimelineShape, talks: bs.web.reviews.TalksShape,
     /// Everybody whom `talks` names.
     people: Vec<bs.web.page.PersonShape>,
-    reviewers: Vec<ReviewerShape>, checks: ChecksShape, held: Option<HeldShape>, merging: MergingShape,
+    reviewers: Vec<ReviewerShape>, checks: ChecksShape, held: Option<HeldShape>, merging: MergingShape, links: Option<bs.web.page.issues.LinksShape>,
+    time: Option<bs.web.page.issues.SpentShape>,
 }
 
 /// The merge request of the address, as it is now.
@@ -151,7 +155,8 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
     let head = commit_in(m.it.head_commit)?
     let behind: u64 = if m.it.is_open() && m.base_tip is .Some(tip) { bs.web.from_git(try bs.browse.relation(s.place, commit_in(tip)?, head))?.behind } else { 0 }
     MergeShape {
-        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(), base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
+        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(),
+        title_parts: bs.web.page.pieces_of(s, [i.title.clone()])?[0].clone(), base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
         merged: if m.it.merged_at is .Some(at) {
             let people = bs.web.page.issues.crew([m.it.merged_by ?? -1])?
             .Some(MergedShape { at: bs.web.time_text(at), by: people.person(m.it.merged_by), method: m.it.merge_method.clone() ?? "", commit: m.it.merge_commit.clone() })
@@ -162,11 +167,11 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
 
 priv fn may_with(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown) -> MayWithMerge needs { bs.web.Services } {
     let me = s.at.who.account_id()
-    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may(.Discuss), s.at.may(.ManageIssues), s.at.may(.WriteRepository), s.at.may(.Propose))
+    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may_on(true, .Discuss), s.at.may(.ManageMerges), s.at.may(.WriteRepository), s.at.may(.Propose))
     let is_author = me == .Some(i.author)
     let is_quiet = i.locked_at is .None || may_manage
     MayWithMerge {
-        comment: may_discuss && is_quiet, react: may_discuss, change: may_write || (may_propose && is_author), manage: may_write, review: may_propose && is_quiet,
+        comment: may_discuss && is_quiet, react: may_discuss, change: may_manage || (may_propose && is_author), manage: may_manage, review: may_propose && is_quiet,
         judge: may_propose && is_quiet && !is_author && m.it.is_open(), merge: may_write && m.it.is_open(),
         cancel: may_write || (m.asked is .Some(a) && me == .Some(a.account_id)),
     }
@@ -180,6 +185,9 @@ priv fn obstacle_shape(o: bs.protection.Obstacle) -> ObstacleShape {
         .ReviewsOpen => plain("reviews"),
         .Behind => plain("behind"),
         .Checks { missing } => ObstacleShape { kind: "checks", has: 0, needs: 0, names: missing.clone() },
+        .Signatures { commit, count } => ObstacleShape { kind: "signatures", has: 0, needs: count, names: [commit.clone()] },
+        .TooManyCommits => ObstacleShape { kind: "too-many-commits", has: 0, needs: bs.signing.MOST_CHECKED.to_i64(), names: [] },
+        .Dependencies { count } => ObstacleShape { kind: "dependencies", has: 0, needs: count, names: [] },
         .ProtectedFiles { paths } => ObstacleShape { kind: "files", has: 0, needs: 0, names: paths.clone() },
     }
 }
@@ -222,7 +230,8 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
     let (merge, may) = (merge_shape(s, i, m)?, may_with(s, i, m))
     bs.web.page.reply(mut call, ConversationPage {
         page: "merge-request", repo: s.repo, merge, text, closed, locked: if i.locked_at is .Some(_) { .Some(i.lock_reason.clone()) } else { .None }, may, timeline, talks,
-        people: crew.persons(names), reviewers, checks, held, merging,
+        people: crew.persons(names), reviewers, checks, held, merging, links: bs.web.page.issues.links_of(s.at, i)?,
+        time: bs.web.page.issues.time_of(s.at, i)?,
     })?
 }
 

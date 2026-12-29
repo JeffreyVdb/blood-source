@@ -6,6 +6,7 @@ import { change } from '../../api/page';
 import type { ProfileData } from '../../api/shapes-settings';
 import { leaveTo } from '../../app/leave';
 import { FormError, SendButton, TextArea, TextField } from '../../design/Field';
+import { AccountPicture } from '../settings/AccountPicture';
 import { createSettingsForm } from '../settings/form';
 import { Part } from '../settings/parts';
 import { belongsTo } from '../settings/words';
@@ -15,6 +16,9 @@ export default function ProfileSection(props: { data: ProfileData }) {
   return (
     <>
       <About data={props.data} />
+      <Part title={settings.picture} about={t.pictureAbout}>
+        <AccountPicture account={props.data.name} name={props.data.full_name} api="/api/v1/user" />
+      </Part>
       <Name data={props.data} />
     </>
   );

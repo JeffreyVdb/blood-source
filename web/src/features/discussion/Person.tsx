@@ -9,7 +9,7 @@ export function Person(props: { of: Someone; cell?: boolean }) {
   return (
     <span class="person">
       <Show when={props.cell}>
-        <Avatar account={props.of.account ?? ''} name={props.of.name} agent={props.of.agent} />
+        <Avatar account={props.of.account} name={props.of.name} agent={props.of.agent} />
       </Show>
       <Show when={props.of.account} fallback={<strong>{nameOf(props.of)}</strong>}>
         {(account) => (

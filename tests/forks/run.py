@@ -152,6 +152,59 @@ class Copies(Case):
         self.program(w, "doctor", "--data", w.data)
 
 
+class Templates(Case):
+    def template(self, w):
+        made = w.create("tool", private=True)["id"]
+        here = w.make()
+        (here / ".forgejo").mkdir()
+        (here / ".forgejo/template").write_text("README.md\n")
+        (here / "README.md").write_text("# $REPO_NAME\n")
+        w.git(None, "add", ".", cwd=here)
+        w.git(None, "commit", "-qm", "Template", cwd=here)
+        w.git("bob", "push", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        w.ask("bob", "PATCH", ONE, {"template": True})
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
+        return made
+
+    def test_private_template(self):
+        w = self.world(ssh=False)
+        made = self.template(w)
+        path = f"{ONE}/generate"
+        body = {"name": "copy", "git_content": True}
+        w.ask("eve", "POST", path, body, 404)
+        self.refused(w, "carol", "POST", path, dict(body, private=False), 422, "fork-stays-private")
+        copied = w.ask("carol", "POST", path, body, 201)
+        w.server.kill()
+        w.start()
+        self.assertTrue(w.ask("carol", "GET", "repos/carol/copy")["private"])
+        self.refused(w, "carol", "PATCH", "repos/carol/copy", {"private": False}, 422, "fork-stays-private")
+        for number, name in [(made, "$REPO_NAME"), (copied["id"], "copy")]:
+            w.check(number)
+            text = w.git(None, f"--git-dir={w.directory(number)}", "show", "main:README.md").stdout
+            self.assertEqual(text, f"# {name}\n")
+
+    def test_template_on_a_full_disk(self):
+        w = self.world(ssh=False)
+        made = self.template(w)
+        w.server.stop()
+        before = w.top / "before"
+        w.data.rename(before)
+        w.data.mkdir()
+        w.start("unshare", "-rm", "--propagation=private", "sh", "-c",
+                'mount -t tmpfs -o size=150m none "$1" && cp -a "$2/." "$1/" && shift 2 && exec "$@"', "sh", w.data, before)
+        root = Path(f"/proc/{w.server.process.pid}/root{w.data}")
+        with (root / "filler").open("wb") as file:
+            os.posix_fallocate(file.fileno(), 0, 100_000_000)
+        self.assertLess(os.statvfs(root).f_bavail * os.statvfs(root).f_frsize, 100_000_000)
+        path = f"{ONE}/generate"
+        body = {"name": "copy", "git_content": True}
+        self.refused(w, "carol", "POST", path, body, 507, "disk-full")
+        (root / "filler").unlink()
+        w.ask("carol", "GET", "repos/carol/copy", want=404)
+        self.assertEqual(w.ask("bob", "GET", ONE)["id"], made)
+        w.ask("carol", "POST", path, body, 201)
+
+
 class Making(Case):
     def test_who_and_where(self):
         w = self.world(ssh=False)

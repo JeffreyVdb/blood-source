@@ -13,9 +13,11 @@ import { SignInLink } from '../../app/Refused';
 import { changeIn, forgejo, ours } from '../discussion/api';
 import { CommentForm } from '../discussion/CommentForm';
 import { lockReason } from '../discussion/EventLine';
+import { Dependencies } from '../discussion/Dependencies';
 import { Facts, type FactChange } from '../discussion/Facts';
 import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
+import { TimeSpent } from '../discussion/TimeSpent';
 import { peopleIn, Timeline } from '../discussion/Timeline';
 import { CloseButton, createStateChange, ReopenButton } from './Closing';
 import { IssueHead } from './IssueHead';
@@ -77,6 +79,18 @@ function Issue(props: { data: IssueData }) {
             may={may().manage}
             open={issue().state === 'open'}
             onChange={changeFact}
+          />
+          <Dependencies
+            repo={repo()}
+            number={issue().number}
+            links={props.data.links}
+            may={may().manage}
+          />
+          <TimeSpent
+            repo={repo()}
+            number={issue().number}
+            time={props.data.time}
+            manage={may().manage}
           />
         </aside>
         <div class="issue-main">

@@ -72,7 +72,7 @@ priv fn is_missing(call: httpd.Call, parts: Vec<str>) -> bool needs { Services }
     // A session that ended is no reason to call something missing.
     let asker: Option<Asker> = try who_asks(call)
     let who = if asker is .Some(a) { a.subject() } else { return false }
-    if (try parts.get(1)) is .Ok(repository) { return (try bs.repositories.Repositories.find(who, name, repository, .ReadRepository)) is .Err(.NotFound) }
+    if (try parts.get(1)) is .Ok(repository) { return (try bs.repositories.Repositories.find(who, name, repository, .SeeRepository)) is .Err(.NotFound) }
     (try bs.accounts.Accounts.find(who, name)) is .Err(.NotFound)
 }
 

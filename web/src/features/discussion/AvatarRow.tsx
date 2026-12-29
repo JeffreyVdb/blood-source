@@ -18,9 +18,7 @@ export function AvatarRow(props: {
     <Show when={props.people.length > 0}>
       <span class="avatar-row" title={words()}>
         <For each={props.people.slice(0, most())} keyed={(one) => one.account ?? one.name}>
-          {(one) => (
-            <Avatar account={one().account ?? one().name} name={one().name} agent={one().agent} />
-          )}
+          {(one) => <Avatar account={one().account} name={one().name} agent={one().agent} />}
         </For>
         <Show when={props.people.length > most()}>
           <span class="avatar-rest" aria-hidden="true">

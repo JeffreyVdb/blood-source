@@ -1,0 +1,134 @@
+/// The time that people spend on issues and merge requests, for the clients of Forgejo and Gitea, and our own pages.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md says how it works.
+namespace bs.web.times
+
+priv const TIMES: u32 = 1
+priv const ADD: u32 = 2
+priv const REMOVE_OWN: u32 = 3
+priv const REMOVE: u32 = 4
+priv const OF_REPOSITORY: u32 = 5
+priv const OF_PERSON: u32 = 6
+priv const START: u32 = 7
+priv const STOP: u32 = 8
+priv const CANCEL: u32 = 9
+priv const MINE: u32 = 10
+priv const MY_WATCH: u32 = 11
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let api = "/api/v1/repos/{owner}/{repo}"
+    let one = "$api/issues/{index}"
+    [
+        bs.web.Route { method: .Get, path: "$one/times", id: TIMES },
+        bs.web.Route { method: .Post, path: "$one/times", id: ADD },
+        bs.web.Route { method: .Delete, path: "$one/times", id: REMOVE_OWN },
+        bs.web.Route { method: .Delete, path: "$one/times/{id}", id: REMOVE },
+        bs.web.Route { method: .Get, path: "$api/times", id: OF_REPOSITORY },
+        bs.web.Route { method: .Get, path: "$api/times/{user}", id: OF_PERSON },
+        bs.web.Route { method: .Post, path: "$one/stopwatch/start", id: START },
+        bs.web.Route { method: .Post, path: "$one/stopwatch/stop", id: STOP },
+        bs.web.Route { method: .Delete, path: "$one/stopwatch/delete", id: CANCEL },
+        bs.web.Route { method: .Get, path: "/api/v1/user/times", id: MINE },
+        bs.web.Route { method: .Get, path: "/api/v1/user/stopwatches", id: MY_WATCH },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= MINE {
+        let me = bs.web.signed_in(call)?
+        if id == MINE { reply_list(mut call, me.subject, bs.issues.TimeFilter { account: .Some(me.account) })? } else { reply_watch(mut call, me.subject)? }
+        return
+    }
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    let (who, repository) = (at.who.clone(), at.it.id)
+    match id {
+        TIMES => reply_list(mut call, who, bs.issues.TimeFilter { repository: .Some(repository), number: .Some(index(call)?), account: person_in(call, who, call.query("user") ?? "")? })?,
+        OF_REPOSITORY => reply_list(mut call, who, bs.issues.TimeFilter { repository: .Some(repository), account: person_in(call, who, call.query("user") ?? "")? })?,
+        OF_PERSON => reply_list(mut call, who, bs.issues.TimeFilter { repository: .Some(repository), account: person_in(call, who, call.param_named("user") ?? "")? })?,
+        ADD => {
+            let t = bs.web.read_json<Added>(mut call)?
+            let when: Option<i64> = if t.created is .Some(text) && !is_no_moment(text) { .Some(bs.web.read_moment(text)?) } else { .None }
+            let made = bs.web.from_work(try bs.issues.Issues.add_time(who, repository, index(call)?, t.time ?? 0, when, t.user_name))?
+            let shapes = shapes_of(who, [made], bs.web.site_url(call))?
+            bs.web.reply_json(mut call, 200, shapes[0].clone())?
+        },
+        REMOVE_OWN => {
+            bs.web.from_work(try bs.issues.Issues.remove_own_times(who, repository, index(call)?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        REMOVE => {
+            bs.web.from_work(try bs.issues.Issues.remove_time(who, repository, index(call)?, bs.web.number(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        START | STOP => {
+            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, if id == START { .Start } else { .Stop }, began(call)))?
+            call.reply(http.Response.empty(201))?
+        },
+        CANCEL => {
+            bs.web.from_work(try bs.issues.Issues.turn_stopwatch(who, repository, index(call)?, .Cancel, began(call)))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+/// `began` in the address, as our pages have it in `stopwatch`. What is no number fits no stopwatch.
+priv fn began(call: httpd.Call) -> Option<i64> { if call.query("began") is .Some(text) { .Some((try std.num.parse_i64(text)).ok() ?? -1) } else { .None } }
+
+priv fn index(call: httpd.Call) -> i64 fails { bs.web.Refusal } { bs.web.number(call, "index")? }
+
+/// `AddTimeOption`.
+@derive(std.Json)
+priv struct Added { time: Option<i64>, created: Option<str>, user_name: Option<str> }
+
+/// `TrackedTime`.
+@derive(std.Json)
+priv struct TimeShape { id: i64, created: str, time: i64, user_id: i64, user_name: str, issue_id: i64, issue: Option<bs.web.IssueShape> }
+
+/// `StopWatch`.
+@derive(std.Json)
+priv struct WatchShape { created: str, seconds: i64, duration: str, issue_index: i64, issue_title: str, repo_owner_name: str, repo_name: str }
+
+/// gt sends the year 1 for a moment that nobody gave.
+priv fn is_no_moment(text: str) -> bool { text == "" || text == "0001-01-01T00:00:00Z" }
+
+/// Nothing without a name.
+priv fn person_in(call: httpd.Call, who: bs.access.Subject, name: str) -> Option<i64> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if name == "" { return .None }
+    .Some(bs.accounts.Accounts.find(who, name)?.account.id)
+}
+
+priv fn reply_list(mut call: httpd.Call, who: bs.access.Subject, wanted: bs.issues.TimeFilter) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let f = bs.issues.TimeFilter { since: bs.web.time_in_query(call, "since")?, before: bs.web.time_in_query(call, "before")?, ..wanted }
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.issues.Issues.times(who, f, page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, shapes_of(who, found.items, bs.web.site_url(call))?)?
+}
+
+/// With their issues, which `who` may read: the service gave no others.
+priv fn shapes_of(who: bs.access.Subject, all: Vec<bs.issues.Spent>, site: str) -> Vec<TimeShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let ids: Vec<i64> = []
+    for t in all { if !ids.contains(t.issue_id) { ids.push(t.issue_id) } }
+    let issues: Map<i64, bs.web.IssueShape> = Map.new()
+    for i in bs.web.issue_shapes(bs.web.from_work(try bs.issues.Issues.several(who, ids))?, site)? { issues.insert(i.id, i.clone()) }
+    let people = bs.web.persons([t.account_id for t in all], site)?
+    [TimeShape {
+        id: t.id, created: bs.web.time_text(t.spent_at), time: t.seconds, user_id: t.account_id, user_name: people.shape(.Some(t.account_id)).login,
+        issue_id: t.issue_id, issue: issues.lookup(t.issue_id),
+    } for t in all]
+}
+
+priv fn reply_watch(mut call: httpd.Call, who: bs.access.Subject) needs { bs.web.Services, std.sys.Clock } fails { httpd.Error, bs.web.Refusal } {
+    let out: Vec<WatchShape> = []
+    if bs.web.from_work(try bs.issues.Issues.stopwatch(who))? is .Some(w) {
+        let seconds = std.num.max((bs.db.now() - w.started_at) / 1000, 0)
+        for i in bs.web.from_work(try bs.issues.Issues.several(who, [w.issue_id]))? {
+            out.push(WatchShape {
+                created: bs.web.time_text(w.started_at), seconds, duration: bs.web.duration_words(seconds), issue_index: i.number, issue_title: i.title.clone(),
+                repo_owner_name: i.owner.clone(), repo_name: i.repository.clone(),
+            })
+        }
+    }
+    bs.web.set_page_headers(mut call, bs.web.wanted_page(call), out.len().to_i64())
+    bs.web.reply_json(mut call, 200, out)?
+}

@@ -1,0 +1,134 @@
+/* The pages of a wiki: the text, and what stands beside and below it. */
+.wiki-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+}
+.wiki-head > .page-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wiki-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.wiki.beside {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
+  gap: var(--s5) var(--s6);
+}
+.wiki-text {
+  padding: var(--s5) clamp(16px, 4vw, 48px) var(--s6);
+}
+.wiki-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  font-size: var(--t-small);
+}
+.wiki-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line);
+}
+.wiki-beside > section,
+.wiki-beside > nav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.wiki-pages {
+  max-height: 60vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.wiki-pages a {
+  display: block;
+  padding: 6px var(--s2);
+  border-radius: var(--r-control);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.wiki-pages a:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+.wiki-pages a:focus-visible {
+  outline-offset: -3px;
+}
+.wiki-pages a[aria-current] {
+  background: var(--hover);
+  font-weight: 650;
+}
+.wiki-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wiki-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s1) var(--s4);
+  min-height: 52px;
+  padding: var(--s2) var(--s4);
+}
+.wiki-rows > li + li {
+  border-top: 1px solid var(--line);
+}
+.wiki-rows > li:hover {
+  background: var(--hover);
+}
+.wiki-name {
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.wiki-name:hover {
+  text-decoration: underline;
+}
+.wiki-who {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  font-size: var(--t-small);
+}
+.wiki-picture {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  background: var(--neutral);
+}
+.wiki-push {
+  max-width: 620px;
+}
+.wiki-form {
+  max-width: 960px;
+}
+@media (max-width: 860px) {
+  .wiki.beside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wiki-pages {
+    max-height: none;
+  }
+}
+/* All of the buttons in one row on a phone. */
+@media (max-width: 480px) {
+  .wiki-tools > .button > .icon {
+    display: none;
+  }
+}

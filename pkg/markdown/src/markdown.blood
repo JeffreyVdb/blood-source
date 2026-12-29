@@ -84,6 +84,7 @@ pub fn render(source: str, place: Place) -> str {
 
 /// Writes a text and the notes below it.
 priv fn read_page(mut p: Page, place: Place, source: str) {
+    if place.is_wiki { p.linking.wiki = .Some(place.clone()) }
     if split_notes(source) is .Some((text, notes, links)) {
         read_text(mut p, place, text, mut notes, false)
         if notes.order.len() > 0 {

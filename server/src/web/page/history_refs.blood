@@ -107,7 +107,12 @@ priv struct TagRow {
     commit: Option<bs.web.page.CommitLine>,
     /// What an annotated tag says.
     note: Option<Note>,
+    /// Its release, if whoever asks may see it.
+    release: Option<ReleaseOfTag>,
 }
+
+@derive(std.Json)
+priv struct ReleaseOfTag { name: str, draft: bool, prerelease: bool }
 
 @derive(std.Json)
 priv struct Note {
@@ -133,6 +138,12 @@ priv fn tags(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let annotated: Vec<bs.vcs.ObjectId> = []
     for r in shown { if (r.commit ?? "") != r.target && bs.vcs.ObjectId.parse(r.target) is .Some(id) { annotated.push(id) } }
     let texts = bs.web.from_git(try bs.browse.tag_texts(s.place, annotated))?
+    let released: std.Map<str, ReleaseOfTag> = std.Map.new()
+    if s.repo.has.releases {
+        for r in bs.web.from_work(try bs.releases.Releases.on_tags(s.at.who, s.at.it.id, [t.name.clone() for t in shown]))? {
+            released.insert(r.tag.clone(), ReleaseOfTag { name: r.name(), draft: r.is_draft, prerelease: r.is_prerelease })
+        }
+    }
     let faces = bs.web.page.Faces.new(call)
     let items: Vec<TagRow> = []
     for r in shown {
@@ -148,7 +159,7 @@ priv fn tags(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
             }
             note = .Some(Note { message: t.message.clone(), cut: t.is_cut, signature: t.signature.clone(), tagger, tagged_at })
         }
-        items.push(TagRow { name: r.name.clone(), commit, note })
+        items.push(TagRow { name: r.name.clone(), commit, note, release: released.lookup(r.name) })
     }
     bs.web.page.reply(mut call, TagsPage { page: "tags", repo: s.repo, q, number, size: PAGE_REFS, total: all.len(), items })?
 }

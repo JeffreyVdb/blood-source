@@ -44,6 +44,11 @@ export const SECTIONS: Section[] = [
     component: sectionPage(lazy(() => import('./PeopleSection'))),
   },
   {
+    name: 'wiki',
+    words: t.wiki,
+    component: sectionPage(lazy(() => import('./WikiSection'))),
+  },
+  {
     name: 'keys',
     words: t.deployKeys,
     component: sectionPage(lazy(() => import('./KeysSection'))),
