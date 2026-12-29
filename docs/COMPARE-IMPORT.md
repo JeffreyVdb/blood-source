@@ -21,6 +21,8 @@ Include unchanged names too. Use `owners` for ownership transfers without joinin
 
 The program compares multisets, so that two identical comments still count twice. A changed record contributes one missing and one unexpected record. Each kind has counts and up to eight examples showing where to look and which fields changed. Each repository lists the outcome for each feature seen on either side.
 
+The JSON field `verdicts` summarises each repository. A repository can be `same` with omissions accepted in `omit`. To accept a whole repository staying behind, give its destination name in `skip`, for example `{"skip":["maple/Sap"]}`. Its verdict is then `left out by choice`. Finding any of its records in the destination fails the check. Always read the installation-wide checks too. An account or organisation can change even when its repositories match.
+
 - **same** means the checked fields match.
 - **differs** means there was an unexpected record, a changed field or a failed check.
 - **not brought over** counts missing records, including kinds Blood Source has nowhere to store.
@@ -42,7 +44,13 @@ Approvals, commit statuses and references between issues must be marked historic
 
 Board access is checked separately from code access. If the old board was disabled or had custom permissions, the checker expects the new board to be off. It counts any custom policy separately, since this check cannot establish which individual readers it allowed.
 
-A byte search checks regular files in the new directory for stored passwords, token hashes, key data, encrypted secrets, session data and configuration secrets. It neither decrypts values nor looks for transformed or compressed copies. It can flag coincidences. The check of background work covers persisted state. The database cannot show a message that was sent and then removed without a record. This version has no mail or notification history to compare. Permissions are compared as stored grants and visibility, without logging in as each user. Unknown comment types, team allowlists and custom unit permissions need inspection.
+For protected branches and tags the checker expands teams into the people listed on the old server. It compares those people and counts the original team rules separately. A list of people stays fixed when the team changes. A deploy key must match by repository, name, public key, fingerprint, write permission and creation date. It must be disabled. Webhook addresses are checked separately from names, events, branch filters and delivery settings. An active webhook or a secret with a value fails the check.
+
+The checker compares the relative priority of branch rules present on both sides. A missing rule is reported separately. Gaps in priority numbers do not affect the result.
+
+Custom pictures are compared by account or repository and by a digest of the bytes. A new encoding counts as a difference. The checker cannot decide whether the two pictures look alike. A release file is checked by UUID, contents, metadata, repository and release tag. Two uploads with the same name still count twice. The separate check of release file names lets you verify planned renames without accepting a change to the contents.
+
+A byte search checks regular files in the new directory for stored passwords, token hashes, personal key data, encrypted secrets, session data and configuration secrets. It neither decrypts values nor looks for transformed or compressed copies. It can flag coincidences. The check of background work covers persisted state. The database cannot show a message that was sent and then removed without a record. This version has no mail or notification history to compare. Permissions are compared as stored grants and visibility, without logging in as each user. Unknown comment types and custom unit permissions need inspection.
 
 The checker counts unsupported kinds such as mirrors, keys that must be issued again, project metadata, old notifications and runs, watches and packages. It cannot verify package files against Blood Source yet. It does not compare caches, activity feeds, search indexes, rendered pictures, generated previews, logs or storage usage.
 
@@ -57,6 +65,8 @@ I made the data through two local servers. Both official rootless images were se
 
 - Forgejo read its configuration in `custom/conf` under the data directory. Gitea used a separate configuration directory. Both put repositories under lower-case owner and repository names. A wiki sat beside its repository with the ending `.wiki.git`.
 - Both put LFS object `abcdef…` in `lfs/ab/cd/ef…`. Blood Source keeps the whole digest as the file name. Attachments used two directories of one character each, then the whole UUID. Assets of releases were attachments too.
+- Both accepted two files with the same name on a release. Deleting the tag through Git turned the release into a draft. Both kept custom pictures under `avatars` for people and organisations and `repo-avatars` for repositories. The flag `use_custom_avatar` distinguished uploads from automatically generated pictures.
+- Deploy keys used a link to a public key of type 2. Mode 1 allowed reading and mode 2 allowed writing. The public key could include a comment. A team in a rule used its numeric id, separate from the people in the rule.
 - The owner team had authority 4. A team's rights came from separate unit rows. Unit 2 held time and dependency settings, unit 3 merge methods. The two servers had different defaults for maintainer edits.
 - Both kept the high-water mark in `issue_index.max_index`, shared by issues and merge requests. A milestone without a deadline had 253402214400. An open merge request already had a merge timestamp. Use `has_merged` to decide whether it counts.
 - Comments included events. A close and reopen were types 2 and 1, an ordinary comment 0, a line comment 21 and the review event 22. Each side of a dependency got a row. A review had a commit even when it had no merge.

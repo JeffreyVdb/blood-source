@@ -424,7 +424,7 @@ priv fn halves_in(repo: Repository, before: i64, mut removed: Vec<str>) -> Vec<s
         let dot = e.name.find(".") ?? continue
         let (name, ending) = (e.name[0..dot].clone(), e.name[dot..e.name.len()].clone())
         let is_lost = ending == ".pack" && !names.contains("$name.idx")
-        let is_rest = (ending == ".rev" || ending == ".mtimes" || ending == ".bitmap") && !names.contains("$name.pack")
+        let is_rest = (ending == ".idx" || ending == ".rev" || ending == ".mtimes" || ending == ".bitmap") && !names.contains("$name.pack")
         if !is_lost && !is_rest { continue }
         let path = "${repo.dir}/$below${e.name}"
         let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }

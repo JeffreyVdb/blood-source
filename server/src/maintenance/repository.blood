@@ -354,6 +354,8 @@ priv fn bytes_below(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoErro
     let sum: u64 = 0
     let there = std.sys.Fs.list(dir) catch { e => if e.kind is .NotFound { return 0 } else { fail e } }
     for e in there {
+        // A push still in quarantine is outside this repack. Its files can already have names in objects/pack.
+        if e.kind is .Dir && e.name.starts_with("tmp_objdir-incoming-") { continue }
         if e.kind is .Dir { sum = std.u64.saturating_add(sum, bytes_below("$dir/${e.name}")?); continue }
         let st = std.sys.Fs.stat("$dir/${e.name}") catch { e => if e.kind is .NotFound { continue } else { fail e } }
         // The same as a file system takes, about: a small file has a whole block.

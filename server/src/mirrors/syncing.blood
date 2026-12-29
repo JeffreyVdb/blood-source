@@ -54,7 +54,7 @@ priv fn sync_one(l: bs.store.Layout, id: i64) -> bs.tasks.Outcome needs { Syncin
         // Several mirrors of one person cannot each suspend ordinary work. The queue survives restarts.
         let first = sql"SELECT m.id FROM tasks t JOIN mirrors m ON m.id = CAST(t.subject AS INTEGER) JOIN repositories r ON r.id = m.repository_id
             WHERE t.kind = $SYNC AND t.state IN ('waiting','running') AND t.due_at <= ${bs.db.now() + TURN_MS}
-                AND m.wants_alone = 1 AND m.is_active = 1 AND m.offered_key = '' AND r.has_code = 1 AND r.import_hold = 0
+                AND m.wants_alone = 1 AND m.is_active = 1 AND m.offered_key = '' AND r.has_code = 1
                 AND r.archived_at IS NULL AND r.deleted_at IS NULL ORDER BY t.id LIMIT 1".scalar_opt<i64>()?
         if first is .Some(other) && other != id { return .Later { at: bs.db.now() + TURN_MS } }
     }
@@ -256,7 +256,7 @@ priv fn clean(o: Order, words: str) -> str needs { bs.secrets.Vault } fails { St
 /// Whether the mirror is still what the job was made for.
 priv fn require_same(o: Order) needs { sql.Db } fails { Stop } {
     let same = database(try sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE m.id = ${o.id} AND m.updated_at = ${o.updated_at} AND m.completed = ${o.completed}
-        AND m.is_active = 1 AND r.has_code = 1 AND r.import_hold = 0 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
+        AND m.is_active = 1 AND r.has_code = 1 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
     if same == 0 { fail Stop.Over }
 }
 
@@ -429,7 +429,7 @@ pub fn sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Syncing } {
         for m in sql"SELECT m.id FROM mirrors m JOIN repositories r ON r.id = m.repository_id
             WHERE ${Turns.limits().per_owner > 0} AND m.next_at IS NOT NULL AND (m.next_at <= $now OR m.next_at > $now + max(m.interval_ms, ${bs.db.DAY}) + ${bs.db.MINUTE})
                 AND m.is_active = 1 AND m.offered_key = ''
-                AND r.has_code = 1 AND r.import_hold = 0 AND r.archived_at IS NULL AND r.deleted_at IS NULL
+                AND r.has_code = 1 AND r.archived_at IS NULL AND r.deleted_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(m.id AS TEXT) AND t.state = 'running')
             ORDER BY m.next_at LIMIT 1000".query_as<Due>()? { bs.tasks.add(SYNC, "${m.id}", now)? }
         for j in bs.worker.open_jobs(l) {

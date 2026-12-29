@@ -234,7 +234,7 @@ pub fn on_pushed(repository: i64) needs { sql.Db, std.sys.Clock } fails { sql.Er
     let now = bs.db.now()
     for m in sql"SELECT id, failures, tried_at, next_at FROM mirrors WHERE repository_id = $repository AND direction = 'push' AND on_push = 1
         AND is_active = 1 AND offered_key = ''
-        AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1 AND import_hold = 0)".query_as<Eager>()?
+        AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1)".query_as<Eager>()?
     {
         let from = if m.failures > 0 { m.next_at ?? now } else { (m.tried_at ?? 0) + GAP_MS }
         // The clock can have gone back.

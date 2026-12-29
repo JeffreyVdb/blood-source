@@ -8,6 +8,8 @@ priv struct OldPaths {
     default_root: bool = false,
     lfs: str = "git/lfs",
     attachments: str = "data/attachments",
+    accounts: str = "data/avatars",
+    pictures: str = "data/repo-avatars",
     visibility: str = "No app.ini. REQUIRE_SIGNIN_VIEW is unknown. Keep all repositories private.",
     public_allowed: bool = false,
 }
@@ -93,6 +95,8 @@ priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths n
         if key == "database.db_type" && bs.names.key(value) != "sqlite3" { fail bad }
         if key.ends_with(".storage_type") && bs.names.key(value) != "local" { fail bad }
         if key == "database.path" || key == "repository.root" || key == "lfs.path" || key == "attachment.path"
+            || key == "picture.avatar_upload_path" || key == "picture.repository_avatar_upload_path"
+            || key == "avatar.path" || key == "repo-avatar.path"
             || key == ".work_path" || key == "server.work_path" || key == "server.app_data_path" || key == "service.require_signin_view" {
             if settings.contains(key) { fail bad }
             settings.insert(key, value.clone())
@@ -112,6 +116,14 @@ priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths n
     // Do not search elsewhere when a setting names a missing file.
     let prefix = if settings.contains("server.app_data_path") { "" } else { base = work.clone(); "data/" }
     paths.attachments = "${prefix}attachments"
+    paths.accounts = "${prefix}avatars"
+    paths.pictures = "${prefix}repo-avatars"
+    for field in ["picture.avatar_upload_path","avatar.path"] {
+        if settings.lookup(field) is .Some(v) { paths.accounts = local_path(v, base)? }
+    }
+    for field in ["picture.repository_avatar_upload_path","repo-avatar.path"] {
+        if settings.lookup(field) is .Some(v) { paths.pictures = local_path(v, base)? }
+    }
     paths.lfs = "${prefix}lfs"
     if settings.lookup("database.path") is .Some(v) {
         paths.database = work_path(v, base, work)?

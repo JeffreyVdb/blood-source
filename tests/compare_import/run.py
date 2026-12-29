@@ -54,11 +54,20 @@ def make(root, binary):
         name, *columns = description.split()
         src.execute(f'create table {name} (' + ",".join(f'"{c}"' for c in columns) + ")")
         src.executemany(f'insert into {name} values (' + ",".join("?" * len(columns)) + ")", rows)
-    for name in """mirror push_mirror public_key deploy_key gpg_key package package_file package_version star
+    for name in """mirror push_mirror gpg_key package package_file package_version star
                    issue_watch action_run action_artifact action_schedule action_runner pull_auto_merge notification
                    repo_transfer follow user_redirect repo_redirect""".split():
         src.execute(f"create table {name}(id)")
     src.execute("update repository set is_private=0")
+    src.executescript("""
+        alter table user add column avatar;
+        alter table user add column use_custom_avatar;
+        update user set avatar='person',use_custom_avatar=1 where id=1;
+        alter table repository add column avatar;
+        update repository set avatar='repo';
+    """)
+    write(old / "avatars/person", bytes([1, 2, 3]))
+    write(old / "repo-avatars/repo", bytes([4, 5, 6]))
     src.execute("delete from repo_unit where type=8")
     src.execute("alter table user add column passwd")
     marker = secrets.token_hex(32)
@@ -92,7 +101,8 @@ def make(root, binary):
     for db in (src, dst):
         db.commit()
         db.close()
-    (root / "choices").write_text(json.dumps({"accounts": {"maple": "maple", "elm": "elm"}, "omit": ["watches"]}))
+    choices = {"accounts": {"maple": "maple", "elm": "elm"}, "omit": ["watches", "team rules"]}
+    (root / "choices").write_text(json.dumps(choices))
     return files, marker
 
 
@@ -132,11 +142,20 @@ CHANGES = {
     "reviews": "update reviews set state='changes'",
     "line comments": "update line_comments set path='sun'",
     "releases": "update releases set is_prerelease=1",
+    "release file links": "delete from attachment_uses where release_id=1",
+    "release file names": "update attachments set name='leaf-2.txt' where is_asset",
+    "pictures": "update avatars set picture=X'010203' where repository_id=1",
     "attachment links": "update attachment_uses set issue_id=2 where issue_id=1",
-    "branch rules": "update protected_branches set approvals=0",
-    "tag rules": "delete from protected_tag_lists",
+    "branch rules": "update protected_branches set approvals=0 where pattern='main'",
+    "priority": "update protected_branches set priority=4 where pattern='main'",
+    "tag rules": "delete from protected_tag_lists where account_id=1",
     "hooks": "update webhooks set events='[]'",
-    "secret names": "delete from action_values",
+    "hook addresses": "update webhooks set url=''",
+    "live hook": "update webhooks set is_active=1",
+    "deploy keys": "update deploy_keys set can_write=0",
+    "live key": "update deploy_keys set is_active=1",
+    "secret names": "delete from action_values where kind='secret'",
+    "variables": "update action_values set value='red' where kind='variable'",
     "work": "insert into tasks(kind,due_at,created_at) values('webhook.deliver',0,0)",
 }
 
@@ -173,12 +192,15 @@ def test(root, binary):
                              capture_output=True, text=True)
         assert marker not in run.stdout + run.stderr
         assert run.returncode == int(bool(kind)), (kind, run.stdout, run.stderr)
-        results = json.loads(run.stdout)["kinds"]
+        report = json.loads(run.stdout)
+        results = report["kinds"]
         if kind:
-            expected = {"Git objects": "Git", "retention": "Git refs",
+            expected = {"Git objects": "Git", "retention": "Git refs", "priority": "branch rules",
+                        "live key": "credentials", "live hook": "work",
                         "live status": "work", "live approval": "work", "live reference": "work"}
             assert not results[expected.get(kind, kind)]["accepted"], kind
         else:
+            assert report["verdicts"]["maple/Sap"] == "same"
             assert results["Git refs"]["verified_retention_refs"] == 2
         if isinstance(change, str):
             db.write_bytes(original)

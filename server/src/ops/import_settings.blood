@@ -1,0 +1,191 @@
+/// Read only named switches on built-in units. Never copy a configuration
+/// object, external tracker address or integration credential.
+namespace bs.ops
+
+@derive(std.Json, sql.Row)
+pub struct OldSettings {
+    pub code: bool, pub actions: bool, pub issues: bool, pub merges: bool, pub board: bool, pub releases: bool, pub wiki: bool,
+    pub dependencies: bool, pub tracks_time: bool, pub only_writers: bool,
+    pub merge: bool, pub rebase: bool, pub combine: bool, pub squash: bool, pub fast: bool,
+    pub manual: bool, pub detect: bool, pub blanks: bool, pub update_rebase: bool,
+    pub delete_branch: bool, pub maintainers: bool, pub method: str, pub update: str,
+}
+
+@derive(std.Json)
+pub struct Options {
+    pub settings: Option<OldSettings> = .None,
+    pub website: str = "",
+    pub topics: Vec<str> = [],
+    pub branches: Vec<OldBranch> = [],
+    pub tags: Vec<OldTag> = [],
+    pub exceptions: Vec<ExceptionList> = [],
+    pub hooks: Vec<OldHook> = [],
+    pub keys: Vec<OldKey> = [],
+    pub losses: Vec<str> = [],
+    pub notes: Vec<str> = [],
+    pub variables: Vec<str> = [],
+    pub readers: Vec<i64> = [],
+    pub variable_digest: str = "",
+}
+
+priv fn safe_website(text: str) -> bool {
+    (try bs.repositories.check_website(text)).is_ok()
+}
+
+priv fn options_for(r: OldRepository, product: str) -> Options needs { sql.Db } fails { sql.Error } {
+    let o = Options {}
+    let id = r.id
+    let site = sql"SELECT coalesce(substr(website,1,1001),'') FROM repository WHERE id=$id".scalar<str>()?
+    if safe_website(site) { o.website = site } else { o.losses.push("Website omitted. Check the address and remove any private parts.") }
+    let configs = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (2,3) AND length(cast(config AS blob))>65536".scalar<i64>()?
+    if configs != 0 { fail sql.Error.Internal }
+    let rows = sql"WITH units AS (SELECT type,config FROM repo_unit WHERE repo_id=$id),
+        settings AS (SELECT (SELECT config FROM units WHERE type=2) AS i,(SELECT config FROM units WHERE type=3) AS p)
+        SELECT (SELECT count(*)=1 FROM units WHERE type=1) AS code,(SELECT count(*)=1 FROM units WHERE type=10) AS actions,
+            (SELECT count(*)=1 FROM units WHERE type=2) AS issues,(SELECT count(*)=1 FROM units WHERE type=3) AS merges,
+            (SELECT count(*)=1 FROM units WHERE type=8) AS board,(SELECT count(*)=1 FROM units WHERE type=4) AS releases,
+            (SELECT count(*)=1 FROM units WHERE type=5) AS wiki,
+            coalesce(i->>'EnableDependencies',0) AS dependencies,coalesce(i->>'EnableTimetracker',0) AS tracks_time,
+            coalesce(i->>'AllowOnlyContributorsToTrackTime',1) AS only_writers,
+            coalesce(p->>'AllowMerge',p IS NULL) AS merge,coalesce(p->>'AllowRebase',0) AS rebase,
+            coalesce(p->>'AllowRebaseMerge',0) AS combine,coalesce(p->>'AllowSquash',0) AS squash,
+            coalesce(p->>'AllowFastForwardOnly',0) AS fast,coalesce(p->>'AllowManualMerge',0) AS manual,
+            coalesce(p->>'AutodetectManualMerge',0) AS detect,coalesce(p->>'IgnoreWhitespaceConflicts',0) AS blanks,
+            coalesce(p->>'AllowRebaseUpdate',0) AS update_rebase,coalesce(p->>'DefaultDeleteBranchAfterMerge',0) AS delete_branch,
+            coalesce(p->>'DefaultAllowMaintainerEdit',0) AS maintainers,coalesce(p->>'DefaultMergeStyle','merge') AS method,
+            coalesce(p->>'DefaultUpdateStyle','merge') AS \"update\" FROM settings".query_as<OldSettings>()?
+    let k = rows[0].clone()
+    if r.board_off { k.board = false }
+    if r.wiki_off { k.wiki = false }
+    if !k.merge && !k.rebase && !k.combine && !k.squash && !k.fast {
+        k.merges = false
+        k.merge = true
+        o.notes.push("No supported merge method. Merge requests switched off.")
+    }
+    let allowed: Vec<str> = []
+    for (on, word) in [(k.merge,"merge"), (k.rebase,"rebase"), (k.combine,"rebase-merge"), (k.squash,"squash"), (k.fast,"fast-forward-only")] {
+        if on { allowed.push(word.clone()) }
+    }
+    if !allowed.contains(k.method) {
+        k.method = allowed[0].clone()
+        o.notes.push("Default merge method unavailable. Using ${k.method}.")
+    }
+    if k.update != "merge" && (k.update != "rebase" || !k.update_rebase) {
+        k.update = "merge"
+        o.notes.push("Default branch update unavailable. Using merge.")
+    }
+    if k.detect { k.detect = false; o.notes.push("Automatic detection of manual merges left off.") }
+    let off: Vec<str> = []
+    for (enabled, part) in [(k.code,"code"), (k.issues,"issues"), (k.merges,"merge requests"), (k.board,"board"),
+        (k.releases,"releases"), (k.wiki,"wiki"), (k.actions,"Actions")] {
+        if !enabled { off.push(part.clone()) }
+    }
+    if !off.is_empty() { o.notes.push("Switched off here, keeping stored content: ${std.text.join(off, ", ")}.") }
+    if !k.code {
+        o.notes.push("Without code, Git, LFS and forks are hidden here.")
+        if k.merges { o.notes.push("Merge requests stay enabled but hidden until code is on.") }
+        if k.releases { o.notes.push("Releases stay enabled but hidden until code is on.") }
+    }
+    if k.board && !k.issues && !(k.code && k.merges) {
+        o.notes.push("The board stays enabled but hidden until local issues or merge requests are visible.")
+    }
+    if k.actions { o.notes.push("Actions were enabled. They stay held here until explicitly enabled, and require code.") }
+    if sql"SELECT EXISTS(SELECT 1 FROM repo_unit WHERE repo_id=$id AND type=9)".scalar<i64>()? != 0 {
+        o.notes.push("The packages switch is unavailable here.")
+    }
+    o.settings = .Some(k)
+    if sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type IN (6,7)".scalar<i64>()? != 0 {
+        o.losses.push("External wiki or issue tracker omitted, including its address.")
+    }
+    let topics = sql"SELECT coalesce(substr(t.name,1,36),'') AS entry FROM repo_topic l LEFT JOIN topic t ON t.id=l.topic_id
+        WHERE l.repo_id=$id ORDER BY l.topic_id LIMIT 10001".query_as<StateLine>()?
+    if topics.len() > 10000 { fail sql.Error.Internal }
+    for t in topics {
+        let name = bs.topics.key(t.entry)
+        if o.topics.contains(name) { continue }
+        if bs.topics.is_topic(name) && o.topics.len() < bs.topics.MOST { o.topics.push(name) }
+        else { o.losses.push("Invalid or excess topic omitted.") }
+    }
+    let mirrors = sql"SELECT (SELECT count(*) FROM mirror WHERE repo_id=$id)+(SELECT count(*) FROM push_mirror WHERE repo_id=$id)".scalar<i64>()?
+    if mirrors > 0 { o.notes.push("Mirrors omitted: $mirrors. No remote address, credentials or schedule copied.") }
+    old_protections(r, product, mut o)?
+    old_integrations(id, mut o)?
+    variable_options(r, mut o)?
+    o
+}
+
+priv fn publish_settings(source: str, r: OldRepository, id: i64, rights: Grants, now: i64) needs {
+    sql.Db, bs.secrets.Secrets,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    let o = r.options
+    let k = o.settings ?? fail bad_input()
+    if !safe_website(o.website) || o.topics.len() > bs.topics.MOST || k.detect || (r.board_off && k.board) || (r.wiki_off && k.wiki) { fail bad_input() }
+    let _ = bs.db.run(sql"UPDATE repositories SET website=${o.website} WHERE id=$id")?
+    let _ = bs.db.run(sql"INSERT INTO repository_settings(repository_id,has_issues,has_merge_requests,has_board,has_releases,has_wiki,
+        has_dependencies,tracks_time,only_writers_track,allow_merge,allow_rebase,allow_rebase_merge,allow_squash,allow_fast_forward,
+        allow_by_hand,ignore_blanks,allow_update_rebase,delete_branch,maintainers_may_edit,default_method,default_update)
+        VALUES($id,${k.issues},${k.merges},${k.board},${k.releases},${k.wiki},${k.dependencies},${k.tracks_time},${k.only_writers},
+            ${k.merge},${k.rebase},${k.combine},${k.squash},${k.fast},${k.manual},${k.blanks},${k.update_rebase},
+            ${k.delete_branch},${k.maintainers},${k.method},${k.update})")?
+    for name in o.topics {
+        if !bs.topics.is_topic(name) { fail bad_input() }
+        let _ = bs.db.run(sql"INSERT INTO repository_topics(repository_id,topic,added_at) VALUES($id,$name,$now)")?
+    }
+    publish_protections(id, o, rights)?
+    publish_integrations(id, o, r.omitted_keys)?
+    missing_values(source, r.id, .None, .Some(id), now)?
+}
+
+/// Compare the published settings on replay. No private value, encrypted
+/// material or key bytes have to be read. Edits update versions or dates.
+priv fn settings_digest(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    let digest = std.crypto.Sha256.new()
+    for part in [
+        sql"SELECT json_array(website,has_code,has_actions,actions_since,most_in_commit) AS entry FROM repositories WHERE id=$id",
+        sql"SELECT json_array(has_issues,has_merge_requests,has_board,has_releases,has_wiki,wiki_address,wiki_is_open,
+            has_dependencies,tracks_time,only_writers_track,allow_merge,allow_rebase,allow_rebase_merge,allow_squash,allow_fast_forward,
+            allow_by_hand,find_merged_by_hand,ignore_blanks,allow_update_rebase,delete_branch,maintainers_may_edit,default_method,default_update)
+            AS entry FROM repository_settings WHERE repository_id=$id",
+        sql"SELECT json_array(topic,added_at) AS entry FROM repository_topics WHERE repository_id=$id",
+        sql"SELECT json_array(version,changed_at) AS entry FROM avatars WHERE repository_id=$id",
+        sql"SELECT json_array(id,pattern,priority,push,force_push,deletion,merge,bypass,approvals,approve,require_signed,created_at,updated_at,
+            dismiss_stale,ignore_stale,ignore_pusher,block_on_changes,block_on_requests,block_on_outdated,needs_checks,checks,
+            protected_files,unprotected_files,applies_to_admins,push_deploy_keys,force_push_deploy_keys)
+            AS entry FROM protected_branches WHERE repository_id=$id",
+        sql"SELECT json_array(id,pattern,created_at,updated_at) AS entry FROM protected_tags WHERE repository_id=$id",
+        sql"SELECT json_array(id,name,kind,service,method,content_type,events,branch_filter,is_active,since_event,
+            created_by,created_at,updated_at,off_because,url!='',secret IS NOT NULL,authorization IS NOT NULL,options IS NOT NULL)
+            AS entry FROM webhooks WHERE repository_id=$id",
+        sql"SELECT json_array(id,fingerprint,is_active,can_write,title,kind,created_by,created_at,off_because)
+            AS entry FROM deploy_keys WHERE repository_id=$id",
+        sql"SELECT json_array(id,kind,name,description,created_by,created_at,updated_at,sealed IS NOT NULL) AS entry
+            FROM action_values WHERE repository_id=$id",
+    ] {
+        for row in bs.db.all<StateLine>(sql"$part ORDER BY 1")? { digest.update(std.bytes.of_str("${row.entry}\n")) }
+        digest.update(b"\n")
+    }
+    for part in [
+        sql"SELECT id AS cursor,json_array(id,version,tag,target,title,tag_message,body,is_draft,is_prerelease,hides_archives,
+            author_id,created_at,updated_at,published_at,tag_target,lost_files,deleted_at,deleted_by,purge_after) AS entry
+            FROM releases WHERE repository_id=$id",
+        sql"SELECT l.rowid AS cursor,json_array(l.protection_id,l.what,l.account_id,l.role) AS entry FROM protected_branch_lists l
+            JOIN protected_branches p ON p.id=l.protection_id WHERE p.repository_id=$id",
+        sql"SELECT l.rowid AS cursor,json_array(l.protection_id,l.account_id,l.role) AS entry FROM protected_tag_lists l
+            JOIN protected_tags p ON p.id=l.protection_id WHERE p.repository_id=$id",
+    ] {
+        let after: i64 = 0
+        loop {
+            let page = bs.db.all<ReceiptLine>(sql"$part AND cursor>$after ORDER BY cursor LIMIT 128")?
+            for row in page {
+                digest.update(std.bytes.of_str("${row.entry}\n"))
+                after = row.cursor
+            }
+            if page.len() < 128 { break }
+        }
+        digest.update(b"\n")
+    }
+    std.enc.hex_str(digest.finish())
+}
+
+@derive(sql.Row)
+priv struct ReceiptLine { cursor: i64, entry: str }

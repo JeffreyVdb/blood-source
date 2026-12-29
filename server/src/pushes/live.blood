@@ -105,7 +105,7 @@ priv fn led(who: bs.access.Subject, repository: i64, source: Source) -> bs.repos
     match bs.access.decide(who, .AdminRepository, .Repository(k.facts)) {
         .Allow => {
             let yes = sql"SELECT EXISTS(SELECT 1 FROM mirrors WHERE repository_id = $repository AND direction = 'pull' AND is_active = 1
-                AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1 AND import_hold = 0)
+                AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1)
                 AND id = ${source.mirror} AND updated_at = ${source.revision} AND created_by = ${who.account_id()})".scalar<i64>() catch { e => fail database(e) }
             if yes == 0 { fail Failure.NotFound }
             k.repository.clone()
@@ -260,6 +260,17 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
             if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
             ruling = .Some(said)
         },
+    }
+    // Git cannot create main/child beside main, or the reverse. Catch that while the pack is
+    // still private. With several changes Git can delete the other ref or accept part of the push.
+    if quarantine is .Some(_) && wanted.len() == 1 && wanted[0].old is .None {
+        let name = wanted[0].name
+        let below = "$name/"
+        for other in compared.refs.keys_view() {
+            if other.starts_with(below) || (name.len() > other.len() && name.byte(other.len()) == '/' && name.starts_with(other)) {
+                fail Failure.BadRef { name: name.clone() }
+            }
+        }
     }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {

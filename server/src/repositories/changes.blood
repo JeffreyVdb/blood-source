@@ -109,6 +109,10 @@ priv fn leave_redirect(r: Repository) needs { sql.Db, std.sys.Clock } fails { Fa
 
 priv fn check_texts(description: str, website: str) fails { Failure } {
     if description.len() > MOST_IN_DESCRIPTION { fail Failure.TooLong { field: .Description, most: MOST_IN_DESCRIPTION } }
+    check_website(website)?
+}
+
+pub fn check_website(website: str) fails { Failure } {
     if website.len() > MOST_IN_WEBSITE { fail Failure.TooLong { field: .Website, most: MOST_IN_WEBSITE } }
     if website.is_empty() { return }
     // It becomes a link, so nothing like "javascript:".
@@ -188,7 +192,7 @@ priv fn setting_failure(e: bs.work.Failure) -> Failure {
 priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) -> (Repository, Repository, Option<i64>) needs { sql.Db, std.sys.Clock } fails { Failure } {
     if c.from_mirror is .Some((mirror, revision)) {
         let current = sql"SELECT EXISTS(SELECT 1 FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE r.id = $id AND r.has_code = 1
-            AND r.import_hold = 0 AND m.id = $mirror AND m.updated_at = $revision AND m.is_active = 1 AND m.direction = 'pull')".scalar<i64>() catch { e => fail Failure.Database(e) }
+            AND m.id = $mirror AND m.updated_at = $revision AND m.is_active = 1 AND m.direction = 'pull')".scalar<i64>() catch { e => fail Failure.Database(e) }
         if current == 0 { fail Failure.NotFound }
     }
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }

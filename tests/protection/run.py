@@ -77,11 +77,14 @@ class Pushing(Case):
         second = w.commit(here, "second")
         for who in ("bob", "ada", "carol"):
             self.push(w, who, way, here, "main", says='The branch "main" is protected, and you may not push to it.')
-        self.assertEqual(w.check(made)["refs/heads/main"], first)
-        self.push(w, "carol", way, here, "main:topic")
-        # One refusal refuses all.
+        # One refusal keeps the whole push in quarantine, even what the other branch would allow.
         self.push(w, "carol", way, here, "main:other", "main:main", says="is protected")
-        self.assertNotIn("refs/heads/other", w.check(made))
+        self.assertEqual(w.check(made), {"refs/heads/main": first})
+        w.ask("dave", "GET", f"{ONE}/git/commits/{second}", want=404)
+        page = f"/api/blood-source/v1/page/bob/tool/commit/{second}?patient=1"
+        self.assertEqual(w.raw("GET", page, Authorization="token " + w.tokens["dave"])[0], 404)
+        self.push(w, "carol", way, here, "main:topic")
+        self.assertEqual(w.raw("GET", page, Authorization="token " + w.tokens["dave"])[0], 200)
 
         # Only those in the list.
         change(enable_push=True, enable_push_whitelist=True, push_whitelist_usernames=["carol"])

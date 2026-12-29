@@ -14,7 +14,7 @@ An import creates a private repository unless you ask for a public one. The repo
 
 As on other repositories you can switch merge requests, Actions and the wiki on and off separately. You can discuss a merge request on a pull mirror, but merging it here would change a branch. Switch off code to hide mirrors and stop both directions. A change to refs already admitted finishes first. Earlier work still in transit cannot update the repository or report a result. A push already sent can still reach the other server. When code returns, pending syncs start afresh.
 
-The command `blood-source import` leaves mirrors behind. While its hold is in force no mirror runs. Only explicitly enabling Actions lifts that hold.
+The command `blood-source import` leaves mirrors behind. You can set up a new mirror on an imported repository without enabling Actions. Syncs cannot start workflows there until somebody explicitly enables Actions.
 
 **Before enabling Actions**, consider who writes the workflows on the other server. A sync produces push events. With Actions enabled, those workflows can use this repository's secrets. The person responsible for the mirror has to retain write access for a run to continue.
 

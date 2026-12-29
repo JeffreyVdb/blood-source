@@ -41,7 +41,7 @@ priv fn order(id: i64) -> Option<Order> needs { sql.Db } fails { sql.Error } {
     sql"SELECT m.id, m.repository_id, m.direction, m.address, m.login, hex(m.secret) AS secret, hex(m.private_key) AS private_key, m.branch_filter, m.prune,
             m.is_once, m.interval_ms, m.host_key, m.offered_key, m.is_active, m.created_by AS maker, m.updated_at, m.completed, m.synced_at, m.failures, m.took_ms, m.wants_alone, m.alone_since,
             r.most_in_commit, r.storage_key, r.object_format, r.default_branch, r.owner_id,
-            (r.has_code = 0 OR r.import_hold = 1 OR r.archived_at IS NOT NULL OR r.deleted_at IS NOT NULL) AS is_shut,
+            (r.has_code = 0 OR r.archived_at IS NOT NULL OR r.deleted_at IS NOT NULL) AS is_shut,
             COALESCE(a.owner_id, a.id) AS person
         FROM mirrors m JOIN repositories r ON r.id = m.repository_id JOIN accounts a ON a.id = m.created_by WHERE m.id = $id".query_opt<Order>()?
 }

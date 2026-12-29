@@ -89,7 +89,8 @@ priv fn ask(socket: str, request: str, input: Option<[u8]>, wait_ms: u64) -> str
     defer std.sys.Net.close_quiet(move fd)
     // A server that refuses does not read to the end. Its answer is there all the same.
     send_question(fd, request, input) ?? ()
-    receive_answer(fd, wait_ms, .Answer)?
+    let decoder = Decoder.new(MOST)
+    receive_answer(fd, mut decoder, wait_ms, .Answer)?
 }
 
 /// A conversation on the operator socket. Each acknowledgement ends a step.
@@ -100,13 +101,14 @@ pub fn start_import(socket: str) -> std.os.Fd needs { Caller } fails { CallError
     fd
 }
 
-pub fn import_reply(fd: std.os.Fd, last: bool) -> str needs { Caller } fails { CallError } {
-    receive_answer(fd, 1_800_000, if last { .Answer } else { .Output })?
+/// The server can acknowledge registration immediately after asking for
+/// zero portraits. One read may contain both replies, or part of the next.
+pub fn import_reply(fd: std.os.Fd, mut decoder: Decoder, last: bool) -> str needs { Caller } fails { CallError } {
+    receive_answer(fd, mut decoder, 1_800_000, if last { .Answer } else { .Output })?
 }
 
-priv fn receive_answer(fd: std.os.Fd, wait_ms: u64, want: Kind) -> str needs { Caller } fails { CallError } {
+priv fn receive_answer(fd: std.os.Fd, mut decoder: Decoder, wait_ms: u64, want: Kind) -> str needs { Caller } fails { CallError } {
     let until = std.sys.Clock.now() + wait_ms * 1_000_000
-    let decoder = Decoder.new(MOST)
     loop {
         let next = decoder.next() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
         if next is .Some(frame) {
