@@ -273,7 +273,13 @@ priv fn followers(mut call: httpd.Call, stars: bool) needs { bs.web.Services } f
     let which: bs.following.People = if stars { .Stars } else { .Watchers }
     let found = bs.web.from_work(try bs.following.Following.people(shown.at.who, shown.at.it.id, which, bs.db.Page { page, limit: ON_PAGE }))?
     let items: Vec<AccountLine> = []
-    for id in found.items { items.push(account_line(.Stranger, bs.accounts.Accounts.get(.Stranger, id)?)?) }
+    for id in found.items {
+        match try bs.accounts.Accounts.get(.Stranger, id) {
+            .Ok(a) => items.push(account_line(.Stranger, a)?),
+            .Err(.NotFound) => (),
+            .Err(e) => fail e,
+        }
+    }
     bs.web.page.reply(mut call, Followers {
         page: if stars { "stars" } else { "watchers" }, repo: shown.repo, accounts: AccountList { items, total: found.total, page, more: more_after(page, found.total) },
     })?

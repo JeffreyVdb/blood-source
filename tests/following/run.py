@@ -117,6 +117,30 @@ class Following(unittest.TestCase):
         for path in ("user/starred", "user/subscriptions"):
             self.assertEqual(self.ask("carol", "GET", path), [])
 
+    def test_agent_and_scopes(self):
+        self.w.create("tool")
+        self.w.server.stop()
+        with closing(sqlite3.connect(self.w.data / "blood-source.db")) as db, db:
+            db.execute("""INSERT INTO accounts(kind, name, name_key, owner_id, created_at, updated_at)
+                SELECT 'agent', 'robot', 'robot', id, 1, 1 FROM accounts WHERE name='carol'""")
+        for key, scopes in (("robot", "all"), ("limited", "read:repository,read:notification")):
+            self.w.tokens[key] = self.w.admin("token", "create", "robot", "--name", key, "--scopes", scopes)
+        self.w.start()
+        for name in ("carol", "robot"):
+            self.ask("bob", "PUT", REPO + "/collaborators/" + name, {"permission": "read"})
+        self.ask("robot", "PUT", REPO + "/subscription")
+        self.ask("bob", "POST", REPO + "/issues", {"title": "Secret"})
+        self.caught_up()
+        self.assertEqual(self.ask("robot", "GET", "notifications/new"), {"new": 1})
+        self.assertEqual(self.ask("limited", "GET", "notifications"), [])
+        self.ask("bob", "DELETE", REPO + "/collaborators/carol")
+        self.ask("bob", "POST", REPO + "/issues", {"title": "While away"})
+        self.caught_up()
+        self.assertEqual(self.ask("robot", "GET", "notifications/new"), {"new": 0})
+        self.ask("bob", "PUT", REPO + "/collaborators/carol", {"permission": "read"})
+        [notice] = self.ask("robot", "GET", "notifications")
+        self.assertEqual(notice["subject"]["title"], "Secret")
+
     def test_own_lists(self):
         self.w.create("tool", private=False)
         self.ask("carol", "PUT", "user/starred/bob/tool", want=204)
