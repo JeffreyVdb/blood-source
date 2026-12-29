@@ -92,6 +92,11 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         CHANGE => {
             let e = bs.web.read_json<Edited>(mut call)?
             let change = bs.repositories.Change { settings: read_settings(e)?, has_code: e.has_code, has_actions: e.has_actions, wiki_branch: or_usual(e.wiki_branch, ""), ..read_change(e)? }
+            let patch = bs.web.mirrors.wish_for(e.mirror_interval, e.enable_prune, e.mirror_username, e.mirror_password, e.mirror_token)?
+            // Some clients send enable_prune=false for every repository.
+            if patch is .Some(wish) && (at.it.mirror_interval is .Some(_) || wish != (bs.mirrors.Wish { prune: .Some(false) })) {
+                change.mirror = .Some(bs.web.from_work(try bs.mirrors.Mirrors.prepare(at.who, at.it.id, wish))?)
+            }
             let r = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, change))?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
         },
@@ -147,6 +152,7 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
         team, text: if only_topic { "" } else { words.clone() }, topic: if only_topic && words != "" { .Some(words.clone()) } else { .None }, in_topics: true,
         in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
         is_private, is_archived: yes_or_no(call, "archived"), is_template: yes_or_no(call, "template"), sort, descending,
+        is_mirror: match call.query("mode") ?? "" { "mirror" => .Some(true), _ => .None },
         is_fork: match call.query("mode") ?? "" { "fork" => .Some(true), "source" => .Some(false), _ => .None },
     }
     bs.web.reply_json(mut call, 200, Results { ok: true, data: find(mut call, who, filter)? })?
@@ -156,7 +162,7 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
 priv fn is_for_nothing(call: httpd.Call) -> bool {
     let mode = call.query("mode") ?? ""
     let teams = (number_of(call, "team_id") > 0 && bs.web.teams.team_numbered(number_of(call, "team_id")) is .None) || number_of(call, "starredBy") > 0
-    mode == "mirror" || mode == "collaborative" || teams
+    mode == "collaborative" || teams
 }
 
 priv fn number_of(call: httpd.Call, name: str) -> i64 { std.num.parse_i64(call.query(name) ?? "") ?? 0 }
@@ -405,9 +411,6 @@ priv fn is_usual(word: Option<str>, only: str) -> bool { or_usual(word, only) ==
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     if e.has_packages == .Some(true) { fail bs.web.refuse(422, .NotYet { what: .Packages }) }
-    let is_mirror = e.enable_prune == .Some(true) || or_usual(e.mirror_interval, "") != ""
-        || or_usual(e.mirror_username, "") != "" || or_usual(e.mirror_password, "") != "" || or_usual(e.mirror_token, "") != ""
-    if is_mirror { fail bs.web.refuse(422, .NoMirrors) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
         default_branch: e.default_branch.clone(), is_archived: e.archived, is_template: e.template,

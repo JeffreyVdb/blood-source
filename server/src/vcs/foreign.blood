@@ -27,6 +27,7 @@ pub struct ForeignLimits {
     pub packs: u64,
     /// For all of them together.
     pub bytes: u64,
+    pub most_blob: Option<u64> = .None,
 }
 
 @derive(Eq, Show)
@@ -66,6 +67,12 @@ priv fn bring_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limi
             if !names.contains(made) { names.push(made) }
         }
         require_whole(repo, mine, tips)?
+        if limits.most_blob is .Some(most) {
+            let only = Repository { incoming: .Some(mine.clone()), ..repo.clone() }
+            let large = false
+            each_file(only, Effort.long(FOREIGN_MS), true, { w => if w.size > most { large = true } })?
+            if large { fail Bad { reason: "A file exceeds the repository limit of $most bytes." } }
+        }
         for name in names { add_pack("$mine/pack/$name", "${repo.dir}/objects/pack/$name")? }
         sync_if_there("${repo.dir}/objects/pack")?
         Brought.In { packs: names }

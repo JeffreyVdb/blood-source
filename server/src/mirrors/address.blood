@@ -1,0 +1,127 @@
+/// The addresses of other repositories, and the way in which the API writes how often something happens.
+namespace bs.mirrors
+
+/// The parts of an address.
+@derive(Eq, Show)
+priv struct Place {
+    /// `https`, `http` or `ssh`.
+    scheme: str,
+    /// In lower case, without brackets.
+    host: str,
+    port: u16,
+    /// With its slash at the beginning.
+    path: str,
+    /// Only SSH has it in the address.
+    login: str,
+}
+
+priv const SSH_LOGIN: str = "git"
+
+/// The parts of `text`, which is an address or, for SSH, `git@host:path`.
+priv fn read_address(text: str) -> Place fails { bs.errors.Code } {
+    let bad = bs.errors.Code.BadMirrorAddress { most: MOST_ADDRESS }
+    if text.len() > MOST_ADDRESS { fail bad }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        // What is left out means something to a shell, to Git or in an address, and no path needs it.
+        if c <= ' ' || c >= 127 || c == '\\' || c == '#' || c == '?' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' { fail bad }
+    }
+    let low = std.text.ascii_lower_str(text)
+    let scheme = ""
+    for s in ["https", "http", "ssh"] { if low.starts_with("$s://") { scheme = s.clone(); break } }
+    let rest = ""
+    if scheme != "" {
+        // slice: it begins with that.
+        rest = text[scheme.len() + 3..text.len()].clone()
+    } else {
+        // git@host:path, as every forge shows it.
+        if low.contains("://") { fail bad }
+        let (at, colon) = (std.bytes.find_byte(text, 0, text.len(), '@'), std.bytes.find_byte(text, 0, text.len(), ':'))
+        if at >= colon || colon + 1 >= text.len() { fail bad }
+        scheme = "ssh"
+        // slice: both are within it.
+        let path = text[colon + 1..text.len()].clone()
+        rest = "${text[0..colon]}${if path.starts_with("/") { path } else { "/$path" }}"
+    }
+    let end = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    // slice: `end` is within it, and what follows are signs of one byte.
+    let (who_and_where, path) = (rest[0..end].clone(), rest[end..rest.len()].clone())
+    if path.len() < 2 || path.contains("/../") || path.ends_with("/..") { fail bad }
+    let place = who_and_where.clone()
+    let login = ""
+    let at = std.bytes.find_byte(who_and_where, 0, who_and_where.len(), '@')
+    if at < who_and_where.len() {
+        if scheme != "ssh" { fail bs.errors.Code.MirrorAddressSignIn }
+        // slice: it is within it.
+        login = who_and_where[0..at].clone()
+        place = who_and_where[at + 1..who_and_where.len()].clone()
+        if login.contains(":") { fail bs.errors.Code.MirrorAddressSignIn }
+        if !is_login(login) { fail bad }
+    } else if scheme == "ssh" { login = SSH_LOGIN.clone() }
+    // SSH hands the path to a program there.
+    if scheme == "ssh" && path.contains("%") { fail bad }
+    // The rules for hosts are those for webhooks.
+    let .Some(known) = bs.hooks.read_url("https://$place/") else { fail bad }
+    if known.target != "/" || !is_plain_host(known.host) { fail bad }
+    let has_port = if place.starts_with("[") { place.contains("]:") } else { place.contains(":") }
+    let usual: u16 = match scheme { "ssh" => 22, "http" => 80, _ => 443 }
+    Place { scheme, host: known.host.clone(), port: if has_port { known.port } else { usual }, path, login }
+}
+
+/// Whether a user name can stand in an address for SSH.
+priv fn is_login(login: str) -> bool {
+    if login == "" || login.len() > 64 || login.starts_with("-") { return false }
+    for i in 0..login.len() {
+        let c = login.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+/// Git and the system read a number such as `0177.1` or `0x7f.1` each in its own way. So one that is no name has to be
+/// written as everybody reads it.
+priv fn is_plain_host(host: str) -> bool {
+    if host.contains(":") { return true }
+    if host.starts_with("-") { return false }
+    let parts = host.split(".")
+    let last = parts[parts.len() - 1].clone()
+    let is_number = last != "" && (last.starts_with("0x") || std.bytes.of_str(last).all({ c => c >= '0' && c <= '9' }))
+    !is_number || (try std.sys.IpAddr.parse(host)) is .Ok(.V4(_))
+}
+
+/// The address as it is kept and shown.
+priv fn address_of(p: Place) -> str {
+    let host = if p.host.contains(":") { "[${p.host}]" } else { p.host.clone() }
+    let usual: u16 = match p.scheme { "ssh" => 22, "http" => 80, _ => 443 }
+    let port = if p.port == usual { "" } else { ":${p.port}" }
+    "${p.scheme}://${if p.scheme == "ssh" { "${p.login}@" } else { "" }}$host$port${p.path}"
+}
+
+/// A length of time as Forgejo writes it, such as `8h0m0s`, in milliseconds.
+pub fn read_interval(text: str) -> Option<i64> {
+    let t = text.trim().clone()
+    if t == "0" { return .Some(0) }
+    if t == "" || t.len() > 30 { return .None }
+    let (sum, number, digits): (i64, i64, u64) = (0, 0, 0)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c >= '0' && c <= '9' {
+            digits += 1
+            if digits > 9 { return .None }
+            number = number * 10 + (c - '0').to_i64()
+            continue
+        }
+        if digits == 0 { return .None }
+        let unit: i64 = match c { 'h' => 60 * bs.db.MINUTE, 'm' => bs.db.MINUTE, 's' => 1000, _ => return .None }
+        sum += number * unit
+        number = 0
+        digits = 0
+    }
+    if digits > 0 { .None } else { .Some(sum) }
+}
+
+pub fn show_interval(ms: i64) -> str {
+    let s = std.num.max<i64>(ms, 0) / 1000
+    let (h, m) = (s / 3600, s / 60 % 60)
+    if h > 0 { "${h}h${m}m${s % 60}s" } else if m > 0 { "${m}m${s % 60}s" } else { "${s}s" }
+}

@@ -19,6 +19,16 @@ priv fn new_repository(mut call: httpd.Call) needs { bs.web.Services } fails { h
     bs.web.page.reply(mut call, NewRepository { page: "new-repository", owners, owner })?
 }
 
+/// `on` is whether this server allows mirrors, which an import needs too.
+@derive(std.Json)
+priv struct ImportRepository { page: str, owners: Vec<OwnerLine>, owner: str, on: bool }
+
+priv fn import_repository(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let (owners, owner) = owners_for(me, call.query("owner") ?? "")?
+    bs.web.page.reply(mut call, ImportRepository { page: "import-repository", owners, owner, on: bs.web.Front.has_mirrors() })?
+}
+
 /// What of a template whoever asks may take. The server decides again when they do.
 @derive(std.Json, Copy)
 priv struct MayTake { files: bool, labels: bool, administered: bool }

@@ -207,6 +207,26 @@ pub shareable service VersionControl {
     /// repository stays as it was unless all of it is right. Whoever calls it holds the repository until it has made the refs.
     /// Takes as long as a push of the same size. It is the only way in for objects from a worker.
     fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error };
+
+    // Mirrors: see mirroring.blood. `place` is an empty directory of the caller, and all of it happens there.
+
+    /// Prepares a place that has these refs, and reads the objects of the repository.
+    fn set_out(repo: Repository, place: str, tips: Vec<Tip>) fails { Error };
+    /// The refs that a place was given.
+    fn list_place(place: str, claim: i32) -> Vec<Tip> fails { Error };
+    /// The tags on commits that `commits` contain.
+    fn tags_within(repo: Repository, commits: Vec<ObjectId>) -> Vec<Tip> fails { Error };
+    /// What the other side has.
+    fn list_remote(place: str, r: Remote, claim: i32) -> Listing fails { Error };
+    /// Brings all branches and tags of the other side into the place. What it answers is on disk. Can be done again.
+    fn fetch_remote(place: str, r: Remote, claim: i32) -> Fetched fails { Error };
+    /// Changes these refs of the other side, whatever they were. Answers those that it refused, and why.
+    fn push_remote(place: str, r: Remote, changes: Vec<Sending>, claim: i32) -> Vec<(str, str)> fails { Error };
+    /// The SSH key that the host had when it was reached last.
+    fn host_key(place: str) -> Option<str>;
+    /// The one that it offers now, if it is not the one that it should have.
+    fn offered_host_key(place: str, r: Remote, claim: i32) -> Option<str> fails { Error };
+
     /// Brings the commit `id` and everything that led to it here from another repository of this server.
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
@@ -413,6 +433,15 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { in_room(repo, { r => try see_merge(r, query) })? }
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { require_held(repo)?; in_room(repo, { r => try make_merge(r, new) })? }
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { require_held(repo)?; in_room(repo, { r => try make_rebase(r, new) })? }
+    fn set_out(repo: Repository, place: str, tips: Vec<Tip>) fails { Error } { link_out(repo, place, tips)? }
+    fn list_place(place: str, claim: i32) -> Vec<Tip> fails { Error } { tips_in(place, "refs/", claim)? }
+    fn tags_within(repo: Repository, commits: Vec<ObjectId>) -> Vec<Tip> fails { Error } { tags_behind(repo, commits)? }
+    fn list_remote(place: str, r: Remote, claim: i32) -> Listing fails { Error } { list_there(place, r, claim)? }
+    fn fetch_remote(place: str, r: Remote, claim: i32) -> Fetched fails { Error } { fetch_there(place, r, claim)? }
+    fn push_remote(place: str, r: Remote, changes: Vec<Sending>, claim: i32) -> Vec<(str, str)> fails { Error } { push_there(place, r, changes, claim)? }
+    fn host_key(place: str) -> Option<str> { host_key_in(place, KNOWN_HOSTS) }
+    fn offered_host_key(place: str, r: Remote, claim: i32) -> Option<str> fails { Error } { offered_there(place, r, claim)? }
+
     fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error } { bring_foreign(repo, from, tips, limits)? }
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { require_held(repo)?; fetch_beside(repo, from, id)? }
 

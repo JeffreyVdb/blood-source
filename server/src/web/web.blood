@@ -65,6 +65,7 @@ priv const PROTECTION: u32 = 56
 priv const HOOKS: u32 = 57
 priv const WORK: u32 = 58
 priv const FORKS: u32 = 59
+priv const MIRRORS: u32 = 68
 priv const DEPLOY_KEYS: u32 = 64
 priv const TAG_PROTECTION: u32 = 65
 // The board, references and templates.
@@ -101,7 +102,7 @@ pub bundle Services = {
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.browse.Refs, bs.activity.Activity,
-    bs.people.People, bs.avatars.Avatars,
+    bs.people.People, bs.avatars.Avatars, bs.mirrors.Mirrors,
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
@@ -134,6 +135,7 @@ pub bundle Shared = {
 
 /// What the web server has to know of the settings.
 pub struct Setup {
+    pub mirrors: bs.mirrors.Limits = bs.mirrors.Limits {},
     /// Where it listens, for the log.
     pub address: str = "",
     /// The address that people type, if the settings say it.
@@ -179,6 +181,8 @@ pub service Front {
     fn ssh() -> SshAddress;
     /// How many days artifacts and logs of jobs stay.
     fn days() -> (i64, i64);
+    /// Whether mirrors are allowed at all.
+    fn has_mirrors() -> bool;
     /// The running server binary measured at startup, if available.
     fn self_binary() -> Option<SelfBinary>;
 }
@@ -188,6 +192,7 @@ pub layer FrontOf(setup: Setup): Front {
     fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
     fn ssh() -> SshAddress { setup.ssh.clone() }
     fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
+    fn has_mirrors() -> bool { setup.mirrors.per_owner > 0 }
     fn self_binary() -> Option<SelfBinary> { setup.self_binary.clone() }
 }
 
@@ -247,6 +252,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, MIRRORS, bs.web.mirrors.routes())
     add_subject(mut all, DEPLOY_KEYS, bs.web.deploykeys.routes())
     add_subject(mut all, TAG_PROTECTION, bs.web.tagprotection.routes())
     add_subject(mut all, LOGS, bs.web.logs.routes())
@@ -336,6 +342,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        MIRRORS => bs.web.mirrors.handle(mut call, id)?,
         DEPLOY_KEYS => bs.web.deploykeys.handle(mut call, id)?,
         TAG_PROTECTION => bs.web.tagprotection.handle(mut call, id)?,
         LOGS => bs.web.logs.handle(mut call, id)?,
@@ -453,6 +460,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live, bs.avatars.Avatars.Live,
+            bs.mirrors.Mirrors.Live(setup.mirrors),
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
             // Reviews.
             bs.reviews.Reviews.Live,

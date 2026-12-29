@@ -101,7 +101,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         UNLOCK => {
             // Whoever may push can take away their own, and whoever administers the repository every one.
-            let at = bs.web.repository_at(call, .WriteRepository)?
+            let at = bs.web.repository_at(call, .ChangeRefs)?
             let number = std.num.parse_i64(call.param_named("id") ?? "") ?? fail bs.web.refuse(404, .NoSuchLock)
             let _ = from_lfs(try bs.lfs.Lfs.unlock(at.who, at.it.id, number, true))?
             bs.web.reply_nothing(mut call)?
@@ -121,7 +121,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             bs.web.reply_json(mut call, 200, bs.web.large_setup.state(at)?)?
         },
         SET_UP => {
-            let at = bs.web.repository_at(call, .WriteRepository)?
+            let at = bs.web.repository_at(call, .ChangeRefs)?
             let wish = bs.web.read_json<bs.web.large_setup.Wish>(mut call)?
             bs.web.reply_json(mut call, 201, bs.web.large_setup.make(call, at, wish)?)?
         },

@@ -1,0 +1,88 @@
+/// What a job for a mirror is told when it begins: where to go and what to sign in with. It is decided here, at that
+/// moment, whoever does the job.
+namespace bs.mirrors
+
+/// How long looking up a name may take.
+priv const LOOKUP_MS: u32 = 3000
+/// An answer that there is no way to a host comes after this long, whatever the reason: otherwise somebody could measure
+/// which names mean something inside of the network.
+priv const NO_WAY_MS: u64 = 3500
+priv const NO_WAY: str = "There is no server under this address that a mirror may use."
+priv const OVER: str = "The mirror was changed or switched off meanwhile."
+
+/// From the database of the server.
+pub layer Tickets(db: bs.store.Handle, l: bs.store.Layout, limits: Limits): bs.worker.Tickets needs {
+    csqlite.Sys, std.sys.Clock, std.sys.Fs, std.Log, bs.secrets.Vault, bs.hooks.Wire, Turns, std.os.Libc, bs.vcs.Sys } {
+    fn ticket(name: str) -> bs.worker.Ticket { provide { bs.store.Database(db) } { ticket_for(l, limits, name) } }
+}
+
+priv bundle Office = { sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.secrets.Vault, bs.hooks.Wire, Turns, std.os.Libc, bs.vcs.Sys }
+
+priv fn refused(why: str) -> bs.worker.Ticket { bs.worker.Ticket { refused: why.clone() } }
+
+priv fn ticket_for(l: bs.store.Layout, limits: Limits, name: str) -> bs.worker.Ticket needs { Office } {
+    let began = std.sys.Clock.now()
+    let out = match try find_ticket(l, limits, name) {
+        .Ok(t) => t.clone(),
+        // The worker asks again.
+        .Err(_) => bs.worker.Ticket { wait: true },
+    }
+    if out.refused == NO_WAY {
+        let passed = (std.sys.Clock.now() - began) / 1_000_000
+        if passed < NO_WAY_MS { std.time.sleep(std.time.millis((NO_WAY_MS - passed).to_i64())) }
+    }
+    out
+}
+
+priv fn find_ticket(l: bs.store.Layout, limits: Limits, name: str) -> bs.worker.Ticket needs { Office } fails { sql.Error } {
+    let .Some(job) = bs.worker.read_job(l, name) else { return refused("There is no such job.") }
+    let .Some(e) = bs.worker.errand(job) else { return refused("There is no such job.") }
+    let .Some(o) = order(e.mirror)? else { return refused(OVER) }
+    if limits.per_owner == 0 || !is_for(job, o) || !may_run(o)? { return refused(OVER) }
+    if !Turns.holds(o.id, e.alone) { return bs.worker.Ticket { wait: true } }
+    let place = read_address(o.address) catch { code => return refused(code.message()) }
+    if place.scheme == "http" && !limits.allow_http { return refused(bs.errors.Code.MirrorHttp.message()) }
+    let where = bs.hooks.Place { is_secure: place.scheme != "http", host: place.host.clone(), port: place.port, target: "/" }
+    let addresses = bs.hooks.find_place(where, LOOKUP_MS, o.person) catch {
+        bs.hooks.NoWay.Lookup(f) => return if f.kind == .Busy { bs.worker.Ticket { wait: true } } else { refused(NO_WAY) },
+        bs.hooks.NoWay.Internal => return refused(NO_WAY),
+    }
+    let .Some(current) = order(e.mirror)? else { return refused(OVER) }
+    if !is_for(job, current) || !may_run(current)? || !Turns.holds(o.id, e.alone) || !bs.worker.is_claimed(l, name) || bs.worker.has_outcome(l, name) {
+        return refused(OVER)
+    }
+    let is_ssh = place.scheme == "ssh"
+    let opened = try {
+        (if is_ssh { "" } else { open(o.secret, secret_of(o.id))? }, if is_ssh { open(o.private_key, key_of(o.id))? } else { "" })
+    }
+    let (secret, private_key): (str, str) = match opened {
+        .Ok(both) => (both.0.clone(), both.1.clone()),
+        .Err(bs.secrets.Sealed { reason }) => {
+            std.Log.log(.Error, "mirrors", "the sign-in of a mirror cannot be read", [.Int("mirror", o.id), .Str("reason", reason)])
+            return refused("The server cannot read what it was given to sign in with. An administrator can find the reason with blood-source doctor. Enter it anew.")
+        },
+    }
+    .{
+        remote: .Some(bs.vcs.Remote {
+            scheme: place.scheme, host: place.host, port: place.port.to_i64(), path: place.path, addresses: ["$ip" for ip in addresses],
+            login: if o.login == "" && secret != "" { bs.vcs.TOKEN_LOGIN.clone() } else { o.login.clone() }, secret, private_key, host_key: o.host_key.clone(),
+            most_bytes: limits.most_bytes, keep_free: limits.keep_free,
+            limit_ms: std.num.min(duration(limits, e.alone), job.limit_s.to_u64() * 1000), silence_ms: limits.silence_ms,
+        }),
+    }
+}
+
+/// Whether the job is for the mirror and the repository as they are now.
+priv fn is_for(job: bs.worker.Job, o: Order) -> bool {
+    bs.worker.errand(job) is .Some(e) && e.mirror == o.id && e.direction == o.direction && job.repository == o.repository_id
+        && job.storage_key == o.storage_key && e.revision == o.updated_at && e.completed == o.completed && e.alone == o.wants_alone
+}
+
+priv fn open(sealed: Option<str>, what: str) -> str needs { bs.secrets.Vault } fails { bs.secrets.Sealed } {
+    // Without a secret, `hex` gives nothing rather than NULL.
+    let text = sealed ?? ""
+    if text == "" { return "" }
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() / 2 { bytes.push(((std.enc.hex_nibble(text.byte(2 * i)) ?? 0) << 4) | (std.enc.hex_nibble(text.byte(2 * i + 1)) ?? 0)) }
+    bs.secrets.Vault.unseal(bytes, what)?
+}

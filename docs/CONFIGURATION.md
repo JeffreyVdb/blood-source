@@ -66,12 +66,17 @@ Blood Source takes each setting from the first place that has it:
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
 | `lfs.locks` | `BLOOD_SOURCE_LFS_LOCKS` | none | `10000` | How many locks of Git LFS a repository may have |
-| `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
+| `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks and mirrors may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
 | `actions.artifact_days` | `BLOOD_SOURCE_ACTIONS_ARTIFACT_DAYS` | none | `90` | How many days artifacts of jobs are kept, 1 to 3650. A workflow can ask for fewer with `retention-days`, never for more |
 | `actions.log_days` | `BLOOD_SOURCE_ACTIONS_LOG_DAYS` | none | `365` | How many days after its end the log of a job is kept, 1 to 3650 |
 | `actions.artifacts_mb` | `BLOOD_SOURCE_ACTIONS_ARTIFACTS_MB` | none | `10240` | How many MiB all artifacts of one repository may have together, up to 104857600. More are refused until old ones are deleted or their time is over. `0` takes none |
 | `runners.discovery` | `BLOOD_SOURCE_RUNNERS_DISCOVERY` | none | `off` | Where machines of your Tailscale network find this server when they become runners: `off`, `tailscale` for port 3417 of this machine's own address there, or an address and port of Tailscale. It answers only which server this is and a request to join, and only to machines that Tailscale knows. [RUNNERS.md](RUNNERS.md#finding-the-server-with-tailscale) |
 | `runners.tailscale` | `BLOOD_SOURCE_RUNNERS_TAILSCALE` | none | `tailscale` | The program of Tailscale: a name to look for in the directories of the system, or an absolute path |
+| `mirrors.allow_http` | `BLOOD_SOURCE_MIRRORS_ALLOW_HTTP` | none | `no` | Allow unencrypted HTTP in addition to HTTPS and SSH. This exposes the sign-in and the code to anyone on the way |
+| `mirrors.max_mb` | `BLOOD_SOURCE_MIRRORS_MAX_MB` | none | `5000` | MB that a mirror may fetch at once, 1 to 1000000. Leave `large_files.keep_free_mb` free |
+| `mirrors.timeout_seconds` | `BLOOD_SOURCE_MIRRORS_TIMEOUT_SECONDS` | none | `7200` | Time for one sync, 10 to 604800 seconds |
+| `mirrors.silence_seconds` | `BLOOD_SOURCE_MIRRORS_SILENCE_SECONDS` | none | `300` | How long to wait without progress, 1 to 86400 seconds |
+| `mirrors.per_owner` | `BLOOD_SOURCE_MIRRORS_PER_OWNER` | none | `100` | Maximum [mirrors](MIRRORS.md) per owner and per person setting them up, up to 100000. Zero disables existing mirrors and new imports too |
 | `worker.user` | `BLOOD_SOURCE_WORKER_USER` | none | not set | The user of this machine that [the worker](INSTALL.md#the-worker) runs as, if it is a service of its own. `blood-source.service` sets it. The server then lets this user ask for work and read what a job needs, and starts no worker itself. The user of the server has to be in its group. Without it, the server starts a worker as its own user |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |

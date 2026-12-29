@@ -29,6 +29,13 @@ export interface Repo {
   may_write_releases: boolean;
   topics: string[];
   pushed_at: string | null;
+  /** If it follows a repository on another server: then nobody can push to it. */
+  mirror?: {
+    /** When it was last in step. */
+    synced_at: string | null;
+    /** Only for those who administer it. */
+    source: MirrorSource | null;
+  };
   /** Which parts it has. There is no link to one that is switched off. */
   has: {
     /** False for whoever only has rights to other parts. */
@@ -48,6 +55,20 @@ export interface Repo {
   picture?: string;
   /** How many are open. */
   open: { issues: number; merge_requests: number };
+}
+
+/** Where a repository gets its branches and tags from, and how that goes. */
+export interface MirrorSource {
+  address: string;
+  /** It ends by itself once everything is here. */
+  once: boolean;
+  active: boolean;
+  state: '' | 'waiting' | 'running';
+  tried_at: string | null;
+  failures: number;
+  problem: string;
+  /** The other server showed another SSH key, which somebody has to confirm. */
+  key_changed: boolean;
 }
 
 export type PointKind = 'branch' | 'tag' | 'commit';

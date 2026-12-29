@@ -27,6 +27,7 @@ impl Answer for bs.ops.Examination {
 priv fn doctor(globals: Globals, a: DoctorArguments) -> Exit needs { Machine } fails { Problem } {
     let loaded = configure(globals, [])?
     let seen = bs.ops.examine(bs.ops.Patient {
+        mirrors_as_server: loaded.config.mirrors.per_owner > 0 && loaded.config.worker_user is .None,
         data: loaded.config.data.clone(), config_file: loaded.file.clone(), backups: a.backups.clone(), git: git_options(loaded.config), full: a.full,
     })
     answer(seen, a.output)?

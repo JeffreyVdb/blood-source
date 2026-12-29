@@ -7,6 +7,14 @@ priv const MOST_IN_WEBSITE: u64 = 1000
 /// The directory first and the row last: a crash in between leaves a directory that nobody refers
 /// to, never a row without its data.
 priv fn create_new(who: bs.access.Subject, new: New) -> Repository needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let key = prepare_new(who, new)?
+    errdefer give_up(key)
+    write({ tx => provide { sql.InTx(tx) } { insert(who, new, key)? } })?
+}
+
+/// The directory of a repository that is to be created together with other rows.
+/// Call insert in the same transaction as those rows and give_up on failure.
+pub fn prepare_new(who: bs.access.Subject, new: New) -> str needs { sql.Db, Storage, bs.secrets.Secrets } fails { Failure } {
     bs.names.check_repository(new.name) catch { e => fail Failure.BadName(e) }
     check_texts(new.description, new.website)?
     if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
@@ -14,12 +22,7 @@ priv fn create_new(who: bs.access.Subject, new: New) -> Repository needs { sql.D
     let _ = room_for(who, new)?
     let key = new_key()
     Storage.create(key, new.default_branch, new.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
-    write({ tx => provide { sql.InTx(tx) } { insert(who, new, key)? } }) catch {
-        e => {
-            give_up(key)
-            fail e
-        },
-    }
+    key
 }
 
 priv fn new_key() -> str needs { bs.secrets.Secrets } { std.text.to_hex(bs.secrets.Secrets.random(16).into_vec()) }
@@ -50,7 +53,7 @@ priv fn own_name(who: bs.access.Subject) -> str needs { sql.Db } fails { Failure
 @derive(Copy, sql.Row)
 priv struct Id { id: i64 }
 
-priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+pub fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
     let owner = room_for(who, new)?
     let (owner_id, name_key, by, at) = (owner.id, bs.names.key(new.name), doer(who), now())
     let row = sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, description, website, is_private,
@@ -67,7 +70,7 @@ priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs {
 }
 
 /// Removes the directory of a repository that got no row. If this fails too, `doctor` names it.
-priv fn give_up(key: str) needs { sql.Db, Storage, std.sys.Clock } {
+pub fn give_up(key: str) needs { sql.Db, Storage, std.sys.Clock } {
     let at = now()
     let noted = try run(sql"INSERT INTO purges (storage_key, created_at) VALUES ($key, $at)")
     if noted.is_ok() { let _ = (try purge_one(key)).is_ok() }
@@ -187,6 +190,11 @@ priv fn setting_failure(e: bs.work.Failure) -> Failure {
 
 /// The repository before and after all of `c`.
 priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) -> (Repository, Repository, Option<i64>) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if c.from_mirror is .Some((mirror, revision)) {
+        let current = sql"SELECT EXISTS(SELECT 1 FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE r.id = $id AND r.has_code = 1
+            AND m.id = $mirror AND m.updated_at = $revision AND m.is_active = 1 AND m.direction = 'pull')".scalar<i64>() catch { e => fail Failure.Database(e) }
+        if current == 0 { fail Failure.NotFound }
+    }
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
     // An archived one can be archived again, as long as nothing else is asked.
     let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
@@ -202,6 +210,10 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) 
             require_local(k)?
             wiki = branch_in(who, id, c.wiki_branch, key)?
         }
+    }
+    if c.mirror is .Some(patch) {
+        bs.mirrors.apply_in(who, id, patch) catch { e => fail setting_failure(e) }
+        after = seen(who, id)?
     }
     if c.has_code is .Some(_) || c.has_actions is .Some(_) {
         bs.actions.switch_parts(who, id, c.has_code, c.has_actions) catch { e => fail setting_failure(e) }
