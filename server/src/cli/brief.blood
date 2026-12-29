@@ -116,11 +116,27 @@ priv fn merge_words(m: SeenMerge, state: str) -> str {
     out
 }
 
-priv fn check_words(c: SeenChecks) -> str {
+priv fn check_words(c: SeenChecks, repository: str) -> str {
     if c.items.is_empty() { return "There are no checks." }
     let rows: Vec<Vec<str>> = []
-    for one in c.items { rows.push(["  ${one.state}", one.name.clone(), (one.description ?? "").clone(), (one.url ?? "").clone()]) }
-    "Checks (${c.total}): ${c.state}\n${columns(rows)}"
+    let runs: Vec<i64> = []
+    for one in c.items {
+        let url = one.url ?? ""
+        rows.push(["  ${one.state}", one.name.clone(), (one.description ?? "").clone(), url.clone()])
+        // Only Actions reports a relative path. Never make a command from a third party's status link.
+        if one.state != "failure" || !url.starts_with("/$repository/actions/runs/") { continue }
+        let parts = url.split("/")
+        if parts.len() != 8 || parts[6] != "jobs" { continue }
+        let number = std.num.parse_i64(parts[5]) ?? continue
+        if number > 0 && !runs.contains(number) { runs.push(number) }
+    }
+    let out = "Checks (${c.total}): ${c.state}\n${columns(rows)}"
+    if read_repository(repository) is .Some(_) {
+        for n in runs {
+            out.push("\nInspect with \"blood-source run show $n --repo $repository\". Once the run ends, retry failed jobs with \"blood-source run again $n --failed --repo $repository\".")
+        }
+    }
+    out
 }
 
 priv fn merge_request_words(m: SeenMergeRequest) -> str {
@@ -135,7 +151,7 @@ priv fn merge_request_words(m: SeenMergeRequest) -> str {
     out.push("\n${m.url}")
     if m.body.trim() != "" { out.push("\n\n${m.body.trim_end()}") }
     out.push(file_words(m.files))
-    out.push("\n\n${merge_words(m.merge, m.state)}\n\n${check_words(m.checks)}")
+    out.push("\n\n${merge_words(m.merge, m.state)}\n\n${check_words(m.checks, m.repository)}")
     if !m.reviews.is_empty() { out.push("\n\nReviews:") }
     for r in m.reviews {
         let verdict: str = match r.state { "approve" => "approves", "changes" => "asks for changes", _ => "comments" }

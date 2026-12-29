@@ -67,9 +67,10 @@ $ blood-source mr show 9
   bo: Why 24? The other steps add 17.
 ```
 
+- **Failed checks.** `blood-source run show 34` shows the failed steps and the ends of their logs. An agent with write access can [rerun the failed jobs](docs/AGENT-ACCESS.md#rerunning-failed-checks) with `blood-source run again 34 --failed`.
 - **Errors to rely on.** Each has a fixed code and a plain sentence.
 
-[How agents work with it](docs/AGENT-ACCESS.md). Planned: search across all code, an MCP server, and failed CI runs in one short answer.
+[How agents work with it](docs/AGENT-ACCESS.md). Search across all code and an MCP server are planned.
 
 ## Good for people, too
 
