@@ -110,7 +110,7 @@ priv fn samples() -> Vec<Code> {
     ] { all.push(code.clone()) }
     // Mirrors
     for code in [
-        Code.IsMirror, .NotMirror, .MirrorOff, .BadMirrorAddress { most: 2048 }, .MirrorAddressSignIn, .MirrorHttp, .MirrorSignIn { most: 1000 }, .MirrorSshOnly,
+        Code.IsMirror, .NotMirror, .MirrorOff, .BadMirrorAddress { most: 2048 }, .MirrorAddressSignIn, .MirrorHere, .MirrorHttp, .MirrorSignIn { most: 1000 }, .MirrorSshOnly,
         .MirrorHttpOnly, .BadMirrorInterval { least: 10 }, .BadMirrorFilter, .MirrorHostKey, .MirrorHostKeyOther, .MirrorPullOnly, .MirrorPushOnly,
     ] { all.push(code.clone()) }
     // Protected branches

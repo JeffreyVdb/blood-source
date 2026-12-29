@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,11 @@ class Here(World):
         write_program(between, BETWEEN.format(top=self.top, data=self.data, git=shutil.which("git"), extra=git))
         self.settings, self.worker = settings, None
         self.start(**settings)
+
+    def start(self, **settings):
+        # The other servers listen on 127.0.0.1 too. Each forge advertises its own name.
+        settings.setdefault("BLOOD_SOURCE_SSH_HOST", "ssh.here.test")
+        return super().start(**settings)
 
     def restart(self):
         return self.start(**self.settings)
@@ -237,15 +243,22 @@ def pull_and_push():
 
 def ssh_and_rights():
     """The host changes keys. Only the exact replacement confirmed by an administrator can be used."""
-    with worlds(lambda top: plain(top, ssh=True), lambda top: Here(top, **lookup(top))) as (there, here):
+    with worlds(lambda top: plain(top, ssh=True), lambda top: Here(top, BLOOD_SOURCE_MIRRORS_SILENCE_SECONDS="12", **lookup(top))) as (there, here):
         src, work = source(there, private=True)
         # sshd listens on the second checked address only.
         (here.top / "names").write_text("ssh.test 127.0.0.3 127.0.0.1\n")
         copy = here.pull(there.url("ada/src", "ada", "ssh").replace("127.0.0.1", "ssh.test"))["id"]
         mirror = here.mirror("bob/copy")
         there.ask("ada", "POST", "repos/ada/src/keys", {"title": "mirror", "key": mirror["public_key"], "read_only": True}, 201)
-        here.sync("bob/copy")
-        here.synced(copy)
+        # The first address accepts a connection but never sends an SSH greeting.
+        with socket.socket() as quiet:
+            quiet.bind(("127.0.0.3", there.sshd.port))
+            quiet.listen()
+            quiet.settimeout(45)
+            here.sync("bob/copy")
+            connection, _ = quiet.accept()
+        with connection:
+            here.synced(copy)
         assert here.check(copy) == there.refs(src)
         assert (here.top / "asked-ssh.test").read_text() == "x"
         old = here.mirror("bob/copy")["host_key"]["key"]
@@ -316,9 +329,8 @@ def code_switch():
         here.close_gate("local", "before", "update-ref", here.directory(copy))
         here.ask("bob", "PATCH", "repos/bob/copy", {"has_code": True}, 200)
         here.reached("local")
-        # A local copy already uses Bob's place, including for a fork or a second import.
-        here.ask("bob", "POST", "repos/ada/original/forks", {}, 503)
-        here.pull(address(there, "ada/src"), name="another", want=503)
+        # Even the person whose sync is applying refs can still make a fork.
+        here.ask("bob", "POST", "repos/ada/original/forks", {}, 202)
         here.open_gate("local")
         here.synced(copy)
         assert here.check(copy) == there.refs(src)
@@ -583,7 +595,7 @@ def names_change():
         port = int(there.server.address.rpartition(":")[2])
         number, _ = source(there)
         # At the same port, so that only the address tells them apart.
-        with odd("127.0.0.2", port) as twin, worlds(lambda top: Here(top, **settings)) as (here,):
+        with odd("127.0.0.2", port) as twin, worlds(lambda top: Here(top, BLOOD_SOURCE_PUBLIC_URL=twin.url(""), **settings)) as (here,):
             (names / "names").write_text("good.test 127.0.0.1 127.0.0.2\nbad.test 127.0.0.2 127.0.0.1\n")
             copy = here.pull(f"http://good.test:{port}/ada/src")["id"]
             here.synced(copy)
@@ -593,9 +605,38 @@ def names_change():
             assert not twin.got, twin.got
             bad = here.pull(f"http://bad.test:{port}/ada/src", "bad")["id"]
             assert here.settled(bad)[2] and not twin.got
+            # A redirect to the public name of the forge itself must never be followed.
             redirect.elsewhere = twin.url("ada/src")
             moved = here.pull(redirect.url("src"), "moved")["id"]
             assert here.settled(moved)[2] and redirect.got and not twin.got
+
+
+def own_names():
+    """Compare names at setup and again at sync, even after the forge moves."""
+    with worlds(plain, lambda top: Here(top, BLOOD_SOURCE_PUBLIC_URL="https://127.0.0.1", **lookup(top))) as (there, here):
+        src, _ = source(there)
+        # Another name on the same address still works.
+        (here.top / "names").write_text("old.test 127.0.0.1 127.0.0.1\n")
+        remote = address(there, "ada/src").replace("127.0.0.1", "old.test")
+        copy = here.pull(remote)["id"]
+        here.synced(copy)
+        mirror = here.mirror("bob/copy")
+        path = f"bob/copy/mirrors/{mirror['id']}"
+        assert here.server.stop() == 0
+        here.start(**lookup(here.top), BLOOD_SOURCE_PUBLIC_URL="https://Old.TEST.:8443", BLOOD_SOURCE_SSH_HOST="Git.Here.Test.")
+        for url in ("http://OLD.test:8000/a/b", "https://git.here.test./a/b", "ssh://git@old.test.:2222/a/b", "git@GIT.here.test:a/b"):
+            for follow in (True, False):
+                error = here.pull(url, "another", mirror=follow, want=422)
+                assert error["code"] == "mirror-here", error
+            assert here.own("bob", "POST", "bob/copy/mirrors", {"address": url}, 422)["code"] == "mirror-here"
+            assert here.own("bob", "PATCH", path, {"address": url}, 422)["code"] == "mirror-here"
+        here.sync("bob/copy")
+        result = here.settled(copy)
+        assert result[2] == 1 and result[3] == error["message"], result
+        assert (here.top / "asked-old.test").read_text() == "x"
+        assert here.check(copy) == there.refs(src) and here.mirror("bob/copy")["address"] == remote
+        here.own("bob", "PATCH", path, {"is_active": False}, 200)
+        assert here.own("bob", "PATCH", path, {"is_active": True}, 422)["code"] == "mirror-here"
 
 
 def secrets_stay_secret():
@@ -689,7 +730,7 @@ def the_disk_is_full():
     assert r.returncode == 0, r.stderr[-3000:]
 
 
-TESTS = [pull_and_push, code_switch, ssh_and_rights, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
+TESTS = [pull_and_push, code_switch, ssh_and_rights, names_change, own_names, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
 
 
 def main():

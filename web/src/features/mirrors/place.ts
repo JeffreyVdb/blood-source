@@ -123,6 +123,7 @@ export function changesOf(mirror: Mirror, values: Values): object {
 const FIELDS: Partial<Record<string, Field>> = {
   'bad-mirror-address': 'mirror-address',
   'mirror-address-with-sign-in': 'mirror-address',
+  'mirror-here': 'mirror-address',
   'mirror-over-http': 'mirror-address',
   'mirror-password-needs-https': 'mirror-address',
   'bad-mirror-sign-in': 'mirror-login',

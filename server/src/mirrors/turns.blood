@@ -25,7 +25,7 @@ pub layer Turns.Live(config: Limits): Turns needs { std.sys.Clock } {
     let board: std.sync.Shared<std.sync.Mutex<Board>> = new_board()
     defer drop_board(move board)
 
-    fn limits() -> Limits { config }
+    fn limits() -> Limits { config.clone() }
     fn enter(mirror: i64, host: str, owner: i64, person: i64, alone: bool, others: bool) -> bool {
         let now = std.sys.Clock.now()
         board.with_mutex({ mut b => take_turn(mut b, Turn { mirror, host: host.clone(), owner, person, alone }, others, now, config.limit_ms) })

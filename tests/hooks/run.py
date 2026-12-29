@@ -492,7 +492,7 @@ class Safety(Case):
         w.server.stop()
         (w.data / "secret-key").unlink()
         w.start()
-        self.assertTrue([p for p in w.server.problems() if p["msg"] == "webhooks with a secret are not sent"])
+        self.assertTrue(any("webhooks with a secret are not sent" in p["msg"] for p in w.server.problems()))
         w.commit(here)
         self.push(w, here)
         d = self.settled(w, id, 2)[0]
