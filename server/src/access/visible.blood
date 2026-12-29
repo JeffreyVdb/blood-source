@@ -24,8 +24,11 @@ pub fn known_repositories(who: Subject) -> sql.Query {
 /// Published releases of `r`, including their files. Jobs use the contents permission.
 pub fn visible_releases(who: Subject) -> sql.Query {
     if decide(who, .ReadReleases, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
-    sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_releases = 0)
-        AND ${readable(who, .Releases)})"
+    sql"(${releases_on()} AND ${readable(who, .Releases)})"
+}
+
+pub fn releases_on() -> sql.Query {
+    sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_releases = 0))"
 }
 
 /// The condition that `who` may read issues of the repository `r`, but not which of them. Where there is an issue, ask
@@ -51,7 +54,11 @@ pub fn visible_conversations(who: Subject) -> sql.Query {
     let may = if who is .Known { credential: .Job { id, repository, rights }, .. } {
         sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
     } else { readable(who, .OfIssue) }
-    sql"($may AND CASE i.is_merge WHEN 1 THEN ${conversation_on(true)} ELSE ${conversation_on(false)} END)"
+    sql"($may AND ${conversation_enabled()})"
+}
+
+pub fn conversation_enabled() -> sql.Query {
+    sql"(CASE i.is_merge WHEN 1 THEN ${conversation_on(true)} ELSE ${conversation_on(false)} END)"
 }
 
 /// The local switch for issues or merge requests in repository `r`.
@@ -147,7 +154,8 @@ pub fn may_notify(release: bool) -> sql.Query {
     let w: Wanted = if release { .Releases } else { .OfIssue }
     let own = tie_of(sql"a.id", w)
     let person = tie_of(sql"a.owner_id", w)
-    sql"(r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR
+    let enabled = if release { releases_on() } else { conversation_enabled() }
+    sql"($enabled AND r.deleted_at IS NULL AND r.wiki_of IS NULL AND (r.is_private = 0 OR
         CASE WHEN a.owner_id IS NULL THEN a.is_admin = 1 OR $own
         ELSE $own AND ($person OR EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND p.is_admin = 1)) END))"
 }

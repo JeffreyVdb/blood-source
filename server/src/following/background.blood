@@ -66,16 +66,14 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
             }
         }
         let d = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => continue }
-        let held = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories r LEFT JOIN notice_starts b ON b.repository_id = r.id
-            WHERE r.id = $repository AND (r.import_hold = 1 OR b.since_event >= ${e.id}))")? != 0
         let historical = if d.review is .Some(review) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0
         } else if d.line is .Some(line) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM line_comments c JOIN reviews v ON v.id = c.review_id WHERE c.id = $line AND v.historical = 1)")? != 0
         } else { false }
-        let names: Vec<str> = if held || historical { [] } else { mentioned(e, d, by)? }
+        let names: Vec<str> = if historical { [] } else { mentioned(e, d, by)? }
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            if !held && !historical { enqueue(e, d, repository, by, names)? }
+            if !historical { enqueue(e, d, repository, by, names)? }
             advance(e.id)?
             if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
         } })?
@@ -116,14 +114,21 @@ priv fn mentioned(e: bs.events.Event, d: Detail, by: i64) -> Vec<str> needs { sq
     names
 }
 
+/// Also checked between batches, in case the part went away and came back while the event waited.
+priv fn recent(event: i64, release: bool) -> sql.Query {
+    let parts = if release { sql"b.part IN ('code', 'release')" }
+        else { sql"CASE i.is_merge WHEN 1 THEN b.part IN ('code', 'merge') ELSE b.part = 'issue' END" }
+    sql"NOT EXISTS (SELECT 1 FROM notice_resumes b WHERE b.repository_id = r.id AND $parts AND b.since_event >= $event)"
+}
+
 priv fn enqueue(e: bs.events.Event, d: Detail, repository: i64, by: i64, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if by != bs.access.ACTIONS && bs.work.in_person(by)? is .None { return }
     let live = if d.issue is .Some(id) {
-        sql"SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
-            WHERE i.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND i.deleted_at IS NULL AND ${bs.issues.kinds_anywhere()}"
+        sql"SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id
+            WHERE i.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND i.deleted_at IS NULL AND ${bs.access.conversation_enabled()} AND ${recent(e.id, false)}"
     } else if d.release is .Some(id) {
-        sql"SELECT 1 FROM releases l JOIN repositories r ON r.id = l.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
-            WHERE l.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND coalesce(s.has_releases, 1) = 1"
+        sql"SELECT 1 FROM releases l JOIN repositories r ON r.id = l.repository_id
+            WHERE l.id = $id AND r.id = $repository AND r.deleted_at IS NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND ${bs.access.releases_on()} AND ${recent(e.id, true)}"
     } else { return }
     if bs.work.number(sql"SELECT EXISTS ($live)")? == 0 { return }
     if d.issue is .Some(issue) {
@@ -180,15 +185,15 @@ priv fn deliver() -> bool needs { sql.Db } fails { bs.work.Failure } {
 
 priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure } {
     let release = t.release_id is .Some(_)
-    let available = if release { sql"l.id IS NOT NULL AND l.is_draft = 0 AND l.deleted_at IS NULL AND coalesce(s.has_releases, 1) = 1" }
-        else { sql"i.id IS NOT NULL AND i.deleted_at IS NULL AND ${bs.issues.kinds_anywhere()}" }
+    let available = if release { sql"l.id IS NOT NULL AND l.is_draft = 0 AND l.deleted_at IS NULL" }
+        else { sql"i.id IS NOT NULL AND i.deleted_at IS NULL" }
     let _ = bs.work.run(sql"INSERT INTO notifications (account_id, repository_id, issue_id, release_id, event_id, updated_at, reason)
         SELECT a.id, r.id, i.id, l.id, ${t.event_id}, ${t.happened_at}, coalesce(u.reason, 'watching')
         FROM json_each(${std.json.encode(ids)}) j CROSS JOIN accounts a ON a.id = j.value JOIN repositories r ON r.id = ${t.repository_id}
         LEFT JOIN issues i ON i.id = ${t.issue_id} AND i.repository_id = r.id LEFT JOIN releases l ON l.id = ${t.release_id} AND l.repository_id = r.id
-        LEFT JOIN repository_settings s ON s.repository_id = r.id
+
         LEFT JOIN watches w ON w.repository_id = r.id AND w.account_id = a.id LEFT JOIN subscriptions u ON u.issue_id = i.id AND u.account_id = a.id
-        WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND r.import_hold = 0 AND $available AND ${bs.access.may_notify(release)}
+        WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND $available AND ${recent(t.event_id, release)} AND ${bs.access.may_notify(release)}
             AND (w.mode IS NULL OR (w.mode <> 'none' AND w.since_event < ${t.event_id}))
             AND (u.reason IS NULL OR (u.reason <> 'ignored' AND u.since_event < ${t.event_id}))
         ON CONFLICT DO UPDATE SET event_id = excluded.event_id, updated_at = excluded.updated_at, reason = excluded.reason, unread = 1

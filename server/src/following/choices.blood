@@ -50,7 +50,8 @@ pub layer Following.Live: Following needs { sql.Db, std.sys.Clock } {
     fn people(who: bs.access.Subject, repository: i64, which: People, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure } {
         let from = if which is .Subscribers(number) {
             let issue = conversation(who, repository, number)?
-            sql"FROM subscriptions x JOIN accounts a ON a.id = x.account_id WHERE x.issue_id = $issue AND x.reason <> 'ignored'
+            sql"FROM subscriptions x JOIN accounts a ON a.id = x.account_id JOIN issues i ON i.id = x.issue_id JOIN repositories r ON r.id = i.repository_id
+                WHERE ${bs.access.may_notify(false)} AND x.issue_id = $issue AND x.reason <> 'ignored'
                 AND a.is_private = 0 AND ${bs.accounts.acting()}"
         } else {
             let _ = bs.work.allowed(who, repository, .SeeRepository)?
@@ -112,8 +113,8 @@ priv fn in_token(who: bs.access.Subject) -> sql.Query {
 priv fn conversation(who: bs.access.Subject, repository: i64, number: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .ReadIssues)?
     let issue = bs.work.number(sql"SELECT coalesce((SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id
-        LEFT JOIN repository_settings s ON s.repository_id = r.id WHERE i.repository_id = $repository AND i.number = $number AND i.deleted_at IS NULL
-        AND ${bs.issues.kinds_anywhere()} AND ${bs.access.visible_conversations(who)}), 0)")?
+        WHERE i.repository_id = $repository AND i.number = $number AND i.deleted_at IS NULL
+        AND ${bs.access.visible_conversations(who)}), 0)")?
     if issue == 0 { fail bs.work.Failure.NotFound }
     issue
 }

@@ -211,6 +211,7 @@ test "the teams of the API can be made, changed and given repositories, and noth
 priv fn stays_when_off(line: str) -> bool {
     match line {
         "GET " | "PAGE " | "PATCH " | "DELETE " | "POST /avatar" | "DELETE /avatar" | "GET /assignees" | "GET /stargazers" | "GET /subscribers"
+        | "GET /notifications" | "PUT /notifications" | "GET /following" | "PUT /following" | "GET /subscription" | "PUT /subscription" | "DELETE /subscription"
         | "GET /topics" | "PUT /topics" | "PUT /topics/{topic}" | "DELETE /topics/{topic}"
         | "GET /transfer" | "POST /transfer" | "DELETE /transfer" | "POST /transfer/accept" | "POST /transfer/reject"
         | "GET /collaborators" | "GET /collaborators/{collaborator}" | "GET /collaborators/{collaborator}/permission"

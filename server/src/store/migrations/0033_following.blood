@@ -4,14 +4,28 @@ namespace bs.store
 priv const M0033: str = r#"
 INSERT INTO event_consumers (name, position, updated_at) SELECT 'following', coalesce(max(id), 0), 0 FROM events;
 
--- A delayed event from the time of an import hold must not become news when the hold ends.
-CREATE TABLE notice_starts (
-    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
-    since_event INTEGER NOT NULL
+-- Do not replay a queued event when a part comes back.
+CREATE TABLE notice_resumes (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    part TEXT NOT NULL,
+    since_event INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, part)
 ) STRICT;
-CREATE TRIGGER start_after_import AFTER UPDATE OF import_hold ON repositories WHEN old.import_hold = 1 AND new.import_hold = 0 BEGIN
-    INSERT INTO notice_starts (repository_id, since_event) SELECT new.id, coalesce(max(id), 0) FROM events WHERE 1
-        ON CONFLICT (repository_id) DO UPDATE SET since_event = excluded.since_event;
+CREATE TRIGGER resume_code_news AFTER UPDATE OF has_code ON repositories WHEN old.has_code = 0 AND new.has_code = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.id, 'code', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_merge_news AFTER UPDATE OF has_merge_requests ON repository_settings WHEN old.has_merge_requests = 0 AND new.has_merge_requests = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'merge', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_issue_news AFTER UPDATE OF has_issues ON repository_settings WHEN old.has_issues = 0 AND new.has_issues = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'issue', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_release_news AFTER UPDATE OF has_releases ON repository_settings WHEN old.has_releases = 0 AND new.has_releases = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'release', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
 END;
 
 CREATE TABLE stars (

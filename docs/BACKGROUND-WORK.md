@@ -291,7 +291,7 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Notifications
 
-The migration puts `following` at the newest event. Only live issue, merge request and publication events count. Earlier events, imported rows, historical reviews, references and names without a live author do nothing. While `import_hold` is set nothing is sent. Releasing it records the latest event in `notice_starts`, so a delayed event from the hold cannot slip through. No work on a push waits for notifications.
+The migration puts `following` at the newest event. Only live issue, merge request and publication events count. Earlier events, imported rows, historical reviews, references and names without a live author do nothing. Import brings no subscriptions, even for an author later joined to an account. New activity there works as elsewhere, even while Actions is on hold. Each part remembers the newest event when switched back on, so a delayed event from before that cannot slip through. No work on a push waits for notifications.
 
 The first transaction records participants, adds a job to `notice_work` and advances the event cursor. At most 256 jobs wait. Each turn takes at most one new event and delivers to at most 256 accounts in account number order, then puts the unfinished job last. The entries and the new position commit together. A restart picks up both. An older delivery cannot replace a newer one. A choice records the latest event number so a delayed event cannot undo a choice. Leaving a conversation wins over watching the repository. Muting the repository wins over both.
 

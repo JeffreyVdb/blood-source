@@ -60,11 +60,10 @@ priv fn visible_notices(who: bs.access.Subject, write: bool) -> sql.Query fails 
     bs.work.require(bs.access.may_list(who))?
     let me = bs.work.doer(who)?
     sql"FROM notifications n JOIN repositories r ON r.id = n.repository_id JOIN accounts o ON o.id = r.owner_id
-        LEFT JOIN repository_settings s ON s.repository_id = r.id
         LEFT JOIN issues i ON i.id = n.issue_id AND i.repository_id = r.id LEFT JOIN releases l ON l.id = n.release_id AND l.repository_id = r.id
         WHERE n.account_id = $me AND ${in_token(who)} AND (
-            (i.id IS NOT NULL AND i.deleted_at IS NULL AND ${bs.issues.kinds_anywhere()} AND ${bs.access.visible_conversations(who)})
-            OR (l.id IS NOT NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND coalesce(s.has_releases, 1) = 1 AND ${bs.access.visible_releases(who)}))"
+            (i.id IS NOT NULL AND i.deleted_at IS NULL AND ${bs.access.visible_conversations(who)})
+            OR (l.id IS NOT NULL AND l.deleted_at IS NULL AND l.is_draft = 0 AND ${bs.access.visible_releases(who)}))"
 }
 
 priv fn selected(base: sql.Query, f: Filter) -> sql.Query {
