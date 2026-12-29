@@ -26,6 +26,10 @@ LIMIT = 12 * 60
 # Only these suites own the same Podman store. Give them one lock and let others run beside them.
 RUNNERS = {"actions_whole", "runner", "runner_setup"}
 
+# Only these suites need privileges unavailable inside our CI image.
+SKIPPED = 77
+IN_JOB = os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1" and os.getenv("GITHUB_SERVER_URL") != "https://github.com"
+
 printing = threading.Lock()
 
 
@@ -140,9 +144,13 @@ def run(suite, binary):
                                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
         follow(suite, process, output)
     code, seconds = process.returncode, time.monotonic() - began
+    if code == SKIPPED and IN_JOB and suite in RUNNERS:
+        result = "SKIPPED"
+    else:
+        result = "ok" if code == 0 else f"FAILED with exit code {code}"
     with printing:
-        say(f"    {suite}: {'ok' if code == 0 else f'FAILED with exit code {code}'} in {seconds:.0f} s")
-    return code == 0
+        say(f"    {suite}: {result} in {seconds:.0f} s")
+    return result
 
 
 def main():
@@ -158,8 +166,11 @@ def main():
             return run(suite, binary)
 
     with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-        failed = [s for s, ok in zip(suites, pool.map(check, suites)) if not ok]
-    say(f"{len(suites)} suites, {len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
+        results = list(pool.map(check, suites))
+    failed = [s for s, result in zip(suites, results) if result.startswith("FAILED")]
+    skipped = [s for s, result in zip(suites, results) if result == "SKIPPED"]
+    say(f"{len(suites)} suites, " + (f"{len(skipped)} skipped: {' '.join(skipped)}, " if skipped else "")
+        + f"{len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)
 
 

@@ -41,6 +41,7 @@ priv fn find_ticket(l: bs.store.Layout, limits: Limits, name: str) -> bs.worker.
     if limits.per_owner == 0 || !is_for(job, o) || !may_run(o)? { return refused(OVER) }
     if !Turns.holds(o.id, e.alone) { return bs.worker.Ticket { wait: true } }
     let place = read_address(o.address) catch { code => return refused(code.message()) }
+    if is_here(limits, place.host) { return refused(bs.errors.Code.MirrorHere.message()) }
     if place.scheme == "http" && !limits.allow_http { return refused(bs.errors.Code.MirrorHttp.message()) }
     let where = bs.hooks.Place { is_secure: place.scheme != "http", host: place.host.clone(), port: place.port, target: "/" }
     let addresses = bs.hooks.find_place(where, LOOKUP_MS, o.person) catch {

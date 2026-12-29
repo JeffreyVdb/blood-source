@@ -86,7 +86,10 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         UNION ALL SELECT org_id,team_id,uid FROM team_user ORDER BY 1,2,3 LIMIT 20001".query_as<OldMember>()?
     roster.redirects = sql"SELECT 0 AS owner,substr(lower_name,1,101) AS name,redirect_user_id AS target FROM user_redirect
         UNION ALL SELECT owner_id,substr(lower_name,1,101),redirect_repo_id FROM repo_redirect ORDER BY 1,2,3 LIMIT 10001".query_as<OldAlias>()?
-    roster.secrets = sql"SELECT owner_id AS owner,repo_id AS project,substr(name,1,257) AS name FROM secret ORDER BY 1,2,3 LIMIT 10001".query_as<OldSecret>()?
+    roster.secrets = sql"SELECT CASE WHEN typeof(owner_id)='integer' THEN owner_id ELSE -1 END AS owner,
+        CASE WHEN typeof(repo_id)='integer' THEN repo_id ELSE -1 END AS project,
+        CASE WHEN typeof(name)='text' AND length(cast(name AS blob))<=${bs.values.MOST_NAME} AND instr(name,char(0))=0
+            AND name NOT GLOB '*[^A-Za-z0-9_]*' THEN name ELSE '' END AS name FROM secret ORDER BY 1,2,3 LIMIT 10001".query_as<OldSecret>()?
     if roster.teams.len() > 10000 || roster.members.len() > 20000 || roster.redirects.len() > 10000 || roster.secrets.len() > 10000 {
         fail sql.Error.Internal
     }
@@ -126,7 +129,7 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         let wiki_units = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5".scalar<i64>()?
         // The bare wiki can still be there when the owner switched the unit off.
         plan.repositories[i].wiki_off = wiki_units != 1
-        if parts != 3 + wiki_units || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
+        if parts != 3 + wiki_units || wiki_units > 1 || (plan.repositories[i].wiki && wiki_units != 1) { plan.repositories[i].allowed_public = false }
         let board = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=8".scalar<i64>()?
         plan.repositories[i].board_off = board != 1
         if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
@@ -136,7 +139,7 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         if releases != 1 && sql"SELECT EXISTS(SELECT 1 FROM release WHERE repo_id=$id AND is_tag=0)".scalar<i64>()? != 0 {
             plan.repositories[i].allowed_public = false
         }
-        if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
+        if visible != 2 || code != 1 || wiki != wiki_units { plan.repositories[i].allowed_public = false }
         if sql"SELECT count(*) FROM pull_request WHERE base_repo_id=$id".scalar<i64>()? > 10000 {
             plan.repositories[i].decision = "More than 10,000 merge requests"
             import_problem(mut plan, "${plan.repositories[i].name}: more than 10,000 merge requests.")
@@ -260,7 +263,8 @@ priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Err
     } else { "" }
     if source != "" {
         let digest = sql"SELECT digest FROM import_sources WHERE id=$source".scalar<str>()?
-        if bs.store.is_sha256(digest) { import_problem(mut plan, EARLIER_IMPORT) }
+        // This refusal must reach apply even if the report already lists 200 other problems.
+        if bs.store.is_sha256(digest) { plan.problems.push(EARLIER_IMPORT.clone()) }
     }
     for i in 0..plan.accounts.len() {
         let a = plan.accounts[i].clone()

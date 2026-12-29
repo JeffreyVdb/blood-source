@@ -14,7 +14,7 @@ pub struct Trouble { pub what: str, pub details: Vec<str> = [], pub next: str = 
 pub shareable extern service Sys {
     priv fn send(@ptr address: [u8], port: u32, text: [u8]) -> i32 = "bs_setup_send"
     priv fn connect(@ptr address: [u8], port: u32, limit_ms: u32) -> i32 = "bs_setup_connect"
-    priv fn answers(places: [u8], limit_ms: u32, observe_ms: u32, mut out: [u8]) -> i32 = "bs_setup_answers"
+    priv fn answers(places: [u8], limit_ms: u32, observe_ms: u32, mut out: [u8], mut why: [u8]) -> i32 = "bs_setup_answers"
     priv fn hear(mut port: [u32]) -> i32 = "bs_setup_hear"
     priv fn heard(fd: i32, mut into: [u8]) -> i64 = "bs_setup_heard"
     priv fn close(fd: i32) -> i32 = "bs_setup_close"

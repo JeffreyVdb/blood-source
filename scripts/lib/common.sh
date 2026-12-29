@@ -40,6 +40,18 @@ host_target() {
     esac
 }
 
+# How many processors this may use. In a job on our own runner nproc counts all of the machine, and the
+# control group of the job says how many there are for it. limit: another cpu.max, for tests.
+processors() { # [limit]
+    local all quota period
+    all=$(nproc)
+    if { read -r quota period < "${1:-/sys/fs/cgroup/cpu.max}"; } 2>/dev/null && [ "$quota" != max ]; then
+        quota=$(((quota + period - 1) / period))
+        if [ "$quota" -lt "$all" ]; then all=$quota; fi
+    fi
+    echo "$all"
+}
+
 # Downloads to a file and accepts it only with the expected SHA-256.
 # Several can fetch the same file at once: each writes its own, and moves it into place when it is whole.
 fetch() { # sha256, output, url...
@@ -73,6 +85,10 @@ use_blood() {
     dir=$HOME/.blood/toolchains/v$(blood_version)
     [ -x "$dir/blood" ] || die "Blood $(blood_version) is not installed. Run scripts/setup."
     export PATH="$dir:$PATH"
+    # It counts with nproc too.
+    if [ "$(processors)" -lt "$(nproc)" ]; then
+        export BLOOD_JOBSERVER_SLOTS=${BLOOD_JOBSERVER_SLOTS:-$(processors)}
+    fi
 }
 
 # Writes the version and commit that the program reports. Outside a clone the commit is empty, which

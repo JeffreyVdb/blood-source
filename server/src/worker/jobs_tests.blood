@@ -101,6 +101,31 @@ test "a job is ordered, done and taken back" {
     }
 }
 
+priv layer TrialTickets: Tickets {
+    fn ticket(name: str) -> Ticket { Ticket { refused: "answered" } }
+}
+
+test "waiting leaves the claim open, a second ticket ends the order" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("tickets")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        furnish(l)?
+        prepare(l, .None)?
+        let job = order(l, "this", "m1")?
+        let place = need_place(l, job, ROOM)?
+        let fd = std.sys.Fs.open("$place/claim", .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+        note_try(place)?
+        provide { Tickets.None } { assert issue(l, job).wait }
+        provide { TrialTickets } {
+            assert issue(l, job).refused == "answered"
+            assert issue(l, job).refused == REPEATED_TICKET && ticket_repeated(l, job)
+        }
+    }
+}
+
 test "only orders that somebody can use stay at a start, and nothing of an older version is read" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("worker")?

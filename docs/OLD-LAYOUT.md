@@ -279,6 +279,15 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   was 1 for the closing reference and 0 for the others. ref_is_pull
   distinguished the pull. The text alone does not give the date or actor
   of such an entry.
+* On fresh copies of all four versions I opened five issues, closed the
+  second one and opened a pull with `Closes #1. Reopens #2. See #3.` as
+  its body. The three type 6 entries had ref_action 1, 2 and 0 respectively.
+  The keywords are in the [Forgejo guide to linked references](https://forgejo.org/docs/v17.0/user/collaboration/linked-references/).
+  I submitted a review referring to issue 4 with a line comment referring
+  to issue 5. All four recorded a type 5 reference to the line comment
+  (type 21) by ref_comment_id. Both Giteas also recorded a type 5
+  reference to the review entry (type 22). The line and review entries
+  shared issue_id and review_id.
 * The four examples had issue_user.is_read and is_mentioned, along with
   notification, watch, issue_watch, star and email_address. These can be
   counted separately without selecting addresses or notification contents.
@@ -401,6 +410,15 @@ protected_tag. These observations concern the forms tried here.
   build/example or build/deep/example. A success only on other did not
   suffice. A matching failure, even in a subdirectory and alongside a
   matching success, stopped the merge. `build/**` accepted the deep name.
+* On all four servers I enabled pushes and required `build/?` on an
+  existing branch. With an empty commit_status table the writer could
+  push a new commit. With force pushes requested in the API, both
+  Giteas also let the writer push the parent back. Neither Forgejo
+  accepted that update. On Gitea 28.5.0 I repeated both pushes with
+  block_on_codeowner_reviews enabled on a separate branch and `* @Ada`
+  in CODEOWNERS. Both succeeded without review. I checked the rule
+  through the API and the code owner flag in protected_branch. See
+  [Gitea's branch protection guide](https://docs.gitea.com/1.27/usage/access-control/protected-branches/).
 * A tag rule `v*` excluded the writer even on v/a. In two overlapping
   pairs of tag rules I put the writer on the exact name in one pair and
   on the wildcard in the other. Both allowed the matching exact name.

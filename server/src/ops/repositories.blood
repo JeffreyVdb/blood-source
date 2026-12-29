@@ -73,6 +73,10 @@ priv fn known_repositories(path: str) -> Vec<KnownRepository> needs { csqlite.Sy
     }
 }
 
+/// The first version that records imported refs and unfinished transfers.
+priv const WITH_IMPORTS: i64 = 31
+priv const IMPORTED_COMMITS: str = "refs/blood-source/import/"
+
 /// The first version of the database with merge requests, and where the refs with their heads are.
 priv const WITH_MERGE_REQUESTS: i64 = 7
 priv const HEADS_OF_MERGES: str = "refs/pull/"
@@ -94,14 +98,15 @@ priv fn known_refs(path: str, repository: i64) -> Vec<KnownRef> needs { csqlite.
                 WHERE p.repository_id = $repository AND e.repository_id = $repository AND p.via <> 'repair' AND p.started_at >= $since
                     AND c.is_forced AND c.old_target IS NOT NULL
                 ORDER BY is_replaced, name, target".query_as<KnownRef>()?
-            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? >= 60 {
+            let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
+            if version >= WITH_IMPORTS {
                 let held = sql"SELECT name,target,0 AS is_replaced FROM import_refs h WHERE repository_id=$repository
                     AND NOT EXISTS(SELECT 1 FROM merge_requests m JOIN issues i ON i.id=m.issue_id WHERE i.repository_id=$repository
                         AND h.name='refs/pull/'||i.number||'/head')".query_as<KnownRef>()?
                 all.append_move(move held)
             }
             // The heads of merge requests, open or not, which no push announces.
-            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? >= WITH_MERGE_REQUESTS {
+            if version >= WITH_MERGE_REQUESTS {
                 let heads = sql"SELECT $HEADS_OF_MERGES || i.number || '/head' AS name, m.head_commit AS target, 0 AS is_replaced
                     FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.repository_id = $repository ORDER BY i.number".query_as<KnownRef>()?
                 all.append_move(move heads)
@@ -508,7 +513,14 @@ priv fn problems_of(dir: str, known: Vec<KnownRef>, kinds: Vec<bs.vcs.FsckKind>)
         let seen = all
         for k in known {
             // A push that came after the copy of the database replaced it. Then its history or a kept ref has it.
-            if targets.lookup(k.name) == .Some(k.target.clone()) || !seen.insert(k.target.clone()) { continue }
+            if targets.lookup(k.name) == .Some(k.target.clone()) { continue }
+            // Permanent import refs cannot move in a concurrent push. A branch
+            // that happens to reach the commit today could disappear tomorrow.
+            if k.name.starts_with(IMPORTED_COMMITS) {
+                out.push("The imported ref ${bs.system.quoted(k.name)} must point to ${bs.system.quoted(k.target)}.")
+                continue
+            }
+            if !seen.insert(k.target.clone()) { continue }
             let id = bs.vcs.ObjectId.parse(k.target)
             if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
             if k.is_replaced {

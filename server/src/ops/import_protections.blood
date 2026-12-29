@@ -2,7 +2,7 @@
 /// resolves them. Only local modes and reviewed old person ids go on the wire.
 namespace bs.ops
 
-@derive(std.Json, sql.Row)
+@derive(Eq, std.Json, sql.Row)
 pub struct OldBranch {
     pub id: i64, pub pattern: str, pub created: i64, pub updated: i64, pub approvals: i64,
     pub signed: bool, pub dismiss: bool, pub ignore: bool, pub changes: bool, pub requests: bool, pub outdated: bool,
@@ -117,7 +117,7 @@ priv fn old_protections(r: OldRepository, product: str, mut o: Options) needs { 
         }
         // Our exact names always win. Gitea takes the first match, so
         // discard an exact name already covered by an earlier pattern.
-        if o.branches.any({ earlier => earlier.pattern == b.pattern || (!forgejo && !b.pattern.contains("*") && bs.protection.fits(earlier.pattern, b.pattern)) }) {
+        if !forgejo && !b.pattern.contains("*") && o.branches.any({ earlier => earlier.pattern != b.pattern && bs.protection.fits(earlier.pattern, b.pattern) }) {
             o.notes.push("$rule: an earlier matching rule takes precedence.")
             continue
         }
@@ -133,8 +133,25 @@ priv fn old_protections(r: OldRepository, product: str, mut o: Options) needs { 
             b.merge = "listed"
             b.admins = true
             b.bypass = "nobody"
-            o.notes.push("$rule: block merges because required checks or code owners cannot be expressed.")
+            o.notes.push("$rule: block merges because required checks or code owners cannot be expressed. These checks do not restrict direct or forced pushes.")
         }
+        let duplicate = false
+        for i in 0..o.branches.len() {
+            let previous = o.branches[i]
+            if previous.pattern != b.pattern { continue }
+            duplicate = true
+            let message = "$rule duplicates rule ${previous.id} on ${b.pattern}."
+            let same = OldBranch { id: previous.id, created: previous.created, updated: previous.updated, ..b.clone() }
+            if previous == same { o.notes.push("$message Kept once.") }
+            else {
+                let closed = previous.clone()
+                close_rule(mut closed)
+                o.branches[i] = closed
+                o.notes.push("$message Different rules. Block pushes and merges on ${b.pattern}.")
+            }
+            break
+        }
+        if duplicate { continue }
         o.branches.push(b)
     }
     for row in tags {

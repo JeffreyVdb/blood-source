@@ -61,6 +61,8 @@ jobs:
 
   sanitizers-arm64:
     name: Sanitizers (arm64)
+    # Our own server leaves this out, and shows it as skipped, until it has a machine of this architecture. See docs/CI.md.
+    if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -104,6 +106,8 @@ jobs:
 
   suites-arm64:
     name: All other suites (arm64)
+    # Our own server leaves this out, and shows it as skipped, until it has a machine of this architecture. See docs/CI.md.
+    if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     env:

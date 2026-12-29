@@ -2,9 +2,12 @@
 /// the counts for each file, then the patches, all in the same order.
 namespace bs.vcs
 
+/// The most bytes that the paths of the files of a comparison take together, the old and the new one of each.
+const MOST_PATHS: u64 = 64 * 1024 * 1024
+
 /// `false` if it stopped before the end, because nothing more would be kept.
-priv fn read_diff(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
-    let is_whole = read_parts(mut t, limits, mut out)?
+priv fn read_diff(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    let is_whole = read_parts(mut t, q, mut out)?
     if out.left_out > 0 {
         let all = std.mem.replace<Vec<FileDiff>>(mut out.files, [])
         out.files = [f.clone() for f in all if !f.is_odd]
@@ -13,33 +16,75 @@ priv fn read_diff(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs 
     is_whole
 }
 
-priv fn read_parts(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
+priv fn read_parts(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    let limits = q.limits
     let good: u64 = 0
+    let paths: u64 = 0
     while t.peek()? is .Some(':') {
         let one = read_raw(mut t)?
         out.total_files += 1
         if one.is_odd { out.left_out += 1 }
         // One with a path that nothing here can hold stays until the end, because the patches have only their order.
-        if good < limits.files {
+        // With blanks ignored some of these go again, see below. There are never more than MOST_CHANGED.
+        if good < limits.files || q.ignore_space {
             if !one.is_odd { good += 1 }
+            if one.old is .Some(s) { paths += s.path.bytes().len() }
+            if one.new is .Some(s) { paths += s.path.bytes().len() }
+            if paths > MOST_PATHS { fail .TooLarge { max: MOST_PATHS } }
             out.files.push(one)
         }
     }
     let i: u64 = 0
+    // Files without another change than blanks. An older Git, such as 2.43, names them before the counts, but has neither
+    // counts nor a patch for them.
+    let only_blanks: std.Set<u64> = std.Set.new()
     while t.peek()? is .Some(b) && b != 0 {
-        let (additions, deletions) = read_counts(mut t)?
-        if additions is .Some(n) { out.additions += n }
-        if deletions is .Some(n) { out.deletions += n }
+        let c = read_counts(mut t)?
+        while q.ignore_space && i < out.files.len() && !is_at(out.files[i], c.path) {
+            only_blanks.insert(i)
+            i += 1
+        }
+        if c.additions is .Some(n) { out.additions += n }
+        if c.deletions is .Some(n) { out.deletions += n }
         if i < out.files.len() {
-            out.files[i].is_binary = additions is .None
-            out.files[i].additions = additions ?? 0
-            out.files[i].deletions = deletions ?? 0
+            out.files[i].is_binary = c.additions is .None
+            out.files[i].additions = c.additions ?? 0
+            out.files[i].deletions = c.deletions ?? 0
         }
         i += 1
     }
+    if q.ignore_space { drop_files(mut out, only_blanks, i, limits.files) }
     if t.peek()? is .None { return true }
     let _ = t.exactly(1)?
     read_patches(mut t, limits, mut out)?
+}
+
+/// A path that nothing here can hold is the top in both.
+priv fn is_at(f: FileDiff, path: TreePath) -> bool {
+    match (f.new, f.old) {
+        (.Some(s), _) => s.path == path,
+        (_, .Some(s)) => s.path == path,
+        _ => false,
+    }
+}
+
+/// Leaves out these files and all from `end` on, and then what is more than `most`.
+priv fn drop_files(mut out: Diff, only_blanks: std.Set<u64>, end: u64, most: u64) {
+    let all = std.mem.replace<Vec<FileDiff>>(mut out.files, [])
+    let good: u64 = 0
+    out.total_files = 0
+    out.left_out = 0
+    let i: u64 = 0
+    for f in all {
+        let is_left = i < end && !only_blanks.contains(i)
+        i += 1
+        if !is_left { continue }
+        out.total_files += 1
+        if f.is_odd { out.left_out += 1 }
+        if good >= most { continue }
+        if !f.is_odd { good += 1 }
+        out.files.push(f.clone())
+    }
 }
 
 /// `:100644 100755 <old id> <new id> M`, then one path, or two for a rename.
@@ -78,16 +123,27 @@ priv fn read_path(mut t: Talk) -> TreePath needs { Machine } fails { Error } {
     TreePath.parse(raw) ?? TreePath.top()
 }
 
+priv struct Counts {
+    /// `None` for binary files.
+    priv additions: Option<u64>,
+    priv deletions: Option<u64>,
+    /// The new one of a file that was renamed. The top if it cannot be read, as in [[read_path]].
+    priv path: TreePath,
+}
+
 /// `12<tab>3<tab>path`, or an empty path and two more for a rename. `-` for binary files.
-priv fn read_counts(mut t: Talk) -> (Option<u64>, Option<u64>) needs { Machine } fails { Error } {
+priv fn read_counts(mut t: Talk) -> Counts needs { Machine } fails { Error } {
     let line = t.until(0)? ?? fail t.broken()
     let parts = split_bytes(line, '\t')
     if parts.len() < 3 { fail t.broken() }
-    if parts.len() == 3 && parts[2].is_empty() {
+    let path = if parts.len() == 3 && parts[2].is_empty() {
         let _ = t.until(0)?
-        let _ = t.until(0)?
+        read_path(mut t)?
+    } else {
+        // slice: behind the first two parts and their tabs. A path can have more of them.
+        TreePath.parse(line[parts[0].len() + parts[1].len() + 2..line.len()]) ?? TreePath.top()
     }
-    (number_in(parts[0]), number_in(parts[1]))
+    Counts { additions: number_in(parts[0]), deletions: number_in(parts[1]), path }
 }
 
 /// How much was kept so far.

@@ -398,8 +398,8 @@ priv fn try_job(place: str, given: str, job: Job, tries: u64, claim: i32) -> Opt
     match try Trade.work(job, given, place, claim) {
         .Ok(made) => .Some(Outcome { made: made.clone(), failed: .None, ..failed("", false) }),
         .Err(.Halted) => {
-            // Being told to stop is no failure of the job.
-            let _ = (try undo_try(place, tries)).is_ok()
+            // A wait costs no try. Once the server issued a ticket, a new claim needs a new attempt.
+            if !(std.sys.Fs.exists("$given/issued-${tries + 1}") ?? true) { let _ = (try undo_try(place, tries)).is_ok() }
             .None
         },
         .Err(e) => .Some(failed(e.what(), e.is_temporary())),

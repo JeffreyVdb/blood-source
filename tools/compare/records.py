@@ -204,6 +204,12 @@ def repositories(s):
                 if not options["has_issues"] and key in ("tracks_time", "only_writers_track", "has_dependencies"):
                     options.pop(key)
             s.add("settings", repo, "units", lfs=lfs, **options)
+    if not s.old:
+        # Only the name for logs is shortened. The lookup key has the full parent name.
+        for parent, in s.rows("""select w.wiki_of from repositories w join repositories r on r.id=w.wiki_of
+                where w.deleted_at is null and (w.owner_id!=r.owner_id or w.name!=substr(r.name,1,95)||'.wiki'
+                    or w.name_key!=r.name_key||'.wiki')"""):
+            s.problem("access", s.repo(parent), "wiki", "wiki name, lookup key or owner differs from parent")
     for rid, last in pair(s, "next number",
             "select r.id,coalesce(i.max_index,0) from repository r left join issue_index i on i.group_id=r.id",
             """select r.id,coalesce(i.last,0) from repositories r left join issue_numbers i on i.repository_id=r.id
@@ -423,6 +429,22 @@ def new_event(s, r, repo):
     return kind, None
 
 
+def reference_entry(s, ident):
+    # A review and its line comments share one timeline entry here.
+    if not ident:
+        return None
+    if s.old:
+        row = s.rows("""select r.* from review r join comment c on c.review_id=r.id and c.issue_id=r.issue_id
+                        where c.id=? and c.type in (21,22)""", (ident,)).fetchone()
+        if row:
+            return ["review", s.issue(row["issue_id"]), s.author(row, "reviewer_id"), millis(row["created_unix"]), row["content"]]
+        return s.comment(ident)
+    row = s.rows("select * from reviews where timeline_id=?", (ident,)).fetchone()
+    if row:
+        return ["review", s.issue(row["issue_id"]), s.author(row, "author_id"), row["created_at"], row["body"]]
+    return s.comment(ident, "timeline")
+
+
 def comments(s):
     s.audit.kind("events")
     for r in pair(s, "comments", "select * from comment where type!=21",
@@ -434,7 +456,7 @@ def comments(s):
         if s.old and r["type"] in (3, 5, 6):
             s.add("issue references", repo, number, source=s.issue(r["ref_issue_id"]),
                   repository=s.repo(r["ref_repo_id"]),
-                  comment=s.comment(r["ref_comment_id"]), closes=r["ref_action"] == 1, actor=author, created=created)
+                  comment=reference_entry(s, r["ref_comment_id"]), closes=r["ref_action"] == 1, actor=author, created=created)
         elif (r["type"] == 0 if s.old else r["kind"] == "comment"):
             s.add("comments", repo, number, author=author, created=created, updated=updated,
                   body=r["content" if s.old else "body"])
@@ -454,7 +476,7 @@ def comments(s):
                 s.problem("work", repo, number, "imported issue reference is active")
             s.add("issue references", *s.issue(r["target_id"]), source=source,
                   repository=s.repo(r["from_repository_id"]),
-                  comment=s.comment(r["from_timeline_id"], "timeline"), closes=bool(r["closes"]),
+                  comment=reference_entry(s, r["from_timeline_id"]), closes=bool(r["closes"]),
                   actor=s.attribution(r["actor_id"]), created=r["created_at"])
     # The old history records the text after each edit. Blood Source saves the previous text.
     for issue, text, author, date, comment, line in pair(s, "revisions",

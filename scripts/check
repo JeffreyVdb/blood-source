@@ -317,7 +317,7 @@ run_step() { # name
 # processors for that, else two at a time.
 side_by_side() { # names
     local name bad='' most=4 running=0
-    if [ "$(nproc)" -lt 8 ]; then most=2; fi
+    if [ "$(processors)" -lt 8 ]; then most=2; fi
     for name in "$@"; do
         rm -f "$build_dir/check-$name.ok"
         if [ "$running" -ge "$most" ]; then

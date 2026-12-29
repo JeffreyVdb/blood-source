@@ -170,7 +170,7 @@ priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fail
     check_extent(repo, base, q.head, places, MOST_CHANGED)?
     let t = talk_about(repo, Command { args: diff_args(base, q.head, more), paths, limit_ms: q.limit_ms, settings: [compares_little()] }, [])?
     let out = Diff { base, files: [], total_files: 0, additions: 0, deletions: 0 }
-    let whole = try read_diff(mut t, q.limits, mut out)
+    let whole = try read_diff(mut t, q, mut out)
     if whole is .Ok(true) { Talk.end(move t)? } else { Talk.stop(move t) }
     if whole is .Err(e) { fail e.clone() }
     out
