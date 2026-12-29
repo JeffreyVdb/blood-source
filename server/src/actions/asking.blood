@@ -261,6 +261,7 @@ pub fn switch_parts(who: bs.access.Subject, repository: i64, code: Option<bool>,
     let _ = bs.work.run(sql"UPDATE repositories SET has_code = $source, has_actions = $runs,
         import_hold = CASE WHEN $release_hold THEN 0 ELSE import_hold END,
         actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
+    if source != old.has_code { bs.mirrors.switch_code(repository, source)? }
     if !on {
         stop_all(repository, "switched-off")?
         let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?

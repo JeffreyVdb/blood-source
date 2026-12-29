@@ -28,6 +28,7 @@ pub layer Trial: bs.worker.Trade needs { std.sys.Fs, std.sys.Net, std.sys.Clock,
             other => fail bs.vcs.Error.NotFound,
         }
     }
+    fn pause_after(tries: u64) -> i64 { match tries { 0 => 0, 1 => 50, 2 => 100, _ => 200 } }
 }
 
 /// What this process is and can reach.
@@ -91,7 +92,7 @@ priv fn refs_of(place: str, job: bs.worker.Job) -> str needs { std.sys.Process }
 /// With a process that inherits the claim, as each Git of a job does.
 priv fn hold(path: str, claim: i32) needs { std.sys.Fs, bs.vcs.Sys, std.sys.Clock, std.os.Libc } fails { bs.vcs.Error } {
     let ends: [i32; 4] = [-1; 4]
-    let pid = bs.vcs.Sys.spawn(b"/bin/sleep\x00300\x00", 2, 0, -1, claim, 0, 0, 0, 0, 0, mut ends)
+    let pid = bs.vcs.Sys.spawn(b"/bin/sleep\x00300\x00", 2, 0, -1, claim, -1, 0, 0, 0, 0, 0, mut ends)
     if pid < 0 { fail bs.vcs.Error.NotFound }
     for end in ends { if end >= 0 { std.sys.close_raw(end) } }
     std.sys.Fs.write(path, std.bytes.of_str("$pid\n")) ?? ()
@@ -116,7 +117,7 @@ pub fn enter(args: Vec<str>) -> u8 needs { bs.cli.Machine } {
         },
     }
     let git = bs.vcs.find_git(bs.vcs.EngineOptions {}) catch { e => { bs.link.Door.close(move door); std.sys.Stdio.eprintln(e.what()); return 1 } }
-    let starter = if user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter.of(data) }
+    let starter = if user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter { restart_ms: 50, ..bs.worker.Starter.of(data) } }
     provide { bs.vcs.Engine.Of(git), bs.worker.Crew.Live, Rings } {
         let doors = Vec.new_linear<bs.link.Door>()
         doors.push_linear(move door)
@@ -126,7 +127,7 @@ pub fn enter(args: Vec<str>) -> u8 needs { bs.cli.Machine } {
         let entry = bs.link.begin(move doors, "nobody", stopper, finish, bs.link.Limits { sessions: 1, drain_ms: 2000 })
         scope {
             let link = fork {
-                provide { NoKeys, NoSessions, NoHooks, NoAdmin, bs.worker.Desk(l, bs.build_info.VERSION, std.json.encode(settings)) } { bs.link.serve(entry) }
+                provide { NoKeys, NoSessions, NoHooks, NoAdmin, bs.worker.Tickets.None, bs.worker.Desk(l, bs.build_info.VERSION, std.json.encode(settings)) } { bs.link.serve(entry) }
             }
             provide { bs.worker.Builder.ByWorker(starter) } {
                 for n in 4..args.len() { give(l, args[3], args[n], n) }
@@ -152,7 +153,7 @@ priv fn give(l: bs.store.Layout, key: str, asked: str, n: u64) needs { bs.cli.Ma
         e => { std.sys.Stdio.eprintln("could not make the order"); return },
     }
     let line = Line { job: job.name.clone(), ended: "done", made: .None, failed: .None }
-    match bs.worker.Builder.finish(l, job.name) {
+    match bs.worker.finish(l, job.name) {
         .Done => if bs.worker.read_outcome(l, job.name) is .Some(o) { line.made = .Some(o.made.clone()); line.failed = o.failed.clone() },
         .Stopping => { line.ended = "stopping" },
         .Nobody { reason } => { line.ended = reason.clone() },
@@ -164,11 +165,12 @@ priv fn give(l: bs.store.Layout, key: str, asked: str, n: u64) needs { bs.cli.Ma
 /// Bells for one process.
 priv struct Rung { priv counts: std.sync.Atomic<u64>, priv stopping: std.sync.Atomic<u64> }
 
-priv layer Rings: bs.store.Bell needs { std.sys.Clock } {
+priv layer Rings: bs.store.Bell needs { std.sys.Clock, std.sys.Stdio } {
     let rung: std.sync.Shared<Rung> = new_rung()
     defer drop_rung(move rung)
 
     fn ring(news: u32) {
+        if news & bs.store.NEW_RESULTS != 0 { std.sys.Stdio.eprintln("worker asked") }
         rung.with { r =>
             let _ = r.counts.fetch_add(1, .AcqRel)
             if news & bs.store.STOPPING != 0 { r.stopping.store(1, .Release) }

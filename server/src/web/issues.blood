@@ -64,14 +64,6 @@ priv const OWN_TICK_COMMENT: u32 = 73
 /// The addresses of comments that older clients use are this much higher.
 priv const OLDER: u32 = 100
 
-/// What is not there yet: an empty list, and a refusal for a change. Each address has an
-/// id of its own, the kind and its place in the list.
-priv const NOT_YET: u32 = 200
-priv const EMPTY: u32 = 200
-priv const NO_WATCH: u32 = 300
-priv const NO_SUBSCRIPTION: u32 = 550
-priv const KIND: u32 = 50
-
 pub fn routes() -> Vec<bs.web.Route> {
     let api = "/api/v1/repos/{owner}/{repo}"
     let own = "/api/blood-source/v1/repos/{owner}/{repo}"
@@ -144,15 +136,6 @@ pub fn routes() -> Vec<bs.web.Route> {
         // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
         bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
     ]
-    let missing: Vec<(http.Method, str, u32)> = [
-        (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
-        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Get, "$one/subscriptions", EMPTY),
-    ]
-    let n: u32 = 0
-    for (method, path, kind) in missing {
-        all.push(bs.web.Route { method, path: path.clone(), id: kind + n })
-        n += 1
-    }
     all
 }
 
@@ -160,7 +143,6 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     if id == SEARCH { return search(mut call)? }
     // The service decides about everything else. This finds the repository, or says that there is none.
     let at = bs.web.repository_at(call, .ReadIssues)?
-    if id >= NOT_YET { return not_yet(mut call, id - id % KIND, at)? }
     let same = id % OLDER
     if same < COMMENTS { return on_issues(mut call, same, at)? }
     if same < REACTIONS { return on_comments(mut call, same, at)? }
@@ -728,30 +710,3 @@ priv fn ticked(text: str, t: Tick) -> str fails { bs.web.Refusal } {
 
 @derive(std.Json)
 priv struct FoundIssues { issues: Vec<bs.web.page.issues.BriefShape> }
-
-/// `WatchInfo`.
-@derive(std.Json)
-priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, created_at: str, url: str, repository_url: str }
-
-/// Clients read these lists, so they get empty ones, and whoever wants to change something hears that it
-/// does not work yet. Both only if the issue is there and they may do the like.
-priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
-        let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
-    }
-    match id {
-        EMPTY => {
-            bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
-            bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
-        },
-        NO_WATCH => {
-            let _ = at.signed_in()?
-            let api = bs.web.api_url(bs.web.site_url(call), at.it)
-            bs.web.reply_json(mut call, 200, Watch { subscribed: false, ignored: false, reason: .None, created_at: bs.web.time_text(0), url: "$api/issues/${index(call)?}/subscriptions", repository_url: api })?
-        },
-        _ => {
-            let _ = bs.web.repository_at(call, .Discuss)?
-            fail bs.web.refuse(422, .NotPossible { what: .Subscriptions })
-        },
-    }
-}

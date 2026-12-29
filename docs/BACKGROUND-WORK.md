@@ -74,6 +74,7 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 | Lane | For |
 |---|---|
 | network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. One owner gets three. Hosts still proving themselves get five in all, the fifth for an owner without a turn. The sixth is for a host known to answer quickly. Three consecutive answers in under three seconds each qualify a host. One slow or missing answer starts the count over |
+| mirrors, 3 threads | One sync per owner and person at a time. An exclusive retry after memory exhaustion waits for the others to finish |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
 | reading, 1 thread | The server reads whole repositories, for minutes or longer: for [large files](LARGE-FILES.md#the-store) that nobody needs (`large-files` every day, `unused-files` when somebody asks), for the largest files in history (`history-sizes`), and for large files that commits of a merge request need if nobody could wait for that (`merge.files`). One at a time, because two would need the memory of Git twice |
 | heavy, 1 thread | `pack-all`, which has every repository packed and can take hours. It only waits for the thread that [packs](#packing-a-repository) |
@@ -168,14 +169,14 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 
 ## The worker
 
-`blood-source worker` is a second process of the same program, for work with what comes from other servers, such as mirrors. Git reads there what a stranger sends, for minutes or hours, and that is where a mistake in Git would be used first. **So the server does not trust the worker.** It never opens the database, never writes into a repository, and what it says is input from a stranger. No kind of job of the server uses it yet.
+`blood-source worker` is a second process of the same program, for work with what comes from other servers, such as mirrors. Git reads there what a stranger sends, for minutes or hours, and that is where a mistake in Git would be used first. **So the server does not trust the worker.** It never opens the database, never writes into a repository, and what it says is input from a stranger. [Mirrors](MIRRORS.md) use it for fetches and pushes.
 
-- **Who starts it.** On a machine that `install.sh` set up, systemd does: `blood-source-worker.service`, with [a user of its own](#what-the-isolation-gives). The setting `worker.user` in the unit of the server says so, and then the server never starts one itself: it would have all the rights that this is to keep from it. If the service does not run, jobs fail after a minute, and the log and `doctor` say why.
+- **Who starts it.** On a machine that `install.sh` set up, systemd does: `blood-source-worker.service`, with [a user of its own](#what-the-isolation-gives). The setting `worker.user` in the unit of the server says so, and then the server never starts one itself: it would have all the rights that this is to keep from it. If the user is unknown, the server looks again every ten seconds. Jobs wait without counting a try. If the service does not run, jobs fail after a minute, and the log and `doctor` say why.
 - **Without that setting**, as in a container, the server starts one as its child when there is work. That one ends with the server, after 50 seconds without work, or after 2 minutes if the server does not answer. If it ends at once three times in a row, the job is given up. One that ended because it had nothing to do does not count.
 - **Exactly one works for a data directory.** It holds `work/results/worker.lock` with flock, and the file says who it is. A second one waits, and takes over within seconds. Before it begins, it ends every Git that the one before left. A Git also inherits the lock on the job it works for, so nobody else can take that job while it runs.
-- **It hears of work** by asking the server on `work/server.sock`, which answers when there is some, or after 50 seconds. That socket takes no other question, and the kernel tells the server who asks: only its own user, root and `worker.user` get an answer.
+- **It hears of work** on a thread of its own, also while three others are busy, by asking the server on `work/server.sock`, which answers when there is some, or after 50 seconds. Its socket has four threads of its own and room for eight more calls. It refuses the next one at once. It also answers requests for the destination and sign-in of an active mirror order. The kernel tells the server who asks: only its own user, root and `worker.user` get an answer.
 - **Its settings** come from the server, in `work/orders/settings.json`: which Git, how much memory, and how to log. The file with all settings has secrets in it, so the worker does not read it. If they change, the server tells the worker to end, and systemd starts it again.
-- **Another version.** The server tells a worker of another version to end, and systemd starts the new one. An upgrade with `install.sh` stops both. What older versions left in `work/` is deleted unread.
+- **Another version.** The server tells a worker of another version to end. It stops its Git without counting a try, and systemd starts the new one. An upgrade with `install.sh` stops both. What older versions left in `work/` is deleted unread.
 - **Another data directory in the same place**, after a restore for example: the worker notices that its lock is not the one of that directory, or hears from no server for five minutes, and ends.
 
 ### Orders and results
@@ -201,20 +202,21 @@ The server writes in one place and the worker in another:
 3. Everything that the new refs will lead to has to be there, in these packs or behind the refs of the repository.
 4. Only then the packs get to where Git finds them, and refs are made.
 
-It only adds. **Nothing is ever deleted because of something that a worker made.**
+The import of packs only adds objects. The server decides separately which refs to prune and keeps replaced commits as after a push.
 
 ### What the isolation gives
 
 As a service that `install.sh` set up, the worker is the user `blood-source-worker`. On native Ubuntu x64 and arm64 hosts, `tests/install` checks the worker’s access through systemd.
 
 - **It cannot read** the database, its copies, `secret-key`, large files, the settings, or a repository that no job is about. In the directory of the data it sees `work/` and `repositories/` and nothing else, and the rights of the files forbid the rest a second time.
-- **A repository is opened for its group when a job about it is made, and closed after the last one.** It can read that one and not write into it.
+- **A repository is opened for its group when a job about it is made, and closed after the last one.** It can read that one and not write into it. The server closes its files and directories again, including the two directories above it when no job needs them. A file the worker already has open stays readable.
 - **It writes** into `work/results/` and nowhere else.
 - **It cannot use** `control.sock`, with which hooks and `blood-source admin` speak to the server, or the socket for sshd.
 - **It sees no process of the server** in `/proc`, cannot read its memory, and cannot send it a signal.
 
 What it does not give:
 
+- **All jobs share one worker user.** A compromised worker can obtain sign-ins for other active mirror jobs. See [the limits of isolation](INSTALL.md#the-worker).
 - **What it reads, it can send away.** It can reach the network, because mirrors need that, and it can read the repository of a job, also a private one.
 - **It can make jobs fail,** and fill the disk that `work/` is on. There is no quota.
 - **What it makes ends up in repositories,** after the checks above. If a mirror brings a commit, nobody but the other server can say whether it is the right one.
@@ -226,7 +228,7 @@ What it does not give:
 ### Adding a kind of job
 
 1. A `Trade` for the worker (`server/src/worker/jobs.blood`): the names it knows, and a function that does the work. It gets the directory of the order, writes into the one of the result only, and gives each process that it starts the open file `claim`. It is provided in `run_worker` in `server/src/cli/worker.blood`.
-2. Where it is wanted: `bs.worker.make` writes the order, `Builder.finish` waits, `read_outcome` reads what the worker says, and `discard` ends it. Read `made` as you would read a request from the internet. Check again before using it: time has passed, and the person who asked may have lost the right.
+2. Where it is wanted: `bs.worker.make` writes the order, `bs.worker.finish` waits, `read_outcome` reads what the worker says, and `discard` ends it. Read `made` as you would read a request from the internet. Check again before using it: time has passed, and the person who asked may have lost the right.
 3. A text under `background-work.worker*` in `locales/en-GB.po` and a branch in `TasksSection.tsx`, for the administrators' page.
 4. A test that gives the server a false result of this kind. `server/src/worker/testing/worker_trial.blood` has an example of a kind, and `jobs_tests.blood` of the lies.
 
@@ -246,6 +248,7 @@ publication or abandonment.
 A change that needs work adds the task itself. Where that would tie the code of pushes to everything that follows from one, a thread reads the events and asks instead. Its place in the events moves in the same transaction as the tasks, so nothing is left out:
 
 - `bs.hooks.follow_events` makes deliveries of events.
+- `bs.following.follow` updates [notifications](#notifications).
 - `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed. `merge.files` is asked for by whatever brings commits from one repository into another, if [looking for their large files](LARGE-FILES.md#the-store) took too long.
 - `bs.actions.follow_events` starts workflows: it writes the runs itself, and `actions.advance` for each takes it further. `actions.due` starts one whose schedule says so. `actions.deadlines` looks every minute for jobs whose runner is silent or that take too long, for what waited more than seven days, and for steps that got lost. An event that fails for five minutes is left out, with an error in the log, so that one damaged repository does not stop all others.
 - `bs.releases` asks for `release.finish` in the transaction that announces a new tag for a release. It finds out what became of the tag if [publishing](RELEASES-AND-TOPICS.md#the-tag) was cut short, and comes back while a push for one is still going on. `release.lost` does nothing but fail, to say that a release was published without files that its notes name.
@@ -287,3 +290,15 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 `server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets.
 
 `tests/packing/run.py` stops Git and the server at four named points. It checks every acknowledged ref after recovery and on a full disk. `tests/worker/run.py` checks the worker’s isolation and what happens when it dies on the job.
+
+## Notifications
+
+The migration puts `following` at the newest event. Only live issue, merge request and publication events count. Earlier events, imported rows, historical reviews, references and names without a live author do nothing. Import brings no subscriptions, even for an author later joined to an account. New activity there works as elsewhere, even while Actions is on hold. Each part remembers the newest event when switched back on, so a delayed event from before that cannot slip through. No work on a push waits for notifications.
+
+The first transaction records participants, adds a job to `notice_work` and advances the event cursor. At most 256 are active, four per repository and four per sender. The others keep their place on disk. Each turn also considers a waiting event for admission. Each turn takes at most one new event and delivers to at most 256 accounts in account number order, then puts the unfinished job last. The entries and the new position commit together. A restart picks up both. An older delivery cannot replace a newer one or put its time back. Each batch has a careful step. Failed batches wait a second while others go on. Four failures leave the event aside with one error in the log. Malformed details are skipped and logged once. A choice records the latest event number so a delayed event cannot undo a choice. Leaving a conversation wins over watching the repository. Muting the repository wins over both.
+
+- Only the actor's own account is skipped. Agents have their own preferences and inbox like people, subject also to their owner's rights. Jobs can cause news for people through their public changes. They have no inbox, subscriptions or stars. Delivering, marking and following never generate events, so the follower cannot feed itself.
+- An event can bring in its writer, at most 32 assignees, one person asked for review and 20 distinct names from Markdown. The first 64 KiB of a text count, plus up to 20 line comments of 4,096 characters each for a review. A sender has 200 names an hour, including misses. Agents share the allowance of their owner. Jobs share one per repository. Starring, watching and returning to participation share a limit of 1,000 changes per person per hour. Unstarring, muting and leaving always work. Code is skipped. The automatic subscription keeps the reason for joining.
+- Mutes and decisions to leave always fit. Returning to participation keeps just a temporary cutoff while earlier events are pending. Stars, active watches, active conversation subscriptions and inbox entries each have room for 10,000 per person and 10 million in all. At capacity, new automatic subscriptions and new subjects are skipped. Existing entries can still be updated. At most 100 pins per person. Maintenance forgets read entries after 30 days and unread after 180 days in batches of 1,000, measured from the latest activity. Pins stay. The usual protection against jumps of the clock applies.
+- Choices, inbox and work use database numbers. Renames and transfers keep them with the same account, repository and subject. Disabling an account or deleting it during the recovery period hides its choices and stops delivery. Permanent account clean-up removes them, its inbox and sender budget. Deleting a repository hides it and its entries. Purging it removes its choices, entries and queued work. Once recovery has expired, a zero purge time marks a repository or account whose purge has begun. Following rows go in batches of 500 and the next cleanup resumes an interrupted purge. Losing access or switching off a part hides the affected entries even in counts and bulk changes. Restoring access shows what remains. Missed events are not replayed. There is no block list yet. Ordinary backups include all this state.
+- Conditional GETs keep at most 512 validators in memory, keyed by caller, site and request. A single lookup checks a generation changed by database triggers on the inbox, its subjects and the tables that decide access. A change requires another check of visibility. The client sees only a digest of its answer and count. Only an unchanged cached answer can give 304 from a date alone. After restart or eviction use the tag or expect a full answer. If the date would stand still or go backwards for a different answer, it is omitted until a later second.

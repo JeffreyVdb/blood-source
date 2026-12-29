@@ -93,17 +93,67 @@ def prepare():
         (work / "changes.img").replace(BASE)
 
 
+VM_GB = 5
+TWO_GUEST_MIN_GB = 36
+
+
+def mem_available_gb():
+    """Live available RAM in GiB from /proc/meminfo, or None if unreadable."""
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / (1024 * 1024)
+    except OSError:
+        return None
+    return None
+
+
+def vm_slot_count(total_gb):
+    return 2 if total_gb >= TWO_GUEST_MIN_GB else 1
+
+
+@contextlib.contextmanager
+def vm_slot():
+    """Allow up to two disposable guests within the shared host RAM budget, waiting if live RAM is low."""
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**30
+    slots = vm_slot_count(memory)
+    need_gb = VM_GB + 2
+    warned = False
+    while True:
+        avail = mem_available_gb()
+        if avail is not None and avail < need_gb:
+            if not warned:
+                print(f"Waiting for free memory before booting VM guest ({avail:.1f} GiB available, need {need_gb} GiB)...", flush=True)
+                warned = True
+            time.sleep(2)
+            continue
+        for index in range(slots):
+            lock = (CACHE / f"vm-slot-{index}").open("a")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock.close()
+                continue
+            try:
+                yield index + 1, slots
+            finally:
+                lock.close()
+            return
+        time.sleep(1)
+
+
 def main():
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         sys.exit("Runner installation needs access to /dev/kvm on Linux x86-64.")
     CACHE.mkdir(parents=True, exist_ok=True)
-    if sys.argv[1:] == ["--prepare"] and BASE.exists() and not subprocess.call(["podman", "image", "exists", IMAGE]):
+    if not (BASE.exists() and not subprocess.call(["podman", "image", "exists", IMAGE])):
+        with (CACHE / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            prepare()
+    if sys.argv[1:] == ["--prepare"]:
         return
-    with (CACHE / "lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        prepare()
-        if sys.argv[1:] == ["--prepare"]:
-            return
+    with vm_slot() as (slot, slots):
+        print(f"VM guest, slot {slot}/{slots}", flush=True)
         with guest(BASE) as (ssh, work, cid), tempfile.TemporaryDirectory(dir="build") as releases:
             releases = Path(releases).resolve().relative_to(Path.cwd())
             if date := os.getenv("CHECK_DATE"):
@@ -118,9 +168,7 @@ def main():
                 if archive.wait():
                     sys.exit("Could not send installation tests to the guest")
             run(*ssh, f"sudo python3 tests/install/inside.py machine $PWD/{releases}")
-            with open("build/check-runner.lock", "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
+            run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
 
 
 if __name__ == "__main__":

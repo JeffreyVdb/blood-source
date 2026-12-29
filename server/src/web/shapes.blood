@@ -65,6 +65,18 @@ pub fn show_user(call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Accoun
     user_shape(a, email, site_url(call))
 }
 
+/// Only profiles need the count. Use the same filter as the list behind it.
+pub fn profile(mut call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Account) needs { Services } fails { httpd.Error, Refusal, bs.accounts.Problem } {
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    say_for_whom(mut call)
+    let user = show_user(call, who, a)?
+    if bs.access.may_list(who) == .Allow {
+        let filter = bs.repositories.Filter { starred_by: .Some(a.id), limit: 1 }
+        user.starred_repos_count = from_repositories(try bs.repositories.Repositories.list(who, filter))?.total
+    }
+    reply_json(mut call, 200, user)?
+}
+
 /// `Organization`.
 @derive(std.Json)
 pub struct OrganisationShape {

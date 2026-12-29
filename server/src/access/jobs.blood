@@ -84,7 +84,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
-        .WriteRepository | .ReadDrafts | .WriteReleases | .WriteWiki => (j.contents, .Write),
+        .ChangeRefs | .WriteRepository | .ReadDrafts | .WriteReleases | .WriteWiki => (j.contents, .Write),
         .ReadPackages => (j.packages, .Read),
         .WritePackages => (j.packages, .Write),
         .Discuss | .ManageIssues | .WriteProjects => (on_issues(j, r.about), .Write),
@@ -96,6 +96,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
     }
     if is_reading(action) { return if !r.is_private || has.includes(needs) { .Allow } else { .Refuse(.Permission) } }
     if !has.includes(needs) { return .Refuse(.Permission) }
+    if action == .ChangeRefs && r.is_mirror { return .Refuse(.Mirror) }
     if r.is_archived && action != .ReadDrafts { .Refuse(.Archived) } else { .Allow }
 }
 

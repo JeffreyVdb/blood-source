@@ -154,13 +154,27 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 | `.../pulls/{n}/commits` | `merge-request-commits` | `commits`. `complete` is `false` if finding them took too long |
 | `.../pulls/{n}/files` | `merge-request-files` | `diff` as for a commit, and `talks`. `diff` is `null` if it is not there in time |
 
-- **`/user/waiting`** answers the same question as `GET /api/blood-source/v1/waiting`, which is for agents and shorter ([AGENT-ACCESS.md](AGENT-ACCESS.md#one-request-for-each-question)). It is not `/waiting`, because an account can have that name already, and reserving it would hide its page and its repositories. Nothing counts or asks again by itself: that comes with notifications in phase 4b.
+- **`/user/waiting`** answers the same question as `GET /api/blood-source/v1/waiting`, which is for agents and shorter ([AGENT-ACCESS.md](AGENT-ACCESS.md#one-request-for-each-question)). It is not `/waiting`, because an account can have that name already, and reserving it would hide its page and its repositories. See [Following](#following) for the header.
 - **`merging`** says all that the box at the end shows: whether it fits (`fit`, with the files of `conflicts`), which `obstacles` there are with their numbers and names, which `ways` whoever asks can use, with the title and message that the server would write, and what they may do with the branch. The page decides nothing about rights. `ways` is empty for those who may not merge.
 - **`merge.head.paused`** has the code of why the merge request does not follow its branch at the moment, or is empty. `merging.may_share_head` and `may_unshare_head` say whether whoever asks can agree to go on, or take that back. [Commits between repositories](ISSUES-AND-MERGE-REQUESTS.md#commits-between-repositories) has the rules.
 - **`may_delete_after`** is false where the branch would stay anyway: it is the default one, another merge request needs it, or whoever merges may not write to the fork. A rule for that branch can still keep it.
 - **`held`** is a change from outside whose runs wait for somebody to approve them: which workflow files it changes, and the runs. `paths` is what Git could say, or `null`: the first 100, and `more` counts the others. `unknown` is true as soon as Git could not say it for one of the runs from outside. It is `null` for everybody who may not approve.
 - **`talks`** has the reviews that were sent, all conversations at lines, and `pending_review`, which only its author gets. A conversation has the lines as they were (`hunk`), and in `now` where they are in the present diff. That is `null` once they changed. Accounts are names, and `people` has the rest of them.
 - With the merge requests of a repository switched off, all of these are 404, also for its owner.
+
+### Following
+
+**Waiting shows what needs you now. Notifications tell you what changed in the conversations and repositories you follow.** Marking one read leaves the work in `/user/waiting`. Each of the two pages says so in one sentence and links to the other. The bell in the header has the unread count and leads to `/notifications`.
+
+The pages are in `web/src/features/following` and `web/src/features/notifications`. They use these answers of the API. Nothing of them goes into the shared cache of rendered pages: the head of a repository asks for its star and watch by itself, after the page. Below, `R` means `/api/v1/repos/{owner}/{repo}`. All lists use `page`, `limit` and `X-Total-Count`.
+
+- The repository already has `stars_count` and `watchers_count`. A signed-in reader gets `starred` (boolean), `stars`, `watchers` and `watch` from `GET /api/blood-source/v1/repos/{owner}/{repo}/following`. Send `PUT` there with either or both of `starred` and `watch`. The answer has the new state. Offer `all` for everything, `participating` for what concerns me (the default) and `none` for nothing. Only `all` adds to the count. The choice of `none` takes precedence over a conversation subscription. It keeps earlier choices for when you turn notifications back on.
+- `GET R/stargazers` and `GET R/subscribers` give accounts. `GET /api/v1/user/starred` and `GET /api/v1/user/subscriptions` give repositories. Replace `user` with `users/{username}` for somebody else. Show a link to sign in for a visitor, and distinguish an empty list from a failed request.
+- An issue or merge request uses `GET R/issues/{index}/subscriptions/check`. Show Leave when `subscribed`, Subscribe otherwise. `ignored` means you left or muted the repository. Send `DELETE` to leave and `PUT` to join at `R/issues/{index}/subscriptions/{user}` with your own login. Read the state again. `reason` says why: `author`, `comment`, `mention`, `assign`, `review_requested`, `subscribed`, `watching` for the whole repository, `left`, `muted` for a repository with `none`, or `null` for somebody who has no part in it. In a muted repository the page offers no Subscribe, because it would change nothing. Without leaving, writing, being assigned, getting a review request or a mention brings you in automatically. `GET R/issues/{index}/subscriptions` lists participants and explicit subscriptions, excluding those who left.
+- `GET /api/v1/notifications/new` gives `new`, the number unread. Hide the badge at zero. Poll with the last ETag in `If-None-Match` or the last `Last-Modified` in `If-Modified-Since` when present. A 304 leaves the answer alone. Never put this count or a personal choice in a shared page. Clear private state on sign-out or a change of account.
+  `features/notifications/unread.ts` asks once a minute, only while the page can be seen, and again when somebody comes back to it. After a failure it waits twice as long each time, up to 15 minutes. It sends `Blood-Source-Account`, so a tab of the account before gets 412 instead of a number, and forgets what it had.
+- `GET /api/v1/notifications` or `GET R/notifications` gives unread and pinned threads, newest first. Use `all=true` for everything, repeated `status-types` (`read`, `unread`, `pinned`), `subject-type` (`issue`, `pull`, `repository` for releases), and `since` or `before` in RFC 3339. Each has `id`, `url`, `updated_at`, `unread`, `pinned`, `reason` (`author`, `comment`, `mention`, `assign`, `review_requested`, `subscribed` or `watching`), `repository` with `id`, `name`, `full_name`, `private`, `url`, `html_url`, and `subject` with `type`, `title`, `state`, `url`, `html_url` and the latest comment links when available. Link to `subject.html_url`. A 404 on a thread means to drop it and refresh the count.
+- `GET /api/v1/notifications/threads/{id}` gets one. Send `PATCH` there with `to-status=read` (default, also unpins), `unread`, `unpinned` (keeps unread as it is) or `pinned`. Pinning marks it read. A new event keeps the pin. `PUT` to either list marks all matching threads read and keeps pins. Use `last_read_at` to stop at a time. The page sends the opaque `Blood-Source-Through` header of its list as `through`, so newer events and later deliveries stay unread. On the pinned tab it also sends `status-types=pinned`. On 205 refresh the list and count. Keep the old state and show the error if a change fails, including when a limit is reached.
 
 ### Actions
 
@@ -214,8 +228,10 @@ Below `/api/blood-source/v1`:
 | `/` signed in | `start` | `repositories` one owns or has a part in, the last pushed first, with `?q=` and `?page=`; `pushes`, `organisations`; `server` for administrators, else `null` |
 | `/` for a stranger | `front` | `host`, a few public `repositories` and their `total` |
 | `/explore/{repos,users,organizations}` | `explore` | `section`, a list, and `q`, `sort`, `show` as the address has them |
-| `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
+| `/{name}` | `account` | `account`, `may`, `tab`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months. `?tab=stars` has the repositories they gave a star, `?tab=watching` those they watch, on one's own page only. `tab` says which it is, empty for their own |
+| `/{owner}/{repo}/stars`, `/{owner}/{repo}/watchers` | `stars`, `watchers` | `repo` and `accounts`, a list as in `/explore/users`, with `?page=`. Private accounts are neither listed nor counted |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
+| `/repo/migrate?owner=` | `import-repository` | `owners` and `owner` as at `/repo/create`, and `on`: whether this server fetches from others at all |
 | `/org/create` | `new-organisation` | |
 | `/org/{org}/settings[/{members,teams,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. `teams/new` and `teams/{id}` are below `teams`, with the number of the API. For owners. Others get 404 or 403 as the rules say |
 
@@ -367,7 +383,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (the saved `switches` below, dependencies, time tracking and tracker), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (the saved `switches` below, dependencies, time tracking and tracker), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki` with `on`, `address`, `open`, `branch` and the `deleted` wikis that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `mirrors` ([below](#mirrors)), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `secrets`, `runners`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `runners` (`machines`, and `queue`, the jobs that wait for one), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
@@ -394,6 +410,22 @@ The section is called "Parts", and its address stays `/settings/issues`. It is t
 Send just the changed fields in a flat object to `PATCH /api/v1/repos/{owner}/{repo}`. Reload the settings after success. The reply to PATCH is a repository with the effective values. Explain when code is keeping merge requests, releases, Actions and forks out of sight, or when the board is waiting for local issues or merge requests. Keep the saved choices visible. Warn before stopping jobs. See [what a switch does](SETTINGS.md#what-a-switch-does). While archived the switches are read-only (423). When a save fails, keep the edits and show the error.
 
 With code off, the home page is `without-code`, with a link to the switches for whoever administers the repository. Clone addresses, the object format and default branch are empty, and there are no branch names in general settings. Use `sections` to decide which settings to offer. The Actions section still gives the saved `on` and the wiki section gives its saved address.
+
+### Mirrors
+
+[MIRRORS.md](MIRRORS.md) says what a mirror does. `server/src/web/page/repository_settings.blood` answers for its pages, and `web/src/features/mirrors` shows them. Each has the field `mirrors` with `on` (whether this server has mirrors), `most` (how many a repository can be pushed to), `list` and `mirror`, which look as at [our own address](MIRRORS.md#for-the-pages).
+
+| Address, after that of the settings | `section` | In `mirrors` |
+|---|---|---|
+| `/mirrors` | `mirrors` | `list`: the one that the repository follows, then those that it is pushed to |
+| `/mirrors/new` | `mirror-new` | `list`, to know whether there is room for one more |
+| `/mirrors/{id}` | `mirror` | `mirror` |
+| `/mirrors/pull` | `mirror` | `mirror`: the one that the repository follows, or `null`, for example after a copy is complete |
+
+- Every page of a repository that follows another one has `repo.mirror` with `synced_at`. Only its administrators get `source` too, with the address and how the last sync went.
+- The address decides how a mirror signs in: a password or token for `https://`, a generated key for SSH. The form sends only what was changed, because the server syncs at once after a change of the sign-in.
+- While a sync waits or runs, the pages ask again every 3 seconds, as long as they can be seen.
+- What git and the other server say about a failed sync comes from the server as it is, in English.
 
 ### Webhooks
 

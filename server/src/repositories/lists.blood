@@ -20,6 +20,14 @@ priv fn list_visible(who: bs.access.Subject, f: Filter) -> Listing needs { sql.D
 
 priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     let q = bs.access.known_repositories(who)
+    // Those of a private account are for itself only.
+    let me = who.account_id() ?? 0
+    if f.starred_by is .Some(id) {
+        q = sql"$q AND r.id IN (SELECT x.repository_id FROM stars x JOIN accounts a ON a.id = x.account_id WHERE a.id = $id AND (a.is_private = 0 OR a.id = $me) AND ${bs.accounts.acting()})"
+    }
+    if f.watched_by is .Some(id) {
+        q = sql"$q AND r.id IN (SELECT x.repository_id FROM watches x JOIN accounts a ON a.id = x.account_id WHERE a.id = $id AND x.mode = 'all' AND (a.is_private = 0 OR a.id = $me) AND ${bs.accounts.acting()})"
+    }
     if f.owner is .Some(owner) {
         let key = bs.names.key(owner)
         q = sql"$q AND o.name_key = $key AND o.deleted_at IS NULL"
@@ -43,6 +51,9 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     let original = sql"(${bs.access.visible_repositories(who)} AND
         COALESCE(r.fork_of IN (SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}), FALSE))"
     if f.is_fork is .Some(yes) { q = sql"$q AND $original = $yes" }
+    if f.is_mirror is .Some(yes) {
+        q = sql"$q AND (${bs.access.visible_repositories(who)} AND EXISTS (SELECT 1 FROM mirrors x WHERE x.repository_id = r.id AND x.direction = 'pull')) = $yes"
+    }
     if f.is_template is .Some(yes) { q = sql"$q AND (r.has_code = 1 AND r.is_template = 1) = $yes" }
     if f.fork_of is .Some(id) { q = sql"$q AND r.fork_of = $id AND $original" }
     q
@@ -58,6 +69,10 @@ priv fn pattern_for(text: str) -> str { "%${bs.names.key(text).replace("!", "!!"
 /// The words come from here, never from outside.
 priv fn order(who: bs.access.Subject, f: Filter) -> sql.Query {
     let way = if f.descending { "DESC" } else { "ASC" }
+    if f.sort is .Stars {
+        let count = bs.following.count_for(sql"r.id", true)
+        return sql"$count ${sql.unsafe_raw("$way, r.id $way")}"
+    }
     if f.sort is .Forks {
         // Only those that the subject may read, as in the number that they see.
         let count = sql"COALESCE((SELECT c.n FROM (SELECT r.fork_of AS original, count(*) AS n FROM repositories r
@@ -72,7 +87,7 @@ priv fn order(who: bs.access.Subject, f: Filter) -> sql.Query {
         // One without a push is as old as it gets.
         .Pushed => "CASE WHEN r.has_code = 1 THEN COALESCE(r.pushed_at, 0) ELSE 0 END",
         .Size => "CASE WHEN r.has_code = 1 THEN r.size ELSE 0 END",
-        .Forks => "r.id",
+        .Forks | .Stars => "r.id",
     }
     sql"${sql.unsafe_raw("$column $way, r.id $way")}"
 }

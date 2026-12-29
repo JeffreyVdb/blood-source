@@ -101,7 +101,8 @@ Both are mature and do far more today. As of 27 December 2026:
 | **CI (Actions)** | [Planned](docs/PLAN.md#phases); takes checks from others today | Yes | Yes |
 | **Git LFS** | Yes, no pages for it yet | Yes | Yes |
 | **Wiki** | Yes, with pages, Git and API | Yes | Yes |
-| **Packages, mirrors** | Planned | Yes | Yes |
+| **Mirrors** | Yes, pull and push, of branches and tags | Yes | Yes |
+| **Packages** | Planned | Yes | Yes |
 | **PostgreSQL, MySQL** | SQLite only | Yes | Yes |
 
 Medians of five rounds on GitHub's x86-64 machines with SQLite, tokens counted once. The others keep their own caches throughout. Pushes are quicker because Forgejo and Gitea start their whole program several times for each one, and we start a tiny one. On slower disks that lead shrinks.

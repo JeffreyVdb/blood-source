@@ -53,6 +53,8 @@ priv const ACCOUNT: u32 = 44
 priv const SETUP: u32 = 45
 
 priv const WIKI: u32 = 46
+priv const NOTICES: u32 = 49
+priv const FOLLOWING: u32 = 48
 priv const AVATARS: u32 = 47
 
 priv const ISSUES: u32 = 50
@@ -65,6 +67,7 @@ priv const PROTECTION: u32 = 56
 priv const HOOKS: u32 = 57
 priv const WORK: u32 = 58
 priv const FORKS: u32 = 59
+priv const MIRRORS: u32 = 68
 priv const DEPLOY_KEYS: u32 = 64
 priv const TAG_PROTECTION: u32 = 65
 // The board, references and templates.
@@ -101,7 +104,7 @@ pub bundle Services = {
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.browse.Refs, bs.activity.Activity,
-    bs.people.People, bs.avatars.Avatars,
+    bs.people.People, bs.avatars.Avatars, bs.mirrors.Mirrors,
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
@@ -111,7 +114,7 @@ pub bundle Services = {
     bs.references.References,
     bs.templates.Templates,
     // Issues, labels, milestones and settings
-    bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
+    bs.issues.Issues, bs.issues.Labels, bs.settings.Settings, bs.following.Following, bs.following.Inbox,
     // Merge requests
     bs.merges.Merges,
     // Large files
@@ -121,19 +124,20 @@ pub bundle Services = {
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
     // What jobs print and leave behind
-    bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, bs.web.runner.Downloads, bs.store.Bell,
+    bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, Polls, bs.web.runner.Downloads, bs.store.Bell,
     bs.images.ImageProxy,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.setup.Door,
-    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
+    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, Polls, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
     bs.images.ImageProxy,
 }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
+    pub mirrors: bs.mirrors.Limits = bs.mirrors.Limits {},
     /// Where it listens, for the log.
     pub address: str = "",
     /// The address that people type, if the settings say it.
@@ -179,6 +183,8 @@ pub service Front {
     fn ssh() -> SshAddress;
     /// How many days artifacts and logs of jobs stay.
     fn days() -> (i64, i64);
+    /// Whether mirrors are allowed at all.
+    fn has_mirrors() -> bool;
     /// The running server binary measured at startup, if available.
     fn self_binary() -> Option<SelfBinary>;
 }
@@ -188,6 +194,7 @@ pub layer FrontOf(setup: Setup): Front {
     fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
     fn ssh() -> SshAddress { setup.ssh.clone() }
     fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
+    fn has_mirrors() -> bool { setup.mirrors.per_owner > 0 }
     fn self_binary() -> Option<SelfBinary> { setup.self_binary.clone() }
 }
 
@@ -234,6 +241,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
     add_subject(mut all, SETUP, bs.web.setup.routes())
     add_subject(mut all, WIKI, bs.web.wiki.routes())
+    add_subject(mut all, NOTICES, bs.web.notices.routes())
+    add_subject(mut all, FOLLOWING, bs.web.following.routes())
     add_subject(mut all, AVATARS, bs.web.avatars.routes())
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
@@ -247,6 +256,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, MIRRORS, bs.web.mirrors.routes())
     add_subject(mut all, DEPLOY_KEYS, bs.web.deploykeys.routes())
     add_subject(mut all, TAG_PROTECTION, bs.web.tagprotection.routes())
     add_subject(mut all, LOGS, bs.web.logs.routes())
@@ -323,6 +333,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         NAMES => bs.web.accountnames.handle(mut call, id)?,
         SETUP => bs.web.setup.handle(mut call, id)?,
         WIKI => bs.web.wiki.handle(mut call, id)?,
+        NOTICES => bs.web.notices.handle(mut call, id)?,
+        FOLLOWING => bs.web.following.handle(mut call, id)?,
         AVATARS => bs.web.avatars.handle(mut call, id)?,
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
@@ -336,6 +348,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        MIRRORS => bs.web.mirrors.handle(mut call, id)?,
         DEPLOY_KEYS => bs.web.deploykeys.handle(mut call, id)?,
         TAG_PROTECTION => bs.web.tagprotection.handle(mut call, id)?,
         LOGS => bs.web.logs.handle(mut call, id)?,
@@ -453,6 +466,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live, bs.avatars.Avatars.Live,
+            bs.mirrors.Mirrors.Live(setup.mirrors),
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
             // Reviews.
             bs.reviews.Reviews.Live,
@@ -463,7 +477,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.references.References.Live,
             bs.templates.Templates.Live,
             // Issues, labels, milestones and settings
-            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live, bs.following.Following.Live, bs.following.Inbox.Live,
             // Merge requests
             bs.merges.Merges.Live,
             // Actions

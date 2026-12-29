@@ -20,7 +20,7 @@ pub fn name_of_wiki(name: str) -> Option<str> {
 
 /// What an address of Git means: a repository, or its wiki. Who writes to a wiki that is not there yet gets a new one.
 priv fn find_for_git(who: bs.access.Subject, owner: str, name: str, writes: bool) -> Found needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
-    let .Some(of) = name_of_wiki(name) else { return find_by_name(who, owner, name, if writes { .WriteRepository } else { .ReadRepository })? }
+    let .Some(of) = name_of_wiki(name) else { return find_by_name(who, owner, name, if writes { .ChangeRefs } else { .ReadRepository })? }
     let at = find_by_name(who, owner, of, if writes { .WriteWiki } else { .ReadWiki })?
     let wiki = if writes { make_wiki(who, at.repository)? } else { wiki_in(who, at.repository)? ?? fail Failure.NotFound }
     Found { repository: wiki, moved: at.moved }

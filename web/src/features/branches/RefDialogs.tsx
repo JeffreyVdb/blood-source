@@ -17,7 +17,9 @@ interface Props {
   onClose: () => void;
 }
 
-export const mayChange = (repo: Repo) => repo.permission !== 'read' && !repo.archived;
+/** Nobody changes those of a mirror: they come from the other server. */
+export const mayChange = (repo: Repo) =>
+  repo.permission !== 'read' && !repo.archived && !repo.mirror;
 
 const api = (repo: Repo, rest: string) => `/api/v1/repos${repoAddress(repo)}/${rest}`;
 /** The head of the repository counts branches, commits show their names, and lists the last push. */

@@ -96,7 +96,7 @@ test "image proxy route redacts logs, serves zero-copy 304/HEAD/no-store, Retry-
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
             bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-            bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
+            bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
         } {
             provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: TEST_IMAGE_KEY.to_vec() }) } {
                 provide { Site(db, setup) } {
@@ -181,7 +181,7 @@ test "cached README page rotates signed image URLs across epochs and preview cap
                 NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
                 bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
                 bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
-                bs.artifacts.Turns.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
+                bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, MockImageWire, NoPayloads,
             } {
                 provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: TEST_IMAGE_KEY.to_vec() }) } {
                     provide { Site(db, setup) } {
@@ -310,7 +310,7 @@ test "30 images of one host and 20 images of 20 hosts all answer 200 over real H
                             provide {
                                 NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
                                 bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
-                                bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live, bs.artifacts.Turns.Live, Watching.Live(2),
+                                bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live, bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2),
                                 bs.web.runner.Downloads.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, HeldBadgeWire(hold, entered, gate, bad_owner), NoPayloads,
                             } {
                                 provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: TEST_IMAGE_KEY.to_vec(), max_concurrent: 8 }) } {

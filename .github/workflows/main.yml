@@ -24,17 +24,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.14.0
-          package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/downloads
             ~/.cache/blood/v1/pkgs
-            ~/.npm
           key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
           restore-keys: |
             downloads-${{ runner.arch }}-
@@ -44,13 +39,16 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-sanitizers-${{ runner.arch }}-
       - run: scripts/ci-prepare
-      - run: scripts/setup
-      - run: scripts/check asan tsan ubsan
+      - run: scripts/setup --no-web
+      - run: scripts/check tsan ubsan asan
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        env:
+          BLOOD_TRIM_MAX_GB: "2"
         run: scripts/trim-objects
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -58,7 +56,8 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
-          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+            build/db/*/k2-cache
+          key: ${{ steps.objects.outputs.cache-primary-key }}
 
   sanitizers-arm64:
     name: Sanitizers (arm64)
@@ -70,17 +69,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.14.0
-          package-manager-cache: false
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/downloads
             ~/.cache/blood/v1/pkgs
-            ~/.npm
           key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
           restore-keys: |
             downloads-${{ runner.arch }}-
@@ -90,13 +84,16 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
+            build/db/*/k2-cache
           key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-sanitizers-${{ runner.arch }}-
       - run: scripts/ci-prepare
-      - run: scripts/setup
-      - run: scripts/check asan tsan ubsan
+      - run: scripts/setup --no-web
+      - run: scripts/check tsan ubsan asan
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        env:
+          BLOOD_TRIM_MAX_GB: "2"
         run: scripts/trim-objects
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -104,7 +101,8 @@ jobs:
           path: |
             ~/.cache/blood/objs
             build/db/*/k2-objects
-          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+            build/db/*/k2-cache
+          key: ${{ steps.objects.outputs.cache-primary-key }}
 
   suites-arm64:
     name: All other suites (arm64)
@@ -116,7 +114,7 @@ jobs:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
         httpd link oidc ops import compare_import ssh store runner crash merges logs
-        hooks packing worker repositories whole runner_setup issues clients
+        hooks following packing worker mirrors repositories whole runner_setup issues clients
         signin forks accounts server protection keys scripts reviews
         agents actions setup install lfs attachments releases wiki avatars actions_whole
       PODMAN: required

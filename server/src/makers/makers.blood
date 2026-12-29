@@ -9,4 +9,5 @@ pub fn check(which: bs.hooks.Those, by: Option<i64>) needs { sql.Db, std.sys.Clo
     // Only repositories have deploy keys.
     if which is .At(.Account(_)) | .At(.Server) { return }
     bs.deploykeys.check_makers(which, by)?
+    bs.mirrors.check_makers(which, by)?
 }

@@ -18,6 +18,8 @@ pub enum Lane {
     Reading,
     /// It waits for the packing of repositories, for hours if there are many.
     Heavy,
+    /// Fetching from other servers and pushing to them. A worker does it, and these threads wait for that.
+    Mirrors,
 }
 
 /// How a task of some kind begins.

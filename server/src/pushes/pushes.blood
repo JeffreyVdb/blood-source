@@ -6,6 +6,10 @@
 /// and in the database, so only then does the client hear how it went.
 namespace bs.pushes
 
+/// The particular revision of a pull mirror that was asked to fetch.
+@derive(Copy, Eq)
+pub struct Source { pub mirror: i64, pub revision: i64 }
+
 /// What the record needs of Git. `path` is the directory of a repository.
 pub service Git {
     /// All refs with what they point to, and `HEAD`. Without those under `refs/blood-source/`.
@@ -312,6 +316,12 @@ pub service Pushes {
     /// Makes the tag of a release, in the same way as `change_refs` and by the same rules. [[bs.releases.announce]] writes down what it
     /// is for with what is announced, and [[bs.releases.settle]] publishes the release with what is recorded. For [[bs.releases.make_tag]].
     fn publish(who: bs.access.Subject, repository: i64, change: Change, release: bs.releases.Publish) -> Outcome fails { Failure };
+
+    /// Moves refs of a mirror to where they are in the repository that it follows. `who` answers for the mirror and has to
+    /// administer the repository. The rules for branches and tags count for them as for a push, and the record names nobody.
+    fn mirror(who: bs.access.Subject, repository: i64, source: Source, changes: Vec<Change>) -> Outcome fails { Failure };
+    /// Gives a mirror that is empty the other object format, as the first push to a repository does.
+    fn adopt_format(who: bs.access.Subject, repository: i64, source: Source, format: bs.vcs.HashKind) fails { Failure };
 
     /// Brings the record of one repository up to date with Git, and answers how many changes were
     /// missing.

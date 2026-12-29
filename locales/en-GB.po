@@ -80,12 +80,12 @@ msgid "Sign in"
 msgstr ""
 
 #. On a button. A verb.
-msgctxt "common.signOut"
+msgctxt "own.signOut"
 msgid "Sign out"
 msgstr ""
 
 #. Below the button for signing out.
-msgctxt "common.stillSignedIn"
+msgctxt "own.stillSignedIn"
 msgid "You are still signed in, because the server did not answer. Try again."
 msgstr ""
 
@@ -100,17 +100,17 @@ msgid "Signed in as <name/>"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: the page that others see of you.
-msgctxt "common.yourPage"
+msgctxt "own.yourPage"
 msgid "Your page"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: issues of all repositories that somebody opened, has to do or is mentioned in.
-msgctxt "common.yourIssues"
+msgctxt "own.yourIssues"
 msgid "Your issues"
 msgstr ""
 
 #. In the list of commands.
-msgctxt "common.yourSettings"
+msgctxt "own.yourSettings"
 msgid "Your settings"
 msgstr ""
 
@@ -120,7 +120,7 @@ msgid "Settings"
 msgstr ""
 
 #. In the menu of an administrator: the pages for running this server.
-msgctxt "common.administration"
+msgctxt "own.administration"
 msgid "Administration"
 msgstr ""
 
@@ -2215,12 +2215,12 @@ msgid "The answer is not from Blood Source. Try again later."
 msgstr ""
 
 #. In the menu of the account and in the list of commands: the page with everything that somebody has to do.
-msgctxt "common.waitingForYou"
+msgctxt "own.waitingForYou"
 msgid "Waiting for you"
 msgstr ""
 
 #. In the menu of the account and in the list of commands: merge requests of all repositories that somebody opened, has to do or is to review.
-msgctxt "common.yourMerges"
+msgctxt "own.yourMerges"
 msgid "Your merge requests"
 msgstr ""
 
@@ -3129,6 +3129,16 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.labels"
 msgid "There can be at most {most} labels."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.following"
+msgid "There can be at most {most} choices of this kind per account."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-notifications"
+msgid "There can be at most {most} pinned notifications."
 msgstr ""
 
 #. {most} is a number.
@@ -18135,4 +18145,1422 @@ msgstr ""
 #. Above a log. A group is a piece of it with a heading that folds it.
 msgctxt "actions-log.manyGroups"
 msgid "This log has very many groups. From line {line} on, they are not folded, and all lines are there."
+msgstr ""
+
+#. Name of the bell in the bar and of its page: news about conversations and repositories that somebody follows.
+msgctxt "common.notifications"
+msgid "Notifications"
+msgstr ""
+
+#. In the menu of the account and in the list of commands: repositories with a star of theirs, and those they watch.
+msgctxt "own.stars"
+msgid "Stars and watching"
+msgstr ""
+
+#. Read out after “Notifications” at the bell in the bar.
+msgctxt "unread.count"
+msgid "{count} unread"
+msgid_plural "{count} unread"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the bell, when there are more than 99.
+msgctxt "unread.many"
+msgid "99+"
+msgstr ""
+
+#. On a button at the top of a repository. A verb: it gives the repository a star.
+msgctxt "following.star"
+msgid "Star"
+msgstr ""
+
+#. On the same button once the repository has a star of whoever looks. A state.
+msgctxt "following.starred"
+msgid "Starred"
+msgstr ""
+
+#. Name of the button “Star” for screen readers. {repository} is such as ada/engine.
+msgctxt "following.starThis"
+msgid "Star {repository}"
+msgstr ""
+
+#. Name of the button “Starred” for screen readers.
+msgctxt "following.unstarThis"
+msgid "Starred. Take the star back from {repository}"
+msgstr ""
+
+#. On the button that opens the choices for notifications of a repository. A verb.
+msgctxt "following.watch"
+msgid "Watch"
+msgstr ""
+
+#. On the same button when somebody gets everything. A state.
+msgctxt "following.watching"
+msgid "Watching"
+msgstr ""
+
+#. On the same button when somebody gets nothing. A state.
+msgctxt "following.muted"
+msgid "Muted"
+msgstr ""
+
+#. Name of the button “Watch” for screen readers: what is chosen now.
+msgctxt "following.watchNow"
+msgid "Watch: you hear of what concerns you"
+msgstr ""
+
+#. Name of the button “Watching” for screen readers: what is chosen now.
+msgctxt "following.watchingNow"
+msgid "Watching: you hear of everything"
+msgstr ""
+
+#. Name of the button “Muted” for screen readers: what is chosen now.
+msgctxt "following.mutedNow"
+msgid "Muted: you hear of nothing"
+msgstr ""
+
+#. Above the three choices. <repository/> is such as ada/engine.
+msgctxt "following.choose"
+msgid "Notifications from <repository/>"
+msgstr ""
+
+#. A choice.
+msgctxt "following.all"
+msgid "Everything"
+msgstr ""
+
+#. Below the choice “Everything”.
+msgctxt "following.allAbout"
+msgid "Every issue, merge request, comment and release."
+msgstr ""
+
+#. A choice, and what holds until somebody chooses.
+msgctxt "following.participating"
+msgid "Only what concerns me"
+msgstr ""
+
+#. Below the choice “Only what concerns me”.
+msgctxt "following.participatingAbout"
+msgid "Conversations you take part in or are mentioned in, and work you are given."
+msgstr ""
+
+#. A choice.
+msgctxt "following.none"
+msgid "Nothing"
+msgstr ""
+
+#. Below the choice “Nothing”.
+msgctxt "following.noneAbout"
+msgid "Not even when somebody mentions you."
+msgstr ""
+
+#. Name of a link with a number, beside the button “Star”. It leads to the list of them.
+msgctxt "following.stars"
+msgid "{count} star. See who gave it"
+msgid_plural "{count} stars. See who gave them"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Name of a link with a number, beside the button “Watch”. It leads to the list of them.
+msgctxt "following.watchers"
+msgid "{count} person watches everything. See who"
+msgid_plural "{count} people watch everything. See who"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Name of the button “Star” for whoever is not signed in.
+msgctxt "following.signInToStar"
+msgid "Star: sign in first"
+msgstr ""
+
+#. Name of the button “Watch” for whoever is not signed in.
+msgctxt "following.signInToWatch"
+msgid "Watch: sign in first"
+msgstr ""
+
+#. Read out after a star was given.
+msgctxt "following.nowStarred"
+msgid "{repository} has your star."
+msgstr ""
+
+#. Read out after a star was taken back.
+msgctxt "following.nowUnstarred"
+msgid "{repository} no longer has your star."
+msgstr ""
+
+#. Beside a button to try again, in place of the buttons “Star” and “Watch”.
+msgctxt "following.notLoaded"
+msgid "Stars and watching did not load."
+msgstr ""
+
+#. Title of the page with the accounts that gave a repository a star.
+msgctxt "followers.stars"
+msgid "Stars"
+msgstr ""
+
+#. Title of the page with the accounts that watch everything in a repository.
+msgctxt "followers.watchers"
+msgid "Watching everything"
+msgstr ""
+
+#. Label of the two links to these lists.
+msgctxt "followers.lists"
+msgid "Who follows this repository"
+msgstr ""
+
+#. Below the heading.
+msgctxt "followers.starCount"
+msgid "{count} account gave this repository a star."
+msgid_plural "{count} accounts gave this repository a star."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the heading.
+msgctxt "followers.watcherCount"
+msgid "{count} account gets every notification of this repository."
+msgid_plural "{count} accounts get every notification of this repository."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of the list.
+msgctxt "followers.noStars"
+msgid "Nobody has given this repository a star yet."
+msgstr ""
+
+#. In place of the list.
+msgctxt "followers.noWatchers"
+msgid "Nobody watches everything in this repository yet."
+msgstr ""
+
+#. Below the list.
+msgctxt "followers.privateOnes"
+msgid "Private accounts are neither listed nor counted."
+msgstr ""
+
+#. Name of the links to the pages of the list, for screen readers.
+msgctxt "followers.pages"
+msgid "Pages of accounts"
+msgstr ""
+
+#. Name of the links above the list on the page of a person, for screen readers.
+msgctxt "account.lists"
+msgid "Lists of repositories"
+msgstr ""
+
+#. Link above the list on the page of a person: repositories with a star of theirs.
+msgctxt "account.stars"
+msgid "Stars"
+msgstr ""
+
+#. Link above the list on your own page: repositories of which you get every notification.
+msgctxt "account.watching"
+msgid "Watching"
+msgstr ""
+
+#. On your own page, in place of the list.
+msgctxt "account.noStars"
+msgid "You have not given a star yet. The button is at the top of every repository."
+msgstr ""
+
+#. On the page of somebody else, in place of the list. Some stars can be on repositories that you may not see. {name} is an account.
+msgctxt "account.noStarsToSee"
+msgid "{name} has given no stars that you can see."
+msgstr ""
+
+#. On your own page, in place of the list.
+msgctxt "account.noWatching"
+msgid "You watch no repository. Choose “Everything” under “Watch” at the top of a repository to hear of all that happens there."
+msgstr ""
+
+#. Heading beside an issue or merge request: whether whoever looks gets notifications of it.
+msgctxt "subscription.title"
+msgid "Notifications"
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.author"
+msgid "You get them because you opened this."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.comment"
+msgid "You get them because you wrote here."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.mention"
+msgid "You get them because somebody mentioned you."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.assign"
+msgid "You get them because this is assigned to you."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.reviewRequested"
+msgid "You get them because you were asked for a review."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.subscribed"
+msgid "You get them because you subscribed."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.watching"
+msgid "You get them because you watch this repository."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.left"
+msgid "You left. You get none, even if somebody mentions you."
+msgstr ""
+
+#. Under “Notifications”. “Muted” is the name of the button.
+msgctxt "subscription.muted"
+msgid "You get none, because this repository is muted. Change that under “Muted” at the top."
+msgstr ""
+
+#. Under “Notifications”.
+msgctxt "subscription.none"
+msgid "You get them once you take part or somebody mentions you."
+msgstr ""
+
+#. Button: get notifications of this conversation from now on. A verb.
+msgctxt "subscription.subscribe"
+msgid "Subscribe"
+msgstr ""
+
+#. Button: get no more notifications of this conversation. A verb.
+msgctxt "subscription.leave"
+msgid "Leave"
+msgstr ""
+
+#. Title of the page.
+msgctxt "notifications.title"
+msgid "Notifications"
+msgstr ""
+
+#. Below the title: how this page differs from the page “Waiting for you”, to which the link leads.
+msgctxt "notifications.about"
+msgid "What changed in the conversations and repositories you follow. What needs you now is in <link>Waiting for you</link>."
+msgstr ""
+
+#. Name of the three links that choose what the list shows, for screen readers.
+msgctxt "notifications.show"
+msgid "Show"
+msgstr ""
+
+#. Link: the list shows what is unread, and what is pinned.
+msgctxt "notifications.unreadAndPinned"
+msgid "Unread and pinned"
+msgstr ""
+
+#. Link: the list shows all notifications.
+msgctxt "notifications.all"
+msgid "All"
+msgstr ""
+
+#. Link: the list shows only what somebody has pinned.
+msgctxt "notifications.pinnedOnes"
+msgid "Pinned"
+msgstr ""
+
+#. On a button with a menu: only notifications about one kind of thing.
+msgctxt "notifications.kind"
+msgid "Kind"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.allKinds"
+msgid "All kinds"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.issues"
+msgid "Issues"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.merges"
+msgid "Merge requests"
+msgstr ""
+
+#. Choice in the menu “Kind”.
+msgctxt "notifications.releases"
+msgid "Releases"
+msgstr ""
+
+#. On a button with a menu: only notifications from one repository. The menu has those of the list on the page.
+msgctxt "notifications.repository"
+msgid "Repository in this list"
+msgstr ""
+
+#. Choice in the menu for repositories.
+msgctxt "notifications.allRepositories"
+msgid "All repositories"
+msgstr ""
+
+#. Button above the list.
+msgctxt "notifications.markAll"
+msgid "Mark all as read"
+msgstr ""
+
+#. Button above the list, when only one kind or repository is shown.
+msgctxt "notifications.markThese"
+msgid "Mark all of these as read"
+msgstr ""
+
+#. Said after that button has worked.
+msgctxt "notifications.markedAll"
+msgid "They are marked as read."
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.author"
+msgid "You opened it"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.comment"
+msgid "You wrote there"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.mention"
+msgid "You were mentioned"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.assign"
+msgid "It is assigned to you"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.reviewRequested"
+msgid "You were asked for a review"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.subscribed"
+msgid "You subscribed"
+msgstr ""
+
+#. Reason below a notification.
+msgctxt "notifications.watching"
+msgid "You watch the repository"
+msgstr ""
+
+#. For screen readers, before the title of a notification. A state.
+msgctxt "notifications.unread"
+msgid "Unread:"
+msgstr ""
+
+#. Beside the title of a notification. A state.
+msgctxt "notifications.pinned"
+msgid "Pinned"
+msgstr ""
+
+#. For screen readers, at the icon of a notification about a release.
+msgctxt "notifications.release"
+msgid "Release"
+msgstr ""
+
+#. Name of a button. {title} is that of an issue, merge request or release.
+msgctxt "notifications.markRead"
+msgid "Mark as read: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.markUnread"
+msgid "Mark as unread: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.pin"
+msgid "Pin: {title}"
+msgstr ""
+
+#. Name of a button.
+msgctxt "notifications.unpin"
+msgid "Unpin: {title}"
+msgstr ""
+
+#. In place of a notification whose subject was deleted or hidden.
+msgctxt "notifications.gone"
+msgid "This is no longer there, or you may no longer see it."
+msgstr ""
+
+#. Above the list, when more has arrived since it was loaded. The button loads it.
+msgctxt "notifications.newer"
+msgid "There is something new. <button>Show it</button>"
+msgstr ""
+
+#. Title in place of the list.
+msgctxt "notifications.nothing"
+msgid "Nothing unread"
+msgstr ""
+
+#. Below “Nothing unread”.
+msgctxt "notifications.nothingAbout"
+msgid "News about conversations you take part in and repositories you watch shows up here."
+msgstr ""
+
+#. Link below “Nothing unread”.
+msgctxt "notifications.seeAll"
+msgid "See all notifications"
+msgstr ""
+
+#. In place of the list.
+msgctxt "notifications.noneYet"
+msgid "You have no notifications."
+msgstr ""
+
+#. In place of the list.
+msgctxt "notifications.nonePinned"
+msgid "You have pinned none. A pinned notification stays in the list after it is read."
+msgstr ""
+
+#. In place of the list, when only one kind or repository is shown.
+msgctxt "notifications.noneFit"
+msgid "No notification fits these filters."
+msgstr ""
+
+#. Link beside it.
+msgctxt "notifications.withoutFilters"
+msgid "Show without filters"
+msgstr ""
+
+#. In place of the list, when the repository was deleted or hidden.
+msgctxt "notifications.repositoryGone"
+msgid "This repository is no longer there, or you may no longer see it."
+msgstr ""
+
+#. Name of the links to the pages of the list, for screen readers.
+msgctxt "notifications.pages"
+msgid "Pages of notifications"
+msgstr ""
+
+#. In the list of shortcuts: the notification below.
+msgctxt "notifications.next"
+msgid "Next notification"
+msgstr ""
+
+#. In the list of shortcuts: the notification above.
+msgctxt "notifications.previous"
+msgid "Previous notification"
+msgstr ""
+
+#. In the list of shortcuts: for the notification with the focus.
+msgctxt "notifications.toggleRead"
+msgid "Mark as read or unread"
+msgstr ""
+
+#. In the list of shortcuts: for the notification with the focus.
+msgctxt "notifications.togglePin"
+msgid "Pin or unpin"
+msgstr ""
+
+#. Heading in the list of shortcuts.
+msgctxt "notifications.thisList"
+msgid "This list"
+msgstr ""
+
+#. Below the title of the page “Waiting for you”: how it differs from the page “Notifications”, to which the link leads.
+msgctxt "waiting.about"
+msgid "What needs you now, until it is done. What only changed is in <link>Notifications</link>."
+msgstr ""
+
+#. A mark beside the name of a repository that follows one on another server. A noun.
+msgctxt "repository.mirror"
+msgid "Mirror"
+msgstr ""
+
+#. Above the form for a new repository.
+msgctxt "new-repository.elsewhere"
+msgid "Is it on another server already? <link>Bring it here from its address</link>."
+msgstr ""
+
+#. In the list of settings of a repository, and the way back to it. A noun: copies of a repository on other servers.
+msgctxt "mirrors.mirrors"
+msgid "Mirrors"
+msgstr ""
+
+#. Title of the page of one mirror.
+msgctxt "mirrors.mirror"
+msgid "Mirror"
+msgstr ""
+
+#. Title of a page.
+msgctxt "mirrors.newMirror"
+msgid "New mirror"
+msgstr ""
+
+#. Heading above the form of one mirror.
+msgctxt "mirrors.settings"
+msgid "Settings"
+msgstr ""
+
+msgctxt "mirrors.archived"
+msgid "This repository is archived, so its mirrors stand still and cannot be changed."
+msgstr ""
+
+#. mirrors.per_owner is the name of a setting and stays as it is.
+msgctxt "mirrors.serverOff"
+msgid "Mirrors are switched off on this server, so nothing is fetched or sent. An administrator can allow them with mirrors.per_owner in the configuration file."
+msgstr ""
+
+#. Heading. Below it is the one repository on another server that this one is a mirror of.
+msgctxt "mirrors.follows"
+msgid "What this repository follows"
+msgstr ""
+
+msgctxt "mirrors.followsAbout"
+msgid "Branches and tags come from there. Nobody can push to this repository meanwhile."
+msgstr ""
+
+#. Heading above the list of other servers that get every branch and tag.
+msgctxt "mirrors.pushedTo"
+msgid "Where this repository is sent"
+msgstr ""
+
+msgctxt "mirrors.pushedToAbout"
+msgid "After pushes, on a schedule or when you ask, Blood Source sends branches and tags to a repository on another server. Issues, releases, the wiki and files of Git LFS stay here."
+msgstr ""
+
+#. Instead of the list below mirrors.pushedTo.
+msgctxt "mirrors.none"
+msgid "It is sent nowhere yet."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.add"
+msgid "Add a mirror"
+msgstr ""
+
+#. Instead of mirrors.add. {count} is a number.
+msgctxt "mirrors.most"
+msgid "A repository can be sent to at most {count} other server, and this one is."
+msgid_plural "A repository can be sent to at most {count} other servers, and this one is."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below mirrors.pushedTo.
+msgctxt "mirrors.followInstead"
+msgid "Should it be the other way round? Only a new repository can follow another one: <link>bring one here from its address</link>."
+msgstr ""
+
+#. A mark beside an address: the repository is copied from there one time.
+msgctxt "mirrors.once"
+msgid "Once"
+msgstr ""
+
+#. Where other mirrors say how often they sync.
+msgctxt "mirrors.onceAbout"
+msgid "Copied once. Afterwards this is an ordinary repository."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.syncNow"
+msgid "Sync now"
+msgstr ""
+
+#. For screen readers, instead of mirrors.syncNow. {name} is an address.
+msgctxt "mirrors.syncOne"
+msgid "Sync {name} now"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.syncAsked"
+msgid "The sync is asked for."
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirrors.isOff"
+msgid "Switched off"
+msgstr ""
+
+#. State of a mirror, and a heading.
+msgctxt "mirrors.keyChanged"
+msgid "Stopped: the other server has another SSH key"
+msgstr ""
+
+#. State of a mirror: it is being fetched or sent now.
+msgctxt "mirrors.running"
+msgid "Syncing"
+msgstr ""
+
+#. After mirrors.running. <time/> is such as “3 minutes ago”.
+msgctxt "mirrors.began"
+msgid "began <time/>"
+msgstr ""
+
+#. State of a mirror: its sync begins soon.
+msgctxt "mirrors.waiting"
+msgid "Waits for its turn"
+msgstr ""
+
+#. State of a mirror. A time follows.
+msgctxt "mirrors.failed"
+msgid "The last sync failed"
+msgstr ""
+
+#. State of a mirror. A time follows, and below it stands what is missing.
+msgctxt "mirrors.partly"
+msgid "Synced, but not everything"
+msgstr ""
+
+#. State of a mirror. A time such as “3 minutes ago” follows.
+msgctxt "mirrors.synced"
+msgid "Synced"
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirrors.neverSynced"
+msgid "Not synced yet"
+msgstr ""
+
+#. State of a mirror that signs in with an SSH key: somebody has to add the key over there.
+msgctxt "mirrors.needsKey"
+msgid "The other server needs its key first"
+msgstr ""
+
+#. How often a mirror syncs, in a list to choose from and alone.
+msgctxt "mirrors.neverByItself"
+msgid "Never on a schedule"
+msgstr ""
+
+#. How often a mirror syncs, in a list to choose from and alone.
+msgctxt "mirrors.everyHour"
+msgid "Every hour"
+msgstr ""
+
+#. How often a mirror syncs, in a list to choose from and alone.
+msgctxt "mirrors.everyDay"
+msgid "Every day"
+msgstr ""
+
+#. How often a mirror syncs, in a list to choose from and alone.
+msgctxt "mirrors.everyWeek"
+msgid "Every week"
+msgstr ""
+
+#. How often a mirror syncs. {time} is such as “8 hrs” or “10 mins”.
+msgctxt "mirrors.every"
+msgid "Every {time}"
+msgstr ""
+
+#. When a mirror syncs next, or at all.
+msgctxt "mirrors.whenAsked"
+msgid "Only when somebody asks"
+msgstr ""
+
+#. When a mirror syncs next, or at all: each time somebody has pushed to this repository.
+msgctxt "mirrors.afterPushes"
+msgid "After pushes"
+msgstr ""
+
+#. When a mirror syncs. {interval} is such as “Every day” or “Every 8 hrs”.
+msgctxt "mirrors.afterPushesAnd"
+msgid "After pushes. {interval}."
+msgstr ""
+
+#. Heading above the form for a new mirror.
+msgctxt "mirrors.whereTo"
+msgid "Where to send it"
+msgstr ""
+
+#. Label of a field.
+msgctxt "mirrors.pushAddress"
+msgid "Address of the other repository"
+msgstr ""
+
+#. Label of a field.
+msgctxt "mirrors.pullAddress"
+msgid "Address that it follows"
+msgstr ""
+
+#. Below mirrors.pushAddress. The addresses stay as they are.
+msgctxt "mirrors.addressHint"
+msgid "With https://, it signs in with a password or a token. With ssh:// or git@host:path, it signs in with an SSH key that Blood Source makes for it."
+msgstr ""
+
+msgctxt "mirrors.enterAddress"
+msgid "Enter the address of the other repository."
+msgstr ""
+
+#. Label of a field: the name of an account on the other server.
+msgctxt "mirrors.login"
+msgid "User name there"
+msgstr ""
+
+msgctxt "mirrors.loginHint"
+msgid "Not needed with a token, or if the other repository is public and only read."
+msgstr ""
+
+#. Label of a field.
+msgctxt "mirrors.secret"
+msgid "Password or token"
+msgstr ""
+
+msgctxt "mirrors.secretHint"
+msgid "A token that may do only this is better than your password. It is saved encrypted and never shown again."
+msgstr ""
+
+#. Below mirrors.secret, when there is one.
+msgctxt "mirrors.secretKept"
+msgid "One is saved, and it is not shown again. Leave this empty to keep it, or enter another one to replace it."
+msgstr ""
+
+#. A box to tick below mirrors.secret.
+msgctxt "mirrors.showSecret"
+msgid "Show what I type"
+msgstr ""
+
+#. A box to tick below mirrors.secretKept.
+msgctxt "mirrors.dropSecret"
+msgid "Remove the saved one, and sign in without it"
+msgstr ""
+
+#. Below the address, when it is one for SSH.
+msgctxt "mirrors.keyIsMade"
+msgid "Blood Source makes an SSH key for this mirror when you save. Then you give its public half to the other server, and start the first sync here."
+msgstr ""
+
+#. Below the address, when it was changed to another one for SSH.
+msgctxt "mirrors.keyGoesAlong"
+msgid "It keeps its SSH key. Add the public half to the new place too, before you sync."
+msgstr ""
+
+#. A warning below an address that begins with http://.
+msgctxt "mirrors.unencrypted"
+msgid "Without encryption, everybody on the way can read the password and change the code. Use https:// or ssh:// if the other server has one of them."
+msgstr ""
+
+#. A warning while somebody changes the address of a mirror.
+msgctxt "mirrors.moved"
+msgid "This is another address. The key that the other server is known by is forgotten when you save, and from then on you answer for this mirror."
+msgstr ""
+
+#. A warning while somebody changes the address of a mirror.
+msgctxt "mirrors.movedWithSecret"
+msgid "This is another address. The saved password or token was meant for the old one and goes away when you save, so enter one again if it is needed. From then on you answer for this mirror."
+msgstr ""
+
+#. Label of a field.
+msgctxt "mirrors.branches"
+msgid "Only these branches"
+msgstr ""
+
+msgctxt "mirrors.branchesHint"
+msgid "Names with commas between them, such as main, release/*. Leave it empty to send all branches and tags."
+msgstr ""
+
+#. A box to tick.
+msgctxt "mirrors.onPush"
+msgid "Send after every push"
+msgstr ""
+
+msgctxt "mirrors.onPushHint"
+msgid "Several pushes within ten seconds can share one sync."
+msgstr ""
+
+#. Label of a list with how often a mirror syncs.
+msgctxt "mirrors.interval"
+msgid "On a schedule"
+msgstr ""
+
+msgctxt "mirrors.intervalPushHint"
+msgid "This also repairs what somebody changed over there."
+msgstr ""
+
+msgctxt "mirrors.intervalPullHint"
+msgid "How often to look for something new over there."
+msgstr ""
+
+#. A box to tick.
+msgctxt "mirrors.prune"
+msgid "Delete here what was deleted there"
+msgstr ""
+
+msgctxt "mirrors.pruneHint"
+msgid "Branches and tags that are gone over there go here too. The server keeps their commits for 30 days. If the other repository is suddenly empty, nothing is deleted."
+msgstr ""
+
+#. A warning before a mirror sends something.
+msgctxt "mirrors.replacesAll"
+msgid "The other repository becomes a copy of this one. Branches and tags over there are replaced, and those that are not here are deleted. Use one where nobody else pushes."
+msgstr ""
+
+#. A warning before a mirror sends something.
+msgctxt "mirrors.replacesSome"
+msgid "Branches over there that fit your list are replaced, and deleted if they are not here. Other branches stay as they are, and no tag is deleted."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.addThis"
+msgid "Add this mirror"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.added"
+msgid "The mirror is added."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.saved"
+msgid "The mirror is saved."
+msgstr ""
+
+#. Heading above the state of a mirror and its last syncs.
+msgctxt "mirrors.syncs"
+msgid "How it goes"
+msgstr ""
+
+msgctxt "mirrors.offAbout"
+msgid "Somebody switched it off. Nothing is fetched or sent until it is switched on again."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "mirrors.offForMaker"
+msgid "The server switched it off, because {name} was responsible for it and may not administer this repository any more."
+msgstr ""
+
+msgctxt "mirrors.offForSomebody"
+msgid "The server switched it off, because whoever was responsible for it may not administer this repository any more."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.switchOn"
+msgid "Switch it on"
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.switchOff"
+msgid "Switch it off"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.switchedOn"
+msgid "The mirror is on."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.switchedOff"
+msgid "The mirror is off."
+msgstr ""
+
+msgctxt "mirrors.switchOnQuestion"
+msgid "Switch this mirror on?"
+msgstr ""
+
+msgctxt "mirrors.switchOnPull"
+msgid "Branches and tags here follow the other repository again."
+msgstr ""
+
+msgctxt "mirrors.answersForIt"
+msgid "From then on you are responsible for it: it stops if you may no longer administer this repository."
+msgstr ""
+
+#. On a button, after somebody has added the key of the mirror to the other server.
+msgctxt "mirrors.keyIsThere"
+msgid "The key is there: sync now"
+msgstr ""
+
+#. Before an address: the repository that this one follows.
+msgctxt "mirrors.comesFrom"
+msgid "From"
+msgstr ""
+
+#. Before an address: the repository that this one is sent to.
+msgctxt "mirrors.goesTo"
+msgid "To"
+msgstr ""
+
+#. Before a time, or mirrors.never.
+msgctxt "mirrors.lastSynced"
+msgid "Last synced"
+msgstr ""
+
+#. After mirrors.lastSynced.
+msgctxt "mirrors.never"
+msgid "Never"
+msgstr ""
+
+#. Before a time and mirrors.failures.
+msgctxt "mirrors.lastTried"
+msgid "Last tried"
+msgstr ""
+
+#. After a time.
+msgctxt "mirrors.failures"
+msgid "({count} failure in a row)"
+msgid_plural "({count} failures in a row)"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Before a time such as “in 3 hours”, or mirrors.afterPushes or mirrors.whenAsked.
+msgctxt "mirrors.next"
+msgid "Next sync"
+msgstr ""
+
+#. Before the name of an account: who set this mirror up or switched it on last.
+msgctxt "mirrors.responsible"
+msgid "Responsible"
+msgstr ""
+
+#. Before the kind and the fingerprint of a key.
+msgctxt "mirrors.hostKey"
+msgid "SSH key of the other server"
+msgstr ""
+
+msgctxt "mirrors.hostKeyHint"
+msgid "Blood Source remembered this key at the first connection. Compare its fingerprint once with the one that the other server publishes or its administrator tells you."
+msgstr ""
+
+#. Heading above the public half of an SSH key.
+msgctxt "mirrors.ownKey"
+msgid "Its key for the other server"
+msgstr ""
+
+msgctxt "mirrors.ownKeyReads"
+msgid "Add this public key to the other repository, for example as a deploy key. It only has to read. Then ask for a sync."
+msgstr ""
+
+msgctxt "mirrors.ownKeyWrites"
+msgid "Add this public key to the other repository, for example as a deploy key. It needs the right to write. Then ask for a sync."
+msgstr ""
+
+msgctxt "mirrors.ownKeyPrivate"
+msgid "Only this mirror uses it. The private half stays on this server, encrypted."
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "mirrors.copyKey"
+msgid "Copy the key"
+msgstr ""
+
+msgctxt "mirrors.keyChangedAbout"
+msgid "Either the other server got a new key, or somebody in between pretends to be it and would get the code. Nothing is fetched or sent until somebody decides."
+msgstr ""
+
+#. Before the fingerprint of a key.
+msgctxt "mirrors.knownKey"
+msgid "Known until now"
+msgstr ""
+
+#. Before the fingerprint of a key: the one that the other server showed last.
+msgctxt "mirrors.offeredKey"
+msgid "Shown now"
+msgstr ""
+
+#. On a button. It opens a question.
+msgctxt "mirrors.lookAtKey"
+msgid "Check the new key…"
+msgstr ""
+
+msgctxt "mirrors.keyQuestion"
+msgid "Trust the new key?"
+msgstr ""
+
+msgctxt "mirrors.keyQuestionAbout"
+msgid "Get the fingerprint in a way that does not lead through this connection: from the website of the other server, or from whoever runs it. If it is not the same, close this and tell them."
+msgstr ""
+
+#. A box to tick.
+msgctxt "mirrors.compared"
+msgid "I compared the new fingerprint, and it is the same"
+msgstr ""
+
+msgctxt "mirrors.compareFirst"
+msgid "Compare the fingerprint first, and say so here."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.trustKey"
+msgid "Trust the new key"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.keyConfirmed"
+msgid "The new key is trusted."
+msgstr ""
+
+#. Heading.
+msgctxt "mirrors.convertTitle"
+msgid "Make it an ordinary repository"
+msgstr ""
+
+msgctxt "mirrors.convertAbout"
+msgid "Then it follows nothing any more, and people can push to it."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.convert"
+msgid "Stop following"
+msgstr ""
+
+msgctxt "mirrors.convertQuestion"
+msgid "Stop following the other repository?"
+msgstr ""
+
+msgctxt "mirrors.convertStays"
+msgid "Everything that came from <address/> stays here, and so do issues and settings. Whoever may write can push from then on."
+msgstr ""
+
+msgctxt "mirrors.convertEnds"
+msgid "The address, the sign-in and the mirror’s SSH key are deleted here. The other repository is left alone."
+msgstr ""
+
+msgctxt "mirrors.convertForGood"
+msgid "This is for good. To follow it again, somebody has to bring it here as a new repository."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.converted"
+msgid "This is an ordinary repository now."
+msgstr ""
+
+#. Heading, where the settings of the mirror were.
+msgctxt "mirrors.isOrdinary"
+msgid "This repository follows no other"
+msgstr ""
+
+msgctxt "mirrors.isOrdinaryAbout"
+msgid "It was copied completely or stopped being a mirror. Everything is here, and people can push to it."
+msgstr ""
+
+#. On a link that looks like a button.
+msgctxt "mirrors.toRepository"
+msgid "To the repository"
+msgstr ""
+
+#. Heading.
+msgctxt "mirrors.removeTitle"
+msgid "Remove this mirror"
+msgstr ""
+
+msgctxt "mirrors.removeAbout"
+msgid "Then nothing is sent there any more."
+msgstr ""
+
+#. On a button.
+msgctxt "mirrors.remove"
+msgid "Remove it"
+msgstr ""
+
+msgctxt "mirrors.removeQuestion"
+msgid "Remove this mirror?"
+msgstr ""
+
+msgctxt "mirrors.removeStays"
+msgid "<address/> stays as it is and gets nothing new. The saved sign-in is deleted here."
+msgstr ""
+
+msgctxt "mirrors.removeKeyThere"
+msgid "Remove its key over there too. Nobody needs it any more."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirrors.removed"
+msgid "The mirror is removed."
+msgstr ""
+
+#. On the first page of a repository. <time/> is such as “3 hours ago”.
+msgctxt "mirror-note.mirrorOf"
+msgid "A mirror of <address/>, last synced <time/>."
+msgstr ""
+
+#. On the first page of a repository.
+msgctxt "mirror-note.mirrorOfNever"
+msgid "A mirror of <address/>, not completely synced yet."
+msgstr ""
+
+#. On the first page of a repository, for those who may not see the address. <time/> is such as “3 hours ago”.
+msgctxt "mirror-note.mirror"
+msgid "A mirror of a repository on another server, last synced <time/>."
+msgstr ""
+
+#. On the first page of a repository, for those who may not see the address.
+msgctxt "mirror-note.mirrorNever"
+msgid "A mirror of a repository on another server, not completely synced yet."
+msgstr ""
+
+#. On the first page of a repository.
+msgctxt "mirror-note.copyFrom"
+msgid "A copy of <address/> that is not complete yet."
+msgstr ""
+
+#. After mirror-note.mirrorOf and the like.
+msgctxt "mirror-note.noPush"
+msgid "All changes come from there, so nobody can push here."
+msgstr ""
+
+#. After mirror-note.copyFrom.
+msgctxt "mirror-note.noPushYet"
+msgid "Until it is, nobody can push here."
+msgstr ""
+
+#. A link.
+msgctxt "mirror-note.settings"
+msgid "Settings of the mirror"
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirror-note.isOff"
+msgid "Switched off"
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirror-note.keyChanged"
+msgid "Stopped: the other server has another SSH key"
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirror-note.failed"
+msgid "The last sync failed"
+msgstr ""
+
+#. State of a mirror.
+msgctxt "mirror-note.partly"
+msgid "Not everything could be synced"
+msgstr ""
+
+#. Heading on the page of a repository that follows another one and is empty until then.
+msgctxt "mirror-note.firstSync"
+msgid "The first sync"
+msgstr ""
+
+#. Heading on the page of a repository that is empty until everything has been copied from another server.
+msgctxt "mirror-note.copying"
+msgid "Copying the repository"
+msgstr ""
+
+#. Below mirror-note.firstSync and mirror-note.copying.
+msgctxt "mirror-note.from"
+msgid "From <address/>"
+msgstr ""
+
+#. State: branches and tags are on their way.
+msgctxt "mirror-note.running"
+msgid "Fetching"
+msgstr ""
+
+#. After mirror-note.running. <time/> is such as “3 minutes ago”.
+msgctxt "mirror-note.began"
+msgid "began <time/>"
+msgstr ""
+
+msgctxt "mirror-note.runningAbout"
+msgid "This goes on without you, also when you close this page. A large repository can take hours. When it is done, its files appear here."
+msgstr ""
+
+#. State: it begins soon.
+msgctxt "mirror-note.waiting"
+msgid "Waits for its turn"
+msgstr ""
+
+msgctxt "mirror-note.waitingAbout"
+msgid "It begins in a moment. You can close this page."
+msgstr ""
+
+msgctxt "mirror-note.waitingLong"
+msgid "Only a few syncs run at once, and one for each person and each owner. If it never begins, an administrator can look at the background work of this server."
+msgstr ""
+
+#. State of the first sync. A time follows, and below it stands why.
+msgctxt "mirror-note.firstFailed"
+msgid "It did not work"
+msgstr ""
+
+#. State: somebody has to add an SSH key over there.
+msgctxt "mirror-note.needsKey"
+msgid "The other server needs its key first"
+msgstr ""
+
+msgctxt "mirror-note.needsKeyAbout"
+msgid "Blood Source made an SSH key for it. Add the public half to the other repository, then start the first sync."
+msgstr ""
+
+#. State: the other repository has no branches.
+msgctxt "mirror-note.isEmpty"
+msgid "Synced, and there is nothing"
+msgstr ""
+
+msgctxt "mirror-note.isEmptyAbout"
+msgid "The other repository is empty. What is pushed there comes with the next sync."
+msgstr ""
+
+#. On a button.
+msgctxt "mirror-note.tryAgain"
+msgid "Try again"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "mirror-note.askedAgain"
+msgid "The next try is asked for."
+msgstr ""
+
+#. On a link that looks like a button.
+msgctxt "mirror-note.showKey"
+msgid "Show the key"
+msgstr ""
+
+#. On a link that looks like a button.
+msgctxt "mirror-note.changeSource"
+msgid "Change the address or sign-in"
+msgstr ""
+
+#. On a link that looks like a button. It leads to the page where that is possible.
+msgctxt "mirror-note.deleteIt"
+msgid "Delete the repository…"
+msgstr ""
+
+#. Heading on the page of an empty repository, for those who only read it.
+msgctxt "mirror-note.nothingYet"
+msgid "Nothing has arrived yet"
+msgstr ""
+
+msgctxt "mirror-note.nothingYetAbout"
+msgid "This repository gets its branches and tags from another server, and the first sync is not finished."
+msgstr ""
+
+#. Title of a page, where one enters the address of a repository on another server.
+msgctxt "import-repository.title"
+msgid "Bring a repository here"
+msgstr ""
+
+msgctxt "import-repository.about"
+msgid "Blood Source fetches all branches and tags from an address. Issues, releases, the wiki and files of Git LFS do not come along."
+msgstr ""
+
+#. mirrors.per_owner is the name of a setting and stays as it is.
+msgctxt "import-repository.off"
+msgid "This server fetches nothing from other servers, because mirrors are switched off. An administrator can allow them with mirrors.per_owner in the configuration file. You can still make an empty repository and push to it."
+msgstr ""
+
+#. On a link that looks like a button.
+msgctxt "import-repository.newInstead"
+msgid "Make an empty repository"
+msgstr ""
+
+#. Label of a field.
+msgctxt "import-repository.address"
+msgid "Address of the repository"
+msgstr ""
+
+msgctxt "import-repository.enterAddress"
+msgid "Enter the address of the repository."
+msgstr ""
+
+#. Above import-repository.once and import-repository.mirror.
+msgctxt "import-repository.how"
+msgid "What it should become"
+msgstr ""
+
+#. One of two choices.
+msgctxt "import-repository.once"
+msgid "A repository of its own"
+msgstr ""
+
+msgctxt "import-repository.onceHint"
+msgid "Everything is copied once. Then people can push here."
+msgstr ""
+
+#. One of two choices.
+msgctxt "import-repository.mirror"
+msgid "A mirror"
+msgstr ""
+
+msgctxt "import-repository.mirrorHint"
+msgid "It keeps following the other repository. Nobody can push here until you stop that in its settings."
+msgstr ""
+
+#. Label of a list with choices such as “Every day”.
+msgctxt "import-repository.interval"
+msgid "How often to look for something new"
+msgstr ""
+
+#. Below the choice between private and public.
+msgctxt "import-repository.visibilityHint"
+msgid "Private at first, because the server cannot know who may see the other one."
+msgstr ""
+
+#. On a button.
+msgctxt "import-repository.bring"
+msgid "Bring it here"
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-mirror-address"
+msgid "The address has to look like https://git.example.com/name/project.git or ssh://git@git.example.com/name/project.git, with at most {most} characters: only plain letters, digits and signs, and no blanks."
+msgstr ""
+
+msgctxt "errors.mirror-address-with-sign-in"
+msgid "Leave the user name and the password out of the address. They have fields of their own."
+msgstr ""
+
+msgctxt "errors.mirror-over-http"
+msgid "This server does not allow http:// for mirrors, because everybody on the way could read and change what is sent. Use https:// or ssh://. An administrator can allow it with mirrors.allow_http."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-mirror-sign-in"
+msgid "The user name, and the password or token, can have at most {most} characters each, in one line. A user name has no colon."
+msgstr ""
+
+msgctxt "errors.mirror-key-needs-ssh"
+msgid "A mirror signs in with an SSH key only if its address begins with ssh://."
+msgstr ""
+
+msgctxt "errors.mirror-password-needs-https"
+msgid "A mirror over SSH signs in with a key that the server makes for it, and with no password or token."
+msgstr ""
+
+#. {least} is a number.
+msgctxt "errors.bad-mirror-interval"
+msgid "Between two syncs there have to be at least {least} minutes and at most a year."
+msgstr ""
+
+msgctxt "errors.bad-mirror-filter"
+msgid "This is no list of branches. Write names with commas between them. * stands for anything."
+msgstr ""
+
+msgctxt "errors.mirror-host-key-changed"
+msgid "The other server has another SSH key than before. Nothing is sent or fetched until somebody confirms the new one."
+msgstr ""
+
+msgctxt "errors.mirror-host-key-outdated"
+msgid "The other server has shown yet another SSH key meanwhile. Compare the one that is here now."
+msgstr ""
+
+msgctxt "errors.mirror-off"
+msgid "This mirror is switched off. Switch it on first."
+msgstr ""
+
+msgctxt "errors.mirror-pull-only"
+msgid "This is only possible for a mirror that follows another repository."
+msgstr ""
+
+msgctxt "errors.mirror-push-only"
+msgid "This is only possible for a mirror that this repository is sent to."
+msgstr ""
+
+msgctxt "errors.not-a-mirror"
+msgid "This repository is not a mirror."
+msgstr ""
+
+msgctxt "errors.repository-is-mirror"
+msgid "This repository is a mirror: it follows one on another server, and takes no other changes. Push there, or make it an ordinary repository in its settings."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.mirrors"
+msgid "There can be at most {most} mirrors that belong to one owner or that one person set up."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.push-mirrors"
+msgid "One repository can be sent to at most {most} other servers."
 msgstr ""

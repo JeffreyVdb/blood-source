@@ -111,8 +111,16 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let layout = bs.store.Layout.new(config.data)
     // Nobody needs it for pushes and pages, so the server goes on without it. A worker then looks for work when it starts.
     let worker_settings = settings_for_worker(config)
-    match try open_worker_door(layout, config.worker_user, worker_settings) {
-        .Ok(door) => doors.push_linear(move door),
+    let account = user_of_worker(config.worker_user)
+    let pending = account is .None && config.worker_user is .Some(_)
+    let ready = false
+    let waiting: Option<str> = .None
+    match try worker_door(layout, account, worker_settings, pending) {
+        .Ok(door) => {
+            ready = !pending
+            if pending { waiting = config.worker_user.clone() }
+            doors.push_linear(move door)
+        },
         .Err(p) => {
             let reason = "${p.what} ${p.next}"
             std.Log.log(.Error, "worker", "could not make the socket for workers", [.Str("reason", reason)])
@@ -141,15 +149,18 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let signing = provide { bs.store.Database(store.handle()), bs.secrets.Vault.In(layout) } { bs.signing.own_key() }
 
     let stopper = httpd.Stopper.new()
+    let starter = if config.worker_user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter.of(config.data) }
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Engine.Signing(signing), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
         bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live,
-        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
+        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Polls.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.web.runner.Downloads.Live(limits.downloads),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
+        bs.worker.Builder.ByWorker(starter), bs.mirrors.Turns.Live(mirror_limits(config)),
     } {
+        if ready { bs.worker.Crew.allow(if account is .Some(a) { a.value } else { std.os.current_euid() ?? 0 }) }
         provide {
             bs.images.ImageProxy.Live(bs.images.Options {
                 enabled: config.markdown.image_proxy,
@@ -159,7 +170,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
                 cache_bytes: bs.images.cache_limit_for(config.cache.memory_mb * 1_048_576),
             })
         } {
-            try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, self_binary)
+            try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, waiting, self_binary)
         }
     }
     stopper.release()
@@ -205,6 +216,14 @@ priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Us
     httpd.Config {
         workers: config.http.workers, exchanges, downloads: config.http.downloads, uploads: config.large_files.uploads,
         costly, waiting, images, max_connections: connections, drain_ms: config.http.drain_seconds * 1000,
+    }
+}
+
+priv fn mirror_limits(config: bs.config.Config) -> bs.mirrors.Limits {
+    let m = config.mirrors
+    bs.mirrors.Limits {
+        allow_http: m.allow_http, most_bytes: m.max_mb * 1_000_000, keep_free: upload_limits(config).keep_free,
+        limit_ms: m.timeout_seconds * 1000, silence_ms: m.silence_seconds * 1000, per_owner: m.per_owner,
     }
 }
 
@@ -400,8 +419,12 @@ priv fn serve_all(
     limits: httpd.Config,
     config: bs.config.Config,
     worker_settings: bs.worker.Settings,
+    waiting: Option<str>,
     self_binary: Option<bs.web.SelfBinary>,
-) needs { Machine, bs.worker.Crew, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
+) needs {
+    Machine, bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared,
+    bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire,
+} fails { Problem } {
     // The clock can move back between repairing the schedules and the first turn of their thread.
     let started = (std.sys.Clock.now(), bs.db.now())
     let repaired = try {
@@ -430,7 +453,7 @@ priv fn serve_all(
     let setup = bs.web.Setup {
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
-        rules: rules_of(config),
+        rules: rules_of(config), mirrors: mirror_limits(config),
         lfs: lfs_limits(config), attachments: attachment_limits(config), releases: release_limits(config),
         self_binary: self_binary.clone(),
     }
@@ -439,16 +462,19 @@ priv fn serve_all(
     defer stop.close()
     let comparing_ends = stop.token()
     let served = scope {
+        let lookup = fork { await_worker(bs.store.Layout.new(config.data), waiting, worker_settings) }
         let link = fork {
             provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
                 bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
-                bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
+                bs.mirrors.Tickets(db, bs.store.Layout.new(config.data), mirror_limits(config)),
+                 bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
                 bs.link.serve(entry)
             }
         }
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
+        let inbox = fork { provide { bs.store.Database(db) } { bs.following.follow() } }
         let hooks = fork { follow_until_halted(db, bs.store.Layout.new(config.data), setup) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         // Reads which commits speak of which issues.
@@ -479,11 +505,13 @@ priv fn serve_all(
         while !finish.is_done() {
             if (std.sys.Signals.wait(signals, .Some(100_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { std.sys.Process.exit(130) }
         }
+        std.tasks.Task.join_ok(move lookup)
         std.tasks.Task.join_ok(move link)
         std.tasks.Task.join_ok(move house)
         std.tasks.Task.join_ok(move counter)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move merging)
+        std.tasks.Task.join_ok(move inbox)
         std.tasks.Task.join_ok(move hooks)
         std.tasks.Task.join_ok(move starting)
         std.tasks.Task.join_ok(move finding)
@@ -564,6 +592,7 @@ priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
 
 /// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
 priv bundle TaskMachine = {
+    bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.worker.Rights, std.os.Libc, bs.vcs.Sys,
     csqlite.Sys, std.sys.Clock, std.sys.Random, std.sys.Fs, std.Log, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.tasks.More,
     copenssl.Sys, bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Pace, bs.ops.Disk, bs.large.Traffic,
 }
@@ -630,10 +659,10 @@ priv fn start_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.we
     } { bs.actions.follow_events() }
 }
 
-/// Those besides the web server: for maintenance, for counting commits, for webhooks, for reading what commits speak of, for listening for
+/// Those besides the web server: for maintenance, for counting commits, for webhooks, for notifications, for reading what commits speak of, for listening for
 /// merge requests, for starting workflows, those that do tasks, and those of the sockets.
 priv fn other_threads(config: bs.config.Config) -> u64 needs { bs.tasks.More } {
-    bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 6 + bs.tasks.threads(bs.tasks.known_kinds())
+    bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 7 + bs.tasks.threads(bs.tasks.known_kinds())
         + if config.runners.discovery is .Off { 0 } else { DISCOVERY_THREADS }
 }
 
@@ -690,7 +719,16 @@ priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
 
 /// Prepares the directory for jobs, and makes the socket on which workers ask for them.
 pub fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.worker.Settings) -> bs.link.Door needs { Machine } fails { Problem } {
-    let ids = user_of_worker(user)
+    worker_door(l, user_of_worker(user), settings, false)?
+}
+
+priv fn separate(ids: Option<bs.link.UserId>) -> Option<bs.link.UserId> needs { std.os.Libc } {
+    let i = ids?
+    if i.value == 0 || i.value == (std.os.current_euid() ?? 0) { .None } else { .Some(i) }
+}
+
+priv fn worker_door(l: bs.store.Layout, found: Option<bs.link.UserId>, settings: bs.worker.Settings, pending: bool) -> bs.link.Door needs { Machine } fails { Problem } {
+    let ids = separate(found)
     let group: Option<u32> = if ids is .Some(i) { .Some(i.group) } else { .None }
     let made = try bs.worker.prepare(l, group)
     if made is .Err(e) {
@@ -704,7 +742,7 @@ pub fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.work
         }
         fail Problem { what: "Could not make ${e.path}: ${e.kind.message()}.", next: "Make ${l.work} belong to the user of the server." }
     }
-    for name in bs.worker.tidy(l) { std.Log.log(.Info, "worker", "gave up a job that this server cannot use", [.Str("job", name)]) }
+    if !pending { for name in bs.worker.tidy(l) { std.Log.log(.Info, "worker", "gave up a job that this server cannot use", [.Str("job", name)]) } }
     bs.worker.write_settings(l, settings) catch { e => fail Problem { what: "Could not write the settings of the worker: ${e.kind.message()}.", next: "Look at ${e.path}." } }
     let path = bs.link.worker_socket(l.root)
     let others: Vec<u32> = if ids is .Some(i) { [i.value] } else { [] }
@@ -720,12 +758,41 @@ pub fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.work
 priv fn user_of_worker(name: Option<str>) -> Option<bs.link.UserId> needs { bs.link.Users, std.Log, std.os.Libc } {
     let user = name?
     match try bs.link.user_ids(user) {
-        .Ok(.Some(ids)) => if ids.value == 0 || ids.value == (std.os.current_euid() ?? 0) { .None } else { .Some(ids) },
+        .Ok(.Some(ids)) => .Some(ids),
         other => {
             let reason = if other is .Err(e) { e.kind.message() } else { "there is no such user" }
             std.Log.log(.Error, "worker", "could not find the user of the worker", [.Str("user", user), .Str("reason", reason)])
             .None
         },
+    }
+}
+
+/// A name service can come up after this server. Never substitute a child for a configured service.
+priv fn await_worker(l: bs.store.Layout, user: Option<str>, settings: bs.worker.Settings) needs {
+    bs.link.Users, bs.worker.Rights, std.Log, bs.worker.Look, bs.worker.Crew, bs.vcs.Engine, bs.store.Bell,
+} {
+    let .Some(name) = user else { return }
+    let reported = false
+    while bs.worker.Crew.user() is .None && !bs.vcs.Engine.is_halted() {
+        bs.store.Bell.wait(bs.store.STOPPING, 0, 10_000)
+        if bs.vcs.Engine.is_halted() { return }
+        let .Some(ids) = bs.link.user_ids(name) ?? Option<bs.link.UserId>.None else { continue }
+        let group = if separate(.Some(ids)) is .Some(i) { Option<u32>.Some(i.group) } else { Option<u32>.None }
+        let done = try {
+            bs.worker.prepare(l, group)?
+            bs.worker.write_settings(l, settings)?
+            if group is .Some(g) { bs.worker.share_socket(bs.link.worker_socket(l.root), g)? }
+        }
+        if done is .Err(e) {
+            if !reported {
+                std.Log.log(.Error, "worker", "could not prepare the worker", [.Str("path", e.path), .Str("reason", e.kind.message())])
+                reported = true
+            }
+        } else {
+            let _ = bs.worker.tidy(l)
+            bs.worker.Crew.allow(ids.value)
+            std.Log.log(.Info, "worker", "the user of the worker is available")
+        }
     }
 }
 

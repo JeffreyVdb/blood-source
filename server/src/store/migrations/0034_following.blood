@@ -1,0 +1,336 @@
+/// Stars, subscriptions and the inbox. See docs/BACKGROUND-WORK.md.
+namespace bs.store
+
+priv const M0034: str = r#"
+INSERT INTO event_consumers (name, position, updated_at) SELECT 'following', coalesce(max(id), 0), 0 FROM events;
+
+-- Do not replay a queued event when a part comes back.
+CREATE TABLE notice_resumes (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    part TEXT NOT NULL,
+    since_event INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, part)
+) STRICT;
+CREATE TRIGGER resume_code_news AFTER UPDATE OF has_code ON repositories WHEN old.has_code = 0 AND new.has_code = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.id, 'code', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_merge_news AFTER UPDATE OF has_merge_requests ON repository_settings WHEN old.has_merge_requests = 0 AND new.has_merge_requests = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'merge', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_issue_news AFTER UPDATE OF has_issues ON repository_settings WHEN old.has_issues = 0 AND new.has_issues = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'issue', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+CREATE TRIGGER resume_release_news AFTER UPDATE OF has_releases ON repository_settings WHEN old.has_releases = 0 AND new.has_releases = 1 BEGIN
+    INSERT INTO notice_resumes (repository_id, part, since_event) SELECT new.repository_id, 'release', coalesce(max(id), 0) FROM events WHERE 1
+        ON CONFLICT (repository_id, part) DO UPDATE SET since_event = excluded.since_event;
+END;
+
+-- Keep the public count used for sorting. As for lists, a disabled person hides the agent's stars too.
+CREATE TABLE star_counts (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    total INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE stars (
+    counted INTEGER NOT NULL DEFAULT 0 CHECK (counted IN (0, 1)),
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, account_id)
+) STRICT;
+CREATE INDEX stars_by_person ON stars (account_id, repository_id);
+
+CREATE TRIGGER show_new_star AFTER INSERT ON stars WHEN EXISTS (
+    SELECT 1 FROM accounts a WHERE a.id = new.account_id AND a.id > 0 AND a.kind <> 'organisation' AND a.is_private = 0 AND a.deleted_at IS NULL AND a.disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL))) BEGIN
+    UPDATE stars SET counted = 1 WHERE repository_id = new.repository_id AND account_id = new.account_id;
+END;
+CREATE TRIGGER show_changed_stars AFTER UPDATE OF is_private, deleted_at, disabled_at, owner_id ON accounts
+WHEN old.is_private <> new.is_private OR old.deleted_at IS NOT new.deleted_at OR old.disabled_at IS NOT new.disabled_at OR old.owner_id IS NOT new.owner_id BEGIN
+    UPDATE stars SET counted = 1 - counted
+        WHERE account_id IN (SELECT new.id UNION ALL SELECT id FROM accounts WHERE owner_id = new.id)
+        AND counted <> EXISTS (SELECT 1 FROM accounts a WHERE a.id = stars.account_id AND
+        a.id > 0 AND a.kind <> 'organisation' AND a.is_private = 0 AND a.deleted_at IS NULL AND a.disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL)));
+END;
+CREATE TRIGGER count_changed_star AFTER UPDATE OF counted ON stars WHEN old.counted <> new.counted BEGIN
+    INSERT INTO star_counts (repository_id, total) VALUES (new.repository_id, new.counted - old.counted)
+        ON CONFLICT (repository_id) DO UPDATE SET total = total + excluded.total;
+END;
+CREATE TRIGGER hide_old_star AFTER DELETE ON stars WHEN old.counted = 1 BEGIN
+    UPDATE star_counts SET total = total - 1 WHERE repository_id = old.repository_id;
+END;
+
+CREATE TABLE watches (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('all', 'participating', 'none')),
+    since_event INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, account_id)
+) STRICT;
+CREATE INDEX watches_by_person ON watches (account_id, mode, repository_id);
+CREATE INDEX pending_resets ON watches (since_event) WHERE mode = 'participating';
+CREATE INDEX watching_all ON watches (repository_id, account_id) WHERE mode = 'all';
+
+CREATE TABLE subscriptions (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    issue_id INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    since_event INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (issue_id, account_id)
+) STRICT;
+CREATE INDEX subscriptions_by_repo ON subscriptions (repository_id);
+CREATE INDEX subscriptions_by_person ON subscriptions (account_id, issue_id);
+
+-- A durable position per event in progress. Another turn goes to the back of the queue.
+CREATE TABLE notice_work (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL UNIQUE,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issues (id) ON DELETE CASCADE,
+    release_id INTEGER REFERENCES releases (id) ON DELETE CASCADE,
+    actor INTEGER NOT NULL,
+    happened_at INTEGER NOT NULL,
+    sender INTEGER NOT NULL,
+    active INTEGER NOT NULL,
+    after_account INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    CHECK ((issue_id IS NULL) <> (release_id IS NULL))
+) STRICT;
+
+CREATE INDEX ready_notices ON notice_work (id) WHERE active = 1 AND attempts < 4;
+CREATE INDEX notices_per_repo ON notice_work (repository_id, event_id);
+CREATE INDEX ready_repo ON notice_work (repository_id) WHERE active = 1 AND attempts < 4;
+CREATE INDEX ready_sender ON notice_work (sender) WHERE active = 1 AND attempts < 4;
+CREATE INDEX queued_notices ON notice_work (event_id) WHERE active = 0;
+CREATE INDEX work_by_issue ON notice_work (issue_id);
+CREATE INDEX work_by_release ON notice_work (release_id);
+
+CREATE TABLE notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issues (id) ON DELETE CASCADE,
+    release_id INTEGER REFERENCES releases (id) ON DELETE CASCADE,
+    event_id INTEGER NOT NULL,
+    delivered_at INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 1 CHECK (unread IN (0, 1)),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    CHECK ((issue_id IS NULL) <> (release_id IS NULL)),
+    UNIQUE (account_id, issue_id), UNIQUE (account_id, release_id)
+) STRICT;
+CREATE INDEX notices_in_order ON notifications (account_id, updated_at DESC, id DESC);
+CREATE INDEX notices_unread ON notifications (account_id, unread);
+CREATE INDEX notices_in_repository ON notifications (repository_id, account_id);
+CREATE INDEX notices_on_issue ON notifications (issue_id) WHERE issue_id IS NOT NULL;
+CREATE INDEX notices_on_release ON notifications (release_id) WHERE release_id IS NOT NULL;
+CREATE INDEX notices_expire ON notifications (unread, updated_at) WHERE pinned = 0;
+
+-- Enforce the last place in a batch as well. A newer event can still refresh an existing entry.
+CREATE TRIGGER room_for_notification BEFORE INSERT ON notifications
+WHEN ((SELECT notifications FROM following_size WHERE id = 1) >= 10000000 OR
+    (SELECT notifications FROM following_totals WHERE account_id = new.account_id) >= 10000)
+    AND NOT EXISTS (SELECT 1 FROM notifications WHERE account_id = new.account_id AND issue_id = new.issue_id)
+    AND NOT EXISTS (SELECT 1 FROM notifications WHERE account_id = new.account_id AND release_id = new.release_id)
+BEGIN
+    SELECT raise(IGNORE);
+END;
+
+-- One row per sender. The budget counts work, including names that lead nowhere.
+CREATE TABLE mention_budget (
+    actor INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    hour INTEGER NOT NULL,
+    used INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE job_mention_budget (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    hour INTEGER NOT NULL,
+    used INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE following_size (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    stars INTEGER NOT NULL DEFAULT 0,
+    watches INTEGER NOT NULL DEFAULT 0,
+    subscriptions INTEGER NOT NULL DEFAULT 0,
+    notifications INTEGER NOT NULL DEFAULT 0,
+    generation INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO following_size (id) VALUES (1);
+
+CREATE TABLE following_totals (
+    change_hour INTEGER NOT NULL DEFAULT 0,
+    changes INTEGER NOT NULL DEFAULT 0,
+    account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    stars INTEGER NOT NULL DEFAULT 0,
+    watches INTEGER NOT NULL DEFAULT 0,
+    subscriptions INTEGER NOT NULL DEFAULT 0,
+    notifications INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TRIGGER count_new_stars AFTER INSERT ON stars BEGIN
+    INSERT INTO following_totals (account_id, stars) VALUES (new.account_id, 1)
+        ON CONFLICT (account_id) DO UPDATE SET stars = stars + 1;
+    UPDATE following_size SET stars = stars + 1 WHERE id = 1;
+END;
+CREATE TRIGGER count_old_stars AFTER DELETE ON stars BEGIN
+    UPDATE following_totals SET stars = stars - 1 WHERE account_id = old.account_id;
+    UPDATE following_size SET stars = stars - 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER count_changed_watches AFTER UPDATE OF mode ON watches WHEN (old.mode = 'all') <> (new.mode = 'all') BEGIN
+    INSERT INTO following_totals (account_id, watches) VALUES (new.account_id, (new.mode = 'all') - (old.mode = 'all'))
+        ON CONFLICT (account_id) DO UPDATE SET watches = watches + excluded.watches;
+    UPDATE following_size SET watches = watches + (new.mode = 'all') - (old.mode = 'all') WHERE id = 1;
+END;
+CREATE TRIGGER count_new_watches AFTER INSERT ON watches WHEN new.mode = 'all' BEGIN
+    INSERT INTO following_totals (account_id, watches) VALUES (new.account_id, 1)
+        ON CONFLICT (account_id) DO UPDATE SET watches = watches + 1;
+    UPDATE following_size SET watches = watches + 1 WHERE id = 1;
+END;
+CREATE TRIGGER count_old_watches AFTER DELETE ON watches WHEN old.mode = 'all' BEGIN
+    UPDATE following_totals SET watches = watches - 1 WHERE account_id = old.account_id;
+    UPDATE following_size SET watches = watches - 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER count_changed_subscriptions AFTER UPDATE OF reason ON subscriptions WHEN (old.reason <> 'ignored') <> (new.reason <> 'ignored') BEGIN
+    INSERT INTO following_totals (account_id, subscriptions) VALUES (new.account_id, (new.reason <> 'ignored') - (old.reason <> 'ignored'))
+        ON CONFLICT (account_id) DO UPDATE SET subscriptions = subscriptions + excluded.subscriptions;
+    UPDATE following_size SET subscriptions = subscriptions + (new.reason <> 'ignored') - (old.reason <> 'ignored') WHERE id = 1;
+END;
+CREATE TRIGGER count_new_subscriptions AFTER INSERT ON subscriptions WHEN new.reason <> 'ignored' BEGIN
+    INSERT INTO following_totals (account_id, subscriptions) VALUES (new.account_id, 1)
+        ON CONFLICT (account_id) DO UPDATE SET subscriptions = subscriptions + 1;
+    UPDATE following_size SET subscriptions = subscriptions + 1 WHERE id = 1;
+END;
+CREATE TRIGGER count_old_subscriptions AFTER DELETE ON subscriptions WHEN old.reason <> 'ignored' BEGIN
+    UPDATE following_totals SET subscriptions = subscriptions - 1 WHERE account_id = old.account_id;
+    UPDATE following_size SET subscriptions = subscriptions - 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER count_new_notifications AFTER INSERT ON notifications BEGIN
+    INSERT INTO following_totals (account_id, notifications) VALUES (new.account_id, 1)
+        ON CONFLICT (account_id) DO UPDATE SET notifications = notifications + 1;
+    UPDATE following_size SET notifications = notifications + 1 WHERE id = 1;
+END;
+CREATE TRIGGER count_old_notifications AFTER DELETE ON notifications BEGIN
+    UPDATE following_totals SET notifications = notifications - 1 WHERE account_id = old.account_id;
+    UPDATE following_size SET notifications = notifications - 1 WHERE id = 1;
+END;
+
+-- Invalidate conditional requests in the same commit, including changes to visibility.
+-- This number stays on the server. Only a digest of a visible answer goes to a client.
+CREATE TRIGGER poll_notifications_insert AFTER INSERT ON notifications BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_notifications_update AFTER UPDATE ON notifications BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_notifications_delete AFTER DELETE ON notifications BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_collaborators_insert AFTER INSERT ON collaborators BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_collaborators_update AFTER UPDATE ON collaborators BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_collaborators_delete AFTER DELETE ON collaborators BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_organisation_members_insert AFTER INSERT ON organisation_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_organisation_members_update AFTER UPDATE ON organisation_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_organisation_members_delete AFTER DELETE ON organisation_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_teams_insert AFTER INSERT ON teams BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_teams_update AFTER UPDATE ON teams BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_teams_delete AFTER DELETE ON teams BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_members_insert AFTER INSERT ON team_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_members_update AFTER UPDATE ON team_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_members_delete AFTER DELETE ON team_members BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_repositories_insert AFTER INSERT ON team_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_repositories_update AFTER UPDATE ON team_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_team_repositories_delete AFTER DELETE ON team_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_token_repositories_insert AFTER INSERT ON token_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_token_repositories_update AFTER UPDATE ON token_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_token_repositories_delete AFTER DELETE ON token_repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_repository_settings_insert AFTER INSERT ON repository_settings BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_repository_settings_update AFTER UPDATE ON repository_settings BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_repository_settings_delete AFTER DELETE ON repository_settings BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_accounts_update AFTER UPDATE ON accounts BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_repositories_update AFTER UPDATE ON repositories BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_issues_update AFTER UPDATE ON issues BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_releases_update AFTER UPDATE ON releases BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_timeline_insert AFTER INSERT ON timeline BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_timeline_update AFTER UPDATE ON timeline BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_timeline_delete AFTER DELETE ON timeline BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_merge_requests_insert AFTER INSERT ON merge_requests BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_merge_requests_update AFTER UPDATE ON merge_requests BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+CREATE TRIGGER poll_merge_requests_delete AFTER DELETE ON merge_requests BEGIN
+    UPDATE following_size SET generation = generation + 1 WHERE id = 1;
+END;
+"#

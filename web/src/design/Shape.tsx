@@ -5,7 +5,7 @@ import { Page } from '../app/Page';
 /** Page after page of the same length looks odd. These are the lengths of the lines, in turn. */
 const LENGTHS = ['long', 'short', 'middle', 'long', 'middle'];
 
-function Lines(props: { count: number; class?: string }) {
+export function Lines(props: { count: number; class?: string }) {
   return (
     <div class={['shape', props.class]} aria-hidden="true">
       <Repeat count={props.count}>{(at) => <span class={LENGTHS[at % LENGTHS.length]} />}</Repeat>

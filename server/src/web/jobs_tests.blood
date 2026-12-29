@@ -13,6 +13,9 @@ priv fn worker(t: Town, name: str, may_write: bool, permissions: str) -> Who nee
 /// Where the account of jobs differs from a writer, although both may read or ask: what a job gets.
 priv fn differs() -> Vec<(str, u16)> {
     [
+        ("GET /notifications", 403), ("PUT /notifications", 403),
+        ("GET /subscription", 403), ("PUT /subscription", 403), ("DELETE /subscription", 403),
+        ("GET /following", 403), ("PUT /following", 403), ("GET /issues/{index}/subscriptions/check", 403),
         // Whatever lets a run have more, or takes away what it did, is for people.
         ("DELETE /actions/runs/{run}", 403),
         ("POST /actions/runs/{run}/approve", 403),

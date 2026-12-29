@@ -55,17 +55,13 @@ priv fn token_of(who: bs.access.Subject, id: i64, scope: str) -> Who needs { bs.
     Who { header: "Authorization", value: "token ${made.secret}" }
 }
 
-priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
-} fails { http.RouteConflict } {
+priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Reply needs { WebAround } fails { http.RouteConflict } {
     let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
     ask_in(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }, t.db, t.data)?
 }
 
 /// Sends a request and fails with everything about it unless the status is `want`. Answers the body.
-priv fn expect(t: Town, who: Who, method: str, path: str, body: str, want: u16) -> str needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
-} fails { http.RouteConflict } {
+priv fn expect(t: Town, who: Who, method: str, path: str, body: str, want: u16) -> str needs { WebAround, std.test.Asserts } fails { http.RouteConflict } {
     let r = send(t, who, method, path, body)?
     if r.status != want { std.test.fail_msg("$method $path is ${r.status}, not $want: ${r.text()}") }
     r.text().clone()
@@ -95,6 +91,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/users/search", 200, 200),
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
+        ("POST /api/v1/repos/migrate", 401, 422),
         ("GET /api/v1/repos/search", 200, 200),
         ("GET /api/v1/topics/search", 200, 200),
         ("GET /api/v1/repos/issues/search", 200, 200),
@@ -133,10 +130,23 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Bob is no agent of hers.
         ("GET /api/blood-source/v1/page/user/settings/agents/{username}", 401, 404),
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
+        ("GET /api/blood-source/v1/page/repo/migrate", 401, 200),
         ("GET /api/blood-source/v1/page/org/create", 401, 200),
 
         // Gitea's projects of organisations and accounts. There are none.
         ("GET /api/v1/orgs/{org}/projects", 404, 404),
+        ("GET /api/v1/notifications", 401, 200),
+        ("PUT /api/v1/notifications", 401, 205),
+        ("GET /api/v1/notifications/new", 401, 200),
+        ("GET /api/v1/notifications/threads/{id}", 401, 404),
+        ("PATCH /api/v1/notifications/threads/{id}", 401, 404),
+        ("GET /api/v1/user/starred", 401, 200),
+        ("GET /api/v1/user/subscriptions", 401, 200),
+        ("GET /api/v1/users/{username}/starred", 200, 200),
+        ("GET /api/v1/users/{username}/subscriptions", 200, 200),
+        ("GET /api/v1/user/starred/{owner}/{repo}", 404, 404),
+        ("PUT /api/v1/user/starred/{owner}/{repo}", 404, 404),
+        ("DELETE /api/v1/user/starred/{owner}/{repo}", 404, 404),
         ("GET /api/v1/user/projects", 401, 200),
         ("GET /api/v1/user/times", 401, 200),
         ("GET /api/v1/user/stopwatches", 401, 200),

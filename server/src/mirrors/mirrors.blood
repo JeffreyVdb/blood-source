@@ -1,0 +1,249 @@
+/// Mirrors: a repository that follows one on another server, or another server that gets what happens here.
+/// docs/MIRRORS.md says how they behave.
+///
+/// A row in `mirrors` says what to do. A task for its number does it, see [[sync]]: it makes a job for a worker, which
+/// talks to the other side, and brings in what came of it. Nobody asks the other side while somebody waits for an answer
+/// of this server, so that setting one up tells nothing about what is there.
+namespace bs.mirrors
+
+/// The two directions, as in the database.
+pub const PULL: str = bs.worker.PULL
+pub const PUSH: str = bs.worker.PUSH
+
+/// A mirror. What is secret in it is never read out again, only that it is there.
+@derive(sql.Row, Eq, Show)
+pub struct Mirror {
+    pub id: i64,
+    pub repository_id: i64,
+    /// [[PULL]] or [[PUSH]].
+    pub direction: str,
+    /// What the API calls it.
+    pub name: str,
+    pub address: str,
+    /// Whom to sign in as. Empty for nobody.
+    pub login: str,
+    pub has_secret: bool,
+    /// For SSH: the key that the other side has to let in, as in a `.pub` file.
+    pub public_key: str,
+    pub branch_filter: str,
+    pub prune: bool,
+    pub on_push: bool,
+    pub is_once: bool,
+    /// 0 for never by itself.
+    pub interval_ms: i64,
+    /// The key of the other host as `kind base64`, and another one that it showed later. Empty if there is none.
+    pub host_key: str,
+    pub offered_key: str,
+    pub is_active: bool,
+    /// Why the server switched it off: `maker`. `None` if it is on, or if somebody switched it off.
+    pub off_because: Option<str>,
+    /// The name of the account that answers for it.
+    pub maker: Option<str>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub tried_at: Option<i64>,
+    pub synced_at: Option<i64>,
+    pub next_at: Option<i64>,
+    pub failures: i64,
+    pub last_error: str,
+    /// `running`, `waiting`, or nothing.
+    pub state: str,
+}
+
+/// What somebody wants a mirror to be. `None` stays as it is, or is the usual for a new one.
+@derive(Eq)
+pub struct Wish {
+    pub address: Option<str> = .None,
+    pub login: Option<str> = .None,
+    /// A password or a token. Empty takes it away. If only the address changes, it is taken away too: what was meant for
+    /// one server is not for another.
+    pub secret: Option<str> = .None,
+    /// Whether to sign in with an SSH key. It only says what the address says too.
+    pub with_key: Option<bool> = .None,
+    pub branch_filter: Option<str> = .None,
+    pub prune: Option<bool> = .None,
+    pub on_push: Option<bool> = .None,
+    pub interval_ms: Option<i64> = .None,
+    pub is_active: Option<bool> = .None,
+}
+
+/// What the settings of the server say about mirrors.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub allow_http: bool = false,
+    /// How much may arrive at once, and how much has to stay free on the disk.
+    pub most_bytes: u64 = 5_000_000_000,
+    pub keep_free: u64 = 1_000_000_000,
+    pub limit_ms: u64 = 7_200_000,
+    pub silence_ms: u64 = 300_000,
+    /// How many mirrors one owner of repositories can have, and how many one person can set up.
+    pub per_owner: u64 = 100,
+}
+
+/// How many other servers one repository can be pushed to.
+pub const MOST_PUSH: u64 = 10
+pub const MOST_ADDRESS: u64 = 2048
+pub const MOST_SIGN_IN: u64 = 1000
+pub const LEAST_INTERVAL_MS: i64 = 10 * bs.db.MINUTE
+pub const MOST_INTERVAL_MS: i64 = 366 * bs.db.DAY
+pub const USUAL_INTERVAL_MS: i64 = 480 * bs.db.MINUTE
+
+/// Why nothing was made.
+@derive(Eq, Show)
+pub enum NotImported {
+    Mirror(bs.work.Failure),
+    Repository(bs.repositories.Failure),
+}
+
+pub service Mirrors {
+    /// Seals a sign-in for the transaction that changes the other settings of this repository.
+    fn prepare(who: bs.access.Subject, repository: i64, w: Wish) -> Patch fails { bs.work.Failure };
+    /// The one that the repository follows first, then those it is pushed to, the oldest first. For administrators of
+    /// the repository, also while it is archived.
+    fn list(who: bs.access.Subject, repository: i64) -> Vec<Mirror> fails { bs.work.Failure };
+    /// Makes a repository that follows another one, or only begins with what that has.
+    fn import(who: bs.access.Subject, new: bs.repositories.New, wish: Wish, is_once: bool) -> bs.repositories.Repository fails { NotImported };
+    /// Adds a server to push to.
+    fn add(who: bs.access.Subject, repository: i64, wish: Wish) -> Mirror fails { bs.work.Failure };
+    fn change(who: bs.access.Subject, repository: i64, id: i64, wish: Wish) -> Mirror fails { bs.work.Failure };
+    /// The one that a repository follows is taken away too, and then it is one like any other.
+    fn remove(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
+    /// Asks for one sync now.
+    fn sync(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
+    /// Says that the other host may have the key which it showed last, as `kind base64`.
+    fn confirm(who: bs.access.Subject, repository: i64, id: i64, key: str) -> Mirror fails { bs.work.Failure };
+    /// Of the key of a host, as `ssh-keygen -l` shows it. Empty for one that makes no sense.
+    fn fingerprint(key: str) -> str;
+}
+
+pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage, bs.repositories.Locks } {
+    fn prepare(who: bs.access.Subject, repository: i64, w: Wish) -> Patch fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        let found = bs.work.first<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.repository_id = $repository AND direction = 'pull'")?
+        let before = found ?? fail bs.work.Failure.Bad(.NotMirror)
+        check_wish(w)?
+        let _ = place_for(true, before.address, w)?
+        let secret = if w.secret is .Some(text) { sealed(text, secret_of(before.id))? } else { Option<str>.None }
+        Patch { id: before.id, revision: before.updated_at, interval_ms: w.interval_ms, prune: w.prune, login: w.login.clone(), change_secret: w.secret is .Some(_), secret }
+    }
+    fn list(who: bs.access.Subject, repository: i64) -> Vec<Mirror> fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        bs.work.all<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.repository_id = $repository ORDER BY m.direction, m.id")?
+    }
+    fn import(who: bs.access.Subject, new: bs.repositories.New, wish: Wish, is_once: bool) -> bs.repositories.Repository fails { NotImported } {
+        make_import(limits, who, new, wish, is_once)?
+    }
+    fn add(who: bs.access.Subject, repository: i64, wish: Wish) -> Mirror fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { add_push(limits, who, repository, wish)? } })?
+    }
+    fn change(who: bs.access.Subject, repository: i64, id: i64, wish: Wish) -> Mirror fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(limits, who, repository, id, wish)? } })?
+    }
+    fn remove(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = administer(who, repository)?
+            if bs.work.run(sql"DELETE FROM mirrors WHERE id = $id AND repository_id = $repository")? == 0 { fail bs.work.Failure.NotFound }
+            tell_change(repository, id, who.account_id())?
+        } })?
+    }
+    fn sync(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = administer(who, repository)?
+            let m = find(repository, id)?
+            if limits.per_owner == 0 || !m.is_active { fail bs.work.Failure.Conflict(.MirrorOff) }
+            if m.offered_key != "" { fail bs.work.Failure.Conflict(.MirrorHostKey) }
+            ask(id, bs.db.now())?
+        } })?
+    }
+    fn confirm(who: bs.access.Subject, repository: i64, id: i64, key: str) -> Mirror fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = administer(who, repository)?
+            let m = find(repository, id)?
+            if m.offered_key == "" || m.offered_key != key { fail bs.work.Failure.Conflict(.MirrorHostKeyOther) }
+            let now = bs.db.now()
+            let _ = bs.work.run(sql"UPDATE mirrors SET host_key = offered_key, offered_key = '', failures = 0, last_error = '', updated_at = max($now, updated_at + 1) WHERE id = $id")?
+            if m.is_active { ask(id, now)? }
+            tell_change(repository, id, who.account_id())?
+            find(repository, id)?
+        } })?
+    }
+    fn fingerprint(key: str) -> str {
+        let read: Option<bs.keys.PublicKey> = try bs.keys.parse(key)
+        if read is .Some(k) { bs.keys.fingerprint(k) } else { "" }
+    }
+}
+
+/// What does the work, for `bs.tasks`. The subject is the number of the mirror.
+pub const SYNC: str = "mirror.sync"
+/// Asks for those that are due.
+pub const SWEEP: str = "mirror.sweep"
+
+priv fn ask(id: i64, at: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { bs.tasks.add(SYNC, "$id", at) catch { e => fail bs.work.Failure.Database(e) } }
+
+/// Changing code invalidates work already out, even after a quick switch back on.
+/// Keep a request that was waiting or running, including a one-time import.
+pub fn switch_code(repository: i64, enabled: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    if !enabled {
+        let _ = bs.work.run(sql"UPDATE mirrors SET updated_at = max($now, updated_at + 1),
+            next_at = CASE WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(mirrors.id AS TEXT)
+                AND t.state IN ('running', 'waiting')) THEN $now ELSE next_at END WHERE repository_id = $repository")?
+        return
+    }
+    for id in bs.work.ids(sql"SELECT id FROM mirrors WHERE repository_id = $repository AND is_active = 1 AND offered_key = '' AND next_at <= $now")? {
+        ask(id, now)?
+    }
+}
+
+priv fn administer(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    bs.work.allowed(who, repository, .AdminRepository)?
+}
+
+priv fn require_seeing(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = administer(who, repository) catch {
+        bs.work.Failure.Refused(.Archived) => return,
+        e => fail e,
+    }
+}
+
+priv fn columns() -> sql.Query {
+    sql"m.id, m.repository_id, m.direction, m.name, m.address, m.login, m.secret IS NOT NULL AS has_secret, m.public_key, m.branch_filter, m.prune, m.on_push,
+        m.is_once, m.interval_ms, m.host_key, m.offered_key, m.is_active, m.off_because,
+        (SELECT a.name FROM accounts a WHERE a.id = m.created_by AND a.deleted_at IS NULL) AS maker, m.created_at, m.updated_at, m.tried_at, m.synced_at,
+        m.next_at, m.failures, m.last_error,
+        COALESCE((SELECT t.state FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(m.id AS TEXT) AND t.state <> 'failed'), '') AS state"
+}
+
+priv fn find(repository: i64, id: i64) -> Mirror needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.id = $id AND m.repository_id = $repository")?
+    match move found { .Some(m) => m, .None => fail bs.work.Failure.NotFound }
+}
+
+@derive(Copy, std.Json)
+priv struct Told { mirror: i64 }
+
+/// Writes down that a mirror was set up, changed or taken away.
+priv fn tell_change(repository: i64, id: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell("mirror.changed", repository, by, std.json.encode(Told { mirror: id }))?
+}
+
+/// After a push to the repository, in the transaction that records it: asks for the mirrors that want to hear at once.
+/// One that does not work waits for its next try.
+pub fn on_pushed(repository: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    for m in sql"SELECT id, failures, tried_at, next_at FROM mirrors WHERE repository_id = $repository AND direction = 'push' AND on_push = 1
+        AND is_active = 1 AND offered_key = ''
+        AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1)".query_as<Eager>()?
+    {
+        let from = if m.failures > 0 { m.next_at ?? now } else { (m.tried_at ?? 0) + GAP_MS }
+        // The clock can have gone back.
+        bs.tasks.add(SYNC, "${m.id}", std.num.clamp<i64>(from, now, now + bs.db.DAY))?
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Eager { id: i64, failures: i64, tried_at: Option<i64>, next_at: Option<i64> }
+
+/// Many pushes one after the other become one sync.
+priv const GAP_MS: i64 = 10_000

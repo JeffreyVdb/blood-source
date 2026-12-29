@@ -35,18 +35,11 @@ esac
 
 use_blood
 write_build_info
-sysroot=$("$root/scripts/sysroot" "$target")
-
-mkdir -p "$build_dir/cc/$target" "$build_dir/db" "$out_dir"
-cat > "$build_dir/cc/$target/clang.$$" <<END
-#!/bin/sh
-exec "$(command -v clang)" --sysroot="$sysroot" "\$@"
-END
-chmod +x "$build_dir/cc/$target/clang.$$"
-mv "$build_dir/cc/$target/clang.$$" "$build_dir/cc/$target/clang"
+cc=$(prepare_cc "$target")
+mkdir -p "$build_dir/db" "$out_dir"
 
 unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELOCS
-export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
+export BLOOD_NO_RELR=1 BLOOD_CC="$cc" BLOOD_CPU=$cpu
 cd "$root"
 # The store of scripts/build: most of it is the server, which is not compiled again after a release build.
 out=$out_dir/test_programs

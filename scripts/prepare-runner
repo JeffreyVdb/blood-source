@@ -3,14 +3,27 @@
 set -euo pipefail
 # Neither the installed runner nor a nested runner with its own limits can run in a job.
 if [ "${BLOOD_SOURCE_CI_IMAGE:-}" = 1 ] && [ "${GITHUB_SERVER_URL:-}" != https://github.com ]; then exit 0; fi
-cd "$(dirname "$0")/.."
-mkdir -p build
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+cd "$root"
+mkdir -p "$build_dir"
 if [ "${1:-}" = --machine ]; then
-    if [ ! -f build/runner-alpine.tar ]; then
-        image=docker.io/library/alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-        scripts/pull-test-image "$image"
-        podman save --output build/runner-alpine.tmp "$image"
-        mv build/runner-alpine.tmp build/runner-alpine.tar
+    if [ ! -f "$build_dir/runner-alpine.tar" ]; then
+        digest=49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+        image=docker.io/library/alpine@sha256:$digest
+        cached=$cache_dir/runner-alpine-$digest.tar
+        mkdir -p "$cache_dir"
+        if [ ! -f "$cached" ]; then
+            (
+                flock 9
+                if [ ! -f "$cached" ]; then
+                    scripts/pull-test-image "$image"
+                    podman save --output "$cached.$$" "$image"
+                    mv "$cached.$$" "$cached"
+                fi
+            ) 9>"$cache_dir/runner-alpine.lock"
+        fi
+        # Hardlink (not symlink) so tar streams into the guest VM carry the archive bytes.
+        ln -f "$cached" "$build_dir/runner-alpine.tar" 2>/dev/null || cp "$cached" "$build_dir/runner-alpine.tar"
     fi
 else
     RUNNER_TEST_STORE="$PWD/build/runner-store" python3 tests/runner/run.py --prepare

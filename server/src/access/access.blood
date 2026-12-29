@@ -102,6 +102,7 @@ pub struct Ties {
 @derive(Copy, Eq, Show)
 pub struct Repository {
     pub is_private: bool,
+    pub is_mirror: bool = false,
     pub is_archived: bool = false,
     pub is_deleted: bool = false,
     /// Of the subject itself.
@@ -153,6 +154,8 @@ pub enum Action {
     ReadRepository,
     /// Push, and change branches, tags and files.
     WriteRepository,
+    /// Moving branches and tags. A pull mirror accepts those changes only through its sync.
+    ChangeRefs,
     /// See releases that are not published yet. For those who may write, also while the repository is archived.
     ReadDrafts,
     /// Settings, collaborators.
@@ -233,6 +236,7 @@ pub enum Reason {
     InPerson,
     /// The repository is archived.
     Archived,
+    Mirror,
 }
 
 pub fn Reason.code(r: Reason) -> bs.errors.Code {
@@ -242,6 +246,7 @@ pub fn Reason.code(r: Reason) -> bs.errors.Code {
         .TokenScope { needs } => .TokenScope { needs },
         .InPerson => .InPerson,
         .Archived => .Archived,
+        .Mirror => .IsMirror,
     }
 }
 
@@ -309,7 +314,7 @@ priv fn whole_from(t: Ties) -> Permission {
 priv fn on_wiki(who: Subject, action: Action, r: Repository) -> Verdict {
     match action {
         .ReadRepository | .ReadWiki => on_repository(who, .ReadWiki, r),
-        .WriteRepository | .WriteWiki => on_repository(who, .WriteWiki, r),
+        .ChangeRefs | .WriteRepository | .WriteWiki => on_repository(who, .WriteWiki, r),
         _ => .Hide,
     }
 }
@@ -326,7 +331,7 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     if !may_see(who, r) { return .Hide }
     // For Git only. What else there is needs somebody who answers for it.
-    if who is .DeployKey { .. } && action != .SeeRepository && action != .ReadRepository && action != .WriteRepository { return .Refuse(.InPerson) }
+    if who is .DeployKey { .. } && action != .SeeRepository && action != .ReadRepository && action != .WriteRepository && action != .ChangeRefs { return .Refuse(.InPerson) }
     let may = if need_of(action, r.about) is .Some((part, needs)) {
         let level = right_for(who, r, part)
         // A part that somebody may not read is not there for them.
@@ -353,6 +358,7 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     let scoped = with_scope(who, area, !reads)
     if scoped != .Allow { return scoped }
+    if action == .ChangeRefs && r.is_mirror { return .Refuse(.Mirror) }
     if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository && action != .ReadDrafts { return .Refuse(.Archived) }
     .Allow
 }
@@ -443,6 +449,15 @@ priv fn is_job(who: Subject) -> bool { who is .Known { credential: .Job { .. }, 
 priv fn in_person(who: Subject) -> bool { who is .Known { credential: .Person, .. } }
 
 /// Allows what the credential allows, once the account may.
+/// A personal preference or inbox belongs to the account that signed in. Jobs have neither.
+pub fn personal(who: Subject, area: Area, write: bool) -> Verdict {
+    match who {
+        .Stranger => .Refuse(.SignIn),
+        .Known { credential: .Person, .. } | .Known { credential: .Token { .. }, .. } => with_scope(who, area, write),
+        _ => .Refuse(.Permission),
+    }
+}
+
 priv fn with_scope(who: Subject, area: Area, write: bool) -> Verdict {
     match who {
         .Stranger => .Allow,

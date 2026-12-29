@@ -21,6 +21,7 @@ layer Trial: Trade {
         if job.asked == "stop" { fail bs.vcs.Error.Halted }
         "did ${job.asked}"
     }
+    fn pause_after(tries: u64) -> i64 { default_pause(tries) }
 }
 
 priv fn about(mark: str) -> About { About { kind: "trial", repository: 7, storage_key: KEY.clone(), limit_s: 60, mark: mark.clone() } }
@@ -170,6 +171,11 @@ test "what a worker leaves is read as from a stranger" {
         std.sys.Fs.remove(done)?
         std.sys.Fs.symlink("$elsewhere/done", done)?
         assert read_outcome(l, name) is .None && !has_outcome(l, name)
+        std.sys.Fs.symlink("$elsewhere/done", "$place/begun")?
+        std.sys.Fs.symlink("$elsewhere/done", "$place/done.new")?
+        assert (try note_try(place)).is_err() && (try undo_try(place, 0)).is_err()
+        write_outcome(place, failed("new", false))?
+        assert std.sys.Fs.read_text("$elsewhere/done")? == std.json.encode(failed("x", false))
         std.sys.Fs.remove(done)?
         std.sys.Fs.make_dir_all(done)?
         assert read_outcome(l, name) is .None && !has_outcome(l, name)
@@ -227,8 +233,12 @@ test "a worker of another user reads a repository only while there is a job abou
         std.sys.Fs.make_dir_all(place_of(l, one))?
         discard(l, one)
         assert mode_of(dir)? & 40 == 40 && std.sys.Fs.exists(place_of(l, one))?
+        let third = make(l, About { storage_key: OTHER_KEY.clone(), ..about("c3") }, { _ => .Ok("") })?
         discard(l, two)
-        assert mode_of(dir)? == 448
+        assert mode_of(dir)? == 448 && mode_of("$dir/refs/heads")? == 448 && mode_of("$dir/HEAD")? == 384
+        assert mode_of("${l.repositories}/01")? == 448 && mode_of(l.repositories)? == 456
+        discard(l, third.name)
+        assert mode_of("${l.repositories}/fe")? == 448 && mode_of(l.repositories)? == 448
         // The next server finds one that was left open.
         set_mode(other, 493)?
         let _ = tidy(l)
@@ -255,7 +265,7 @@ test "a worker that never comes to an end keeps the server waiting for a while o
         defer std.sys.Fs.close_quiet(move claim)
         std.sys.Fs.lock(claim, .ExclusiveNonBlocking)?
         provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), Crew.Live, Silent, Builder.ByWorker(Starter { args: [] }) } {
-            let said = Builder.finish(l, job.name)
+            let said = finish(l, job.name)
             assert said is .Nobody { reason } && reason.contains("did not come to an end")
         }
     }

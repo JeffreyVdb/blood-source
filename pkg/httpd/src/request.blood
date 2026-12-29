@@ -76,6 +76,13 @@ pub fn Request.while_stopping(move r: Request) -> Request {
     r
 }
 
+/// Compiles `Site`'s routes once so a test can reuse the router across many requests.
+pub fn compile_routes() -> http.Router needs { Site } fails { http.RouteConflict } {
+    let builder = http.RouterBuilder.new()
+    Site.routes(mut builder)?
+    builder.compile()?
+}
+
 /// Runs the request and returns the first reply.
 pub fn Request.send(r: Request, config: Config = Config {}) -> Reply needs { Site, Io } fails { http.RouteConflict } {
     let all = r.send_all(config)?
@@ -85,9 +92,18 @@ pub fn Request.send(r: Request, config: Config = Config {}) -> Reply needs { Sit
 
 /// Runs everything in the request and returns all replies.
 pub fn Request.send_all(r: Request, config: Config = Config {}) -> Vec<Reply> needs { Site, Io } fails { http.RouteConflict } {
-    let builder = http.RouterBuilder.new()
-    Site.routes(mut builder)?
-    let router = builder.compile()?
+    r.send_all_with(compile_routes()?, config)
+}
+
+/// Runs the request against a precompiled router and returns the first reply.
+pub fn Request.send_with(r: Request, router: http.Router, config: Config = Config {}) -> Reply needs { Site, Io } {
+    let all = r.send_all_with(router, config)
+    for reply in move all { return reply }
+    no_reply()
+}
+
+/// Runs everything in the request against a precompiled router and returns all replies.
+pub fn Request.send_all_with(r: Request, router: http.Router, config: Config = Config {}) -> Vec<Reply> needs { Site, Io } {
     let (out, _) = play(r, router, config)
     read_replies(out, r.method == "HEAD")
 }

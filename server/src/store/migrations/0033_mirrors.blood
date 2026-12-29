@@ -1,0 +1,67 @@
+/// Mirrors: repositories that follow one on another server, and other servers that get what happens here.
+/// docs/MIRRORS.md says how they behave.
+namespace bs.store
+
+priv const M0033: str = r#"
+CREATE TABLE mirrors (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    -- 'pull': the repository here follows the other one. 'push': the other way round.
+    direction      TEXT    NOT NULL CHECK (direction IN ('pull', 'push')),
+    -- For the API: 'origin', or 'remote_mirror_' and some random letters.
+    name           TEXT    NOT NULL,
+    -- Without anybody's name or password.
+    address        TEXT    NOT NULL,
+    login          TEXT    NOT NULL DEFAULT '',
+    -- A password or token, and the key for SSH. Encrypted with the key in <data>/secret-key.
+    secret         BLOB,
+    private_key    BLOB,
+    -- What the other side has to let in, as in a .pub file.
+    public_key     TEXT    NOT NULL DEFAULT '',
+    -- Patterns with commas between them. Empty: everything.
+    branch_filter  TEXT    NOT NULL DEFAULT '',
+    -- Whether what the other repository deleted goes here too.
+    prune          INTEGER NOT NULL DEFAULT 1 CHECK (prune IN (0, 1)),
+    on_push        INTEGER NOT NULL DEFAULT 0 CHECK (on_push IN (0, 1)),
+    -- Fetches once, and then the repository is one like any other.
+    is_once        INTEGER NOT NULL DEFAULT 0 CHECK (is_once IN (0, 1)),
+    -- 0: never by itself.
+    interval_ms    INTEGER NOT NULL CHECK (interval_ms >= 0),
+    -- The SSH key of the other host, as `kind base64`, and another one that it showed later. While there is one, nothing
+    -- is done.
+    host_key       TEXT    NOT NULL DEFAULT '',
+    offered_key    TEXT    NOT NULL DEFAULT '',
+    is_active      INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    -- 'maker': who answers for it may not administer the repository any more.
+    off_because    TEXT CHECK (off_because IN ('maker')),
+    -- Who answers for it: who set it up, chose its address or switched it on last.
+    created_by     INTEGER NOT NULL REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    -- When somebody last changed it. Work that began before is not used.
+    updated_at     INTEGER NOT NULL,
+    -- A job is current only until the transaction recording its result commits.
+    completed      INTEGER NOT NULL DEFAULT 0,
+    tried_at       INTEGER,
+    synced_at      INTEGER,
+    -- NULL: not by itself.
+    next_at        INTEGER,
+    -- In a row.
+    failures       INTEGER NOT NULL DEFAULT 0,
+    took_ms        INTEGER,
+    -- A retry with the worker to itself, at most once in a day.
+    alone_since    INTEGER,
+    wants_alone    INTEGER NOT NULL DEFAULT 0 CHECK (wants_alone IN (0, 1)),
+    -- For the people who administer the repository.
+    last_error     TEXT    NOT NULL DEFAULT '',
+    UNIQUE (repository_id, name)
+) STRICT;
+CREATE UNIQUE INDEX mirrors_one_pull ON mirrors (repository_id) WHERE direction = 'pull';
+CREATE INDEX mirrors_by_next ON mirrors (next_at) WHERE next_at IS NOT NULL;
+CREATE INDEX mirrors_by_maker ON mirrors (created_by);
+
+-- Who answered for the mirror that brought a push. account_id stays NULL: nobody here wrote what came.
+ALTER TABLE pushes ADD COLUMN answered_by INTEGER REFERENCES accounts (id);
+-- Who stands behind a run that nobody here caused: whoever answered for the mirror, or the deploy key that pushed. The
+-- key is not a reference: it can be deleted, and then nobody stands behind the run any more.
+ALTER TABLE runs ADD COLUMN answered_by INTEGER REFERENCES accounts (id);
+"#

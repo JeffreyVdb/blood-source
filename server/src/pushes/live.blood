@@ -15,7 +15,7 @@ pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
         let path = path_of(r.storage_key)?
         if is_untouched(r, path)? { .Some(path) } else { .None }
     }
-    fn begin(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun fails { Failure } { begin_push(who, repository, via, format)? }
+    fn begin(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun fails { Failure } { begin_push(who, repository, via, format, .None)? }
     fn propose(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) fails { Failure } {
         let running = Underway.find(push) ?? fail Failure.NotUnderWay
         if !std.crypto.ct_eq(secret, running.secret) { fail Failure.NotUnderWay }
@@ -30,10 +30,12 @@ pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
     fn most_in_commit(repository: i64) -> Option<u64> fails { Failure } { if weights_of(repository)?.most_in_commit is .Some(n) { .Some(n.to_u64()) } else { .None } }
     fn finish(push: i64) -> Outcome fails { Failure } { end(push, "refused")? }
     fn abandon(push: i64) -> Outcome fails { Failure } { end(push, "failed")? }
-    fn change_refs(who: bs.access.Subject, repository: i64, changes: Vec<Change>) -> Outcome fails { Failure } { change_ourselves(who, repository, changes, .Refs)? }
-    fn merge(who: bs.access.Subject, repository: i64, change: Change, merge: Merge) -> Outcome fails { Failure } { change_ourselves(who, repository, [change.clone()], .Merge(merge.clone()))? }
+    fn mirror(who: bs.access.Subject, repository: i64, source: Source, changes: Vec<Change>) -> Outcome fails { Failure } { change_ourselves(who, repository, changes, .Refs, .Some(source))? }
+    fn adopt_format(who: bs.access.Subject, repository: i64, source: Source, format: bs.vcs.HashKind) fails { Failure } { adopt_for_mirror(who, repository, source, format)? }
+    fn change_refs(who: bs.access.Subject, repository: i64, changes: Vec<Change>) -> Outcome fails { Failure } { change_ourselves(who, repository, changes, .Refs, .None)? }
+    fn merge(who: bs.access.Subject, repository: i64, change: Change, merge: Merge) -> Outcome fails { Failure } { change_ourselves(who, repository, [change.clone()], .Merge(merge.clone()), .None)? }
     fn publish(who: bs.access.Subject, repository: i64, change: Change, release: bs.releases.Publish) -> Outcome fails { Failure } {
-        change_ourselves(who, repository, [change.clone()], .Release(release.clone()))?
+        change_ourselves(who, repository, [change.clone()], .Release(release.clone()), .None)?
     }
     fn reconcile(repository: i64) -> u64 fails { Failure } { compare_alone(repository)? }
     fn reconcile_open(repository: i64) fails { Failure } {
@@ -80,6 +82,7 @@ priv fn writable(who: bs.access.Subject, repository: i64, changes: Option<Vec<Ch
     }
     let found = bs.repositories.look_up(who, repository) catch { e => fail database(e) }
     let .Some(k) = found else { fail Failure.NotFound }
+    if k.facts.is_mirror { fail Failure.Refused(.Mirror) }
     k.repository.clone()
 }
 
@@ -88,11 +91,35 @@ priv fn owned(who: bs.access.Subject, repository: i64, merging: bool) -> bs.repo
     let found = bs.repositories.look_up(who, repository) catch { e => fail database(e) }
     let .Some(k) = found else { fail Failure.NotFound }
     if merging && bs.access.decide(who, .ReadMerges, .Repository(k.facts)) != .Allow { fail Failure.NotFound }
-    match bs.access.decide(who, .WriteRepository, .Repository(k.facts)) {
+    match bs.access.decide(who, .ChangeRefs, .Repository(k.facts)) {
         .Allow => k.repository.clone(),
         .Hide => fail Failure.NotFound,
         .Refuse(reason) => fail Failure.Refused(reason),
     }
+}
+
+/// The mirror, if `who` may administer it. Nothing else can push to one.
+priv fn led(who: bs.access.Subject, repository: i64, source: Source) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    match bs.access.decide(who, .AdminRepository, .Repository(k.facts)) {
+        .Allow => {
+            let yes = sql"SELECT EXISTS(SELECT 1 FROM mirrors WHERE repository_id = $repository AND direction = 'pull' AND is_active = 1
+                AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND has_code = 1)
+                AND id = ${source.mirror} AND updated_at = ${source.revision} AND created_by = ${who.account_id()})".scalar<i64>() catch { e => fail database(e) }
+            if yes == 0 { fail Failure.NotFound }
+            k.repository.clone()
+        },
+        .Hide => fail Failure.NotFound,
+        .Refuse(reason) => fail Failure.Refused(reason),
+    }
+}
+
+priv fn adopt_for_mirror(who: bs.access.Subject, repository: i64, source: Source, format: bs.vcs.HashKind) needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    let r = led(who, repository, source)?
+    if r.object_format != format { let _ = adopt(who, r, format)? }
 }
 
 /// Removes the locks of a Git that was killed, unless a push besides `but` may be changing refs now. Only
@@ -147,22 +174,24 @@ priv fn adopt(who: bs.access.Subject, r: bs.repositories.Repository, format: bs.
     changed ?? fail other
 }
 
-priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
+priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>, mirror: Option<Source>) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
     let secret = std.text.to_hex(bs.secrets.Secrets.random(32).into_vec())
     // A comparison must not see the row without the entry in memory: it would take the push for
     // one that a crash cut short.
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
-    let r = writable(who, repository, .None)?
+    let r = if mirror is .Some(source) { led(who, repository, source)? } else { writable(who, repository, .None)? }
     if format is .Some(sent) && sent != r.object_format { r = adopt(who, r, sent)? }
     let path = path_of(r.storage_key)?
-    let (by, at) = (bs.repositories.doer(who), now())
+    let person = bs.repositories.doer(who)
+    let (by, at) = (if mirror is .Some(_) { Option<i64>.None } else { person }, now())
+    let answer = if mirror is .Some(_) { person } else { Option<i64>.None }
     let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } && id > 0 { .Some(id) } else { .None }
     let (way, key): (str, Option<i64>) = match via { .Ssh { key } => ("ssh", .Some(key)), .Http => ("http", .None), .Api => ("api", .None) }
     // Whatever a job does starts no run: this is how `bs.actions` knows.
-    let row = sql"INSERT INTO pushes (repository_id, account_id, via, ssh_key_id, token_id, job_id, started_at, state)
-        VALUES ($repository, $by, $way, $key, $token, ${who.job()}, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
-    Underway.add(Running { push: row.id, repository, who: who.clone(), key, secret: secret.clone() })
+    let row = sql"INSERT INTO pushes (repository_id, account_id, answered_by, via, ssh_key_id, token_id, job_id, started_at, state)
+        VALUES ($repository, $by, $answer, $way, $key, $token, ${who.job()}, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
+    Underway.add(Running { push: row.id, repository, who: who.clone(), key, mirror, secret: secret.clone() })
     Begun { push: row.id, secret, path }
 }
 
@@ -190,7 +219,8 @@ priv enum Aim { Refs, Merge(Merge), Release(bs.releases.Publish) }
 
 priv fn announce(running: Running, quarantine: Option<str>, changes: [Change], aim: Aim) needs { Parts } fails { Failure } {
     let wanted = check(changes)?
-    let path = path_of(writable(still(running)?, running.repository, .Some(wanted.clone()))?.storage_key)?
+    let r = if running.mirror is .Some(source) { led(still(running)?, running.repository, source)? } else { writable(still(running)?, running.repository, .Some(wanted.clone()))? }
+    let path = path_of(r.storage_key)?
     // This can take a while in a long history, so nobody waits for it.
     for i in 0..wanted.len() {
         if wanted[i].old is .Some(old) && wanted[i].new is .Some(new) {
@@ -216,7 +246,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     // Somebody changes the rules, and this asks the new ones.
     if !wanted.is_empty() && Underway.is_held_off(repository) { return .Some(wanted[0].name.clone()) }
     let who = still(running)?
-    let r = if aim is .Merge(_) { owned(who, repository, true)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
+    let r = if running.mirror is .Some(source) { led(who, repository, source)? } else if aim is .Merge(_) { owned(who, repository, true)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
     unlock(repository, path, push)
     // Records what happened to these refs before, so that the table has their present values.
@@ -247,7 +277,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
         // Rights are taken away without the lock. The rules are the same as above: see `between_changes`.
         let current = still(running)?
         if aim is .Merge(m) && ruling is .Some(said) { still_allowed(current, repository, m, said)? } else {
-            let _ = writable(current, repository, .Some(wanted.to_vec()))?
+            let _ = if running.mirror is .Some(source) { led(current, repository, source)? } else { writable(current, repository, .Some(wanted.to_vec()))? }
         }
         insert_proposed(push, wanted)?
         match aim {
@@ -351,8 +381,8 @@ priv fn changes_of(push: i64) -> Vec<Change> needs { sql.Db } fails { Failure } 
     [Change { name: r.name.clone(), old: r.old_target.clone(), new: r.new_target.clone(), forced: r.is_forced } for r in rows]
 }
 
-priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change], aim: Aim) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
-    let begun = begin_push(who, repository, .Api, .None)?
+priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change], aim: Aim, mirror: Option<Source>) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    let begun = begin_push(who, repository, .Api, .None, mirror)?
     let done = try {
         let running = Underway.find(begun.push) ?? fail Failure.NotUnderWay
         // There is no hook, so nobody else may ask for it either.

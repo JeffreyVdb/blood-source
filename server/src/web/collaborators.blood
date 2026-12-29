@@ -1,5 +1,4 @@
-/// Who has access to a repository, and the lists that clients of Forgejo ask for although nothing can
-/// be in them yet: languages, stars and watchers.
+/// Who has access to a repository.
 namespace bs.web.collaborators
 
 priv const LIST: u32 = 1
@@ -9,9 +8,6 @@ priv const REMOVE: u32 = 4
 priv const PERMISSION: u32 = 5
 priv const ASSIGNEES: u32 = 6
 priv const LANGUAGES: u32 = 11
-priv const SUBSCRIPTION: u32 = 14
-priv const STARGAZERS: u32 = 15
-priv const SUBSCRIBERS: u32 = 16
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -22,9 +18,6 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}/permission", id: PERMISSION },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/assignees", id: ASSIGNEES },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/languages", id: LANGUAGES },
-        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/subscription", id: SUBSCRIPTION },
-        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/stargazers", id: STARGAZERS },
-        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/subscribers", id: SUBSCRIBERS },
     ]
 }
 
@@ -68,7 +61,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             }
             reply_people(mut call, ids)?
         },
-        _ => nothing_yet(mut call, id, at)?,
+        _ => bs.web.reply_json(mut call, 200, bs.web.Never {})?,
     }
 }
 
@@ -104,19 +97,4 @@ priv fn permission(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services 
     let word: str = match s.permission { .Owner => "owner", .Admin => "admin", .Write => "write", .Read => "read", .None => "none" }
     let user = bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, s.account_id)?, "", bs.web.site_url(call))
     bs.web.reply_json(mut call, 200, Standing { permission: word.clone(), role_name: word, user })?
-}
-
-priv fn nothing_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    match id {
-        LANGUAGES => bs.web.reply_json(mut call, 200, bs.web.Never {})?,
-        // 404 is the documented answer for a repository that one does not watch.
-        SUBSCRIPTION => {
-            let _ = at.signed_in()?
-            fail bs.web.missing()
-        },
-        _ => {
-            bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
-            bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
-        },
-    }
 }

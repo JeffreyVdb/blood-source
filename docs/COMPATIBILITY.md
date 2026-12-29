@@ -25,7 +25,7 @@ Read from the installed T3 Code, nightly 0.1.18 of 2026-12-26. Its minified code
 - Redirects stay on the same origin and under `/api/v1/`
 - 401, 403, 404 and 429 are told apart; answers stay under 8 MiB
 - `refs/pull/{n}/head` can be fetched with Git
-- Web addresses as Forgejo has them: `/{owner}/{repo}/pulls/{n}`, `/issues/{n}`, `/commit/{sha}`, `/src/branch/...`
+- Web addresses as Forgejo has them: `/notifications`, `/{owner}/{repo}/stars`, `/{owner}/{repo}/watchers`, `/{owner}/{repo}/pulls/{n}`, `/issues/{n}`, `/commit/{sha}`, `/src/branch/...`
 
 ## 2. The command lines
 
@@ -72,13 +72,13 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo create`, `org repo create` | `POST user/repos`, `POST orgs/{org}/repos` | Yes. Without `--private`, fj asks for a public one |
 | `repo view` | `GET R` | Yes, also with an earlier name |
 | `repo readme` | `GET R/contents`, `GET R/raw/{file}` | Yes |
-| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template` works. Mirrors are refused |
+| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template` works. See [mirrors](#mirrors-where-blood-source-differs) |
 | `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
 | `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
 | `repo fork` | `POST R/forks` | Yes. Forking one's own repository, or the same one again, is refused with a sentence |
-| `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
-| `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
+| `repo watch-status`, `watch`, `unwatch` | `GET R/subscription`, `PUT`, `DELETE` | Yes |
+| `repo star-status`, `star`, `unstar` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT`, `DELETE` | Yes |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
 | `repo units` | `PATCH R` | Issues, merge requests, projects, releases, the wiki and actions. Packages are refused |
 | `wiki contents`, `view`, `browse`, `clone` | `GET R/wiki/pages`, `GET R/wiki/page/{page}`, `GET R`, then Git | Yes |
@@ -141,7 +141,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `auth status`, `status`, `api`, `doctor`, `schema`, `version`, `browse` | Yes | `activity` |
 | `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories, also creating them. `Owners`, `Writers` and `Readers` are roles | |
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
-| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --enable-wiki`, `edit --add-topic` and `--remove-topic`, `deploy-key list` | `list --starred`, `list --watched`, `activity`, `license`, `gitignore` |
+| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --enable-wiki`, `edit --add-topic` and `--remove-topic`, `deploy-key list`, `list --starred`, `list --watched` | `activity`, `license`, `gitignore` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `tag protect`, `tag protection list`, `commit status` and `commit pr` | |
 | `time` | All | |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
@@ -162,7 +162,7 @@ fj shows our sentence for the statuses that the API description names for an add
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo units` for packages, `pr create --agit`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo units` for packages, `pr create --agit`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -196,7 +196,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Acting for others | `Sudo` and `?sudo=` are refused with 403 |
 | Wrong credentials | 401 everywhere, also where a stranger would get an answer |
 | Email addresses | Always hidden from others: `email` is empty, and `hide_email: false` is refused. An organisation has none |
-| Profile | No pictures, pronouns, followers or stars. The fields are there, empty or 0. `last_login` is never known |
+| Profile | No pronouns or followers. The profile field `starred_repos_count` stays 0. Use the paged list for the visible count. `last_login` is never known |
 | Visibility | Organisations are `public` or `private`. `limited` is refused. People are always public |
 | Keys | A token can read them with `read:user`, but not add or delete them: 403. So `fj user key upload` does not work. Use `blood-source admin key add`. `read_only` keys do not exist |
 | Tokens | Only with a password or a session, as in Forgejo. At least one scope is needed. Tokens for some repositories, or with an end, are made at our own address |
@@ -226,7 +226,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 |---|---|
 | Creating | Private unless `private: false` is sent. `gitignores`, `license` and `issue_labels` are refused with 422. `template: true` makes a template. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
-| Changing | `has_packages: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
+| Changing | `has_packages: true` is refused. A pull mirror accepts `mirror_interval`. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
 | What a repository has | `has_wiki_contents` says whether the reader can see a wiki with a page. `has_packages` is false. `has_releases` is true unless somebody switched them or the code off, also for a fork, where both servers say false. `has_actions` is false until somebody switches Actions on, also for a new repository |
 | From a template | `POST repos/{owner}/{repo}/generate`, with 201. Private unless `private: false` is sent, where Forgejo and Gitea make a public one. `owner` can be left out and is then whoever asks. Webhooks and `protected_branch` need the right to administer the template; at both servers reading it was enough. A webhook that had a secret or an authorization header is switched off; both servers leave it on without them. `protected_branch` brings the rules for tags along. `git_hooks: true` is refused with 422, because there are none. `topics` and `avatar` are accepted but the new repository starts without them or a wiki. At least one of the others has to be true. A private template gives public repositories only for those who may write to it |
 | The file of a template | `.forgejo/template` or `.gitea/template`, the first that is there. Each of the two servers only reads its own, and copies the other. `[expand]` and `[exclude]` work as Gitea documents them; Forgejo 17.0.5 takes these lines for patterns. `$$REPO_NAME` keeps the text `$REPO_NAME`, as Gitea documents; both servers filled it in when we tried. `_CAMEL` and `_PASCAL` differ for names with several capitals or marks in a row: `HTTPServer` gives `httpServer`. A mistake in the file is refused with its line. [The rest](ISSUES-AND-MERGE-REQUESTS.md#templates) |
@@ -235,10 +235,12 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
-| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror or starred. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. `mode=mirror` finds pull mirrors. `starredBy` filters by account number. Sorting by stars counts public stars. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
 | Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission`. `permission` says `none` for a disabled account, and for an administrator of the server unless an administrator asks |
 | `assignees` | The people and agents who may write, for those who may write themselves |
-| `stargazers`, `subscribers`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
+| Stars and watching | `stargazers`, `subscribers`, `user/starred`, `user/subscriptions` and the lists under `users/{username}` are paged. `GET user/starred/{owner}/{repo}` gives 204 or 404. `PUT` and `DELETE` give 204. `GET R/subscription` gives 404 without a watch, otherwise WatchInfo as does `PUT`. `DELETE` gives 204 and goes back to participating. Profiles count the starred repositories the reader may list. Embedded users keep zero. Even owners start with participation only. An empty PUT watches everything. Here the body also works. `ignored: true` mutes and takes precedence over `subscribed`, false for `subscribed` alone restores participation. GET reports a mute with `ignored: true`. Forgejo 17.0.5 and Gitea 28.5.0 watched in both cases |
+| Notifications | [Addresses and filters](WEB.md#following) checked against the public descriptions and running Forgejo 17.0.5 and Gitea 28.5.0. The embedded repository has identity and links only. There is also `reason`. Marking returns 205. The HTTP server sends an empty body with that status. Both other servers include JSON. Read the thread or list again. `X-Total-Count` on PUT gives the number changed. With `all=true` only unread threads change, while both other servers returned already read threads too. Pins survive marking the whole list read. A missing or empty limit uses 30 here. Unknown status types are ignored, with all states shown if none are known. A review leaves the link to the latest ordinary comment |
+| Languages | `languages` is an empty object, because nobody counts them yet |
 | Branches | `user_can_push` and `user_can_merge` say what the rule allows whoever asks, without what a merge request needs besides. `effective_branch_protection_name` is only for those who may write. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
 | Tags | One that points to a file or directory is only in `git/refs` |
 | `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
@@ -301,9 +303,24 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Another tracker | `external_tracker` works as with both: `has_issues` stays true, `internal_tracker` is null, and `issues` answers 404. An address for issues without `{index}` is 422, and so is a pattern that is empty, broken, longer than 255 bytes, or has lookaround or backreferences. A pattern without a group makes a link of all it finds |
 | Parts in PATCH and in the reply | `has_code`, `has_issues`, `has_pull_requests`, `has_projects`, `has_releases`, `has_wiki`, `has_actions` set independent switches. The reply gives what the reader may see now, including the [dependencies between parts](SETTINGS.md#what-a-switch-does) |
 | What cannot be set differently | `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` is true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1 |
+| Fields that never change | `allow_merge_update` is true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty |
 | Wiki | `external_wiki` takes only `http` and `https`, without a name to sign in. `has_wiki: true` restores a switched-off wiki with its address. Only an empty `external_wiki_url` selects the built-in wiki again |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
+
+### Mirrors: where Blood Source differs
+
+For the routes below, `R` stands for `/api/v1/repos/{owner}/{repo}`. [Mirrors](MIRRORS.md) transfer branches and tags. They require repository administration. A successful request to sync queues work. It does not report that a transfer has succeeded.
+
+| Route | Behaviour |
+|---|---|
+| `POST /api/v1/repos/migrate` | `clone_addr`, `repo_name`, optional `repo_owner` or `uid`, `description`, `private` (defaults to true), `mirror` (defaults to a one-time copy), `mirror_interval`, `auth_username`, `auth_password` or `auth_token`. Returns the empty repository (201). Issues, labels, milestones, merge requests, wiki, releases and LFS import options are refused |
+| `PATCH R` | `mirror_interval`, `enable_prune`, `mirror_username`, `mirror_password`, `mirror_token` change a pull mirror in the same transaction as repository settings |
+| `POST R/mirror-sync`, `POST R/convert` | Queue a sync (200), or convert to an ordinary repository and return it (200) |
+| `GET R/push_mirrors`, `POST R/push_mirrors` | List or add. Supply `remote_address`, optional `remote_username`, `remote_password`, `use_ssh`, `interval`, `sync_on_commit`, `branch_filter`. A generated SSH key is returned in `public_key` |
+| `GET R/push_mirrors/{remote}`, `DELETE R/push_mirrors/{remote}` | Find or remove one by `remote_name` |
+| `POST R/push_mirrors-sync` | Queue active push mirrors that have no pending change of host key |
+
+The [additional API](MIRRORS.md#for-the-pages) uses numeric mirror ids for edits, status and host key confirmation. The other server in the integration suite is Blood Source. No external forge is required.
 
 ### Wikis: where Blood Source differs
 
@@ -346,7 +363,7 @@ Compared with Forgejo 17.0.5 and Gitea 28.5.0. [WIKI.md](WIKI.md) describes wiki
 | Tracked times | `time` has 1 to 31,622,400 seconds, where both servers take any number. `created` is between 1970 and a day from now, and the year 1 means now, because gt sends it. `user_name` for somebody else needs administration of the repository, otherwise 403, where both servers take the caller instead. Whoever may read an issue sees all of its times, where both show readers only their own. `times/{user}` is open to them too, and comes in pages. In a repository without time tracking all of these are 404 |
 | Stopwatches | Starting one stops the one that runs elsewhere and adds its time, as at both. One of less than a second counts as one second. Without `began` in the address, stopping and discarding mean the one that runs now. If the token may not write in the other repository, the answer is 409 |
 | `time_estimate` | Can be set with `PATCH R/issues/{n}`, in seconds, 0 for none. Neither server describes a way to set it |
-| Subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Subscriptions | `subscriptions` lists accounts, `subscriptions/check` gives WatchInfo. Only your own login for `PUT` and `DELETE`, 201 on a change of subscription and 200 otherwise |
 | Fields that never have anything | Issues: `projects`, `ref`, `original_author`, `original_author_id`. Comments: `original_author`, `original_author_id`. Timelines: `assignee_team`, `resolve_doer` and the ids of projects |
 ### Merge requests: what is the same, and what differs from Forgejo and Gitea
 

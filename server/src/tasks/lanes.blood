@@ -11,7 +11,7 @@ namespace bs.tasks
 /// - Heavy: 1. Git uses several cores by itself, and two at once would need the memory twice. It is apart from
 ///   Reading, because packing everything can take hours, and somebody waits for what is read.
 pub fn Lane.threads(l: Lane) -> u64 {
-    match l { .Network => 6, .Data => 2, .Reading => 1, .Heavy => 1 }
+    match l { .Network => 6, .Data => 2, .Reading => 1, .Heavy => 1, .Mirrors => bs.worker.JOB_THREADS }
 }
 
 /// How many threads have to call [[keep]].
@@ -21,7 +21,7 @@ pub fn threads(kinds: [Kind]) -> u64 { posts(kinds).len() }
 /// without kinds has none.
 priv fn posts(kinds: [Kind]) -> Vec<Option<Lane>> {
     let out: Vec<Option<Lane>> = [.None]
-    let all: [Lane; 4] = [.Network, .Data, .Reading, .Heavy]
+    let all: [Lane; 5] = [.Network, .Data, .Reading, .Heavy, .Mirrors]
     for lane in all {
         if kinds.any({ k => k.lane == lane }) { for _ in 0..lane.threads() { out.push(.Some(lane)) } }
     }

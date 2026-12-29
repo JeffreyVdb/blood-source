@@ -1,0 +1,64 @@
+/* Star and watch at the head of a repository: a button, and the way to who else did. */
+.follow > :is(.notice, [role='alert']) {
+  flex-basis: 100%;
+}
+.follow > [role='alert']:empty {
+  display: none;
+}
+.follow-pair {
+  display: inline-flex;
+  border: 1.5px solid var(--control-edge);
+  border-radius: var(--r-full);
+  font-size: var(--t-body);
+}
+.follow-pair > .button {
+  min-height: calc(var(--control) - 3px);
+  padding: 0 12px;
+  border: 0;
+  gap: 6px;
+}
+/* What is chosen is filled in, and says so in its word. */
+.follow-pair > :is(.starred, .all) > .icon:first-child {
+  fill: currentColor;
+}
+.follow-pair > .none > .icon:first-child {
+  opacity: 0.5;
+}
+.repo-name .follow-pair > a.num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  padding-inline: 10px 14px;
+  border-inline-start: 1px solid var(--line);
+  border-start-end-radius: var(--r-full);
+  border-end-end-radius: var(--r-full);
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+.follow-pair > a:hover {
+  background: var(--hover);
+}
+.menu.list > .follow-choice {
+  justify-content: space-between;
+  max-width: 340px;
+  padding-block: var(--s2);
+  text-align: start;
+}
+.follow-choice > span {
+  display: grid;
+}
+@media (max-width: 640px) {
+  .follow-pair {
+    flex: 1 1 0;
+  }
+  .follow-pair > .button {
+    flex: 1;
+  }
+}
+@media (forced-colors: active) {
+  .follow-choice[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+}

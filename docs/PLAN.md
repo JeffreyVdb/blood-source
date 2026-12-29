@@ -170,10 +170,15 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Merging as soon as the checks pass** waits for the checks of the newest commit, also while there are none yet, if an earlier commit had some.
 - **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
 - **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
-- **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
+- **Waiting** lists work that needs you. [Notifications](WEB.md#following) say what changed.
 - **The importer** can keep numbers and dates: no table prevents that. Authors without an account have separate historical identities.
 
 ### Decided in phase 4b
+
+*Following*, see [Background work](BACKGROUND-WORK.md#notifications) and [the page contract](WEB.md#following)
+
+- Stars are public bookmarks. Watching everything, participating and hearing nothing are separate choices. Without a choice you hear about conversations you join.
+- One notification per person and subject. New activity makes it unread again. The server checks rights when listing, counting and marking. A switch hides the part and its notifications together.
 
 *Planning a move.* [IMPORT.md](IMPORT.md) describes the command and the design for copying later.
 
@@ -363,7 +368,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 - **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded. *Changed in [phase 4b](#decided-in-phase-4b): packing is back in `serve`, and the worker is for what comes from other servers.*
   - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with links to the packs. It writes there, syncs, and renames the result to `done`. `serve` checks the result, then takes the repository's lock, checks again what today's maintenance checks, and installs it.
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
-  - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
+  - `serve` and worker may be of different versions during an upgrade: the old worker stops its Git and exits without counting a try. A result in an unknown format is thrown away and the job repeated.
   - Without that unit, as in a container, `serve` starts the worker as its child. Then there is still one thing to start, and restarting the whole container repeats the step that was running.
 - **Tables:** `tasks` (kind, subject, state, due time, attempts, step, last error; one open task for each kind and subject) and `schedules` (rule, zone, next and last run, duration, result). The number of attempts is committed before the work, so that a task which crashes the server cannot do so for ever, and it waits longer after each crash, so that the server can be used in between. After too many it is `failed`, and `doctor` says so. A missed schedule runs once, not once for each time missed.
 - **Nothing polls.** Whoever commits a task rings a bell; the scheduler sleeps until then or the next due time, at most a minute because clocks get changed. It works on what is due, by index, and never walks all repositories.
@@ -377,7 +382,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. Mirrors come next |
+| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. [Mirrors](MIRRORS.md) use the worker for fetches and pushes |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
@@ -392,7 +397,7 @@ Asked for by the user on 2026-12-27: copy everything from an existing Forgejo to
 - **From its data directory**, on the same machine or from a backup: a snapshot of the database made with SQLite's backup API, and the files. The API alone leaves out hidden refs, original numbers and dates, and packages that belong to no repository. The snapshot has secrets in it: it stays on that machine, readable by the import only, and is deleted afterwards. The layout is learned from a running server and its documentation, never from its source.
 - **Everything keeps its identity:** object ids, every ref with `refs/pull/*`, tags, numbers with their gaps, authors, dates, and the ids that files and attachments are addressed by. An author without an account here stays a name. Accounts are joined only when somebody says so, never because an address matches.
 - **`plan` first, then `apply`.** `plan` changes nothing and says what would be copied, what cannot be, and which names are taken. After a kill `apply` goes on where it was; run twice, it changes nothing the second time. Only `serve` writes, as always.
-- **Nothing starts by itself.** An import sends no webhooks or mail and starts no workflows. Schedules, webhooks, mirrors and Actions arrive switched off, with their settings, and the owner turns them on for each repository. Otherwise two servers would deploy, publish and clean up at once.
+- **Nothing starts by itself.** An import sends no webhooks or mail and starts no workflows. The import leaves mirrors out. Repository webhooks and deploy keys arrive inactive. Actions stay off until somebody explicitly enables them for the repository. Otherwise two servers would deploy, publish and clean up at once.
 - **Secrets are not copied.** Their names arrive, marked as missing a value.
 - **Nobody sees more than before.** Where the old server asks everybody to sign in, its public repositories arrive private.
 - **Catching up:** a later run brings what is new on the old server. What was changed on both sides is reported and left alone, for that repository only. Nothing here is overwritten without being asked.
@@ -535,7 +540,7 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Stars, watchers and languages are always empty. `editorconfig` has no address.
+- Languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -622,6 +627,10 @@ From phase 4:
 
 From phase 4b:
 
+*Following*
+- No mail or webhooks for stars and watching.
+- No blocking people yet. A full inbox keeps what is there and stops taking new subjects until there is room.
+
 *Import*
 - [`import plan` and `import apply`](IMPORT.md) cover local SQLite layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). Apply copies accounts, organisations, teams, repositories with Git history and wikis, and LFS. A retry skips published repositories.
 - Discussions, attachments, releases, most settings, pictures, catching up and independent verification remain.
@@ -646,7 +655,7 @@ From phase 4b:
 - Topics and an avatar will be copied when repositories have them.
 
 *Transfers*
-- Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
+- Nobody is told of an offer. It waits at `/user/waiting`.
 
 *Packing and the worker*
 - A packing that was not finished when the server ends begins again from the start.
