@@ -146,6 +146,7 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
     for item in plan.counts {
         match item.kind {
+            "Repository origins" => plan.losses.push("Previous service and address left out for ${item.count} repositories."),
             "Notifications" | "Watches" | "Issue watches" | "Read markers" | "Mention markers" | "Stars"
             | "Email addresses" | "Administrators" | "Account pictures" | "Repository pictures" | "Webhooks" | "Deploy keys"
             | "Topic links" | "Pull mirrors" | "Push mirrors" => plan.losses.push("${item.kind}: ${item.count} left out."),

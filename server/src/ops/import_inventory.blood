@@ -36,7 +36,7 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
         ("team_repo", "org_id team_id repo_id"), ("team_unit", "org_id team_id type access_mode"), ("collaboration", "repo_id user_id mode"),
         ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
         ("secret", "repo_id owner_id name"), ("repo_unit", "repo_id type"),
-        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id avatar"),
+        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id avatar original_url original_service_type"),
         ("issue", "id repo_id is_pull is_closed poster_id index name content milestone_id deadline_unix created_unix updated_unix closed_unix is_locked original_author"),
         ("issue_index", "group_id max_index"),
         ("pull_request", "id issue_id has_merged merge_base merged_commit_id head_repo_id base_repo_id head_branch base_branch merger_id merged_unix allow_maintainer_edit"),
@@ -241,6 +241,7 @@ priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error }
     let parts: Vec<(str, sql.Query)> = [
         ("Read markers", sql"SELECT count(*) FROM issue_user WHERE is_read=1"),
         ("Mention markers", sql"SELECT count(*) FROM issue_user WHERE is_mentioned=1"),
+        ("Repository origins", sql"SELECT count(*) FROM repository WHERE original_service_type!=0 OR length(cast(original_url AS blob))>0"),
         ("Account pictures", sql"SELECT count(*) FROM user WHERE use_custom_avatar=1"),
         ("Repository pictures", sql"SELECT count(*) FROM repository WHERE avatar!=''"),
         ("People", sql"SELECT count(*) FROM user WHERE type=0"), ("Organisations", sql"SELECT count(*) FROM user WHERE type=1"),

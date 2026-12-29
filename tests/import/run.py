@@ -38,6 +38,8 @@ def example(old):
         db.execute(f'CREATE TABLE "{table}" ({",".join(fields)})')
         db.executemany(f'INSERT INTO "{table}" VALUES ({",".join("?" for _ in fields)})', sample["rows"][table])
     # The fixture excludes URLs. Model the empty links used by the filler.
+    db.execute("ALTER TABLE repository ADD COLUMN original_url TEXT DEFAULT ''")
+    db.execute("ALTER TABLE repository ADD COLUMN original_service_type INTEGER DEFAULT 0")
     db.execute("ALTER TABLE commit_status ADD COLUMN target_url TEXT DEFAULT ''")
     for table, count in sample["counts"].items():
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
