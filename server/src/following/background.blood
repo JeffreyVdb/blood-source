@@ -46,6 +46,14 @@ priv fn wanted(kind: str) -> bool {
             "merged", "review-requested", "reviewed", "review-dismissed", "conversation", "draft", "ready"].any({ p => p == parts[1] })
 }
 
+priv fn details(e: bs.events.Event) -> Option<Detail> {
+    let d = std.json.decode<Detail>(e.detail) ?? return .None
+    if e.kind.starts_with("release.") {
+        if d.issue is .Some(_) || (d.release ?? 0) <= 0 { return .None }
+    } else if d.release is .Some(_) || (d.issue ?? 0) <= 0 { return .None }
+    .Some(d)
+}
+
 priv fn advance(id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
 }
@@ -66,15 +74,13 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
                 .Stopping => return false,
             }
         }
-        let d = std.json.decode<Detail>(e.detail) catch {
-            std.json.Bad { .. } => {
-                bs.work.write({ tx => provide { sql.InTx(tx) } {
-                    advance(e.id)?
-                    if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
-                } })?
-                std.Log.log(.Error, CONSUMER, "could not read notification details", [.Int("event", e.id)])
-                return true
-            },
+        let .Some(d) = details(e) else {
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                advance(e.id)?
+                if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
+            } })?
+            std.Log.log(.Error, CONSUMER, "could not read notification details", [.Int("event", e.id)])
+            return true
         }
         let historical = if d.review is .Some(review) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0

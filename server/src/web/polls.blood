@@ -1,7 +1,7 @@
 /// Conditional reads of the inbox. Remember only validators, never titles or the contents of a page.
 namespace bs.web
 
-pub struct Validator { pub key: str, pub generation: i64, pub tag: str, pub date: str }
+pub struct Validator { pub key: str, pub generation: i64, pub second: i64, pub tag: str, pub date: str }
 
 pub shareable service Polls {
     fn find(key: str) -> Option<Validator>;

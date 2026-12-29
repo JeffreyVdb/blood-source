@@ -131,14 +131,20 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
     let tag = bs.web.page.sha256_hex(std.bytes.of_str("$total $newest $body"))
     let date = stamp.date.clone()
+    let second = stamp.second
     if prior is .Some(v) {
-        if v.tag == tag { date = v.date.clone() }
-        // HTTP dates have whole seconds. A second version in the same second needs the tag.
-        else if date == v.date || v.date == "" { date = "" }
+        if v.tag == tag && v.date != "" {
+            second = v.second
+            date = v.date.clone()
+        } else if second <= v.second {
+            // HTTP dates have whole seconds. Use just the tag until a later second is available.
+            second = v.second
+            date = ""
+        }
     }
     // A restart or eviction may have lost another answer with precisely this date.
     if prior is .None && call.header_list("If-Modified-Since") == .Some(date.clone()) { date = "" }
-    let v = bs.web.Validator { key, generation: stamp.generation, tag, date }
+    let v = bs.web.Validator { key, generation: stamp.generation, second, tag, date }
     bs.web.Polls.keep(v)
     if bs.web.unchanged(mut call, v, false)? { return }
     call.reply_bytes(200, "application/json", body)?

@@ -25,7 +25,7 @@ pub struct Notice {
 }
 
 @derive(sql.Row)
-pub struct Stamp { pub generation: i64, pub date: str }
+pub struct Stamp { pub generation: i64, pub second: i64, pub date: str }
 
 pub service Inbox {
     fn stamp(who: bs.access.Subject) -> Stamp fails { bs.work.Failure };
@@ -38,7 +38,7 @@ pub layer Inbox.Live: Inbox needs { sql.Db, std.sys.Clock } {
     fn stamp(who: bs.access.Subject) -> Stamp fails { bs.work.Failure } {
         bs.work.require(bs.access.personal(who, .Notification, false))?
         let seconds = bs.db.now() / 1000
-        bs.work.first<Stamp>(sql"SELECT generation,
+        bs.work.first<Stamp>(sql"SELECT generation, $seconds AS second,
             substr('SunMonTueWedThuFriSat', 1 + 3 * strftime('%w', $seconds, 'unixepoch'), 3) || strftime(', %d ', $seconds, 'unixepoch') ||
             substr('JanFebMarAprMayJunJulAugSepOctNovDec', 3 * strftime('%m', $seconds, 'unixepoch') - 2, 3) ||
             strftime(' %Y %H:%M:%S GMT', $seconds, 'unixepoch') AS date FROM following_size WHERE id = 1")? ?? fail bs.work.Failure.NotFound
