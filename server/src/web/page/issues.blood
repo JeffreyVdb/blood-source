@@ -344,7 +344,7 @@ priv struct DeletedIssue { number: i64, title: str, author: bs.web.page.PersonSh
 priv struct DeletedPage { page: str, repo: bs.web.page.RepoShape, items: Vec<DeletedIssue>, total: i64, number: u64, more: bool }
 
 priv fn list_deleted(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let s = bs.web.page.show(call, .AdminRepository)?
+    let s = bs.web.page.show(call, .ReadIssues)?
     let page = page_wanted(call)
     let found = bs.web.from_work(try bs.issues.Issues.deleted(s.at.who, s.at.it.id, page))?
     let people = crew([i.author for i in found.items])?
@@ -352,7 +352,7 @@ priv fn list_deleted(mut call: httpd.Call) needs { bs.web.Services } fails { htt
         DeletedIssue {
             number: i.number, title: i.title.clone(), author: people.person(.Some(i.author)), deleted_at: bs.web.time_or_none(i.deleted_at),
             purge_after: bs.web.time_or_none(i.purge_after),
-        } for i in found.items if !i.is_merge
+        } for i in found.items
     ]
     bs.web.page.reply(mut call, DeletedPage { page: "deleted-issues", repo: s.repo, items, total: found.total, number: page.page, more: more_after(page, found.total) })?
 }
