@@ -8,7 +8,7 @@ INSERT INTO teams(organisation_id,name,name_key,code,issues,created_at) VALUES (
 INSERT INTO repositories(id,storage_key,owner_id,name,name_key,description,is_private,default_branch,created_at,updated_at,wiki_of)
   VALUES (1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,'Sap','sap','From trees',1,'main',100000,100000,NULL),
          (2,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',1,'Sap.wiki','sap.wiki','',1,'main',100000,100000,1);
-INSERT INTO repository_settings(repository_id,maintainers_may_edit) VALUES (1,0);
+INSERT INTO repository_settings(repository_id,maintainers_may_edit,has_board) VALUES (1,0,0);
 INSERT INTO collaborators VALUES (1,2,'write',1);
 INSERT INTO repository_topics VALUES (1,'tree',1),(1,'maple',1);
 INSERT INTO issue_numbers VALUES (1,3);
@@ -44,6 +44,8 @@ INSERT INTO webhooks(repository_id,kind,url,events,is_active,created_at,updated_
   VALUES (1,'gitea','https://example.invalid/','["push"]',0,1,1);
 INSERT INTO action_values(repository_id,kind,name,created_at,updated_at) VALUES (1,'secret','LEAF',1,1);
 UPDATE reviews SET historical=1;
+INSERT INTO issue_references(target_id,from_repository_id,from_issue_id,closes,actor_id,created_at,historical)
+  VALUES (2,1,3,1,1,100000,1);
 INSERT INTO revisions(issue_id,title,body,edited_by,edited_at) VALUES (3,'Add shade','Shade',1,100000);
 INSERT INTO commit_statuses(repository_id,commit_id,context,state,description,creator_id,created_at,historical)
   VALUES (1,'COMMIT','green','success','ok',2,100000,1);

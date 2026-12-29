@@ -196,14 +196,14 @@ class Installation:
             if name and name not in self.audit.accounts:
                 return ["name", name]
         elif "import_accounts" in self.tables:
-            history = self.rows("""select i.name,a.disabled_at,a.deleted_at,a.name_key,a.is_admin
+            history = self.rows("""select i.name,i.old_id,a.disabled_at,a.deleted_at,a.name_key,a.is_admin
                                    from import_accounts i left join accounts a on a.id=i.history_id
                                    where i.history_id=?""", (ident,)).fetchall()
             if history:
-                name, disabled, deleted, key, admin = history[0]
+                name, old_id, disabled, deleted, key, admin = history[0]
                 if len(history) != 1 or disabled is None or deleted is None or key or admin:
                     self.problem("authors", "", name, "historical identity is ambiguous or can sign in")
-                return ["name", name]
+                return ["original" if old_id < 0 else "name", name]
         name = self.person(ident)
         if not self.old and name not in self.audit.joined:
             self.problem("authors", "", name, "author joined without an explicit choice")
@@ -230,7 +230,7 @@ class Installation:
 
     def author(self, row, column):
         if self.old and row["original_author"]:
-            return ["name", row["original_author"]]
+            return ["original", row["original_author"]]
         return self.attribution(row[column])
 
     def comment(self, ident, table="comment"):

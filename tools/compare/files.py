@@ -199,8 +199,11 @@ def inspect(s, repo, path, wiki, rid, tmp):
             continue
         s.add(kind + " refs", repo, ref, target=oid, symbolic=symbolic)
         if s.old and not wiki and re.fullmatch(r"refs/pull/[1-9][0-9]*/head", ref):
-            s.add("merge heads", repo, ref, target=oid)
-            s.audit.db.execute("insert into pull_heads values(?,?,?)", (repo, ref.split("/")[2], oid))
+            # A restored repository can include the Git ref without the discussion.
+            number = int(ref.split("/")[2])
+            if s.one('select 1 from issue where repo_id=? and "index"=? and is_pull', rid, number):
+                s.add("merge heads", repo, ref, target=oid)
+                s.audit.db.execute("insert into pull_heads values(?,?,?)", (repo, str(number), oid))
         if not s.old and ref.startswith(("refs/heads/", "refs/tags/")):
             public_count += 1
             if s.one("select target from refs where repository_id=? and name=?", rid, ref) != oid:
