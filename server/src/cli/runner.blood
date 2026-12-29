@@ -8,7 +8,7 @@ pub enum RunnerArguments {
 
 Needs root. It first shows what it will do, and asks. Jobs get an account, a disk, limits and firewall rules
 of their own, so that they do not reach what else is on this machine. Run it again to repair or upgrade it,
-or to change an option other than --disk. What fails half way is taken back."#)
+or to change an option other than --disk or --data-dir. What fails half way is taken back."#)
     Setup(RunnerSetup),
     @cli.Command(help: r#"Test whether jobs are kept away from this machine, and report what is open
 
@@ -25,6 +25,8 @@ Needs root. The service does the same at every start, and takes no jobs if anyth
 
 Needs root. It asks first, ends the jobs that run, tells the server, and removes everything that setup made."#)
     Remove {
+        @cli.Command(help: "Remove the installation while leaving an unavailable data directory and its contents behind")
+        forget_data: bool,
         @cli.Command(help: "Do not ask")
         yes: bool,
         @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
@@ -70,11 +72,13 @@ pub struct RunnerSetup {
     pub code_file: Option<str>,
     @cli.Command(value_name: "NAME", help: "What this machine is called on the server [default: its host name]")
     pub name: Option<str>,
+    @cli.Command(value_name: "DIR", help: "Where to keep disks and program [default: /var/lib/blood-source-runner]")
+    pub data_dir: Option<str>,
     @cli.Command(value_name: "SIZE", help: "The disk for jobs, such as 60g [default: a quarter of what is free, up to 60g]")
     pub disk: Option<str>,
-    @cli.Command(value_name: "SIZE", help: "Memory for all jobs together, such as 8g [default: half]")
+    @cli.Command(value_name: "SIZE", help: "Memory for all jobs together, such as 8g, or all to leave the system 10% or 512 MiB, whichever is more [default: half]")
     pub memory: Option<str>,
-    @cli.Command(value_name: "N", help: "Processors for all jobs together, such as 2 or 1.5 [default: half]")
+    @cli.Command(value_name: "N", help: "Processors for all jobs together, such as 2 or 1.5, or all for no quota [default: half]")
     pub cpus: Option<str>,
     @cli.Command(value_name: "N", help: "How many jobs at once [default: as many as have two processors and 4g each]")
     pub jobs: Option<u64>,
@@ -101,7 +105,7 @@ priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } f
     match a {
         .Setup(s) => set_up_runner(s)?,
         .Check { json, as_name, inside } => check_runner(names_of(as_name)?, json, inside)?,
-        .Remove { yes, as_name } => remove_runner(names_of(as_name)?, yes)?,
+        .Remove { yes, as_name, forget_data } => remove_runner(names_of(as_name)?, yes, forget_data)?,
         .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
         .Fence { as_name, watch, hold } => {
             let n = names_of(as_name)?
@@ -169,11 +173,29 @@ priv fn lock_runner(n: bs.runner.setup.Names) -> std.os.Fd needs { Machine } fai
     lock
 }
 
+priv fn setup_names(base: bs.runner.setup.Names, a: RunnerSetup) -> bs.runner.setup.Names needs { Machine } fails { Problem } {
+    bs.runner.setup.host_names(base, .Setup, a.data_dir) catch {
+        t => {
+            let problem = trouble_told(t)
+            if a.data_dir is .Some(_) { problem.exit = .Misused }
+            fail problem
+        },
+    }
+}
+
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
-    let n = names_of(a.as_name)?
+    let base = names_of(a.as_name)?
     require_root("setup")?
-    let lock = lock_runner(n)?
+    let enforce = std.sys.Fs.read_text("/sys/fs/selinux/enforce") ?? ""
+    let unsupported = Problem { what: "Setting up a new runner with SELinux enforcing is not supported yet.", next: "Nothing was changed. See docs/RUNNERS.md for supported systems." }
+    // Refuse before creating a lock file, then check again in case removal finished in between.
+    if enforce.trim() == "1" && bs.runner.setup.refuse_new_runner(enforce, bs.runner.setup.read_mark(base)) { fail unsupported }
+    if a.data_dir is .Some(_) { let _ = setup_names(base, a)? }
+    let lock = lock_runner(base)?
     defer std.sys.Fs.close_quiet(move lock)
+    let old = bs.runner.setup.read_mark(base)
+    if bs.runner.setup.refuse_new_runner(enforce, old) { fail unsupported }
+    let n = setup_names(base, a)?
     let strangers = bs.runner.setup.strangers(n, a.ca_file is .Some(_))
     if !strangers.is_empty() {
         let next = "Nothing was changed. Look what it is, and remove it if nobody needs it. Then run this again."
@@ -187,7 +209,6 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         fail Problem { what: "This machine cannot be a runner yet.", details: missing, next }
     }
 
-    let old = bs.runner.setup.read_mark(n)
     let is_known = if old is .Some(o) { o.server != "" } else { false }
     let found: Option<bs.tailnet.Offer> = if a.server is .None && !is_known { .Some(found_server(a)?) } else { .None }
     let address: Option<str> = if found is .Some(o) { .Some(o.which.url.clone()) } else { a.server.clone() }
@@ -301,13 +322,29 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
 
 /// What the options, the last setup and this machine say together, and whether there was none that came to its end.
 priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names, old: Option<bs.runner.setup.Wanted>) -> (bs.runner.setup.Wanted, bool) needs { Machine } fails { Problem } {
-    let room = bs.runner.setup.room()
+    let exists = (try std.sys.Fs.lstat(n.base())) is .Ok(_)
+    let disk_dir = if exists { n.base() } else { bs.runner.setup.parent_dir(n.base()) }
+    let room = bs.runner.setup.room(disk_dir)
     let is_new = if old is .Some(o) { !o.is_done } else { true }
-    let has_disk = std.sys.Fs.exists(n.disk()) ?? false
-    let w = if old is .Some(o) && o.memory > 0 { o.clone() } else { bs.runner.setup.usual(room) }
+    let has_disk = (try std.sys.Fs.lstat(n.disk())) is .Ok(_)
+    let w = if old is .Some(o) { o.clone() } else { bs.runner.setup.usual(room) }
+    w.data_dir = n.dir.clone()
+    if old is .None { w.keep_base = n.dir != "" && exists }
     let bad: Vec<str> = []
-    if a.memory is .Some(t) { if bs.runner.setup.read_bytes(t) is .Some(v) { w.memory = v / 1_048_576 * 1_048_576 } else { bad.push("--memory has to be a size such as 8g.") } }
-    if a.cpus is .Some(t) { if bs.runner.setup.read_parts(t) is .Some(v) { w.processors = v } else { bad.push("--cpus has to be a number such as 2 or 1.5.") } }
+    if a.memory is .Some(t) {
+        w.memory_all = std.text.ascii_lower_str(t.trim()) == "all"
+        if !w.memory_all {
+            if bs.runner.setup.read_bytes(t) is .Some(v) { w.memory = v / 1_048_576 * 1_048_576 } else { bad.push("--memory has to be a size such as 8g, or all.") }
+        }
+    }
+    if a.cpus is .Some(t) {
+        w.processors_all = std.text.ascii_lower_str(t.trim()) == "all"
+        if !w.processors_all {
+            if bs.runner.setup.read_parts(t) is .Some(v) { w.processors = v } else { bad.push("--cpus has to be a number such as 2 or 1.5, or all.") }
+        }
+    }
+    if w.memory_all { w.memory = bs.runner.setup.available_memory(room.memory) }
+    if w.processors_all { w.processors = room.processors.checked_mul(1000) ?? 0 }
     if a.disk is .Some(t) {
         if bs.runner.setup.read_bytes(t) is .Some(v) {
             let whole = v / 1_048_576 * 1_048_576
@@ -321,7 +358,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if a.name is .Some(t) { w.title = t.trim().clone() }
     if w.title == "" { w.title = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
     if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title || has_control(w.title) { bad.push("--name has to be at most 100 plain characters.") }
-    for m in bs.runner.setup.mistakes(w, room, !has_disk, bs.runner.setup.state_room(n, w)) { bad.push(m.clone()) }
+    for m in bs.runner.setup.mistakes(w, room, !has_disk, bs.runner.setup.state_room(n, w), disk_dir) { bad.push(m.clone()) }
     if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
 
     if server is .Some(address) {
@@ -356,14 +393,17 @@ priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem
 /// `state` is the size of the disk for logs, which stays as it is once it is there.
 priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, state: u64, is_new: bool, is_open: bool) -> str {
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
+    let memory = if w.memory_all { "all memory except the system reserve (${bs.runner.setup.size_text(w.memory)} for jobs)" } else { "${bs.runner.setup.size_text(w.memory)} of memory" }
+    let cpus = if w.processors_all { "all processors" } else { "${bs.runner.setup.parts_text(w.processors)} processors" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
         "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and one with ${bs.runner.setup.size_text(state)} for logs that the server does not have yet, whose room is taken now",
-        "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
+        "give all jobs together $memory and $cpus, and run ${w.jobs} at once",
         "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks. The service ${n.fence()} watches it, as root",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
         "start the service ${n.unit()}, now and with the machine",
     ] { out.push("\n  - $line") }
+    if w.memory_all || w.processors_all { out.push("\n\nUsing all available resources can slow this machine down.") }
     if is_open { out.push("\n\nThe address begins with http://. Everybody on the way can read and change jobs and their secrets. Use https:// if the server has it.") }
     out.push("\n\"sudo ${n.program()} runner remove\" takes all of it back.")
     out
@@ -394,16 +434,17 @@ priv fn untold(w: bs.runner.setup.Wanted, why: bs.runner.setup.Trouble) -> str {
     "The server was not told: ${safe(why.what)}. On the server, \"blood-source admin runner list\" shows $which. Then run: blood-source admin runner remove NUMBER"
 }
 
-priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
+priv fn remove_runner(base: bs.runner.setup.Names, yes: bool, forget: bool) -> Exit needs { Machine } fails { Problem } {
     require_root("remove")?
-    let lock = lock_runner(n)?
+    let lock = lock_runner(base)?
     defer std.sys.Fs.close_quiet(move lock)
+    let n = bs.runner.setup.host_names(base, if forget { .Forget } else { .Inspect }) catch { t => fail trouble_told(t) }
     let mark = bs.runner.setup.read_mark(n)
     if mark is .None {
-        let had_leftover = bs.runner.setup.clear_leftover(n) catch { t => fail trouble_told(t) }
+        let _ = bs.runner.setup.clear_leftover(n) catch { t => fail trouble_told(t) }
         let strangers = bs.runner.setup.strangers(n)
         if strangers.is_empty() {
-            std.sys.Stdio.eprintln(if had_leftover { "Nothing of the runner is left on this machine." } else { "This machine is no runner. There is nothing to remove." })
+            std.sys.Stdio.eprintln("There is nothing to remove at the usual paths. Without ${n.mark()} or marked units, a custom data directory cannot be ruled out.")
             return .Fine
         }
         if bs.runner.setup.marked(n).parts.is_empty() && !bs.runner.setup.is_record_ours(n) { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it, or its record ${n.mark()} is missing or damaged.", details: strangers, next: "Nothing was changed. Look what it is, and remove it if nobody needs it." } }
@@ -414,7 +455,9 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
     let w = mark ?? bs.runner.setup.Wanted {}
     let jobs = bs.runner.setup.job_count(n)
     let busy = if jobs == 0 { "" } else { " Jobs still run (${jobs} processes), and end now." }
-    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disks with images, workspaces, caches and logs.$busy")
+    if forget {
+        std.sys.Stdio.eprintln("This removes the service, account and firewall rules of ${n.name}. The disks, program and privileged helpers in ${n.base()} will remain.$busy")
+    } else { std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disks with images, workspaces, caches and logs.$busy") }
     if !yes && !is_agreed("Remove it?")? {
         std.sys.Stdio.eprintln("Nothing was changed.")
         return .Failed
@@ -425,6 +468,15 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
     let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
     if mark is .None && !left.is_empty() {
         fail Problem { what: "What says that it is from setup is removed. Nothing says so of the rest.", details: [safe(l) for l in left], next: "Look what it is, and remove it if nobody needs it." }
+    }
+    if forget {
+        std.sys.Stdio.eprintln("The disks, program and privileged helpers at ${n.base()} were left behind. Keep that drive out of use until you remove them.")
+        if !left.is_empty() { std.sys.Stdio.eprintln("Also left in place: ${safe(std.text.join(left, ", "))}") }
+        return .Fine
+    }
+    if mark is .None {
+        std.sys.Stdio.eprintln("Removed what could be identified. Without the record, a separate data directory cannot be ruled out.")
+        return .Fine
     }
     std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because setup did not make them: ${safe(std.text.join(left, ", "))}" })
     .Fine

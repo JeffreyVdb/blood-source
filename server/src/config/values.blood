@@ -33,7 +33,7 @@ priv fn read_public_url(text: str) -> Result<Option<str>, str> {
     let url = try { std.url.parse(text)? } catch { std.Malformed { .. } => return .Err(help) }
     if url.scheme != "https" && url.scheme != "http" { return .Err(help) }
     if url.host == "" || url.userinfo != "" || url.path != "/" { return .Err(help) }
-    if text.contains("?") || text.contains("#") { return .Err(help) }
+    if text.contains("@") || text.contains("?") || text.contains("#") || read_host(url.host).is_err() { return .Err(help) }
     .Ok(.Some(url.origin()))
 }
 

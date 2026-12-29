@@ -339,6 +339,7 @@ int32_t bs_setup_publish(const char *from, const char *to, int32_t replace) {
     char parent[4096];
     const char *end = strrchr(to, '/');
     size_t n = end ? (size_t)(end - to) : 0;
+    if (end == to) n = 1; /* A directory directly below /. */
     if (n == 0 || n >= sizeof parent) return -EINVAL;
     memcpy(parent, to, n);
     parent[n] = 0;

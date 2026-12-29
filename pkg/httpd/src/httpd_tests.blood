@@ -426,6 +426,8 @@ test "overflow inflight reservation spawns second worker even if first already d
         let config = Config { workers: 8, exchanges: 1, downloads: 1, costly: 1 }
         let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
         defer release_control(move control)
+        let poll = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut poll) ?? ()
         let lot = new_lot(config, 4)
         let hub = Hub {
             short: std.sync.Channel.new<Call>(16),
@@ -468,7 +470,15 @@ test "overflow inflight reservation spawns second worker even if first already d
         assert lot.spawned_overflow == 2
         assert control.with { ctl => ctl.overflow_busy.value.load(.Acquire) } == 2
         assert hub.spawn_req.len() == 2
-        if move popped is .Some(item) { close_call(move item) }
+        // Shutdown must drain both the remaining overflow call and an image.
+        if move popped is .Some(item) {
+            match hub.images.try_send(move item) {
+                .Ok(_) => (),
+                .Err(.Full { item }) | .Err(.Closed { item }) => { close_call(move item); assert false },
+            }
+        }
+        control.with { ctl => ctl.active.value.store(2, .Release); ctl.open.value.store(2, .Release) }
+        assert refuse_waiting(mut poll, mut lot, 0, hub, control, config) == 2
         let Lot { slots, overflow_short, .. } = move lot
         drop_call_queue(move overflow_short)
         for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
