@@ -12,7 +12,7 @@ namespace bs.mirrors
 
 pub bundle Syncing = {
     sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.vcs.Engine, bs.vcs.VersionControl, bs.worker.Builder, bs.pushes.Pushes, bs.repositories.Repositories, Turns,
-    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault, bs.repositories.Locks,
+    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault,
 }
 
 /// Before asking for a turn again: at least this long, and longer the more mirrors wait.
@@ -47,8 +47,13 @@ priv fn sync_one(l: bs.store.Layout, id: i64) -> bs.tasks.Outcome needs { Syncin
         drop_jobs(l, id, .None)
         return .Done
     }
-    // It was checked when it was written down.
     let host = if (try read_address(o.address)) is .Ok(p) { p.host.clone() } else { o.address.clone() }
+    // A restart can change our name. A job already finished by the worker needs no new ticket.
+    if is_here(Turns.limits(), host) {
+        write_failure(o, bs.worker.Mirrored {}, bs.errors.Code.MirrorHere.message(), 0)?
+        drop_jobs(l, id, .None)
+        return .Done
+    }
     if bs.worker.Crew.user() is .None { return .Later { at: bs.db.now() + TURN_MS } }
     if o.wants_alone {
         // Several mirrors of one person cannot each suspend ordinary work. The queue survives restarts.
@@ -103,9 +108,8 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
         job = .Some(j.clone())
         run_job(l, o, j, mut out)?
         if o.direction == PULL {
-            // Only the local copy competes with forks and templates. Keep the fetched job while waiting for a place.
-            if !bs.repositories.Locks.begin_making(o.person, bs.vcs.Effort.long(1000).until) { return .Later { at: bs.db.now() + TURN_MS } }
-            defer bs.repositories.Locks.end_making(o.person)
+            // The mirror keeps its turn (one per person) until the refs are in.
+            // A fork or template can use its own places throughout.
             require_same(o)?
             take_in(l, o, j, out)?
         } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused], out.omitted) }
@@ -203,6 +207,7 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
 priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.worker.Mirrored) needs { Syncing } fails { Stop } {
     let since = bs.worker.Watch.new()
     let ended = loop {
+        if bs.worker.ticket_repeated(l, j.name) { fail Stop.Reason(bs.worker.REPEATED_TICKET.clone()) }
         if bs.worker.Builder.glance(l, j.name, mut since) is .Some(e) { break e }
         require_same(o)?
     }
@@ -211,6 +216,7 @@ priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.wor
         .Stopping => fail Stop.Halted,
         .Nobody { reason } => fail Stop.Ours(reason),
     }
+    if bs.worker.ticket_repeated(l, j.name) { fail Stop.Reason(bs.worker.REPEATED_TICKET.clone()) }
     let said = bs.worker.read_outcome(l, j.name) ?? fail Stop.Ours("another version of Blood Source did the work")
     require_same(o)?
     if said.failed is .Some(_) { fail Stop.Reason("The worker could not finish the job. Check its resources and free disk space.") }

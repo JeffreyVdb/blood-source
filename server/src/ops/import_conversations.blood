@@ -143,10 +143,11 @@ priv fn publish_reviews(source: str, key: str, id: i64, issue: i64, entry: i64, 
         LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=nullif(d.detail->>'resolver',0)
         WHERE d.storage_key=$key AND d.kind='comment' AND d.code=21 ORDER BY d.ordinal")?
     // Same text, order and separators as bs.reviews.refer.
-    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original)
+    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original,source,old_issue,old_entry)
         SELECT v.issue_id,v.timeline_id,v.body||coalesce((SELECT char(10,10)||group_concat(c.body,char(10,10) ORDER BY c.id)
-            FROM line_comments c WHERE c.review_id=v.id AND c.deleted_at IS NULL),'')
-        FROM reviews v JOIN issues i ON i.id=v.issue_id WHERE i.repository_id=$id AND v.timeline_id IS NOT NULL")?
+            FROM line_comments c WHERE c.review_id=v.id AND c.deleted_at IS NULL),''),$source,d.issue,d.old_id
+        FROM import_rows d JOIN reviews v ON v.timeline_id=$entry+d.ordinal
+        WHERE d.storage_key=$key AND d.kind='comment' AND d.code=22")?
     let _ = bs.db.run(sql"INSERT INTO commit_statuses(repository_id,commit_id,context,state,description,creator_id,created_at,historical)
         SELECT $id,d.detail->>'commit',d.title,d.detail->>'color',d.body,$by,d.created,1 FROM import_rows d $actor
         WHERE d.storage_key=$key AND d.kind='commit_status' ORDER BY d.created,d.old_id")?

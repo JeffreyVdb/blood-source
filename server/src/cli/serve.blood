@@ -221,7 +221,15 @@ priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Us
 
 priv fn mirror_limits(config: bs.config.Config) -> bs.mirrors.Limits {
     let m = config.mirrors
+    // Use the mirror address parser's rules for case, a final dot, brackets and ports.
+    let local_hosts: Vec<str> = []
+    if config.public_url is .Some(url) && bs.hooks.read_url(url) is .Some(p) { local_hosts.push(p.host.clone()) }
+    if config.ssh.host is .Some(host) {
+        // ssh.host may also be an IPv6 address without brackets.
+        local_hosts.push(if bs.hooks.read_url("https://$host/") is .Some(p) { p.host.clone() } else { std.text.ascii_lower_str(host) })
+    }
     bs.mirrors.Limits {
+        local_hosts,
         allow_http: m.allow_http, most_bytes: m.max_mb * 1_000_000, keep_free: upload_limits(config).keep_free,
         limit_ms: m.timeout_seconds * 1000, silence_ms: m.silence_seconds * 1000, per_owner: m.per_owner,
     }
@@ -300,7 +308,7 @@ priv fn keep_secret_key(db: bs.store.Handle, l: bs.store.Layout) needs { Machine
         return
     }
     if bs.store.key_problem(l, names) is .Some(reason) {
-        std.Log.log(.Error, "secrets", "webhooks with a secret are not sent", [.Str("reason", reason)])
+        std.Log.log(.Error, "secrets", "webhooks with a secret are not sent, and mirrors and Actions cannot use their secrets", [.Str("reason", reason)])
     }
 }
 

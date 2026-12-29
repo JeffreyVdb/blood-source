@@ -1,4 +1,4 @@
-"""The key for secrets of webhooks and Actions: made once, never replaced, and in every backup."""
+"""The key for secrets of webhooks, mirrors and Actions: made once, never replaced, and in every backup."""
 
 import contextlib
 import hashlib

@@ -268,7 +268,7 @@ priv fn rewrite_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs
     let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $now WHERE id = $id")?
     if may_refer(r.body) || may_refer(text.body) { refer(who, m, id)? }
     keep_files(who, m, id, .None, text.body)?
-    tell("merge.comment-edited", m, me, About { review: .Some(id), ..about(m) })?
+    tell("merge.comment-edited", m, me, About { review: .Some(id), from_body: .Some(r.body.clone()), ..about(m) })?
 }
 
 /// Whether `who` may dismiss `r`: whoever administers the repository, and everybody their own.

@@ -78,7 +78,10 @@ def make(root, binary):
         if "historical" not in {r[1] for r in dst.execute(f"pragma table_info({table})")}:
             dst.execute(f"alter table {table} add column historical integer default 0")
     dst.executescript((HERE / "new.sql").read_text().replace("COMMIT", commit))
+    dst.execute("update repositories set import_hold=1")
+    dst.execute("insert into import_refs values(1,?,?)", ("refs/blood-source/import/" + retained, retained))
     for rid in (1, 2):
+        dst.executemany("insert into import_refs values(?,?,?)", [(rid, ref, commit) for ref in refs if "pull/" in ref])
         dst.executemany("insert into refs values(?,?,?)", [(rid, ref, commit) for ref in refs if "pull/" not in ref])
     files = {"Git": dest / "HEAD", "wiki": wiki / "HEAD", "Git refs": dest / refs[2],
              "retention": dest / "refs/blood-source/import" / git("mktree"),
@@ -156,6 +159,9 @@ CHANGES = {
     "live key": "update deploy_keys set is_active=1",
     "secret names": "delete from action_values where kind='secret'",
     "variables": "update action_values set value='red' where kind='variable'",
+    "wiki lookup": "update repositories set name_key='wrong.wiki' where id=2",
+    "import hold": "update repositories set import_hold=0 where id=1",
+    "imported ref": "update import_refs set target='wrong' where repository_id=1 and name='refs/pull/3/head'",
     "work": "insert into tasks(kind,due_at,created_at) values('webhook.deliver',0,0)",
 }
 
@@ -196,6 +202,7 @@ def test(root, binary):
         results = report["kinds"]
         if kind:
             expected = {"Git objects": "Git", "retention": "Git refs", "priority": "branch rules",
+                        "wiki lookup": "access", "import hold": "work", "imported ref": "Git refs",
                         "live key": "credentials", "live hook": "work",
                         "live status": "work", "live approval": "work", "live reference": "work"}
             assert not results[expected.get(kind, kind)]["accepted"], kind

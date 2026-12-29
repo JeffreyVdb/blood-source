@@ -57,7 +57,7 @@ priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error }
         ("team_repo", "org_id team_id repo_id"), ("team_unit", "org_id team_id type access_mode"), ("collaboration", "repo_id user_id mode"),
         ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
         ("secret", "repo_id owner_id name"), ("repo_unit", "repo_id type config"),
-        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id avatar website original_url original_service_type"),
+        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror default_branch description created_unix updated_unix archived_unix fork_id avatar website original_url original_service_type"),
         ("issue", "id repo_id is_pull is_closed poster_id index name content milestone_id deadline_unix created_unix updated_unix closed_unix is_locked original_author"),
         ("issue_index", "group_id max_index"),
         ("pull_request", "id issue_id has_merged merge_base merged_commit_id head_repo_id base_repo_id head_branch base_branch merger_id merged_unix allow_maintainer_edit"),
@@ -151,7 +151,7 @@ priv struct OldPerson { id: i64, was_public: bool, name: str, kind: i64, created
 @derive(sql.Row)
 priv struct OldProject {
     id: i64, owner: str, name: str, format: str, hidden: bool, owner_id: i64, created: i64, updated: i64, archived_at: i64,
-    branch: str, description: str, archived: bool, bad_archive: bool, template: bool, fork: i64,
+    branch: str, description: str, archived: bool, bad_archive: bool, template: bool, mirror: bool, fork: i64,
 }
 
 priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
@@ -204,6 +204,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         CASE WHEN r.description IS NULL THEN '' WHEN typeof(r.description)='text' AND instr(r.description,char(0))=0
             THEN substr(r.description,1,2001) ELSE char(10) END AS description,
         CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived=0 THEN 0 ELSE 1 END AS archived,
+        r.is_mirror IS 1 OR EXISTS(SELECT 1 FROM mirror m WHERE m.repo_id=r.id) AS mirror,
         CASE WHEN typeof(r.is_template)='integer' AND r.is_template=1 THEN 1 ELSE 0 END AS template,
         CASE WHEN typeof(r.fork_id)='integer' AND typeof(r.is_fork)='integer' AND r.is_fork=0 AND r.fork_id=0 THEN 0
             WHEN typeof(r.fork_id)='integer' AND r.is_fork=1 AND r.fork_id>0 THEN r.fork_id ELSE -1 END AS fork
@@ -219,6 +220,9 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             branch: p.branch.clone(), description: p.description.clone(), archived: p.archived, archived_at: p.archived_at,
             created: p.created, updated: p.updated, template: p.template, fork: p.fork,
             allowed_public: paths.public_allowed && !p.hidden && p.fork == 0 }
+        if p.mirror {
+            repo.options.notes.push("If imported, this pull mirror becomes an ordinary repository. People with write access can push subject to branch rules and archive settings.")
+        }
         if p.id <= 0 || (try bs.names.check_account(p.owner)).is_err() || (try bs.names.check_repository(p.name)).is_err() || p.format == "?" {
             repo.private = true
             repo.decision = "Review the owner, name or object format"
