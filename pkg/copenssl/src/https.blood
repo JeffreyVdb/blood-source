@@ -43,6 +43,8 @@ pub struct Limits {
     /// For those who want the status, and of the body what can be had: once the headers are there, a body
     /// that is too large, too slow, cut or broken is no failure, and [[Reply.is_whole]] says so.
     pub any_body: bool = false,
+    /// Skips reading response bodies for HTTP 301/302/303/307/308 redirects.
+    pub skip_redirect_body: bool = false,
 }
 
 pub struct Reply {
@@ -235,6 +237,9 @@ priv fn read_reply_for(mut in: Incoming, limits: Limits, is_head: bool) -> Reply
         if status >= 200 {
             let body = std.bytes.Bytes.new()
             if is_head || status == 204 || status == 304 { return Reply { status, headers, body } }
+            if limits.skip_redirect_body && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                return Reply { status, headers, body }
+            }
             let is_whole = true
             read_body(mut in, headers, mut body, limits) catch {
                 e => if limits.any_body { is_whole = false } else { fail e },
@@ -389,7 +394,9 @@ priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, mut out: std.bytes
         return
     }
     if length is .Some(text) {
-        take_most(mut in, parse_number(text, 10) ?? fail no_http(), mut out, most)?
+        let total = parse_number(text, 10) ?? fail no_http()
+        if !limits.any_body && total > most { fail too_large() }
+        take_most(mut in, total, mut out, most)?
         return
     }
     // Until the server ends the connection. With TLS, a connection that is cut fails in `more`. Without it nobody can

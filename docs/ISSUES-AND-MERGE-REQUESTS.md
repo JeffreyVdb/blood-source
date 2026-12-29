@@ -318,6 +318,8 @@ If a password got in, change it.
 - Deleting the original changes nothing in a fork. Purging it ends the link.
 - **A transfer** keeps issues, merge requests and settings, but nothing that rests on trust in the people of the former owner. Roles go from the lists of the rules, because they mean the members of one organisation. A list that becomes empty means nobody, never everybody. Orders to merge automatically end. Authors who let maintainers push to their fork had others in mind, so that is switched off on open merge requests. Webhooks stay, except those in the next section.
 - "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing. It is a push of whoever asks. If the original is private and the fork public, nothing is copied. If both are private, the fork stays private from then on.
+- Forks and templates share two places and a queue of eight. Each person, including their agents, can have one request in either. A fork has 60 seconds in all, from waiting for a place through copying and recording its refs. A full queue or an expired deadline answers 503.
+- Before a copy starts, its fresh storage key goes into `purges` with `created_at = -1`. Maintenance skips these keys. Recording the repository removes the entry in the same transaction. A failure or the next start after a crash hands the key to normal deletion, which checks again for a repository and for backups.
 - While files are copied, `maintenance.lock` is held shared, as by a backup. So nobody deletes a pack or the original in the middle. Copying needs as much free space as the original has, and 100 MB more.
 - Whether the original can be read, and whether it is private, is asked again in the transaction that writes the row.
 
@@ -336,7 +338,7 @@ Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets
 
 - **Private stays private.** What comes from a private template can only be public if whoever asks may write to the template. For everybody else the new repository is private for ever, as a fork is (`stays_private`), and a template that has to stay private passes that on.
 - **All rights are asked twice:** before the work, and in the transaction that writes the rows. So are the name, and whether it is still a template.
-- **Nothing is there by half.** The files are written beside, synced and moved into place, and then everything goes into the database at once. A crash before that leaves a directory that nobody knows, and the next start removes it, as with a fork. It runs in the request, as forking does.
+- **Nothing is there by half.** The files are written beside, synced and moved into place, and then everything goes into the database at once. The next start removes an unfinished copy, as with a fork. It runs in the request, as forking does.
 - **It has 60 seconds** for everything together: waiting for its turn, comparing, filling in, Git, looking for large files, and the database. Once they are over, it stops at the step where it is, and deletes what it made. Each person makes one at a time, and their agents count as they do. The whole server makes two at once, and eight more people can wait.
 - An archived template can still be used.
 

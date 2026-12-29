@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openTab } from "./browser.mjs";
 
-test("sign in, read private code and an issue, merge, save settings, publish, write a wiki page and hear of a mention", async () => {
+test("sign in, read private code and an issue, merge, save settings, publish, write a wiki page, switch the wiki off and on and hear of a mention", async () => {
   const browser = await launch();
   try {
     const page = await openTab(browser, { address: process.env.SITE });
@@ -40,6 +40,19 @@ test("sign in, read private code and an issue, merge, save settings, publish, wr
     await page.getByRole("link", { name: "Write the first page" }).click();
     await page.getByRole("textbox", { name: "Text" }).fill("Check the pump");
     await button("Save the page").click();
+    await text("Check the pump");
+
+    await page.goto("/ada/engine/settings/issues");
+    const tab = page.getByRole("navigation", { name: "ada/engine" }).getByRole("link", { name: "Wiki" });
+    const turnWiki = async (on) => {
+      await page.getByRole("checkbox", { name: "Wiki", exact: true }).setChecked(on);
+      await page.getByRole("region", { name: "On or off" }).getByRole("button", { name: "Save" }).click();
+      await tab.waitFor({ state: on ? "visible" : "detached" });
+    };
+    await tab.waitFor();
+    await turnWiki(false);
+    await turnWiki(true);
+    await tab.click();
     await text("Check the pump");
 
     await page.goto("/ada/engine");

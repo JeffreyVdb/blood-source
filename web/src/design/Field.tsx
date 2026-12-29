@@ -106,11 +106,15 @@ export function SelectField(props: Props & { options: { value: string; words: st
 
 /** One of a few, each with what it means: who can see a repository, for example. */
 export function Choices(
-  props: Props & { options: { value: string; words: string; hint?: string }[] },
+  props: Props & {
+    options: { value: string; words: string; hint?: string }[];
+    /** Its heading says the same: the label is for screen readers only. */
+    hideLabel?: boolean;
+  },
 ) {
   return (
     <fieldset class="choices-field" aria-describedby={`${props.name}-note`}>
-      <legend>{props.label}</legend>
+      <legend class={{ sr: props.hideLabel }}>{props.label}</legend>
       <For each={props.options}>
         {(option) => (
           <label class="choice">

@@ -25,12 +25,6 @@ pub fn routes() -> Vec<bs.web.Route> {
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let s = bs.web.page.show(call, .ReadActions)?
-    let is_on = bs.web.from_work(try bs.actions.Actions.is_on(s.at.who, s.at.it.id))?
-    if !is_on {
-        // Whoever can switch them on learns here what they are. For everybody else there is nothing.
-        if id != RUNS || !s.at.may(.AdminRepository) { fail bs.web.missing() }
-        return bs.web.page.reply(mut call, Off { page: "actions", repo: s.repo, on: false })?
-    }
     match id {
         RUNS => runs(mut call, move s)?,
         WORKFLOWS => workflows(mut call, move s)?,
@@ -38,9 +32,6 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         _ => job(mut call, move s)?,
     }
 }
-
-@derive(std.Json)
-priv struct Off { page: str, repo: bs.web.page.RepoShape, on: bool }
 
 /// What somebody may do with runs.
 @derive(std.Json, Copy)

@@ -4,7 +4,7 @@ namespace markdown
 /// Where a page stands in its repository.
 pub struct Place {
     /// What comes before a path of the repository in a link, such as `/blood/forge/src/branch/main/`.
-    /// Percent-encoded, with a slash at both ends.
+    /// Percent-encoded, with a slash at both ends. Empty when the code is hidden.
     pub links: str
     /// The same for images, such as `/blood/forge/raw/branch/main/`.
     pub images: str
@@ -15,6 +15,8 @@ pub struct Place {
     pub attached: str = ""
     /// The address of this server without a slash at its end. Behind it, [[attached]] means the same.
     pub site: str = ""
+    /// Signing configuration for proxying external images. Without this, external images become links.
+    pub proxy: Option<ImageProxy> = .None
     /// The page of a wiki: `[[Page]]` is a link, and `#part` behind any link within it is a heading.
     pub is_wiki: bool = false
 }
@@ -32,19 +34,26 @@ priv enum Reach {
 /// Longer addresses are dropped: one definition can be used a hundred thousand times.
 priv const MOST_ADDRESS: u64 = 4096
 
+/// Strips tabs/line ends and trims ASCII controls/blanks at both ends, matching browser URL handling.
+priv fn clean_address(dest: [u8], mut out: std.bytes.Bytes) -> (u64, u64) {
+    for c in dest { if c != '\t' && c != '\n' && c != '\r' { out.push_byte(c) } }
+    let s = out.view_of()
+    let from: u64 = 0
+    let to = s.len
+    while from < to && s[from] <= ' ' { from += 1 }
+    while to > from && s[to - 1] <= ' ' { to -= 1 }
+    (from, to)
+}
+
 /// Writes the address that `dest` means into `out`. The entities of `dest` are decoded already. What this
 /// writes begins with `#`, `/`, `http://`, `https://` or `mailto:`, and never with `//`.
 priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes) -> Reach {
     if dest.len > MOST_ADDRESS { return .Nowhere }
     // As browsers do: line ends and tabs vanish, and so do blanks and controls at the ends.
     let clean = std.bytes.Bytes.with_capacity(dest.len)
-    for c in dest { if c != '\t' && c != '\n' && c != '\r' { clean.push_byte(c) } }
-    let s = clean.view_of()
-    let from: u64 = 0
-    let to = s.len
-    while from < to && s[from] <= ' ' { from += 1 }
-    while to > from && s[to - 1] <= ' ' { to -= 1 }
-    let d = s[from..to]
+    let (from, to) = clean_address(dest, mut clean)
+    // slice: clean_address returns 0 <= from <= to <= clean.len().
+    let d = clean.view_of()[from..to]
     if d.len == 0 { return .Nowhere }
     if put_attached(place, d, mut out) { return .Inside }
     // slice: the length is asked for in the same line.
@@ -75,7 +84,9 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
         return .Inside
     }
     let path = d[0..mark]
-    out.push_str(if image { place.images } else { place.links })
+    let root = if image { place.images.clone() } else { place.links.clone() }
+    if root.is_empty() { return .Nowhere }
+    out.push_str(root)
     put_path(place.folder, path, mut out)
     if image { return .Inside }
     put_address(d[mark..hash], false, mut out)
@@ -228,23 +239,59 @@ priv fn put_id(mut attrs: std.bytes.Bytes, name: [u8]) {
     put_attr(mut attrs, "id", id.view_of())
 }
 
-/// An image of the repository, or a link to one of another host. Loading that would tell the other host
-/// who reads this page.
+priv const DARK_FRAGMENT: [u8] = b"#gh-dark-mode-only"
+priv const LIGHT_FRAGMENT: [u8] = b"#gh-light-mode-only"
+
+priv fn ends_with_ascii_lower(s: [u8], lower_suffix: [u8]) -> bool {
+    if s.len < lower_suffix.len { return false }
+    let start = s.len - lower_suffix.len
+    for i in 0..lower_suffix.len {
+        let c = s[start + i]
+        let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if low != lower_suffix[i] { return false }
+    }
+    true
+}
+
+priv fn put_img_tag(mut p: Page, src: [u8], alt: [u8], title: Option<[u8]>, sizes: [u8]) {
+    let attrs = std.bytes.Bytes.new()
+    put_attr(mut attrs, "src", src)
+    put_attr(mut attrs, "alt", alt)
+    if title is .Some(t) && t.len <= MOST_TITLE { put_attr(mut attrs, "title", t) }
+    attrs.push_bytes(sizes)
+    attrs.push_str(" loading=\"lazy\"")
+    put_lone(mut p, .Img, true, attrs.view_of())
+}
+
+/// An image of the repository, or a proxied external image, or a link to one of another host.
+/// Direct loading from another host would tell that host who reads this page.
 priv fn put_image(mut p: Page, place: Place, dest: [u8], alt: [u8], title: Option<[u8]>, sizes: [u8]) {
     if p.full || p.images > 0 { return }
+    if dest.len > MOST_ADDRESS { put_text(mut p, alt); return }
+    let clean = std.bytes.Bytes.with_capacity(dest.len)
+    let (from, to) = clean_address(dest, mut clean)
+    // slice: clean_address returns 0 <= from <= to <= clean.len().
+    let trimmed = clean.view_of()[from..to]
+    if ends_with_ascii_lower(trimmed, DARK_FRAGMENT) { return }
+    // slice: ends_with_ascii_lower checked trimmed.len >= LIGHT_FRAGMENT.len.
+    let effective = if ends_with_ascii_lower(trimmed, LIGHT_FRAGMENT) {
+        trimmed[0..trimmed.len - LIGHT_FRAGMENT.len]
+    } else { trimmed }
     let src = std.bytes.Bytes.new()
-    match resolve(place, dest, true, mut src) {
+    match resolve(place, effective, true, mut src) {
         .Nowhere | .Mail => put_text(mut p, alt),
-        .Inside => {
-            let attrs = std.bytes.Bytes.new()
-            put_attr(mut attrs, "src", src.view_of())
-            put_attr(mut attrs, "alt", alt)
-            if title is .Some(t) && t.len <= MOST_TITLE { put_attr(mut attrs, "title", t) }
-            attrs.push_bytes(sizes)
-            attrs.push_str(" loading=\"lazy\"")
-            put_lone(mut p, .Img, true, attrs.view_of())
-        }
+        .Inside => put_img_tag(mut p, src.view_of(), alt, title, sizes),
         .Outside => {
+            let s = src.view_of()
+            let hash = std.bytes.find_byte(s, 0, s.len, '#')
+            // slice: find_byte returns an index <= s.len.
+            let target = s[0..hash]
+            if place.proxy is .Some(proxy) && (proxy.max_urls == 0 || p.proxied_urls < proxy.max_urls)
+                && proxy_url(proxy, target) is .Some(signed) {
+                p.proxied_urls += 1
+                put_img_tag(mut p, signed, alt, title, sizes)
+                return
+            }
             flush(mut p)
             need_cell(mut p)
             space_out(mut p)
@@ -257,7 +304,6 @@ priv fn put_image(mut p: Page, place: Place, dest: [u8], alt: [u8], title: Optio
                 p.out.push_str(if is_blank(alt) { ">Image " } else { ">Image: " })
             } else { p.out.push_str("<span class=\"remote-image\">") }
             if is_blank(alt) {
-                let s = src.view_of()
                 let from = (find(s, b"://") ?? 0) + 3
                 p.out.push_str(if link { "from " } else { "image from " })
                 put_escaped(s[from..std.bytes.find_byte(s, from, s.len, '/')], mut p.out)

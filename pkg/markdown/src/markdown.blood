@@ -177,6 +177,7 @@ priv fn put_blocks(mut p: Page, place: Place, batch: md.Batch, mut inlines: md.I
             .Code { info, text: span } => put_code(mut p, info.slice(text), span.slice(text), notes, mut pass),
             .Raw { text: span } => {
                 if notes.all.len() == 0 { put_html(mut p, place, span.slice(text)) } else { put_html(mut p, place, restored(notes, span.slice(text)).view_of()) }
+                if p.open.is_empty() { p.pictures.clear() }
             }
             .Table { text: span, layout } => {
                 put_table(mut p, place, span.slice(text), batch.columns[layout.start..layout.end], layout.body, mut inlines, mut notes, mut pass)

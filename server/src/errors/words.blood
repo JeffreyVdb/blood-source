@@ -133,7 +133,7 @@ pub fn Text.term(t: Text) -> Term {
 pub enum Feature {
     Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions,
     // Issues and the settings of a repository
-    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, TeamsCreating,
+    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, MergeUpdateOff, SquashTexts, TeamsCreating,
 }
 
 pub fn Feature.term(f: Feature) -> Term {
@@ -151,7 +151,6 @@ pub fn Feature.term(f: Feature) -> Term {
         .OwnTimes => term("own-times", "times that a client chooses"),
         .SeveralBoards => term("several-boards", "more than one board for a repository"),
         .CreationLimits => term("creation-limits", "limits on who may open issues and merge requests"),
-        .CodeOff => term("code-off", "repositories without code"),
         .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
         .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
         .TeamsCreating => term("teams-creating", "teams that create repositories"),

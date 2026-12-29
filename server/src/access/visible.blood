@@ -11,7 +11,7 @@ namespace bs.access
 /// It is false for all if a token lacks the scope. Then ask [[may_list]] first, to say so.
 pub fn visible_repositories(who: Subject) -> sql.Query {
     if may_list(who) != .Allow { return sql"(0 = 1)" }
-    readable(who, .Code)
+    sql"(r.has_code = 1 AND ${readable(who, .Code)})"
 }
 
 /// The condition that `who` may know of the repository `r`, as [[Action.SeeRepository]] says: for lists of
@@ -24,22 +24,23 @@ pub fn known_repositories(who: Subject) -> sql.Query {
 /// Published releases of `r`, including their files. Jobs use the contents permission.
 pub fn visible_releases(who: Subject) -> sql.Query {
     if decide(who, .ReadReleases, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
-    readable(who, .Releases)
+    sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_releases = 0)
+        AND ${readable(who, .Releases)})"
 }
 
 /// The condition that `who` may read issues of the repository `r`, but not which of them. Where there is an issue, ask
 /// with [[visible_conversations]].
 pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
     if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
-    if who is .Known { credential: .Job { id, repository, rights }, .. } { return of_job(id, repository, rights.issues.includes(.Read)) }
-    readable(who, .Issues)
+    let may = if who is .Known { credential: .Job { id, repository, rights }, .. } { of_job(id, repository, rights.issues.includes(.Read)) } else { readable(who, .Issues) }
+    sql"(${conversation_on(false)} AND $may)"
 }
 
 /// The condition that `who` may read merge requests of the repository `r`, with their reviews: [[Action.ReadMerges]] as SQL.
 pub fn repositories_with_visible_merges(who: Subject) -> sql.Query {
     if decide(who, .ReadMerges, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
-    if who is .Known { credential: .Job { id, repository, rights }, .. } { return of_job(id, repository, rights.pulls.includes(.Read)) }
-    readable(who, .Merges)
+    let may = if who is .Known { credential: .Job { id, repository, rights }, .. } { of_job(id, repository, rights.pulls.includes(.Read)) } else { readable(who, .Merges) }
+    sql"(${conversation_on(true)} AND $may)"
 }
 
 /// The condition that `who` may read the issue or merge request `i` of the repository `r`, and what is said there: [[Action.ReadIssues]]
@@ -47,10 +48,16 @@ pub fn repositories_with_visible_merges(who: Subject) -> sql.Query {
 /// an issue of another repository, has it in its `WHERE`. A token needs the scope for issues.
 pub fn visible_conversations(who: Subject) -> sql.Query {
     if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
-    if who is .Known { credential: .Job { id, repository, rights }, .. } {
-        return sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
-    }
-    readable(who, .OfIssue)
+    let may = if who is .Known { credential: .Job { id, repository, rights }, .. } {
+        sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
+    } else { readable(who, .OfIssue) }
+    sql"($may AND CASE i.is_merge WHEN 1 THEN ${conversation_on(true)} ELSE ${conversation_on(false)} END)"
+}
+
+/// The local switch for issues or merge requests in repository `r`.
+pub fn conversation_on(merge: bool) -> sql.Query {
+    if merge { sql"(r.has_code = 1 AND NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_merge_requests = 0))" }
+    else { sql"NOT EXISTS (SELECT 1 FROM repository_settings sw WHERE sw.repository_id = r.id AND sw.has_issues = 0)" }
 }
 
 /// What is public, and the repository of a job if it `may` read there and nobody has cancelled it since it asked.

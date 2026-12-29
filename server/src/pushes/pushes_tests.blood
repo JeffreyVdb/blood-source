@@ -118,6 +118,7 @@ priv layer PretendGit: Git needs { Pretend } {
 /// The path is the key.
 priv layer Shelves: bs.repositories.Storage needs { Pretend } {
     fn path(key: str) -> str fails { bs.repositories.StorageFailed } { key.clone() }
+    fn vacant(key: str) -> bool fails { bs.repositories.StorageFailed } { true }
     fn create(key: str, branch: str, format: bs.vcs.HashKind) fails { bs.repositories.StorageFailed } { () }
     fn set_head(key: str, branch: str) fails { bs.repositories.StorageFailed } { Pretend.set_head(key, "refs/heads/$branch") }
     fn remove(key: str) -> bs.repositories.Removal fails { bs.repositories.StorageFailed } { .Gone }

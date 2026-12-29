@@ -11,6 +11,7 @@ it('words what the server adds to Markdown', async () => {
         html={
           '<h2>Set up<a class="anchor" href="#a" aria-label="x"></a></h2><div class="table" aria-label="x"></div>' +
           '<li class="task"><input type="checkbox" disabled checked aria-label="x"></li>' +
+          '<li class="task"><p><input type="checkbox" disabled aria-label="x"> loose</p></li>' +
           '<div class="alert tip"><p class="alert-title">x</p></div>' +
           '<a class="remote-image" href="https://e.org">Image: a: b</a><a class="remote-image">Image from e.org</a>' +
           '<a href="/"><span class="remote-image">build</span></a>' +
@@ -27,6 +28,7 @@ it('words what the server adds to Markdown', async () => {
     'Link to this section: Set up',
     'Table',
     'Done',
+    'Not done',
     'Footnote 1',
     'Back to reference 1-2',
   ]);

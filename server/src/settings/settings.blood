@@ -112,6 +112,7 @@ pub struct Summary {
     pub settings: Kept,
     pub tracker: Option<Tracker>,
     /// Whether workflows run. `bs.actions` turns that on and off, because more has to happen with it.
+    pub has_code: bool = true,
     pub has_actions: bool,
     /// Whether others can be made from it.
     pub is_template: bool = false,
@@ -136,6 +137,7 @@ pub struct Offered { pub sender_id: i64, pub sender: str, pub receiver_id: i64, 
 pub service Settings {
     /// For whoever may read the repository.
     fn get(who: bs.access.Subject, repository: i64) -> Kept fails { bs.work.Failure };
+    /// The saved tracker, even while issues are off. Only for the administrator's settings page.
     fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure };
     /// Asks for no rights: only for repositories that somebody was allowed to see a moment ago.
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure };
@@ -149,8 +151,11 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
         of(repository)?
     }
     fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
-        tracker_of(repository)?
+        let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
+            bs.work.Failure.Refused(.Archived) => bs.work.allowed(who, repository, .SeeRepository)?,
+            e => fail e,
+        }
+        saved_tracker(repository, true)?
     }
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure } {
         let out: Vec<Summary> = []
@@ -195,10 +200,10 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
 pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
-    let repo = bs.work.first<Details>(sql"SELECT r.has_actions, r.is_template, a.version FROM repositories r LEFT JOIN avatars a ON a.repository_id = r.id WHERE r.id = $id")?
+    let repo = bs.work.first<Details>(sql"SELECT r.has_code, r.has_actions, r.is_template, a.version FROM repositories r LEFT JOIN avatars a ON a.repository_id = r.id WHERE r.id = $id")?
         ?? fail bs.work.Failure.NotFound
     Summary {
-        repository: id, settings, tracker: tracker_of(id)?, has_actions: repo.has_actions, is_template: repo.is_template,
+        repository: id, settings, tracker: tracker_of(id)?, has_code: repo.has_code, has_actions: repo.has_actions, is_template: repo.is_template,
         open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
@@ -214,7 +219,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.wo
 }
 
 @derive(sql.Row)
-priv struct Details { has_actions: bool, is_template: bool, version: Option<str> }
+priv struct Details { has_code: bool, has_actions: bool, is_template: bool, version: Option<str> }
 
 @derive(sql.Row)
 priv struct WikiBranch { default_branch: str }
@@ -267,7 +272,8 @@ pub fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Track
         tracks_time: c.tracks_time ?? now.tracks_time, only_writers_track: c.only_writers_track ?? now.only_writers_track,
         has_releases: c.has_releases ?? now.has_releases,
         has_wiki: c.has_wiki ?? now.has_wiki,
-        wiki_address: if c.wiki_address is .Some(a) { wiki_address(a)? } else { now.wiki_address.clone() }, wiki_is_open: c.wiki_is_open ?? now.wiki_is_open,
+        wiki_address: if c.wiki_address is .Some(a) { wiki_address(a)? } else { now.wiki_address.clone() },
+        wiki_is_open: c.wiki_is_open ?? now.wiki_is_open,
     }
     if !k.allows(k.default_method) {
         if c.default_method is .Some(_) { fail bs.work.Failure.Bad(.MethodOff) }
@@ -311,7 +317,8 @@ pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept nee
     let _ = bs.work.allowed(who, repository, .AdminRepository)?
     let before = of(repository)?
     let had = tracker_of(repository)?
-    let (k, tracker) = merged(before, had, c)?
+    let saved = if c.has_issues == .Some(true) && had is .None { saved_tracker(repository, true)? } else { had.clone() }
+    let (k, tracker) = merged(before, saved, c)?
     let changed = differences(before, k)
     if tracker != had { changed.push("tracker") }
     if changed.is_empty() { return k }
@@ -332,7 +339,9 @@ pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept nee
             has_releases = excluded.has_releases,
             has_dependencies = excluded.has_dependencies, tracks_time = excluded.tracks_time,
             only_writers_track = excluded.only_writers_track")?
-    if tracker is .Some(t) { keep_tracker(repository, t)? } else if had is .Some(_) { let _ = bs.work.run(sql"DELETE FROM trackers WHERE repository_id = $repository")? }
+    if tracker is .Some(t) { keep_tracker(repository, t)? } else if c.is_built_in {
+        let _ = bs.work.run(sql"DELETE FROM trackers WHERE repository_id = $repository")?
+    } else if had is .Some(_) { let _ = bs.work.run(sql"UPDATE trackers SET is_on = 0 WHERE repository_id = $repository")? }
     bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Changed { changed }))?
     k
 }

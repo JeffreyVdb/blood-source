@@ -109,6 +109,12 @@ priv fn pre_receive() -> Exit needs { Machine } fails { Problem } {
     let asked = bs.link.Hook { push, secret: variable(bs.link.HOOK_SECRET), quarantine: variable("GIT_QUARANTINE_PATH") }
     match try bs.link.ask_hook(socket, asked, input) {
         .Ok(hint) => {
+            bs.vcs.store_incoming(asked.quarantine) catch {
+                e => {
+                    std.sys.Stdio.eprintln("Blood Source could not store the incoming pack. ${e.what()} No refs were changed.")
+                    return .Failed
+                },
+            }
             if hint is .Some(text) { std.sys.Stdio.eprintln(text) }
             .Fine
         },

@@ -71,8 +71,11 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
         bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
         bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-        Site(db, setup),
-    } { r.send()? }
+    } {
+        provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
+            provide { Site(db, setup) } { r.send()? }
+        }
+    }
 }
 
 /// As [[ask]], with pre-baked immutable asset headers enabled (matching production `serve`).
@@ -85,8 +88,11 @@ priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.avatars.Pictures.Live,
         bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
         bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
-        Site(db, setup),
-    } { r.send()? }
+    } {
+        provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
+            provide { Site(db, setup) } { r.send()? }
+        }
+    }
 }
 
 test "answers on a real store" {
@@ -424,7 +430,8 @@ test "renaming author between rendering and storing never serves stale body or E
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
             bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
-            provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
+            provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
+                provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
                 let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
 
                 // Request 1 drives real `browse.home`: renders `carol`, then `RenamingPageCache`
@@ -452,6 +459,7 @@ test "renaming author between rendering and storing never serves stale body or E
                 assert page_hits.with({ a => a.load(.Relaxed) }) == 1
                 let r4 = httpd.Request.get("/api/blood-source/v1/page/bob/square").with_header("If-None-Match", etag2).send()?
                 assert r4.status == 304 && page_hits.with({ a => a.load(.Relaxed) }) == 2
+                }
             }
         }
     }
@@ -480,7 +488,8 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
             bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
             bs.artifacts.Turns.Live, Polls.Live, Watching.Live(2), bs.web.runner.Downloads.Live(4), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
-            provide { CountingPageCache(page_hits), Site(db, setup) } {
+            provide { bs.images.ImageProxy.Live(bs.images.Options { enabled: true, key: b"test-image-proxy-key-0123456789ab".to_vec() }) } {
+                provide { CountingPageCache(page_hits), Site(db, setup) } {
                 let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
                 assert initial.status == 200
                 let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
@@ -560,6 +569,7 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
                 for p in acme_paths {
                     assert site_send(v.town.bob, "GET", p, "")?.status == 404
                     assert site_send(v.town.ada, "GET", p, "")?.status == 404
+                }
                 }
             }
         }

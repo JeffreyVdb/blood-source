@@ -91,7 +91,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
         CHANGE => {
             let e = bs.web.read_json<Edited>(mut call)?
-            let change = bs.repositories.Change { settings: read_settings(e)?, has_actions: e.has_actions, wiki_branch: or_usual(e.wiki_branch, ""), ..read_change(e)? }
+            let change = bs.repositories.Change { settings: read_settings(e)?, has_code: e.has_code, has_actions: e.has_actions, wiki_branch: or_usual(e.wiki_branch, ""), ..read_change(e)? }
             let r = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, change))?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
         },
@@ -376,7 +376,7 @@ priv fn read_tracker(t: OtherTracker) -> bs.settings.Tracker fails { bs.web.Refu
 priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } {
     let t = e.internal_tracker.clone() ?? Tracker { enable_time_tracker: .None, allow_only_contributors_to_track_time: .None, enable_issue_dependencies: .None, creation_restriction: .None }
     for (is_wrong, what) in [
-        (e.has_code == .Some(false), bs.errors.Feature.CodeOff), (e.allow_merge_update == .Some(false), .MergeUpdateOff),
+        (e.allow_merge_update == .Some(false), bs.errors.Feature.MergeUpdateOff),
         (!is_usual(e.projects_mode, "repo"), .SeveralBoards), (or_usual(e.squash_merge_commit_message, "") != "", .SquashTexts),
         (!is_usual(e.pull_requests_creation_restriction, "reader") || !is_usual(e.issues_creation_restriction, "reader") || !is_usual(t.creation_restriction, "reader"), .CreationLimits),
     ] {
@@ -399,8 +399,8 @@ priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } 
         maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts, has_releases: e.has_releases,
         has_dependencies: t.enable_issue_dependencies, tracks_time: t.enable_time_tracker, only_writers_track: t.allow_only_contributors_to_track_time,
         has_wiki: e.has_wiki, wiki_is_open: e.globally_editable_wiki,
-        // As with both servers, a wiki that is turned on without an address is the one that is here.
-        wiki_address: if e.external_wiki is .Some(w) { .Some(w.external_wiki_url.clone() ?? "") } else if e.has_wiki == .Some(true) { .Some("") } else { .None },
+        // Only an explicit empty address asks for the built-in wiki.
+        wiki_address: if e.external_wiki is .Some(w) { w.external_wiki_url.clone() } else { .None },
     }
 }
 

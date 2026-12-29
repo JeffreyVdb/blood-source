@@ -33,6 +33,7 @@ priv const TRANSFERS: u32 = 21
 priv const GENERATING: u32 = 22
 priv const RELEASES: u32 = 18
 priv const TOPICS: u32 = 19
+priv const IMAGES: u32 = 23
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -123,12 +124,14 @@ pub bundle Services = {
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
     // What jobs print and leave behind
     bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, Polls, bs.web.runner.Downloads, bs.store.Bell,
+    bs.images.ImageProxy,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.setup.Door,
     bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, Polls, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
+    bs.images.ImageProxy,
 }
 
 /// What the web server has to know of the settings.
@@ -215,6 +218,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, GENERATING, bs.web.generating.routes())
     add_subject(mut all, RELEASES, bs.web.releases.routes())
     add_subject(mut all, TOPICS, bs.web.topics.routes())
+    add_subject(mut all, IMAGES, bs.web.images.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -305,6 +309,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         GENERATING => bs.web.generating.handle(mut call, id)?,
         RELEASES => bs.web.releases.handle(mut call, id)?,
         TOPICS => bs.web.topics.handle(mut call, id)?,
+        IMAGES => bs.web.images.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,

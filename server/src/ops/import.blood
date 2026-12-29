@@ -69,6 +69,7 @@ pub struct OldRepository {
     pub selected: bool = false,
     pub allowed_public: bool = false,
     pub board_off: bool = false,
+    pub wiki_off: bool = false,
     pub git: str = "",
     pub wiki_git: str = "",
     pub wiki_branch: str = "",

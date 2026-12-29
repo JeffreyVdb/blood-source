@@ -1,7 +1,7 @@
 /// Stars, subscriptions and the inbox. See docs/BACKGROUND-WORK.md.
 namespace bs.store
 
-priv const M0032: str = r#"
+priv const M0033: str = r#"
 INSERT INTO event_consumers (name, position, updated_at) SELECT 'following', coalesce(max(id), 0), 0 FROM events;
 
 -- A delayed event from the time of an import hold must not become news when the hold ends.
