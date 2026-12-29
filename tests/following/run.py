@@ -129,6 +129,21 @@ class Following(unittest.TestCase):
         self.assertEqual(self.ask("ada", "GET", REPO + "/stargazers"), [])
         self.assertEqual(self.ask("ada", "GET", "users/carol/starred"), [])
 
+    def test_delivery_continues(self):
+        repo = self.w.create("tool", private=False)["id"]
+        self.w.create("other", private=False)
+        self.w.server.stop()
+        with closing(sqlite3.connect(self.w.data / "blood-source.db")) as db, db:
+            db.execute(f"""CREATE TRIGGER broken BEFORE INSERT ON notifications WHEN new.repository_id = {repo}
+                BEGIN SELECT raise(ABORT, 'cannot deliver'); END""")
+        self.w.start()
+        for name in ("tool", "other"):
+            self.ask("carol", "PUT", f"repos/bob/{name}/subscription")
+            self.ask("bob", "POST", f"repos/bob/{name}/issues", {"title": name})
+        self.wait("EXISTS (SELECT 1 FROM notice_work WHERE attempts = 4) AND EXISTS (SELECT 1 FROM notifications)", "leave only the failed event aside")
+        [notice] = self.ask("carol", "GET", "notifications")
+        self.assertEqual(notice["subject"]["title"], "other")
+
     def test_restart(self):
         repo = self.w.create("tool", private=False)["id"]
         self.w.server.stop()

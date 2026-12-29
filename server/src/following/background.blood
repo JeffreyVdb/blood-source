@@ -18,7 +18,7 @@ pub fn follow() needs { Background } {
             let sent = deliver()?
             broken = false
             if more || sent { continue }
-            bs.store.LONGEST_MS
+            if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE attempts < 4)")? != 0 { 1000 } else { bs.store.LONGEST_MS }
         } catch {
             e => {
                 if !broken { std.Log.log(.Error, CONSUMER, "could not update notifications, will retry", [.Str("reason", bs.system.without_hazards("$e"))]) }
@@ -49,7 +49,7 @@ priv fn advance(id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure
 }
 
 priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failure } {
-    if bs.work.number(sql"SELECT count(*) FROM notice_work")? >= 256 { return false }
+    if bs.work.number(sql"SELECT count(*) FROM notice_work WHERE attempts < 4")? >= 256 { return false }
     let events = bs.events.unread(CONSUMER, 32) catch { e => fail bs.work.Failure.Database(e) }
     let last: i64 = 0
     for e in events {
@@ -65,7 +65,16 @@ priv fn take_event(old: i64) -> bool needs { Background } fails { bs.work.Failur
                 .Stopping => return false,
             }
         }
-        let d = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => continue }
+        let d = std.json.decode<Detail>(e.detail) catch {
+            std.json.Bad { .. } => {
+                bs.work.write({ tx => provide { sql.InTx(tx) } {
+                    advance(e.id)?
+                    if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { err => fail bs.work.Failure.Database(err) } }
+                } })?
+                std.Log.log(.Error, CONSUMER, "could not read notification details", [.Int("event", e.id)])
+                return true
+            },
+        }
         let historical = if d.review is .Some(review) {
             bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM reviews WHERE id = $review AND historical = 1)")? != 0
         } else if d.line is .Some(line) {
@@ -166,21 +175,56 @@ priv fn participate(e: bs.events.Event, issue: i64, id: i64, reason: str) needs 
 }
 
 @derive(sql.Row)
-priv struct Turn { id: i64, event_id: i64, repository_id: i64, issue_id: Option<i64>, release_id: Option<i64>, actor: i64, happened_at: i64, after_account: i64 }
+priv struct Turn {
+    id: i64, event_id: i64, repository_id: i64, issue_id: Option<i64>, release_id: Option<i64>, actor: i64, happened_at: i64, after_account: i64, attempts: i64,
+}
 
-priv fn deliver() -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let .Some(t) = bs.work.first<Turn>(sql"SELECT id, event_id, repository_id, issue_id, release_id, actor, happened_at, after_account FROM notice_work ORDER BY id LIMIT 1")? else { return false }
+priv const DELIVERY: str = "notification-delivery"
+
+priv fn deliver() -> bool needs { Background } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let .Some(t) = bs.work.first<Turn>(sql"SELECT id, event_id, repository_id, issue_id, release_id, actor, happened_at, after_account, attempts
+        FROM notice_work WHERE attempts < 4 AND retry_at <= $now ORDER BY id LIMIT 1")? else { return false }
+    match bs.tasks.enter(DELIVERY, t.event_id) catch { d => fail bs.work.Failure.Database(d) } {
+        .Wait(ms) => {
+            let _ = bs.work.run(sql"UPDATE notice_work SET retry_at = ${now + std.num.min<i64>(ms, bs.store.LONGEST_MS)} WHERE id = ${t.id}")?
+            return true
+        },
+        .Over | .Out => {
+            let _ = bs.work.run(sql"UPDATE notice_work SET attempts = 4 WHERE id = ${t.id}")?
+            bs.tasks.log_left_out(DELIVERY, "event", t.event_id)
+            return true
+        },
+        .Go => (),
+    }
+    send_batch(t) catch {
+        e => {
+            // If the database cannot commit, the position and the failure count both stay where they were.
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                bs.tasks.leave(DELIVERY, t.event_id) catch { err => fail bs.work.Failure.Database(err) }
+                let _ = bs.work.run(sql"UPDATE notice_work SET attempts = attempts + 1, retry_at = ${now + 1000}
+                    WHERE id = ${t.id}")?
+            } })?
+            if t.attempts == 3 {
+                std.Log.log(.Error, DELIVERY, "left a notification aside after four failures", [.Int("event", t.event_id), .Str("reason", bs.system.without_hazards("$e"))])
+            }
+        },
+    }
+    true
+}
+
+priv fn send_batch(t: Turn) needs { sql.Db } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
+        bs.tasks.leave(DELIVERY, t.event_id) catch { err => fail bs.work.Failure.Database(err) }
+        if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM notice_work WHERE id = ${t.id})")? == 0 { return }
         let ids = bs.work.ids(sql"SELECT account_id AS id FROM watches WHERE repository_id = ${t.repository_id} AND mode = 'all' AND account_id > ${t.after_account}
             UNION SELECT account_id AS id FROM subscriptions WHERE issue_id = ${t.issue_id} AND account_id > ${t.after_account} ORDER BY id LIMIT $BATCH")?
         if !ids.is_empty() { notify(t, ids)? }
-        let _ = bs.work.run(sql"DELETE FROM notice_work WHERE id = ${t.id}")?
         if ids.len() == BATCH {
-            let _ = bs.work.run(sql"INSERT INTO notice_work (event_id, repository_id, issue_id, release_id, actor, happened_at, after_account)
-                VALUES (${t.event_id}, ${t.repository_id}, ${t.issue_id}, ${t.release_id}, ${t.actor}, ${t.happened_at}, ${ids[BATCH - 1]})")?
-        }
+            let _ = bs.work.run(sql"UPDATE notice_work SET id = (SELECT max(id) + 1 FROM notice_work), after_account = ${ids[BATCH - 1]},
+                attempts = 0, retry_at = 0 WHERE id = ${t.id}")?
+        } else { let _ = bs.work.run(sql"DELETE FROM notice_work WHERE id = ${t.id}")? }
     } })?
-    true
 }
 
 priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure } {
@@ -196,7 +240,7 @@ priv fn notify(t: Turn, ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure 
         WHERE a.id <> ${t.actor} AND ${bs.accounts.acting()} AND $available AND ${recent(t.event_id, release)} AND ${bs.access.may_notify(release)}
             AND (w.mode IS NULL OR (w.mode <> 'none' AND w.since_event < ${t.event_id}))
             AND (u.reason IS NULL OR (u.reason <> 'ignored' AND u.since_event < ${t.event_id}))
-        ON CONFLICT DO UPDATE SET event_id = excluded.event_id, updated_at = excluded.updated_at, reason = excluded.reason, unread = 1
+        ON CONFLICT DO UPDATE SET event_id = excluded.event_id, updated_at = max(notifications.updated_at, excluded.updated_at), reason = excluded.reason, unread = 1
         WHERE notifications.event_id < excluded.event_id")?
 }
 

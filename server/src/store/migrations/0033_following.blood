@@ -67,6 +67,8 @@ CREATE TABLE notice_work (
     actor INTEGER NOT NULL,
     happened_at INTEGER NOT NULL,
     after_account INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
     CHECK ((issue_id IS NULL) <> (release_id IS NULL))
 ) STRICT;
 
