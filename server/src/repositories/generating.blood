@@ -106,7 +106,8 @@ priv fn new_from(from: Repository, w: FromTemplate) -> New {
 priv fn usable_template(who: bs.access.Subject, id: i64, w: FromTemplate) -> Repository needs { sql.Db } fails { Failure } {
     let from = allowed(who, id, if w.copied.files { .ReadRepository } else { .SeeRepository })?
     if who is .Stranger { fail Failure.Refused(.SignIn) }
-    let marked = sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1 AND has_code = 1".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if !from.has_code { fail Failure.NotFound }
+    let marked = sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1".scalar<i64>() catch { e => fail Failure.Database(e) }
     if marked == 0 { fail Failure.NotATemplate }
     if w.copied == (Copied {}) { fail Failure.NothingToCopy }
     if w.copied.webhooks || w.copied.rules {
