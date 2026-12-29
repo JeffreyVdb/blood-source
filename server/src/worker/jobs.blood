@@ -340,9 +340,10 @@ priv fn is_locked(fd: std.os.Fd) -> bool needs { std.sys.Fs } { (try std.sys.Fs.
 
 /// Some blocks of any file system: for the result, and for `begun`.
 priv const ROOM: u64 = 16_384
+priv const MIRROR_ROOM: u64 = 262_144
 
 /// The directory of the worker for a job, made if it is missing.
-priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn need_place(l: bs.store.Layout, name: str, room: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let place = place_of(l, name)
     if std.sys.Fs.exists(place)? {
         if !(std.sys.Fs.stat(place)?.kind is .Dir) { fail std.sys.io(.NotDir, place) }
@@ -351,7 +352,7 @@ priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fa
     std.sys.Fs.create_dir_mode(place, WRITTEN)?
     let fd = std.sys.Fs.open("$place/room", .ReadWriteCreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, std.bytes.of_str(" ".repeat(ROOM)))?
+    std.sys.Fs.write_all(fd, std.bytes.of_str(" ".repeat(room)))?
     place
 }
 
@@ -359,7 +360,7 @@ priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fa
 pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     let .Some(job) = read_job(l, name) else { return .Left }
     if !Trade.knows(job.kind) { return .Left }
-    let place = need_place(l, name) ?? return .Left
+    let place = need_place(l, name, if job.kind == MIRROR { MIRROR_ROOM } else { ROOM }) ?? return .Left
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$place/claim"), .ReadWriteCreateNoFollow, SHARED_FILE) ?? return .Left
     // Closing it gives the lock back.
     defer std.sys.Fs.close_quiet(move fd)

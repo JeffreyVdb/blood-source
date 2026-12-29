@@ -21,7 +21,6 @@ pub struct Errand {
     /// For a push: which branches, see [[bs.mirrors.is_sent]]. Empty for everything, and then the other side gets nothing
     /// else.
     pub filter: str,
-    pub tips: Vec<bs.vcs.Tip>,
     pub revision: i64,
     pub completed: i64,
     pub alone: bool,
@@ -40,6 +39,7 @@ pub struct Mirrored {
     /// How many refs of the other side were changed.
     pub sent: u64 = 0,
     pub refused: Vec<Refused> = [],
+    pub omitted: u64 = 0,
     /// The SSH key that the host has.
     pub host_key: Option<str> = .None,
     /// Another one than it should have.
@@ -84,7 +84,35 @@ pub fn errand(job: Job) -> Option<Errand> {
     decoded
 }
 
-priv bundle Tools = { bs.vcs.Engine, bs.vcs.VersionControl, Tickets }
+/// The lists stay outside the two nested JSON documents. A valid ref has neither spaces nor newlines.
+priv fn tip_text(tips: [bs.vcs.Tip]) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.new()
+    for t in tips { text.push_str("${t.id} ${t.name}\n") }
+    text
+}
+
+pub fn write_snapshot(dir: str, e: Errand, tips: [bs.vcs.Tip]) -> Result<str, bs.vcs.Error> needs { std.sys.Fs } {
+    let written = try std.sys.Fs.write("$dir/tips", tip_text(tips).into_vec())
+    if written is .Err(reason) { return .Err(.System { doing: "write the list of refs", reason: reason.clone() }) }
+    .Ok(std.json.encode(e))
+}
+
+priv fn parse_tips(text: str) -> Option<Vec<bs.vcs.Tip>> {
+    let tips: Vec<bs.vcs.Tip> = []
+    if text.len() > bs.vcs.TIP_BYTES || (text != "" && !text.ends_with("\n")) { return .None }
+    for line in text.lines() {
+        let words = line.split(" ")
+        if words.len() != 2 || tips.len() >= bs.vcs.MOST_TIPS { return .None }
+        tips.push(bs.vcs.Tip { id: words[0].clone(), name: words[1].clone() })
+    }
+    .Some(tips)
+}
+
+pub fn read_tips(l: bs.store.Layout, name: str) -> Option<Vec<bs.vcs.Tip>> needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    parse_tips(text_of_worker(l, name, "tips", bs.vcs.TIP_BYTES)?)
+}
+
+priv bundle Tools = { bs.vcs.Engine, bs.vcs.VersionControl, Tickets, std.sys.Fs }
 
 /// An order contains the snapshot. Only the worker builds the temporary repository.
 pub layer Trade.Mirrors(l: bs.store.Layout, is_child: bool): Trade needs { Tools, Trade } {
@@ -102,10 +130,14 @@ pub layer Trade.Mirrors(l: bs.store.Layout, is_child: bool): Trade needs { Tools
         let budget = git.available / if is_child { 6 } else { 2 }
         there.memory = std.num.min(git.large_room, if e.alone { budget } else { budget / JOB_THREADS })
         let repo = bs.vcs.Repository { claim, ..bs.vcs.Repository.at(l.repository(job.storage_key)) }
-        bs.vcs.VersionControl.set_out(repo, place, e.tips)?
+        let snapshot = std.sys.Fs.read_text("$given/tips") ?? fail bs.vcs.Error.WrongKind
+        let tips = parse_tips(snapshot) ?? fail bs.vcs.Error.WrongKind
+        bs.vcs.VersionControl.set_out(repo, place, tips)?
         let made = try do_mirror(place, there, e, claim)
         if made is .Err(.NoRoom) { return std.json.encode(Mirrored { memory_mb: std.num.max<u64>(1, there.memory / 1_048_576) }) }
-        std.json.encode(made?)
+        let answer = std.json.encode(made?)
+        if answer.len() > MIRROR_ROOM / 2 { fail bs.vcs.Error.Mirror { reason: "The result of the mirror is too long." } }
+        answer
     }
 }
 
@@ -129,7 +161,23 @@ priv fn do_mirror(place: str, there: bs.vcs.Remote, e: Errand, claim: i32) -> Mi
 }
 
 priv fn pull(place: str, there: bs.vcs.Remote, claim: i32, mut out: Mirrored) needs { Tools } fails { bs.vcs.Error } {
-    out.fetched = .Some(bs.vcs.VersionControl.fetch_remote(place, there, claim)?)
+    // Reserve the file before fetching. On a full disk the worker can still publish what it fetched.
+    let path = "$place/tips"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, SHARED_FILE) catch { e => fail bs.vcs.Error.System { doing: "open $path", reason: e } }
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        let block = " ".repeat(1_048_576)
+        for _ in 0..bs.vcs.TIP_BYTES / block.len() { std.sys.Fs.write_all(fd, std.bytes.of_str(block))? }
+        let f = bs.vcs.VersionControl.fetch_remote(place, there, claim)?
+        let text = tip_text(f.there.tips)
+        if std.sys.Fs.write_at(fd, 0, text.view_of())? != text.len() { fail bs.vcs.Error.Mirror { reason: "There is no room for the list of refs." } }
+        std.sys.Fs.truncate(fd, text.len())?
+        std.sys.Fs.sync(fd, .Stable)?
+        out.fetched = .Some(bs.vcs.Fetched { there: bs.vcs.Listing { head: f.there.head.clone(), tips: [] }, ..f.clone() })
+    } catch {
+        std.sys.IoError { kind, path } => fail bs.vcs.Error.System { doing: "write the list of refs", reason: std.sys.io(kind, path) },
+        e => fail e,
+    }
 }
 
 priv fn push(place: str, there: bs.vcs.Remote, filter: str, claim: i32, mut out: Mirrored) needs { Tools } fails { bs.vcs.Error } {
@@ -152,5 +200,8 @@ priv fn push(place: str, there: bs.vcs.Remote, filter: str, claim: i32, mut out:
     for t in mine { if (has.get(t.name) ?? "") != t.id { changes.push(bs.vcs.Sending { name: t.name.clone(), id: .Some(t.id.clone()) }) } }
     let refused = bs.vcs.VersionControl.push_remote(place, there, changes, claim)?
     out.sent = std.u64.saturating_sub(changes.len(), refused.len())
-    out.refused = [Refused { name: r.0.clone(), reason: r.1.clone() } for r in refused]
+    let keep = std.num.min<u64>(5, refused.len())
+    out.omitted = refused.len() - keep
+    // slice: at most as many as there are.
+    out.refused = [Refused { name: r.0.clone(), reason: r.1.clone() } for r in refused[0..keep]]
 }

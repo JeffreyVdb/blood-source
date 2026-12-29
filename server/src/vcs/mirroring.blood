@@ -87,6 +87,20 @@ pub struct Sending {
 
 /// More branches and tags than this are not mirrored.
 pub const MOST_TIPS: u64 = 50_000
+/// One full name, a space, its object id and a newline per ref.
+pub const TIP_BYTES: u64 = 16_777_216
+pub const TOO_LONG: str = "The list of branches and tags exceeds the mirror limit of 16 MiB."
+priv const TOO_MANY: str = "The repository has more than 50,000 branches and tags, too many for a mirror."
+
+pub fn tips_fit(tips: [Tip]) -> bool {
+    let size: u64 = 0
+    for t in tips {
+        size += t.name.len() + t.id.len() + 2
+        if size > TIP_BYTES { return false }
+    }
+    true
+}
+
 /// So many refs go into one push.
 priv const TIPS_AT_ONCE: u64 = 500
 /// How often to look how much has arrived.
@@ -263,6 +277,7 @@ priv fn converse(repo: Option<Repository>, place: str, r: Remote, args: Vec<str>
 /// Moves what the process writes until it ends, and watches how much arrives.
 priv fn attend(mut child: Child, mut output: std.bytes.Bytes, place: str, r: Remote) needs { Machine } fails { Error } {
     child.close_input()
+    if Sys.free(std.bytes.of_str("$place\0")) < r.keep_free { fail Error.Mirror { reason: "This server has not enough space left on its disk." } }
     let began = now_ns()
     let looked = began
     let last = began
@@ -282,11 +297,39 @@ priv fn attend(mut child: Child, mut output: std.bytes.Bytes, place: str, r: Rem
         looked = now
         // The server has given it up.
         if !(std.sys.Fs.exists(r.order) ?? true) { fail Error.Mirror { reason: "Nobody wants this any more." } }
+        check_incoming(place)?
         let size = arrived(place)?
         if size != previous { last = now; previous = size }
         if size > r.most_bytes { fail Error.Mirror { reason: "The other server sends more than ${r.most_bytes / 1_000_000} MB, and mirrors.max_mb allows no more at once." } }
-        if size > 0 && Sys.free(std.bytes.of_str("$place\0")) < r.keep_free { fail Error.Mirror { reason: "This server has not enough space left on its disk." } }
+        if Sys.free(std.bytes.of_str("$place\0")) < r.keep_free { fail Error.Mirror { reason: "This server has not enough space left on its disk." } }
         if now > last && now - last > ns_of(r.silence_ms) { fail Error.Mirror { reason: "The other server did not answer for ${r.silence_ms / 1000} seconds." } }
+    }
+}
+
+/// Git writes loose refs and lock files under this prefix. Include locks while it is still running.
+/// The exact list, with the final names and object ids, is checked again after Git exits.
+priv fn check_incoming(place: str) needs { std.sys.Fs } fails { Error } {
+    let root = "${inner(place).dir}/refs/new"
+    let paths: Vec<str> = [root.clone()]
+    let (files, bytes, dirs) = (0u64, 0u64, 0u64)
+    while paths.len() > 0 {
+        let path = paths.pop() ?? break
+        for e in std.sys.Fs.list(path) ?? [] {
+            let item = "$path/${e.name}"
+            if e.kind is .Dir {
+                dirs += 1
+                if dirs > TIP_BYTES / 2 || item.len() > root.len() + MAX_REF { fail Error.Mirror { reason: TOO_LONG.clone() } }
+                paths.push(item)
+            } else {
+                files += 1
+                if files > MOST_TIPS { fail Error.Mirror { reason: TOO_MANY.clone() } }
+                let length = (std.sys.Fs.stat(item) ?? continue).len
+                // The path below new/ lacks "refs/". A lock also has ".lock".
+                let name = item.len() - root.len() - 1 + if e.name.ends_with(".lock") { 0 } else { 5 }
+                bytes = std.u64.saturating_add(bytes + name + 1, length)
+                if bytes > TIP_BYTES { fail Error.Mirror { reason: TOO_LONG.clone() } }
+            }
+        }
     }
 }
 
@@ -327,6 +370,11 @@ priv fn list_there(place: str, r: Remote, claim: i32) -> Listing needs { Machine
         if out.tips.len() >= MOST_TIPS { fail Error.Mirror { reason: "The other repository has more than $MOST_TIPS branches and tags, too many for a mirror." } }
         out.tips.push(Tip { name, id: id.hex() })
     }
+    if !tips_fit(out.tips) { fail Error.Mirror { reason: TOO_LONG.clone() } }
+    if !out.tips.is_empty() && out.tips.any({ t => t.id.len() != out.tips[0].id.len() }) {
+        fail Error.Mirror { reason: "The other repository mixes object formats." }
+    }
+    if !out.tips.any({ t => t.name == out.head }) { out.head = "" }
     out.tips.sort_by({ a, b => a.name.cmp(b.name) })
     out
 }
@@ -359,7 +407,12 @@ priv fn fetch_there(place: str, r: Remote, claim: i32) -> Fetched needs { Machin
     let done = converse(.Some(repo.clone()), place, r, args, ["+refs/heads/*:${ARRIVED}heads/*", "+refs/tags/*:${ARRIVED}tags/*"], false, claim)?
     if done.code != 0 { fail why_not(place, r, done)? }
     if arrived(place)? > r.most_bytes { fail Error.Mirror { reason: "The other server sent more than ${r.most_bytes / 1_000_000} MB, and mirrors.max_mb allows no more at once." } }
+    check_incoming(place)?
     there.tips = tips_in(place, ARRIVED, claim)?
+    if there.tips.len() > MOST_TIPS { fail Error.Mirror { reason: TOO_MANY.clone() } }
+    if !tips_fit(there.tips) { fail Error.Mirror { reason: TOO_LONG.clone() } }
+    if there.tips.any({ t => t.id.len() != zero_id(format).hex().len() }) { fail Error.Mirror { reason: "A fetched object has the wrong format." } }
+    if !there.tips.any({ t => t.name == there.head }) { there.head = "" }
     let packs: Vec<str> = []
     try {
         for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {

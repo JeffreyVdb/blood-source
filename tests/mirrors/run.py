@@ -319,7 +319,8 @@ def untrusted_result():
                 answer = json.loads(done.read_text())
                 made = json.loads(answer["made"])
                 if damage == "ref":
-                    made["fetched"]["there"]["tips"][0]["name"] = "refs/blood-source/kept/bad"
+                    tips = result / "tips"
+                    tips.write_text(tips.read_text().replace("refs/heads/main", "refs/blood-source/kept/bad"))
                 else:
                     made["failed"] = f"{secret}\n{basic}"
                 answer["made"] = json.dumps(made)

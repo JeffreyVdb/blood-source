@@ -7,7 +7,7 @@ A pull mirror follows a repository on another server. A push mirror sends branch
 An import creates a private repository unless you ask for a public one. The repository and its mirror appear together. The first sync fills the empty repository in the background. Until you convert it to an ordinary repository, only a sync can change its branches and tags. The wiki has its own Git repository and does not follow the mirror.
 
 - The first sync takes the other repository's default branch. Your choice stays after that for as long as that branch exists.
-- Branches and tags come across, up to 50,000. Hidden refs and merge request refs stay on their own server. Git LFS files need a separate transfer.
+- Branches and tags come across, up to 50,000 and 16 MiB per list including each full ref name, a space, object id and newline. Hidden refs and merge request refs stay on their own server. Git LFS files need a separate transfer.
 - With pruning on, a deletion there also deletes the ref here. Turn pruning off to keep it. An empty answer never empties the repository. The server keeps [replaced and deleted commits](GIT-AND-ACCOUNTS.md) for 30 days.
 - Branch and tag protection still apply. The other changes go through and the result names the refs that could not change. A new, empty repository can adopt the source's object format. Existing histories in SHA-1 and SHA-256 cannot be combined.
 - Converting a mirror keeps the repository and removes the pull settings and sign-in. A one-time copy does this automatically after a successful sync without refusals.
@@ -40,7 +40,7 @@ Passwords, tokens and private keys are encrypted with the installation key. The 
 
 ## What a sync needs
 
-[Configuration](CONFIGURATION.md) sets the size, time and silence limits, the free space to leave and the number of mirrors per owner. Setting `mirrors.per_owner` to zero stops both new and existing mirrors. Allow disk room for the incoming packs under `work/` and a separate copy plus indexes in the repository.
+[Configuration](CONFIGURATION.md) sets the size, time and silence limits, the free space to leave and the number of mirrors per owner. Setting `mirrors.per_owner` to zero stops both new and existing mirrors. Allow disk room for the incoming packs under `work/` and a separate copy plus indexes in the repository. The worker reserves 16 MiB for the list it fetches and 256 KiB for the result.
 
 Preparing the new repository and copying fetched objects into it share the places for forks and templates. One person can have one copy under way, two copies can run on the server and eight can wait. Talking to a remote server takes a separate worker place so a slow server cannot hold up local copies.
 
@@ -50,7 +50,7 @@ A large repository can need considerable memory even when only one ref changed. 
 
 ## How a job finishes
 
-1. A task named `mirror.sync` writes an order with the mirror revision and a snapshot of the branches and tags. Every five minutes `mirror.sweep` schedules overdue work and removes abandoned orders.
+1. A task named `mirror.sync` writes an order with the mirror revision and a snapshot of the branches and tags. Each list has a file of its own with one ref per line. Every five minutes `mirror.sweep` schedules overdue work and removes abandoned orders.
 2. [The worker](BACKGROUND-WORK.md#the-worker) claims the order. The server checks its revision and the maker's rights again and sends the destination and sign-in through the worker socket. Git reads the sign-in from an anonymous file. The worker builds a temporary repository in its results directory. It borrows objects from the repository without advertising the refs of the lending repository.
 3. For a fetch, the server checks the names, counts and object format. It uses `take_foreign` to copy the packs, build its own indexes with strict object checks, verify connectivity and apply any limit on individual files. The worker cannot install an index or change a ref.
 4. The server applies pruning and protection and moves refs through the same path as pushes, 200 at a time. It records the result before deleting the job. The same transaction increments a counter on the mirror. After a restart a finished job can be used only if its counter still matches, so it cannot stand in for the next sync. A repeated transfer compares refs first. The server reconciles an interrupted ref change with its history.

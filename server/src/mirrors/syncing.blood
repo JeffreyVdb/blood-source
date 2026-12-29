@@ -26,6 +26,7 @@ priv fn duration(limits: Limits, alone: bool) -> u64 { if alone { std.num.min<u6
 priv const REFS_AT_ONCE: u64 = 200
 /// After so many refs that Git itself refuses, something else is wrong.
 priv const MOST_BROKEN: u64 = 20
+priv const MOST_SPLITS: u64 = 160
 
 pub fn sync(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { Syncing } {
     let id = std.num.parse_i64(w.subject) ?? 0
@@ -99,7 +100,7 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
             defer bs.repositories.Locks.end_making(o.person)
             require_same(o)?
             take_in(l, o, j, out)?
-        } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused]) }
+        } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused], out.omitted) }
     }
     let took = ((std.sys.Clock.now() - begin) / 1_000_000).to_i64()
     let about: Vec<std.log.Field> = [.Int("mirror", o.id), .Int("repository", o.repository_id), .Str("direction", o.direction), .Int("milliseconds", took)]
@@ -136,11 +137,12 @@ priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Sync
 }
 
 /// `The other server did not change 2 branches or tags: main (protected), ...`, or nothing.
-priv fn remark(what: str, all: Vec<(str, str)>) -> str {
+priv fn remark(what: str, all: Vec<(str, str)>, omitted: u64) -> str {
     if all.is_empty() { return "" }
     // slice: a list, and never more than there are.
     let named = std.text.join(["${short_name(r.0)} (${bs.system.shortened(r.1, 200)})" for r in all[0..std.num.min(all.len(), 5)]], ", ")
-    "$what ${all.len()} ${if all.len() == 1 { "branch or tag" } else { "branches or tags" }}: $named${if all.len() > 5 { ", and ${all.len() - 5} more" } else { "" }}."
+    let count = all.len() + omitted
+    "$what $count ${if count == 1 { "branch or tag" } else { "branches or tags" }}: $named${if count > 5 { ", and ${count - 5} more" } else { "" }}."
 }
 
 priv fn short_name(name: str) -> str { bs.system.quoted(name.replace("refs/heads/", "").replace("refs/tags/", "")) }
@@ -176,11 +178,12 @@ priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing 
         tips = some
     }
     if tips.len() > bs.vcs.MOST_TIPS { fail Stop.Reason("There are too many branches and tags for a mirror.") }
-    let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(), tips,
+    if !bs.vcs.tips_fit(tips) { fail Stop.Reason(bs.vcs.TOO_LONG.clone()) }
+    let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(),
         revision: o.updated_at, completed: o.completed, alone: o.wants_alone }
     let about = bs.worker.About { kind: bs.worker.MIRROR.clone(), repository: o.repository_id, storage_key: o.storage_key.clone(),
         limit_s: (duration(Turns.limits(), o.wants_alone) / 1000).to_i64(), mark: "m${o.id}" }
-    bs.worker.make(l, about, { _ => .Ok(std.json.encode(errand)) }) catch {
+    bs.worker.make(l, about, { dir => bs.worker.write_snapshot(dir, errand, tips) }) catch {
         std.sys.IoError { kind, path } => fail Stop.Ours("could not make a directory for the work: ${bs.store.describe_system("write", std.sys.io(kind, path))}"),
         e => fail of_git(e),
     }
@@ -215,14 +218,18 @@ priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.wor
     out.host_key = result.host_key.clone()
     out.offered_key = result.offered_key.clone()
     if result.failed is .Some(why) { fail Stop.Reason(clean(o, why)?) }
-    if result.refused.len() > bs.vcs.MOST_TIPS * 2 || result.sent > bs.vcs.MOST_TIPS * 2 { fail Stop.Ours("an impossible number of refs") }
+    if result.refused.len() > 5 || result.omitted > bs.vcs.MOST_TIPS * 2 || result.sent > bs.vcs.MOST_TIPS * 2 { fail Stop.Ours("an impossible number of refs") }
+    out.omitted = result.omitted
     for r in result.refused {
         let name = bs.vcs.RefName.parse(r.name) ?? fail Stop.Ours("an invalid ref name")
         if name.kind() == .Other { fail Stop.Ours("an unexpected ref name") }
-        if out.refused.len() < 5 { out.refused.push(bs.worker.Refused { name: clean(o, r.name)?, reason: clean(o, r.reason)? }) }
-        else { out.refused.push(bs.worker.Refused { name: "", reason: "" }) }
+        out.refused.push(bs.worker.Refused { name: clean(o, r.name)?, reason: clean(o, r.reason)? })
     }
-    out.fetched = result.fetched.clone()
+    if result.fetched is .Some(f) {
+        if !f.there.tips.is_empty() { fail Stop.Ours("an unexpected list of refs") }
+        let tips = bs.worker.read_tips(l, j.name) ?? fail Stop.Ours("an unreadable list of refs")
+        out.fetched = .Some(bs.vcs.Fetched { there: bs.vcs.Listing { head: f.there.head.clone(), tips }, ..f.clone() })
+    }
 }
 
 /// The worker can give back the words of the remote, including the sign-in.
@@ -270,7 +277,10 @@ priv fn take_in(l: bs.store.Layout, o: Order, j: bs.worker.Open, out: bs.worker.
     let ids: Vec<bs.vcs.ObjectId> = []
     for t in f.there.tips { ids.push(bs.vcs.ObjectId.parse(t.id) ?? fail Stop.Ours("an invalid object id")) }
     let brought = bs.vcs.VersionControl.take_foreign(git, pack, ids, limits) catch { e => fail of_git(e) }
-    if brought is .Refused { .. } { fail Stop.Reason("The server could not verify the objects of the mirror.") }
+    if brought is .Refused { reason } {
+        if reason.starts_with("A file exceeds the repository limit of ") { fail Stop.Reason(reason.clone()) }
+        fail Stop.Reason("The server could not verify the objects of the mirror.")
+    }
     require_same(o)?
     let had: Map<str, str> = Map.new()
     for t in mine { had.insert(t.name.clone(), t.id.clone()) }
@@ -290,7 +300,7 @@ priv fn take_in(l: bs.store.Layout, o: Order, j: bs.worker.Open, out: bs.worker.
     move_refs(o, who, comes, mut refused)?
     choose_default(o, who, f.there.head, has)?
     move_refs(o, who, [c.clone() for c in goes if c.name == main], mut refused)?
-    remark("This server did not change", refused)
+    remark("This server did not change", refused, 0)
 }
 
 /// The default branch is the one of the other repository, until somebody chooses another one here. That stays as long as it
@@ -330,7 +340,7 @@ priv fn move_refs(o: Order, who: bs.access.Subject, all: Vec<bs.pushes.Change>, 
         left.push(all[at..end].to_vec())
         at = end
     }
-    let broken: u64 = 0
+    let (broken, splits) = (0u64, 0u64)
     while !left.is_empty() {
         let some = left.pop() ?? []
         if some.is_empty() { continue }
@@ -341,22 +351,27 @@ priv fn move_refs(o: Order, who: bs.access.Subject, all: Vec<bs.pushes.Change>, 
             .Protected { branch, .. } => "refs/heads/$branch",
             .TagProtected { tag, why } => if why == .TooMany { "" } else { "refs/tags/$tag" },
             .BadRef { name } | .ReservedRef { name } | .BadTarget { name } => name.clone(),
-            .Git { reason } => {
-                broken += 1
-                if broken > MOST_BROKEN { fail Stop.Ours(reason.clone()) }
-                if some.len() == 1 { some[0].name.clone() } else { "" }
+            .Git { .. } => {
+                if some.len() == 1 { broken += 1; some[0].name.clone() } else { "" }
             },
             _ => fail of_push(e),
         }
         if name != "" && some.any({ c => c.name == name }) {
             refused.push((name.clone(), e.message()))
             left.push([c.clone() for c in some if c.name != name])
-        } else if some.len() > 1 {
+        } else if some.len() > 1 && splits < MOST_SPLITS && broken < MOST_BROKEN {
+            splits += 1
             // slice: a list, and its middle is within it.
             left.push(some[some.len() / 2..some.len()].to_vec())
             // slice: the same.
             left.push(some[0..some.len() / 2].to_vec())
-        } else { refused.push((some[0].name.clone(), e.message())) }
+        } else {
+            for c in some { refused.push((c.name.clone(), if some.len() == 1 { e.message() } else { "too many failed changes to try each one separately" })) }
+        }
+        if broken >= MOST_BROKEN {
+            for batch in left { for c in batch { refused.push((c.name.clone(), "too many failed changes")) } }
+            break
+        }
     }
 }
 
