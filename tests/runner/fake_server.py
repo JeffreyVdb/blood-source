@@ -310,6 +310,8 @@ class FakeServer:
             return getattr(self, "do_" + found[2])(job, said)
 
     def do_claim(self, said):
+        if not said["free"]:
+            return 204, None
         claim = said["claim"]
         end = time.monotonic() + min(said.get("wait", 0), 50)
         http = self.http

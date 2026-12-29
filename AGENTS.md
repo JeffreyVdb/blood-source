@@ -43,6 +43,8 @@ Run `scripts/check --fast` during edit and review-repair loops, and run full `sc
 
 Keep one direct test per promise about data, rights or a primary user workflow. Skip presentation variants and duplicate coverage. Use isolated state, pinned inputs, controlled clocks and events. Never retry a failed test. Use `scripts/ci-failures` to investigate main.
 
+For a requested CI rerun on Blood Source, if T3 reports that the host cannot read logs or rerun checks, use [the Blood Source CLI](docs/AGENT-ACCESS.md#rerunning-failed-checks). `blood-source mr checks MR` shows run numbers in the check links. Inspect the failure and commit with `blood-source run show RUN`. For each affected run, use `blood-source run again RUN --failed` once and verify the new attempt. `fj actions dispatch` starts a separate run.
+
 ## Blood
 
 Blood 0.0.25 is pinned in `workspace.blood`; the `blood` command switches to it by itself. `blood guide` explains the language, `blood guide std` the library, `blood guide traps` what goes wrong. Blood is pre-alpha: write a small probe before you rely on something.

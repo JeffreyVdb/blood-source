@@ -28,7 +28,7 @@
 .notice-release {
   flex: none;
   margin-top: 2px;
-  color: var(--nucleus);
+  color: var(--release);
 }
 .notice-row > .state-icon {
   margin-top: 2px;

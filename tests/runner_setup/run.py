@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import os
+import pty
 import resource
 import select
 import shutil
@@ -184,8 +185,67 @@ def knock(places, udp_port=None):
     return "\n".join(f"echo x | nc -u -w1 {a} {udp_port or p} >/dev/null 2>&1 & (nc -w3 {a} {p} </dev/null >/dev/null 2>&1 && echo open {a} {p}) &" for a, p in places) + "\nwait; echo tried"
 
 
+class Downloads(accounts.Case):
+    def test_other_architecture_is_pinned_and_checked_at_restart(self):
+        # A header fixture, never executed. Only the matching deployment may supply the other target.
+        commit = json.loads(command([BINARY, "version", "--json"], capture_output=True, check=True).stdout)["commit"]
+        self.assertTrue(commit)
+        root = self.dir / "downloads"
+        other, arch = ("linux-arm64", 183) if os.uname().machine == "x86_64" else ("linux-x64", 62)
+        path = root / commit / other
+        path.parent.mkdir(parents=True)
+        data = b"\x7fELF\x02\x01" + bytes(12) + bytes([arch, 0]) + b"example"
+        path.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        path.with_suffix(".sha256").write_text(digest + "\n")
+        server = self.serve(BLOOD_SOURCE_RUNNERS_BINARIES=str(root))
+        base = "/api/blood-source/v1/runner/binary"
+        headers = {"Authorization": "Bearer " + self.admin("runner", "code").strip()}
+        self.assertEqual(server.ask("GET", base + "/" + other)[0], 401)
+        self.assertEqual(server.ask("GET", base, **headers)[1]["targets"][1], {"target": other, "sha256": digest, "size": len(data)})
+        path.unlink()
+        path.write_bytes(data + b"changed")
+        request = urllib.request.Request(f"http://{server.address}{base}/{other}", headers=headers)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.read(), data)
+        server.stop(signal.SIGKILL)
+        restarted = self.serve(BLOOD_SOURCE_RUNNERS_BINARIES=str(root))
+        self.assertEqual(restarted.ask("GET", base + "/" + other, **headers)[0], 404)
+
+
 @unittest.skipUnless(CHANGES, "installs a runner in the disposable guest")
 class Installer(accounts.Case):
+    def test_terminal_code_needs_only_enter(self):
+        server = self.serve()
+        code = self.admin("runner", "code").strip().encode()
+        url = f"http://{server.address}"
+        script = self.dir / "install.sh"
+        with urllib.request.urlopen(url + "/api/blood-source/v1/runner/install.sh", timeout=10) as response:
+            script.write_bytes(response.read())
+        flags = ["--as-name", NAME, "--server", url, "--code-file", "-", *Machine.options]
+        for setup in ([BINARY, "runner", "setup"], ["bash", script, "--runner", "--from-server"]):
+            with self.subTest(program=setup[0]):
+                self.decline_at_terminal(["sudo", "-n", *setup, *flags], code)
+
+    def decline_at_terminal(self, args, code):
+        # A terminal stays open while setup asks the next question. Decline the plan.
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave) as child:
+            try:
+                output = b""
+                for prompt, answer in ((b"input hidden", code), (b"Do this?", b"n")):
+                    while prompt not in output:
+                        self.assertTrue(select.select([master], [], [], 30)[0], output.replace(code, b"[code]"))
+                        output += os.read(master, 8192)
+                    os.write(master, answer + b"\n")
+                self.assertTrue(code not in output, "the terminal echoed the code")
+                self.assertNotEqual(child.wait(timeout=30), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
     def test_from_the_running_server(self):
         # The path now holds something else. Only the running executable may be offered.
         program = self.dir / "server"
@@ -969,7 +1029,10 @@ class DataDirectory(Machine):
         # thaw it before systemd starts a new holder there.
         sudo("systemctl", "start", NAME, check=True)
         sudo("systemctl", "stop", NAME, f"{NAME}-jobs", f"{NAME}-fence", check=True)
-        sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch", check=True)
+        # No job may survive the stop. systemd can prune the empty delegated
+        # cgroup after it reports the stop complete.
+        self.assertIn("populated 0", sudo("cat", f"{GROUP}/cgroup.events", check=True).stdout.splitlines())
+        self.until(lambda: sudo("test", "!", "-e", f"{GROUP}/{NAME}-jobs.service/launch").returncode == 0)
         self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "1")
         sudo("systemctl", "start", NAME, check=True)
         self.assertEqual(sudo("cat", f"{GROUP}/cgroup.freeze", check=True).stdout.strip(), "0")
@@ -994,7 +1057,7 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installer, Installed, DataDirectory) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Downloads, Installer, Installed, DataDirectory) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not chosen or (os.getenv("CI") and (not CHANGES or os.geteuid() == 0)):
         sys.exit("Choose runner setup tests. CI needs an unprivileged user on a disposable machine with BLOOD_SOURCE_TEST_ROOT=all.")

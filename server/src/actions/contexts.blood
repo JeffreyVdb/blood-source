@@ -147,9 +147,13 @@ priv fn in_words(reason: str, otherwise: str) -> str {
 priv fn tell_context(r: Run, context: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if r.status_commit == "" || context == "" { return }
     let (repository, commit) = (r.repository_id, r.status_commit.clone())
+    // A job that ended before its matrix or name was known reported under its original name.
+    // On a new attempt that check covers all current entries of the same job, even if each now has a name of its own.
+    let newest = sql"SELECT max(id) FROM runs WHERE repository_id = $repository AND status_commit = $commit AND status_commit <> '' GROUP BY path, event"
     let all = bs.work.all<Said>(sql"SELECT j.state, j.result, j.is_forgiven, j.reason, j.place, r.number FROM jobs j JOIN runs r ON r.id = j.run_id
-        WHERE r.id IN (SELECT max(id) FROM runs WHERE repository_id = $repository AND status_commit = $commit AND status_commit <> '' GROUP BY path, event)
-            AND j.attempt = r.attempt AND j.context = $context
+        WHERE r.id IN ($newest) AND j.attempt = r.attempt AND (j.context = $context OR (r.attempt > 1 AND (j.run_id, j.key) IN (
+            SELECT old.run_id, old.key FROM jobs old JOIN runs source ON source.id = old.run_id
+            WHERE source.id IN ($newest) AND old.attempt < source.attempt AND old.entries IS NULL AND old.context = $context)))
         ORDER BY r.id, j.place")?
     let worst: Option<((u64, str, str), Said)> = .None
     for s in all {

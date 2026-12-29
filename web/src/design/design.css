@@ -1,3 +1,14 @@
 /* The design system comes from ui/. A part that more than one page needs belongs there too. */
 @import '../../../ui/tokens.css';
 @import '../../../ui/blood.css';
+
+/* With no explicit choice, the browser follows changes to the device theme. */
+:root {
+  color-scheme: light dark;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}

@@ -30,7 +30,7 @@ main:has(> .front) {
   display: grid;
   align-items: center;
   min-height: min(56vh, 520px);
-  padding: var(--s7) max(clamp(16px, 4vw, 40px), calc((100vw - 1100px) / 2));
+  padding: var(--s7) var(--page-inset);
   background: var(--scarlet) url('../../../../ui/art/hero-flow.webp') right center / auto 125%
     no-repeat;
 }
@@ -45,9 +45,9 @@ main:has(> .front) {
 }
 .front-list {
   width: 100%;
-  max-width: 1180px;
+  max-width: var(--page-width);
   margin: auto;
-  padding: var(--s7) clamp(16px, 4vw, 40px) var(--s8);
+  padding: var(--s7) var(--page-x) var(--s8);
 }
 @media (max-width: 860px) {
   /* The words need the whole width, so the vessels run below them. */

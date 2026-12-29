@@ -25,6 +25,7 @@ import { SessionProvider } from './session';
 
 const loadPalette = () => import('../features/palette/Palette');
 const Palette = lazy(loadPalette);
+const AppearanceDialog = lazy(() => import('./AppearanceDialog'));
 const CodeFontDialog = lazy(() => import('./CodeFontDialog'));
 const HelpSheet = lazy(() => import('../features/help/HelpSheet'));
 
@@ -86,6 +87,16 @@ export function Frame(props: ParentProps) {
       keys: '?',
       run: () => setOverlay('help'),
     },
+    {
+      words: t.appearance,
+      group: t.everywhere,
+      icon: 'gear',
+      run: () => setOverlay('appearance'),
+      // In account settings the palette already has a link to this section.
+      get unlisted() {
+        return /^\/user\/settings(\/|$)/.test(location.pathname);
+      },
+    },
     { words: t.codeFont, group: t.everywhere, icon: 'gear', run: () => setOverlay('font') },
     { words: t.openSourceLicences, group: t.goTo, icon: 'licence', to: '/licences' },
   ]);
@@ -137,6 +148,9 @@ export function Frame(props: ParentProps) {
       <Loading fallback={null}>
         <Show when={overlay() === 'palette'}>
           <Palette onClose={() => setOverlay(undefined)} perform={perform} />
+        </Show>
+        <Show when={overlay() === 'appearance'}>
+          <AppearanceDialog onClose={() => setOverlay(undefined)} />
         </Show>
         <Show when={overlay() === 'font'}>
           <CodeFontDialog onClose={() => setOverlay(undefined)} />

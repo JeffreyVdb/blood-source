@@ -1,0 +1,90 @@
+.appearance {
+  display: grid;
+  gap: var(--s5);
+  max-width: 560px;
+}
+.appearance-options {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.appearance-options label {
+  border-radius: var(--r-control);
+  border: 1px solid var(--control-edge);
+  cursor: pointer;
+}
+.appearance-options label:hover {
+  background: var(--hover);
+}
+.appearance-options label:has(:checked) {
+  border-color: var(--act);
+  outline: 1px solid var(--act);
+}
+.appearance-options .check {
+  justify-content: center;
+  font-weight: 600;
+  min-height: 44px;
+  padding: var(--s1);
+  overflow-wrap: anywhere;
+}
+.appearance-options input {
+  flex: none;
+  cursor: pointer;
+}
+/* The same little file list on each ground, with the two widths side by side. */
+.appearance .sample {
+  display: grid;
+  justify-items: center;
+  padding-block: var(--s3);
+  background: var(--ground);
+  border-top: 10px solid var(--scarlet);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--r-control) var(--r-control) 0 0;
+}
+.sample[data-sample='light'] {
+  color-scheme: light;
+}
+.sample[data-sample='dark'] {
+  color-scheme: dark;
+}
+.sample[data-sample='system'] {
+  color-scheme: light dark;
+}
+.sample > span {
+  width: 65%;
+  padding: var(--s2);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-top: 8px solid var(--clot);
+  border-radius: 5px;
+}
+.sample[data-sample='wide'] > span {
+  width: 90%;
+}
+.sample > span::before,
+.sample > span::after {
+  content: '';
+  display: block;
+  width: 50%;
+  border-inline-start: 5px solid var(--act);
+  background: var(--muted);
+  height: 4px;
+}
+.sample > span::after {
+  margin-top: var(--s1);
+  width: 75%;
+}
+@media (max-width: 480px) {
+  .appearance-options {
+    gap: var(--s2);
+  }
+  .appearance-options .check {
+    font-size: var(--t-small);
+    gap: var(--s1);
+  }
+  .appearance-options input {
+    width: 16px;
+    height: 16px;
+  }
+}

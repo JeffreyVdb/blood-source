@@ -1,5 +1,6 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/account-settings';
+import * as common from '#texts/common';
 import * as settings from '#texts/settings';
 import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { HOOK_SECTIONS } from '../hooks/sections';
@@ -11,6 +12,11 @@ export const SECTIONS: Section[] = [
     name: 'profile',
     words: t.profile,
     component: sectionPage(lazy(() => import('./ProfileSection'))),
+  },
+  {
+    name: 'appearance',
+    words: common.appearance,
+    component: sectionPage(lazy(() => import('./Appearance'))),
   },
   {
     name: 'emails',

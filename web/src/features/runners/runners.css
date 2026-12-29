@@ -26,7 +26,7 @@
 .runner-add > [role='alert']:empty {
   display: none;
 }
-.runner-hidden {
+.runner-add .runner-hidden {
   display: none;
 }
 .runner-setup {
@@ -105,7 +105,8 @@
   padding-inline-end: var(--s1);
   border: 1px solid var(--line);
   border-radius: var(--r-control);
-  background: var(--paper);
+  background: var(--sheet);
+  color: var(--ink);
 }
 .runner-command > pre {
   flex: 1;
@@ -118,4 +119,51 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: 0.875rem/1.6 var(--mono);
+}
+
+.runner-usage {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--s3) var(--s4);
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--t-small);
+  font-variant-numeric: tabular-nums;
+}
+.runner-usage dt {
+  color: var(--muted);
+}
+.runner-usage dd {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+}
+.runner-usage meter {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: var(--r-control);
+  background: var(--line);
+  appearance: none;
+}
+.runner-usage meter::-webkit-meter-bar {
+  border: none;
+  background: var(--line);
+}
+.runner-usage meter::-webkit-meter-optimum-value {
+  background: var(--ink);
+  border-radius: var(--r-control);
+}
+.runner-usage meter::-moz-meter-bar {
+  background: var(--ink);
+  border-radius: var(--r-control);
+}
+.runner-add .shown-once-line code {
+  white-space: pre-wrap;
+}
+.runner-add .runner-advanced > summary {
+  max-width: 100%;
 }

@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <time.h>
+#include <termios.h>
 #include <unistd.h>
 
 /* Turns an address as people write it, also with %interface, into one for a socket. Asks no name server. */
@@ -520,4 +521,49 @@ int64_t bs_setup_generation(void) {
         at += NLA_ALIGN(one.nla_len);
     }
     return -EPROTO;
+}
+
+/* A code is one line, even on a terminal that will never reach EOF. Keep control-C local
+ * while echo is off so the terminal is restored before cancellation. */
+int32_t bs_setup_code(int32_t use_stdin, uint8_t *out, size_t room) {
+    int fd = use_stdin ? STDIN_FILENO : open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct termios saved, hidden;
+    int32_t result = -1;
+    if (tcgetattr(fd, &saved) != 0) goto done;
+    hidden = saved;
+    hidden.c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG);
+    hidden.c_cc[VMIN] = 1;
+    hidden.c_cc[VTIME] = 0;
+    if (tcsetattr(fd, TCSAFLUSH, &hidden) != 0) goto done;
+    dprintf(use_stdin ? STDERR_FILENO : fd, "Runner code (paste, then press Enter, input hidden): ");
+    size_t n = 0;
+    int64_t end = monotonic_ms() + 180000;
+    for (;;) {
+        uint8_t c;
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        int64_t left = end - monotonic_ms();
+        if (left <= 0) break;
+        int ready = poll(&p, 1, (int)left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        ssize_t got = read(fd, &c, 1);
+        if (got < 0 && errno == EINTR) continue;
+        if (got != 1 || c == 3 || c == 4) break;
+        if (c == '\n' || c == '\r') {
+            if (n <= room) result = (int32_t)n;
+            break;
+        }
+        if (c == 127 || c == 8) {
+            if (n) --n;
+        } else {
+            if (n < room) out[n] = c;
+            ++n;
+        }
+    }
+    tcsetattr(fd, TCSAFLUSH, &saved);
+    dprintf(use_stdin ? STDERR_FILENO : fd, "\n");
+done:
+    if (!use_stdin) close(fd);
+    return result;
 }

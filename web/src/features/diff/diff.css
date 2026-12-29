@@ -4,8 +4,8 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
 }
-.page:has(.diff-view.split) {
-  max-width: 1720px;
+:root[data-width='wide']:has(.diff-view.split) {
+  --page-width: 1720px;
 }
 .diff-tools {
   display: flex;

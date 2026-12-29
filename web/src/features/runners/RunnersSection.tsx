@@ -1,9 +1,10 @@
 import { useLocation } from '@solidjs/router';
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import * as t from '#texts/runners';
 import { change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { Machine, Machines, Queue, RunnersData } from '../../api/shapes-actions';
+import { clockTime, listInWords } from '../../app/language';
 import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
@@ -13,7 +14,7 @@ import { useLookingAgain } from '../actions/look-again';
 import { jobAddress } from '../actions/places';
 import { placeOf, type Place } from '../actions/settings-place';
 import { createAct } from '../settings/act';
-import { ActButton, Confirm, NotOffered, Part, ShownOnce } from '../settings/parts';
+import { ActButton, Confirm, NotOffered, Part } from '../settings/parts';
 import {
   buildAddCommand,
   defaultSetupValues,
@@ -24,6 +25,7 @@ import {
   type SetupValues,
 } from './command';
 import { ChangeRunner, LetIn } from './RunnerForms';
+import { Usage } from './Usage';
 import { SetupOptions } from './SetupOptions';
 import './runners.css';
 
@@ -42,7 +44,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
   // A machine that somebody sets up right now appears by itself, and so does what waits.
   useLookingAgain(
     () => location.pathname + location.search,
-    () => 10_000,
+    () => 30_000,
   );
 
   const send = (key: string, method: 'POST' | 'PATCH', path: string, body: object, done: string) =>
@@ -105,7 +107,17 @@ export default function RunnersSection(props: { data: RunnersData }) {
           </ul>
         </Part>
       </Show>
-      <Part title={t.machines} about={aboutIn(props.data.page)}>
+      <Part
+        title={t.machines}
+        about={
+          <>
+            {aboutIn(props.data.page)}{' '}
+            <Show when={!isArchived() && known().length > 0}>
+              <a href="#add-runner">{t.add}</a>
+            </Show>
+          </>
+        }
+      >
         <Show when={known().length > 0} fallback={<p class="muted">{t.none}</p>}>
           <ul class="sheet rows things">
             <For each={known()} keyed={(one) => one.id}>
@@ -127,12 +139,16 @@ export default function RunnersSection(props: { data: RunnersData }) {
           <p class="muted">{t.more({ address: () => <code>{place().runners}</code> })}</p>
         </Show>
       </Part>
-      <Part title={t.add} about={t.addAbout({ version: props.data.machines.version })}>
+      <Show when={props.data.queue}>{(queue) => <Queued queue={queue()} />}</Show>
+      <Part
+        id="add-runner"
+        title={t.add}
+        about={t.addAbout({ version: props.data.machines.version })}
+      >
         <Show when={!isArchived()} fallback={<NotOffered>{t.archived}</NotOffered>}>
           <Add place={place()} machines={props.data.machines} />
         </Show>
       </Part>
-      <Show when={props.data.queue}>{(queue) => <Queued queue={queue()} />}</Show>
       <Show when={changing()} keyed>
         {(one) => <ChangeRunner of={one} place={place()} onClose={() => setChanging(undefined)} />}
       </Show>
@@ -216,7 +232,8 @@ function MachineRow(props: {
 }) {
   const one = () => props.of;
   const isOld = () => one().version !== '' && one().version !== props.version;
-  const machine = () => [one().system, one().processor, one().version].filter(Boolean).join(', ');
+  const machine = () =>
+    [one().system, architecture(one().processor), one().version].filter(Boolean).join(' · ');
   return (
     <li>
       <div class="thing">
@@ -289,6 +306,18 @@ function MachineRow(props: {
           </button>
         </div>
       </Show>
+      <Show when={one().own && one().state === 'approved'}>
+        <Show
+          when={one().resources}
+          fallback={
+            <Show when={one().is_online}>
+              <span class="muted">{t.noSample}</span>
+            </Show>
+          }
+        >
+          {(info) => <Usage of={info()} />}
+        </Show>
+      </Show>
     </li>
   );
 }
@@ -297,6 +326,7 @@ function MachineRow(props: {
 function Stands(props: { of: Machine }) {
   const one = () => props.of;
   const seen = () => one().last_seen_at;
+  const full = () => one().jobs >= (one().resources?.slots ?? Infinity);
   return (
     <Show when={one().state === 'approved'} fallback={<State name="failed" word={t.wasRefused} />}>
       <Show
@@ -312,11 +342,21 @@ function Stands(props: { of: Machine }) {
           when={one().is_online}
           fallback={<State name="skipped" word={seen() ? t.offline : t.neverSeen} />}
         >
-          <State name={one().jobs > 0 ? 'running' : 'passed'} word={t.online} />
+          <State name={one().jobs > 0 ? 'running' : 'passed'} word={full() ? t.full : t.online} />
         </Show>
       </Show>
-      <Show when={one().jobs > 0}>
-        <span>{t.hasJobs({ count: one().jobs })}</span>
+      <Show
+        when={one().resources}
+        fallback={
+          <Show when={one().jobs > 0}>
+            <span>{t.hasJobs({ count: one().jobs })}</span>
+          </Show>
+        }
+      >
+        {(info) => <span>{t.jobSlots({ used: one().jobs, total: info().slots })}</span>}
+      </Show>
+      <Show when={one().sampled_at}>
+        {(at) => <span class="muted">{t.sampled({ time: () => <Time at={at()} /> })}</span>}
       </Show>
       <Show when={!one().is_online && seen()}>
         {(at) => <span class="muted">{t.lastSeen({ time: () => <Time at={at()} /> })}</span>}
@@ -328,13 +368,39 @@ function Stands(props: { of: Machine }) {
 /** Assumes blood-source is installed on PATH; standalone installs use <data-dir>/program/blood-source. */
 const REMOVE = 'sudo blood-source runner remove';
 
+function architecture(target: string) {
+  if (target === 'linux-x64' || target === 'x86_64') return 'x86-64';
+  if (target === 'linux-arm64' || target === 'aarch64') return 'ARM64';
+  return target;
+}
+
+interface SetupCode {
+  token: string;
+  expires: number;
+}
+
 /** Paste the code at the prompt so it stays out of shell history and process lists. */
 function Add(props: { place: Place; machines: Machines }) {
   const { run, busy, error } = createAct();
   const [values, setValues] = createSignal<SetupValues>(defaultSetupValues('add'));
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [showErrors, setShowErrors] = createSignal(false);
-  const [code, setCode] = createSignal<string>();
+  const [code, setCode] = createSignal<SetupCode>();
+  const [expired, setExpired] = createSignal(false);
+  const [custom, setCustom] = createSignal(false);
+  const [local, setLocal] = createSignal(false);
+  const targets = () =>
+    props.machines.has_release_key ? ['linux-x64', 'linux-arm64'] : props.machines.targets;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    clearTimeout(timer);
+  });
+  const dismiss = () => {
+    clearTimeout(timer);
+    setCode(undefined);
+  };
   let optionsRoot: HTMLDivElement | undefined;
 
   const errors = () => validateSetup(values(), 'add');
@@ -344,12 +410,14 @@ function Add(props: { place: Place; machines: Machines }) {
       props.machines.site ?? window.location.origin,
       props.machines.has_release_key,
       values(),
+      local() || !targets().length,
     );
 
   const make = () => {
     const first = firstErrorField(errors());
     if (first) {
       setShowErrors(true);
+      setCustom(true);
       if (isAdvancedField(first)) setAdvancedOpen(true);
       queueMicrotask(() => {
         optionsRoot?.querySelector<HTMLElement>(`[data-setup-field="${first}"]`)?.focus();
@@ -359,8 +427,28 @@ function Add(props: { place: Place; machines: Machines }) {
     setShowErrors(false);
     const { runners } = props.place;
     return run('code', async () => {
-      const read = (json: unknown) => readText(json, 'token');
-      setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
+      // Registration codes last an hour. A skewed local clock must not hide a newly issued code.
+      const hour = 60 * 60 * 1000;
+      const latest = Date.now() + hour;
+      const read = (json: unknown) => {
+        const expires = Date.parse(readText(json, 'expires_at'));
+        return {
+          token: readText(json, 'token'),
+          expires: expires > Date.now() && expires <= latest ? expires : latest,
+        };
+      };
+      const result = await change('POST', `${runners}/codes`, undefined, { forget: [], read });
+      if (closed) return;
+      dismiss();
+      setExpired(false);
+      setCode(result);
+      timer = setTimeout(
+        () => {
+          setCode(undefined);
+          setExpired(true);
+        },
+        Math.max(0, result.expires - Date.now()),
+      );
     });
   };
 
@@ -370,41 +458,88 @@ function Add(props: { place: Place; machines: Machines }) {
   return (
     <Show when={command()} fallback={<NotOffered>{t.needHttps}</NotOffered>}>
       <div class="runner-add">
-        <SetupOptions
-          mode="add"
-          values={values()}
-          errors={errors()}
-          onChange={setValues}
-          advancedOpen={advancedOpen()}
-          onAdvancedToggle={setAdvancedOpen}
-          refRoot={(element) => (optionsRoot = element)}
-        />
+        <Show when={targets().length} fallback={<p>{t.noTarget}</p>}>
+          <p>{t.targets({ platforms: listInWords(targets().map(architecture)) })}</p>
+          <label class="choice">
+            <input
+              type="checkbox"
+              checked={local()}
+              onChange={(e) => setLocal(e.currentTarget.checked)}
+            />
+            <span>
+              <strong>{t.direct}</strong>
+              <span class="hint">{t.directHint}</span>
+            </span>
+          </label>
+        </Show>
+        <details
+          class="runner-advanced"
+          open={custom()}
+          onToggle={(event) => setCustom(event.currentTarget.open)}
+        >
+          <summary>{t.customise}</summary>
+          <SetupOptions
+            mode="add"
+            values={values()}
+            errors={errors()}
+            onChange={setValues}
+            advancedOpen={advancedOpen()}
+            onAdvancedToggle={setAdvancedOpen}
+            refRoot={(element) => (optionsRoot = element)}
+          />
+        </details>
+        <Show when={!custom() && values().resources === 'default' && !values().yes}>
+          <p class="muted runner-note">{t.defaults}</p>
+        </Show>
         <Show when={code()} keyed>
-          {(one) => (
-            // Keep mounted while invalid so typing past an intermediate value never steals focus.
-            <div class={{ 'runner-hidden': invalid() }}>
-              <ShownOnce
-                title={t.pasteThis}
-                about={t.pasteAbout}
-                text={command() ?? ''}
-                copy={t.copyCommand}
-              />
-              <div class="shown-once-line">
-                <code>{one}</code>
-                <CopyButton text={one} label={t.copyCode} />
-              </div>
-            </div>
-          )}
+          {(one) => <Instructions code={one} command={command() ?? ''} hidden={invalid()} />}
+        </Show>
+        <Show when={expired()}>
+          <p role="status">{t.expiredCode}</p>
         </Show>
         <FormError text={formError()} />
-        <ActButton busy={busy('code')} onClick={() => void make()}>
-          <Show when={!busy('code')}>
-            <Icon name="plus" />
+        <div class="choices">
+          <button
+            type="button"
+            class={['button', { quiet: Boolean(code()) }]}
+            disabled={busy('code')}
+            onClick={() => void make()}
+          >
+            <Icon name={busy('code') ? 'wait' : 'plus'} />
+            {code() ? t.anotherCommand : t.showCommand}
+          </button>
+          <Show when={code()}>
+            <ActButton onClick={dismiss}>{t.dismissCode}</ActButton>
           </Show>
-          {code() ? t.anotherCommand : t.showCommand}
-        </ActButton>
+        </div>
       </div>
     </Show>
+  );
+}
+
+function Instructions(props: { code: SetupCode; command: string; hidden: boolean }) {
+  let box: HTMLDivElement | undefined;
+  onSettled(() => box?.focus());
+  return (
+    <div
+      class={['shown-once', { 'runner-hidden': props.hidden }]}
+      ref={(element) => (box = element)}
+      tabindex="-1"
+      role="group"
+      aria-label={t.pasteThis}
+    >
+      <strong>{t.pasteThis}</strong>
+      <div class="shown-once-line">
+        <code dir="ltr">{props.command}</code>
+        <CopyButton text={props.command} label={t.copyCommand} />
+      </div>
+      <strong>{t.pasteAbout}</strong>
+      <div class="shown-once-line">
+        <code dir="ltr">{props.code.token}</code>
+        <CopyButton text={props.code.token} label={t.copyCode} />
+      </div>
+      <p class="runner-note">{t.codeHint({ time: clockTime(props.code.expires) })}</p>
+    </div>
   );
 }
 

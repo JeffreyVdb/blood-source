@@ -28,6 +28,7 @@ export function Sections(props: { label: string; sections: Tab[]; children: JSX.
 
 /** One thing that can be set, with its heading. */
 export function Part(props: {
+  id?: string;
   title: string;
   /** What it means, in a sentence or two. */
   about?: JSX.Element;
@@ -35,8 +36,8 @@ export function Part(props: {
 }) {
   const id = createUniqueId();
   return (
-    <section class="setting" aria-labelledby={id}>
-      <h2 class="title" id={id} tabindex="-1">
+    <section class="setting" aria-labelledby={props.id ?? id}>
+      <h2 class="title" id={props.id ?? id} tabindex="-1">
         {props.title}
       </h2>
       <Show when={props.about}>

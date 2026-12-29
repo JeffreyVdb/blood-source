@@ -46,6 +46,18 @@ TELL = [("added", "removed", .08), ("added", "paper", .07), ("removed", "paper",
 # The heat map: five steps of one colour on Clot. Size tells them apart too, so the distances may be small.
 READ += [("flow-1", "clot", 3)]
 TELL += [(f"flow-{n}", f"flow-{n + 1}", .05) for n in range(1, 5)] + [("flow-5", "blush", .07)]
+# Dark roles live beside their light counterparts in the shared tokens.
+tokens = (pathlib.Path(__file__).parent.parent / "ui/tokens.css").read_text()
+for role, value in re.findall(r"--([a-z-]+):light-dark\([^,]+,(#[0-9a-f]{6})\)", tokens):
+    C["dark-" + role] = value
+READ += [("dark-" + ink, "dark-" + ground, 4.5)
+         for ink in ("ink", "muted", "syn-keyword", "syn-type", "syn-string", "syn-comment")
+         for ground in ("sheet", "added", "removed", "added-word", "removed-word")]
+READ += [("dark-" + ink, "dark-" + ground, 4.5)
+         for ink in ("ink", "muted", "act", "pass", "release") for ground in ("ground", "sheet", "hover")]
+READ += [("clot", "dark-act", 4.5), ("dark-edge", "dark-sheet", 3)]
+TELL += [("dark-added", "dark-removed", .08), ("dark-added-word", "dark-removed-word", .1),
+         ("dark-added", "dark-sheet", .07), ("dark-removed", "dark-sheet", .07)]
 bad = 0
 for a, b, need in READ:
     got = contrast(a, b); bad += got < need

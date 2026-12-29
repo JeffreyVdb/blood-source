@@ -362,6 +362,12 @@ class Whole(Case):
         self.ask("bob", "POST", f"{ONE}/actions/variables/WHO", {"value": "erin"}, 201)
         commit = self.push(WHOLE)
         jobs = self.ended(self.newest(), "success")
+        machine, = self.ours("ada", "GET", "page/admin/runners")["machines"]["list"]
+        report = machine["resources"]
+        self.assertEqual(report["slots"], self.slots)
+        self.assertGreater(report["cpus"], 0)
+        self.assertGreaterEqual(report["memory"], report["available"])
+        self.assertGreaterEqual(report["disk"], report["disk_used"])
         logs = {name: self.text(id) for name, (id, _) in jobs.items()}
         for text in (secret, b64(secret)):
             self.assertNotIn(text, json.dumps(logs))

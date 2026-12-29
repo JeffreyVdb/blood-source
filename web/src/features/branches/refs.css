@@ -47,7 +47,7 @@
   flex-wrap: wrap;
 }
 .release-of-tag {
-  color: var(--nucleus);
+  color: var(--release);
   overflow-wrap: anywhere;
 }
 .ref-title > .icon {

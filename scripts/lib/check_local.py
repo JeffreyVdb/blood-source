@@ -175,7 +175,7 @@ def fast_targets(changed):
             suites.add("web")
     if env_suites := os.getenv("EXTERNAL_SUITES"):
         suites = set(env_suites.split())
-    if "web" in suites or "whole" in suites:
+    if "web" in suites or "whole" in suites or "server" in suites:
         need_web = True
     blood_targets = [] if full_unit else sorted(targets)
     return need_web, blood_targets, sorted(suites), need_blood

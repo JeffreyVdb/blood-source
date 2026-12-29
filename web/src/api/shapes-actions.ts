@@ -255,7 +255,23 @@ export interface Shelf {
   more: boolean;
 }
 
+/** Last report from a runner. Storage and memory are in MiB, quota in thousandths of a CPU. */
+export interface RunnerResources {
+  slots: number;
+  cpus: number | null;
+  busy_percent: number | null;
+  memory: number | null;
+  available: number | null;
+  disk: number | null;
+  disk_used: number | null;
+  quota: number | null;
+  memory_limit: number | null;
+  memory_current: number | null;
+}
+
 export interface Machine {
+  resources: RunnerResources | null;
+  sampled_at: string | null;
   id: number;
   home: 'server' | 'account' | 'repository';
   name: string;
@@ -286,6 +302,7 @@ export interface Machines {
   more: boolean;
   site: string | null;
   has_release_key: boolean;
+  targets: string[];
   version: string;
 }
 

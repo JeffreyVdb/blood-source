@@ -57,7 +57,7 @@ priv fn read_words(text: str, most: u64) -> Result<str, str> {
     .Ok(text.clone())
 }
 
-priv fn read_ca_file(text: str) -> Result<Option<str>, str> {
+priv fn read_optional_path(text: str) -> Result<Option<str>, str> {
     if text == "" { return .Ok(.None) }
     match read_path(text) { .Ok(path) => .Ok(.Some(path)), .Err(help) => .Err(help) }
 }

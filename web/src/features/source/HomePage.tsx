@@ -5,6 +5,7 @@ import { usePatience } from '../../api/patient';
 import type { EmptyData, WithoutCodeData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
+import { Awaited } from '../../app/Awaited';
 import { pointAddress, repoAddress } from '../../app/addresses';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
@@ -49,10 +50,9 @@ const asHome = (data: HomeAnswer | EmptyData | WithoutCodeData) =>
   data.page === 'home' ? data : undefined;
 
 function Home(props: { data: HomeAnswer }) {
-  usePatience(
-    () => props.data,
-    ({ last, last_commits, commits }) => !last || !last_commits || commits === null,
-  );
+  const missing = ({ last, last_commits, commits }: HomeAnswer) =>
+    !last || !last_commits || commits === null;
+  const later = usePatience(() => props.data, missing);
   const commits = createMemo(() => props.data.commits);
   return (
     <>
@@ -103,6 +103,12 @@ function Home(props: { data: HomeAnswer }) {
         </Show>
         <CloneMenu repo={props.data.repo} />
       </SourceTools>
+      <Show when={missing(props.data)}>
+        <p class="muted small" role="status">
+          <Show when={later.wrong()}>{t.missingCommits} </Show>
+          <Awaited later={later}>{t.loadingCommits}</Awaited>
+        </p>
+      </Show>
       <Entries tree={props.data} path="" />
       <Readme repo={props.data.repo} point={props.data.point} readme={props.data.readme} />
     </>

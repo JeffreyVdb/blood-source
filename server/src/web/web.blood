@@ -122,7 +122,7 @@ pub bundle Services = {
     // Releases and topics
     bs.releases.Releases, bs.topics.Topics,
     // Actions
-    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
+    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting, bs.runners.Readings,
     // What jobs print and leave behind
     bs.logs.Logs, bs.logs.Records, bs.artifacts.Artifacts, Watching, Polls, bs.web.runner.Downloads, bs.store.Bell,
     bs.images.ImageProxy,
@@ -131,7 +131,7 @@ pub bundle Services = {
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.avatars.Pictures, bs.setup.Door,
-    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, Polls, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
+    bs.runs.Waiting, bs.runners.Readings, bs.logs.Memory, bs.artifacts.Turns, Watching, Polls, bs.web.runner.Downloads, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
     bs.images.ImageProxy,
 }
 
@@ -156,13 +156,14 @@ pub struct Setup {
     /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
     /// every call.
     pub prebake_assets: bool = true,
-    /// The running server binary measured at startup, for runner bootstrap and upgrade endpoints.
-    pub self_binary: Option<SelfBinary> = .None,
+    /// Runner programs measured at startup, for setup and upgrades.
+    pub binaries: Vec<RunnerBinary> = [],
 }
 
-/// The running server binary, measured at startup so runners can bootstrap or upgrade from it.
+/// A path through /proc, pinned until the server stops.
 @derive(Eq, Show)
-pub struct SelfBinary {
+pub struct RunnerBinary {
+    pub path: str,
     pub target: str,
     pub sha256: str,
     pub size: u64,
@@ -185,8 +186,8 @@ pub service Front {
     fn days() -> (i64, i64);
     /// Whether mirrors are allowed at all.
     fn has_mirrors() -> bool;
-    /// The running server binary measured at startup, if available.
-    fn self_binary() -> Option<SelfBinary>;
+    /// Runner programs available from this server.
+    fn binaries() -> Vec<RunnerBinary>;
 }
 
 pub layer FrontOf(setup: Setup): Front {
@@ -195,7 +196,7 @@ pub layer FrontOf(setup: Setup): Front {
     fn ssh() -> SshAddress { setup.ssh.clone() }
     fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
     fn has_mirrors() -> bool { setup.mirrors.per_owner > 0 }
-    fn self_binary() -> Option<SelfBinary> { setup.self_binary.clone() }
+    fn binaries() -> Vec<RunnerBinary> { setup.binaries.clone() }
 }
 
 /// Every address, with its final id.

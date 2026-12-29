@@ -20,6 +20,8 @@ Read from the installed T3 Code, nightly 0.1.18 of 2026-12-26. Its minified code
 | Issues | `R/issues`, `R/issues/{n}`, `/comments`, `/labels`, `/labels/{id}`, `/timeline`, `/reactions`, `R/issues/comments/{id}`, `/reactions`, `R/issue_config` |
 | Checks | `R/statuses/{sha}?sort=recentupdate` |
 
+**Logs and reruns.** T3 Code nightly 0.1.19 (20261229.6978) reads checks through its Forgejo provider. That provider implements neither `getCheckLogs` nor `rerunChecks`, so T3 reports the host limitation before sending a request to Blood Source. Agents can [read logs and rerun failed jobs with the Blood Source CLI](AGENT-ACCESS.md#rerunning-failed-checks).
+
 **Details it relies on:**
 - `Link` and `X-Total-Count` headers for paging
 - Redirects stay on the same origin and under `/api/v1/`
@@ -116,6 +118,8 @@ fj shows our sentence for the statuses that the API description names for an add
 | `actions variables list`, `create`, `delete` | `GET A/variables`, `POST` and `DELETE A/variables/{name}` | Yes. `create --force` sends the same `POST` and gets 409 when the variable is there, from Forgejo 17.0.5 as from us |
 | `actions secrets list`, `create`, `delete` | `GET A/secrets`, `PUT` and `DELETE A/secrets/{name}` | Yes |
 | `actions dispatch` | `POST A/workflows/{name}/dispatches` | A workflow that is not there is 404, as at Forgejo. |
+
+`fj` 0.7.0 has no command to rerun an existing workflow run. Dispatch starts a new run for a workflow that accepts `workflow_dispatch`. For a new attempt on the original commit, `gt run rerun ID --failed` uses `POST A/runs/{id}/rerun-failed-jobs`. `tests/actions/run.py` exercises this with `gt` 2.3.0 and the Blood Source CLI.
 
 ### What fj 0.7.0 does with merge requests
 

@@ -1,7 +1,7 @@
 /* Blood Source: components. Needs tokens.css. Everything takes its colours from the roles there. */
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scrollbar-color:var(--edge) transparent;scroll-padding-top:80px}
-body{margin:0;background:var(--ground);color:var(--ink);font:450 var(--t-body)/1.55 var(--sans);accent-color:var(--scarlet);caret-color:var(--act);overflow-wrap:break-word}
+body{margin:0;background:var(--ground);color:var(--ink);font:450 var(--t-body)/1.55 var(--sans);accent-color:var(--act);caret-color:var(--act);overflow-wrap:break-word}
 .on-scarlet,.on-clot,.on-serum{background:var(--ground);color:var(--ink)}
 h1,h2,h3,p,ul,ol,dl,dd,figure,pre{margin:0}
 ul,ol{padding:0;list-style:none}
@@ -60,6 +60,13 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 /* Whoever is signed in. On a phone the name is only in the menu. */
 .account-button{padding-inline-start:6px}
 .account-name{max-width:14em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Keep the bar and working page on the same edges, including when Wide is selected. */
+@media(min-width:641px){
+  #app>.bar{padding-inline:var(--page-inset);flex-wrap:nowrap}
+  .bar .wordmark{flex:none}
+}
+@media(min-width:641px) and (max-width:960px){#app>.bar{column-gap:var(--s3)}}
+@media(max-width:960px){.bar-words,.account-name,.bar-search kbd{display:none}}
 /* A question is on its way. Only seen when the answer takes longer than 200 ms. */
 .progress{position:fixed;inset:0 0 auto;z-index:8;height:4px;background:var(--plasma);opacity:0;transform:scaleX(0);transform-origin:0 0;pointer-events:none}
 .progress.on{opacity:1;transform:scaleX(.9);transition:opacity .1s .2s,transform 6s .2s var(--ease)}
@@ -102,7 +109,7 @@ kbd{font-size:.8125rem}
 .input::placeholder{color:var(--muted);opacity:1}
 .input:hover{border-color:var(--ink)}
 .input:focus-visible{outline-offset:0;border-radius:var(--r-control)}
-.input[aria-invalid=true]{padding:7px 11px;border:2.5px solid var(--clot)}
+.input[aria-invalid=true]{padding:7px 11px;border:2.5px solid var(--ink)}
 select.input{appearance:none;padding-inline-end:36px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:6px 6px;background-position:right 18px center,right 12px center;background-repeat:no-repeat}
 [dir=rtl] select.input{background-position:left 12px center,left 18px center}
 /* What people wrote has a direction of its own, but it begins where its neighbours do */
@@ -153,26 +160,29 @@ textarea.input{line-height:1.5;resize:vertical}
 /* Files: the name, the commit that changed it last, and when */
 .tree table{table-layout:fixed}
 .tree tr+tr td{border-top:1px solid var(--line)}
-.tree tbody tr:hover{background:var(--hover)}
+.tree tbody tr:is(:hover,:focus-within){background:var(--hover)}
 .tree td{height:40px;padding-block:0;padding-inline:0 var(--s4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tree a{color:var(--ink);text-decoration:none}
 .tree a:hover{text-decoration:underline}
 .tree a:focus-visible{outline-offset:-3px}
-.tree-name{width:34%}
-.tree .tree-name{padding-inline-start:var(--s4)}
-.tree-name a{display:inline-block;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis;font-weight:600;line-height:38px;vertical-align:middle}
-.tree-name>a:only-child{max-width:100%}
-/* The size of a large file, which is all that a list says about it */
-.tree-name.with-size a{max-width:calc(100% - 32px - 8.5em)}
+.tree-name{width:30%}
+.tree td.tree-name{padding-inline-start:var(--s4)}
+.tree-name a{display:inline-flex;align-items:center;width:100%;font-weight:600;line-height:38px;vertical-align:middle}
+.tree-name bdi{overflow:hidden;text-overflow:ellipsis}
+.tree-name a:hover{text-decoration:none}
+.tree-name a:hover bdi{text-decoration:underline}
+/* Keep the size next to large files. */
+.tree-name.with-size a{width:calc(100% - 8.5em)}
 .tree-size{margin-inline-start:var(--s3);color:var(--muted);font-size:var(--t-small);white-space:nowrap}
-@media(max-width:640px){.tree-name.with-size a{max-width:calc(100% - 32px)}.tree-size{display:block;margin:-8px 0 8px 32px;margin-inline:32px 0;line-height:1.4}}
-/* Names, paths, addresses and commands run from left to right in every language */
-:is(.tree-name a,.address){direction:ltr;unicode-bidi:isolate}
+@media(max-width:960px){.tree-name.with-size a{width:100%}.tree-size{display:block;margin-block:-8px 8px;margin-inline:32px 0;line-height:1.4}}
+.address{direction:ltr;unicode-bidi:isolate}
+.tree td:is(.tree-commit,.tree-time),.last-commit .last-when{font-size:var(--t-small)}
+.tree-time{font-variant-numeric:tabular-nums}
 .tree-commit a{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);line-height:38px}
 .tree-commit a:hover{color:var(--ink)}
 .tree .tree-time{width:9.5em;color:var(--muted);text-align:end}
 .tree-cut{padding:var(--s3) var(--s4);border-top:1px solid var(--line);color:var(--muted)}
-.file-icon{display:inline-block;width:20px;margin-inline-end:var(--s3);color:var(--muted);vertical-align:middle}
+.file-icon{display:inline-block;flex:none;width:20px;margin-inline-end:var(--s3);color:var(--muted);vertical-align:middle}
 .file-icon .icon{width:20px;height:20px}
 .file-icon.dir .icon,.file-icon.submodule .icon{fill:var(--hover);color:var(--act)}
 .last-commit a{color:var(--ink);text-decoration:none}
@@ -231,6 +241,9 @@ textarea.input{line-height:1.5;resize:vertical}
 .dialog-body>header>.icon-button{margin-inline-end:-10px}
 .dialog.top{width:min(680px,calc(100vw - 24px));margin-top:max(12px,10vh);overflow:hidden}
 .dialog.top .dialog-body{gap:0;padding:0}
+.dialog.top .dialog-body>header{position:absolute;inset-block-start:8px;inset-inline-end:var(--s2)}
+.dialog.top .dialog-body>header>.icon-button{margin:0}
+.dialog.top .picker-field{padding-inline-end:calc(var(--control) + var(--s4))}
 .help{display:grid;gap:var(--s4)}
 .help h3{margin-bottom:var(--s1);font-size:1rem;font-weight:650;overflow-wrap:anywhere}
 .help-keys>div{display:flex;align-items:center;justify-content:space-between;gap:var(--s4);min-height:36px;border-top:1px solid var(--line)}
@@ -270,15 +283,17 @@ textarea.input{line-height:1.5;resize:vertical}
 .pages{display:flex;align-items:center;justify-content:center;gap:var(--s4)}
 
 /* A working page: everything below the bar */
-.page{--page-x:clamp(16px,4vw,40px);display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) var(--page-x) var(--s8)}
+.page{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);max-width:var(--page-width);margin:auto;padding:var(--s6) var(--page-x) var(--s8)}
 .page:focus,h1:focus,h2:focus{outline:none}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5)}
 .address{overflow-wrap:anywhere}
 
 /* The head of a repository: whose it is, its name, and its parts */
-/* All pages of a repository have one width, so that its header stays where it is */
-.page:has(.repo-head){max-width:1480px}
-.repo-head{display:grid;gap:var(--s2);min-width:0}
+.repo-head{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s2);min-width:0}
+.repo-tabs{display:flex;align-items:center;border-bottom:1px solid var(--line)}
+.repo-tabs .tabs{flex:1;min-width:0;border-bottom:0;scrollbar-width:none}
+.repo-tabs .tabs a{padding-inline:var(--s2);gap:var(--s1);font-size:.9375rem}
+.repo-tabs>.bar-link{justify-content:center;min-width:90px;min-height:44px;font-size:var(--t-small)}
 .repo-name{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font-size:var(--t-title)}
 .repo-picture{flex:none;width:28px;height:28px;object-fit:cover;border-radius:6px;box-shadow:0 0 0 1px var(--control-edge)}
 .repo-name>p{min-width:0;overflow-wrap:anywhere}
@@ -302,9 +317,9 @@ textarea.input{line-height:1.5;resize:vertical}
 .ref-name{overflow:hidden;text-overflow:ellipsis}
 .count-link{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--control);color:var(--ink);text-decoration:none}
 .count-link:hover{color:var(--ink);text-decoration:underline}
-.clone{display:grid;gap:var(--s2);justify-items:start}
+.clone{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s2);justify-items:start}
 .clone-line{display:flex;gap:var(--s1);width:100%}
-.clone-line .input{direction:ltr}
+.clone-line .input{direction:ltr;field-sizing:content;min-width:0;resize:none;overflow-wrap:anywhere}
 .menu.panel:has(>.clone){grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .narrow-words{display:none}
 
@@ -326,10 +341,10 @@ textarea.input{line-height:1.5;resize:vertical}
 .state{display:inline-flex;align-items:center;gap:var(--s2);font-weight:600;white-space:nowrap}
 .state svg{width:22px;height:22px;flex:none}
 .pill{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding-block:0;padding-inline:9px 12px;border-radius:var(--r-full);font-size:var(--t-small);font-weight:650;white-space:nowrap}
-.pill.open{border:1.5px solid var(--pass);color:var(--pass);background:var(--paper)}
+.pill.open{border:1.5px solid var(--pass);color:var(--pass);background:var(--sheet)}
 .pill.merged{background:var(--scarlet);color:var(--bone)}
 .pill.closed{background:var(--clot);color:var(--bone)}
-.pill.draft{border:1.5px dashed var(--edge);color:var(--bruise);background:var(--paper)}
+.pill.draft{border:1.5px dashed var(--edge);color:var(--muted);background:var(--sheet)}
 .pill.release{background:var(--blush);color:var(--nucleus);border:1.5px solid var(--nucleus)}
 .pill.wait{background:var(--plasma);color:var(--clot)}
 .label{display:inline-flex;align-items:center;min-height:24px;padding:0 10px;border:1px solid var(--control-edge);border-radius:var(--r-full);font-size:.8125rem;font-weight:600}
@@ -367,7 +382,7 @@ pre.code{padding:var(--s4)}
 .lines .numbers:hover{color:var(--ink)}
 .lines pre{flex:1;margin:0;padding-inline-end:var(--line-end);white-space:pre;font:inherit}
 .lines i{font-style:normal}
-.lines .marked-lines{position:absolute;inset-inline-start:0;top:calc(var(--from)*var(--code-line));z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + var(--extra)));height:calc(var(--count)*var(--code-line));background:var(--plasma);opacity:.35;mix-blend-mode:multiply;pointer-events:none}
+.lines .marked-lines{position:absolute;inset-inline-start:0;top:calc(var(--from)*var(--code-line));z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + var(--extra)));height:calc(var(--count)*var(--code-line));background:light-dark(var(--plasma),#865624);opacity:.28;pointer-events:none}
 .marked-tools{position:sticky;bottom:var(--s4);display:flex;align-items:center;gap:var(--s2);width:max-content;margin-block:var(--s2) var(--s4);margin-inline:auto var(--s4);padding-inline-start:var(--s4)}
 /* Markdown from the server. The only markup in the interface that somebody else wrote. */
 .rendered{width:100%;display:flow-root;overflow-wrap:break-word}
@@ -418,7 +433,7 @@ pre.code{padding:var(--s4)}
 a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)}
 .licence.none{border-style:dashed}
 /* A long directory in pieces of 100 rows. One that is far from the screen is not laid out. */
-.tree-piece.far{min-height:calc(var(--rows)*41px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*41px)}
+.tree-piece.far{min-height:calc(var(--rows)*var(--tree-row,41px));content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*var(--tree-row,41px))}
 .tree-piece+.tree-piece{border-top:1px solid var(--line)}
 /* A window along the left edge, for the files on a phone */
 .dialog.side{width:min(420px,calc(100vw - 40px));height:100dvh;max-height:none;margin-block:0;margin-inline:0 auto;border-radius:0;border-start-end-radius:var(--r-sheet);border-end-end-radius:var(--r-sheet);overflow:hidden}
@@ -428,6 +443,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 /* A README below a long list is laid out when it comes near */
 .readme{content-visibility:auto;contain-intrinsic-size:auto none auto 1200px}
 /* What the server makes of Markdown: the classes are listed in pkg/markdown/src/markdown.blood */
+.readme .rendered>:is(p,ul,ol,dl,blockquote):not(:has(img)):not([align]){max-width:75ch}
 .readme .markdown,.sheet.file-sheet .markdown{padding:var(--s6) clamp(20px,4vw,48px) var(--s7)}
 .rendered :is(h1,h2,h3,h4,h5,h6):focus,.rendered li:focus{outline:none}
 .rendered .anchor{margin-inline-start:.35em;color:var(--muted);font-weight:450;text-decoration:none;opacity:0}
@@ -468,13 +484,13 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .rendered .alert.note{border-color:var(--control-edge);background:var(--ground)}
 .rendered .alert.tip{border-color:var(--pass)}
 .rendered .alert.tip .alert-title{color:var(--pass)}
-.rendered .alert.important{border-color:var(--scarlet)}
-.rendered .alert.important .alert-title{color:var(--scarlet)}
+.rendered .alert.important{border-color:var(--act)}
+.rendered .alert.important .alert-title{color:var(--act)}
 .rendered .alert.warning{border-color:var(--plasma);background:var(--plasma);color:var(--clot)}
 .rendered .alert.caution{border-color:var(--clot);background:var(--clot);color:var(--bone)}
 .rendered .alert.warning a{color:var(--clot)}.rendered .alert.caution a{color:var(--blush)}
 .rendered .alert.caution :not(pre)>code{background:var(--crimson)}.rendered .alert.warning :not(pre)>code{background:var(--paper)}
-.rendered .alert pre{background:var(--paper);color:var(--clot)}
+.rendered .alert pre{background:var(--sheet);color:var(--ink)}
 /* A picture on another host is not loaded, and is a link instead */
 .rendered .remote-image{display:inline-flex;align-items:center;padding:1px 8px;border:1px dashed var(--control-edge);border-radius:6px;font-size:var(--t-small)}
 .rendered .footnotes{margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-small)}
@@ -541,12 +557,14 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .bar .wordmark img{flex:none;width:30px;height:30px}
   .bar-end{gap:0;margin-inline-start:0}
   .bar-search-words{display:none}
-  .bar-words,.account-name,.bar-search kbd,.wide-words{display:none}
+  .wide-words{display:none}
   .narrow-words{display:inline}
   .bar-search{flex:0 0 var(--control);justify-content:center;padding:0;margin:0;border:0;background:none}
   .bar-link{justify-content:center;min-width:var(--control);padding:0 var(--s1)}
   .page:has(.repo-head){padding-top:var(--s2);gap:var(--s3)}
   .repo-head{gap:0}
+  .repo-tabs{margin-inline:calc(-1 * var(--page-x))}
+  .repo-tabs .tabs{margin-inline:0}
   .repo-name{min-height:36px;font-size:var(--t-body);gap:var(--s1) var(--s2)}
   .repo-name>p{display:flex;align-items:center;gap:var(--s1);flex:1 1 0;white-space:nowrap}
   .repo-name>p a{overflow:hidden;text-overflow:ellipsis}
@@ -568,7 +586,9 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .empty{background-position:center bottom}
   .tree-name{width:auto}
   .tree-commit,.last-id{display:none}
-  .tree .tree-time{width:8em}
+  .tree .tree-time{width:7em}
+  .tree-name a{min-height:44px}
+  .tree-piece.far{--tree-row:45px}
   .sheet>.last-commit{flex-wrap:wrap;gap:2px var(--s3);padding-block:var(--s3)}
   .last-subject{order:3;flex:1 0 100%}
   .follow{gap:0}

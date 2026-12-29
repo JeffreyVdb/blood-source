@@ -179,7 +179,9 @@ function Piece(props: {
           <thead class="sr">
             <tr>
               <th scope="col">{t.name}</th>
-              <th scope="col">{t.lastCommit}</th>
+              <th class="tree-commit" scope="col">
+                {t.lastCommit}
+              </th>
               <th scope="col">{t.when}</th>
             </tr>
           </thead>
@@ -230,13 +232,15 @@ function Row(props: { row: RowData }) {
   return (
     <tr>
       <td class={['tree-name', { 'with-size': props.row.large !== undefined }]}>
-        <FileIcon kind={props.row.kind} />
-        <a href={props.row.to}>
-          {props.row.name}
-          <Show when={props.row.submodule}>
-            {' '}
-            <code class="muted">@ {props.row.submodule}</code>
-          </Show>
+        <a href={props.row.to} title={props.row.name}>
+          <FileIcon kind={props.row.kind} />
+          <bdi dir="ltr">
+            {props.row.name}
+            <Show when={props.row.submodule}>
+              {' '}
+              <code class="muted">@ {props.row.submodule}</code>
+            </Show>
+          </bdi>
         </a>
         <Show when={props.row.large}>
           {(large) => (
@@ -251,7 +255,9 @@ function Row(props: { row: RowData }) {
       </td>
       <td class="tree-commit">
         <Show when={props.row.commit}>
-          <a href={props.row.commit}>{props.row.subject}</a>
+          <a href={props.row.commit} title={props.row.subject}>
+            {props.row.subject}
+          </a>
         </Show>
       </td>
       <td class="tree-time">
