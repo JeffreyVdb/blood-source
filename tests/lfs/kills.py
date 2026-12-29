@@ -325,11 +325,22 @@ def clean_up(k, given, kind="large-files"):
     until(lambda: k.w.server.process.poll() is not None or runs() != before)
 
 
+def finish_packing(w):
+    """Finish packing the setup commits before interrupting the search for unused files."""
+    # Otherwise a restart can bring in a pack while the search lists objects. Seeing the pack
+    # before its index correctly postpones removal for a minute, the whole deadline of the test.
+    done = subprocess.run([w.program(), "maintenance", "run", "bob/tool", "--json", "--data", w.data, "--config", w.config],
+                          check=True, stdout=subprocess.PIPE, timeout=120)
+    [result] = json.loads(done.stdout)["repositories"]
+    assert result["result"] == "done", result
+
+
 def deleting(k):
     """The clean-up. What is in use stays, and what is not goes, with the next one at the latest."""
     # A pointer to the file that is in use, so that every look finds it.
     from lfs.world import pointer
     k.w.contents("bob/tool", "kept.bin", pointer(k.kept))
+    finish_packing(k.w)
 
     def again(given, ended, name):
         first, second = given
@@ -348,6 +359,7 @@ def asked_for(k):
     k.w.upload("bob/tool", named)
     k.w.contents("bob/tool", "kept.bin", pointer(k.kept))
     k.w.contents("bob/tool", "long.txt", b"words\n" * 2000 + pointer(named))
+    finish_packing(k.w)
 
     def prepare(n):
         gone = os.urandom(20_000)
@@ -369,7 +381,7 @@ def asked_for(k):
 
     def act(gone):
         said = ask()
-        until(is_over, 60)
+        until(is_over, 60, lambda: k.w.query("SELECT state, attempts, due_at, last_error FROM tasks WHERE kind = 'unused-files'"))
         return said
 
     def again(gone, ended, name):
