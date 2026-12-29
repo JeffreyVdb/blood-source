@@ -38,7 +38,8 @@ INSERT INTO line_comments(review_id,issue_id,author_id,body,path,side,base_commi
 +Cool',1,'COMMIT',100000,100000);
 INSERT INTO releases(repository_id,tag,target,title,body,is_draft,author_id,created_at,updated_at,published_at,tag_target)
   VALUES (1,'v1','main','Spring','Starts',0,1,100000,100000,100000,'COMMIT');
-INSERT INTO protected_branches(repository_id,pattern,priority,approvals,created_at,updated_at) VALUES (1,'main',1,1,1,1);
+INSERT INTO protected_branches(repository_id,pattern,priority,approvals,created_at,updated_at)
+  VALUES (1,'main',1,1,1,1),(1,'stable-*',3,1,1,1);
 INSERT INTO protected_tags(repository_id,pattern,created_at,updated_at) VALUES (1,'v*',1,1);
 INSERT INTO protected_tag_lists(protection_id,account_id) VALUES (1,2);
 INSERT INTO protected_tag_lists(protection_id,account_id) VALUES (1,1);

@@ -537,9 +537,21 @@ def rules(s, tag):
                             "force_push_deploy_keys", "ignore_pusher"):
                     values[key] = r[key]
                 values["checks"] = json.loads(r["checks"])
-            values["priority"] = r["priority"] if "priority" in r else s.one(
-                "select count(*) from protected_branch where repo_id=? and id<=?", r["repo_id"], r["id"])
+            s.audit.db.execute("insert into rule_order values(?,?,?,?,?)",
+                               (repo, name, s.name, r.get("priority", r["id"]), r["id"]))
         s.add(kind, repo, name, allowed=sorted(allowed), **values)
+    if not tag and not s.old:
+        # A dropped rule is already reported. Compare the order of the surviving rules,
+        # so a gap in the numbering does not make every later rule look changed.
+        for repo, name in s.audit.db.execute("""
+                select repo,pattern from (
+                    select repo,pattern,
+                        row_number() over (partition by repo order by a.priority,a.id) as before,
+                        row_number() over (partition by repo order by b.priority,b.id) as after
+                    from rule_order a join rule_order b using(repo,pattern)
+                    where a.side='old' and b.side='new'
+                ) where before!=after"""):
+            s.problem(kind, repo, name, "relative priority changed")
 
 
 def deploy_keys(s):

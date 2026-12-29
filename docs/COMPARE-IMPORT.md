@@ -46,7 +46,9 @@ Board access is checked separately from code access. If the old board was disabl
 
 For protected branches and tags the checker expands teams into the people listed on the old server. It compares those people and counts the original team rules separately. A list of people stays fixed when the team changes. A deploy key must match by repository, name, public key, fingerprint, write permission and creation date. It must be disabled. Webhook addresses are checked separately from names, events, branch filters and delivery settings. An active webhook or a secret with a value fails the check.
 
-Custom pictures are compared by account or repository and by a digest of the bytes. A new encoding counts as a difference. The checker cannot decide whether the two pictures look alike. A release file is checked by UUID, name, contents, metadata, repository and release tag. Two uploads with the same name still count twice.
+The checker compares the relative priority of branch rules present on both sides. A missing rule is reported separately. Gaps in priority numbers do not affect the result.
+
+Custom pictures are compared by account or repository and by a digest of the bytes. A new encoding counts as a difference. The checker cannot decide whether the two pictures look alike. A release file is checked by UUID, contents, metadata, repository and release tag. Two uploads with the same name still count twice. The separate check of release file names lets you verify planned renames without accepting a change to the contents.
 
 A byte search checks regular files in the new directory for stored passwords, token hashes, personal key data, encrypted secrets, session data and configuration secrets. It neither decrypts values nor looks for transformed or compressed copies. It can flag coincidences. The check of background work covers persisted state. The database cannot show a message that was sent and then removed without a record. This version has no mail or notification history to compare. Permissions are compared as stored grants and visibility, without logging in as each user. Unknown comment types and custom unit permissions need inspection.
 

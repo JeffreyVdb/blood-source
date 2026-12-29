@@ -143,9 +143,11 @@ CHANGES = {
     "line comments": "update line_comments set path='sun'",
     "releases": "update releases set is_prerelease=1",
     "release file links": "delete from attachment_uses where release_id=1",
+    "release file names": "update attachments set name='leaf-2.txt' where is_asset",
     "pictures": "update avatars set picture=X'010203' where repository_id=1",
     "attachment links": "update attachment_uses set issue_id=2 where issue_id=1",
-    "branch rules": "update protected_branches set approvals=0",
+    "branch rules": "update protected_branches set approvals=0 where pattern='main'",
+    "priority": "update protected_branches set priority=4 where pattern='main'",
     "tag rules": "delete from protected_tag_lists where account_id=1",
     "hooks": "update webhooks set events='[]'",
     "hook addresses": "update webhooks set url=''",
@@ -193,7 +195,8 @@ def test(root, binary):
         report = json.loads(run.stdout)
         results = report["kinds"]
         if kind:
-            expected = {"Git objects": "Git", "retention": "Git refs", "live key": "credentials", "live hook": "work",
+            expected = {"Git objects": "Git", "retention": "Git refs", "priority": "branch rules",
+                        "live key": "credentials", "live hook": "work",
                         "live status": "work", "live approval": "work", "live reference": "work"}
             assert not results[expected.get(kind, kind)]["accepted"], kind
         else:

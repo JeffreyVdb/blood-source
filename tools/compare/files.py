@@ -116,7 +116,10 @@ def compare_files(s):
             else:
                 sha = content(s, kind, repo, r["sha256"], r["size"])
                 uses = s.rows("select * from attachment_uses where attachment_id=?", (r["id"],))
-            s.add(kind, repo, uuid, hash=sha, size=r["size"], name=r["name"], uploader=s.attribution(r["uploader_id"]),
+            if kind == "release files":
+                s.add("release file names", repo, uuid, name=r["name"])
+            s.add(kind, repo, uuid, hash=sha, size=r["size"], name=r["name"] if kind == "attachments" else None,
+                  uploader=s.attribution(r["uploader_id"]),
                   downloads=r["download_count" if s.old else "downloads"],
                   created=millis(r["created_unix"]) if s.old else r["created_at"])
             for use in uses:
