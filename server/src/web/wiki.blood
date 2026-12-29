@@ -80,6 +80,8 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
                     fail bs.accounts.Problem.AskedTooOften { seconds }
                 }
             }
+            let is_large = bs.web.enter_large_body(call, MOST_TO_RENDER)?
+            defer { if is_large { bs.web.Large.leave() } }
             let text = bs.web.read_large_json<TextSent>(mut call, MOST_TO_RENDER)?.text
             if text.len() > bs.wiki.MOST_PAGE { fail bs.web.refuse(422, .PageTooLarge { most: bs.wiki.MOST_PAGE }) }
             bs.web.reply_json(mut call, 200, Rendered { html: bs.browse.draft(text, preview_base_of(at.it)) })?
@@ -286,6 +288,8 @@ priv fn sha_in(text: Option<str>) -> Option<bs.vcs.ObjectId> fails { bs.web.Refu
 }
 
 priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let is_large = bs.web.enter_large_body(call, MOST_IN_REQUEST)?
+    defer { if is_large { bs.web.Large.leave() } }
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let d = draft(at, o, o.title.clone() ?? "", bs.web.site_url(call))?
     let saved = from(try bs.wiki.create(at.who, at.it.id, d))?
@@ -295,6 +299,8 @@ priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
 /// Without a title the page keeps its own, and without a text too.
 priv fn change(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let name = name_in(call)?
+    let is_large = bs.web.enter_large_body(call, MOST_IN_REQUEST)?
+    defer { if is_large { bs.web.Large.leave() } }
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let before = sha_in(o.sha)?
     let p = from(try opened(at)?.page(name))?

@@ -326,6 +326,8 @@ priv const MOST_FILES: u64 = 1000
 
 priv fn write(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let me = at.signed_in()?
+    let is_large = bs.web.enter_large_body(call, MOST_IN_REQUEST)?
+    defer { if is_large { bs.web.Large.leave() } }
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let steps: Vec<Step> = []
     if id == CHANGE {

@@ -44,6 +44,8 @@ priv fn append(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     let (secret, id) = (bs.web.runner.bearer(call)?, bs.web.number(call, "id")?)
     if !bs.web.from_work(try bs.runs.Desk.is_token_of(secret, id))? { fail bs.web.refuse(401, .BadCredentials) }
     let job = bs.web.from_work(try bs.runs.Desk.told_by(secret))? ?? fail bs.web.refuse(409, .JobDone)
+    let is_large = bs.web.enter_large_body(call, MOST_SENT)?
+    defer { if is_large { bs.web.Large.leave() } }
     let sent = bs.web.read_large_json<Batch>(mut call, MOST_SENT)?
     let next = from_logs(try bs.logs.Logs.append(job, sent.first, read_batch(sent.lines)?))?
     if !sent.lines.is_empty() { bs.store.Bell.ring(bs.store.NEW_LINES) }

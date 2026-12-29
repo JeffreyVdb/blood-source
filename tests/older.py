@@ -45,7 +45,7 @@ def go_back(db, version):
     for kind in ("trigger", "view", "index", "table"):
         for what, name in sorted(have - names):
             if what == kind and name not in ours:
-                db.execute(f'DROP {kind} "{name}"')
+                db.execute(f'DROP {kind} IF EXISTS "{name}"')
     kept = {name for kind, name in names if kind == "table"}
     for table, column in sorted(there - columns):
         if table in kept:

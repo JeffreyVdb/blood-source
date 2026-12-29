@@ -23,6 +23,8 @@ pub struct Sent {
     pub disposition: str = "",
     /// `Content-Security-Policy`.
     pub policy: str = NOTHING_RUNS,
+    /// Advertise `Accept-Ranges: bytes`.
+    pub accept_ranges: bool = false,
 }
 
 /// No scripts, no forms, an origin of its own, and in no frame.
@@ -55,10 +57,68 @@ pub fn reply_stream(mut call: httpd.Call, move content: bs.vcs.Stream, how: Sent
     if sent is .Err(e) { fail e }
 }
 
+/// Sends an already-loaded byte slice (200 whole file or 206 partial content) without spawning Git.
+pub fn reply_bytes_part(mut call: httpd.Call, status: u16, content_range: Option<str>, bytes: [u8], how: Sent) needs { httpd.Io } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", how.content_type)
+    let _ = headers.set("Content-Security-Policy", how.policy)
+    if how.accept_ranges { let _ = headers.set("Accept-Ranges", "bytes") }
+    if content_range is .Some(r) { let _ = headers.set("Content-Range", r) }
+    if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
+    call.start_sized(status, headers, bytes.len())?
+    if call.method() is .Head || bytes.is_empty() { return }
+    call.write(bytes)?
+}
+
+/// Sends `[from..to)` of `content` as `206 Partial Content` and closes the stream.
+pub fn reply_stream_range(mut call: httpd.Call, move content: bs.vcs.Stream, from: u64, to: u64, total: u64, how: Sent)
+    needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
+    let sent = try send_range_pieces(mut call, mut content, from, to, total, how)
+    bs.vcs.VersionControl.close(move content)
+    if sent is .Err(e) { fail e }
+}
+
+priv fn send_range_pieces(mut call: httpd.Call, mut content: bs.vcs.Stream, from: u64, to: u64, total: u64, how: Sent)
+    needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", how.content_type)
+    let _ = headers.set("Content-Security-Policy", how.policy)
+    let _ = headers.set("Accept-Ranges", "bytes")
+    let _ = headers.set("Content-Range", "bytes $from-${to - 1}/$total")
+    if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
+    call.start_sized(206, headers, to - from)?
+    if call.method() is .Head { return }
+    let piece = std.bytes.Bytes.new()
+    let skipped: u64 = 0
+    while skipped < from {
+        piece.clear()
+        let want = std.num.min(PIECE_BYTES, from - skipped)
+        let n = bs.vcs.VersionControl.read(mut content, mut piece, want) catch { _ => fail httpd.Error.Misuse }
+        if n == 0 { fail httpd.Error.Misuse }
+        skipped += n
+    }
+    let left = to - from
+    while left > 0 {
+        piece.clear()
+        let n = match try bs.vcs.VersionControl.read(mut content, mut piece, std.num.min(PIECE_BYTES, left)) {
+            .Ok(n) => n,
+            .Err(e) => {
+                let reason = "$e"
+                std.Log.log(.Error, "http", "a file could not be sent whole", [.Str("reason", reason), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+                fail httpd.Error.Misuse
+            },
+        }
+        if n == 0 { fail httpd.Error.Misuse }
+        call.write(piece)?
+        left -= n
+    }
+}
+
 priv fn send_pieces(mut call: httpd.Call, mut content: bs.vcs.Stream, how: Sent) needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
     let headers = http.HeaderBuf.new()
     let _ = headers.set("Content-Type", how.content_type)
     let _ = headers.set("Content-Security-Policy", how.policy)
+    if how.accept_ranges { let _ = headers.set("Accept-Ranges", "bytes") }
     if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
     if content.size() is .Some(size) { call.start_sized(200, headers, size)? } else { call.start(200, headers)? }
     if call.method() is .Head { return }

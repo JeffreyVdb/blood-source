@@ -209,6 +209,90 @@ priv fn from_head(who: bs.access.Subject, r: bs.repositories.Repository, head: H
     sql"(m.head_repository_id = $from AND m.head_branch = ${head.branch})"
 }
 
+@derive(sql.Row)
+priv struct BranchTip { name: str, target: str }
+
+@derive(sql.Row, Copy)
+priv struct ReviewerOn { issue_id: i64, account_id: i64 }
+
+@derive(sql.Row, Copy)
+priv struct LineCountOn { issue_id: i64, n: i64 }
+
+@derive(sql.Row)
+priv struct AskedOn { issue_id: i64, account_id: i64, method: str, title: str, message: str, delete_branch: bool, created_at: i64 }
+
+priv fn among_ids(ids: [i64]) -> sql.Query { sql"(${sql.join_queries([sql"$id" for id in ids], ", ")})" }
+
+priv fn branch_tips(repository: i64) -> std.Map<str, str> needs { sql.Db } fails { bs.work.Failure } {
+    let out: std.Map<str, str> = std.Map.new()
+    for row in bs.work.all<BranchTip>(sql"SELECT f.name, f.target FROM refs f WHERE f.repository_id = $repository AND f.name >= $BRANCHES AND f.name < 'refs/heads0'")? {
+        if row.name.starts_with(BRANCHES) {
+            // slice: `BRANCHES` is ASCII and `starts_with` ensures `row.name.len() >= BRANCHES.len()`.
+            out.insert(row.name[BRANCHES.len()..row.name.len()].clone(), row.target.clone())
+        }
+    }
+    out
+}
+
+priv fn asked_map(ids: [i64]) -> std.Map<i64, Asked> needs { sql.Db } fails { bs.work.Failure } {
+    let out: std.Map<i64, Asked> = std.Map.new()
+    if ids.is_empty() { return out }
+    for a in bs.work.all<AskedOn>(sql"SELECT issue_id, account_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id IN ${among_ids(ids)}")? {
+        out.insert(a.issue_id, Asked {
+            account_id: a.account_id, method: a.method.clone(), title: a.title.clone(), message: a.message.clone(),
+            delete_branch: a.delete_branch, created_at: a.created_at,
+        })
+    }
+    out
+}
+
+priv fn shown_many(
+    who: bs.access.Subject, repo: bs.repositories.Repository, rows: Vec<MergeRequest>, tips: std.Map<str, str>, asked: std.Map<i64, Asked>,
+) -> Vec<Shown> needs { sql.Db } fails { bs.work.Failure } {
+    if rows.is_empty() { return [] }
+    let ids = [m.id for m in rows]
+    let in_ids = among_ids(ids)
+    let issues_by: std.Map<i64, bs.issues.Issue> = std.Map.new()
+    for i in bs.issues.load_many_seen(who, ids.clone())? { issues_by.insert(i.id, i.clone()) }
+    let reviewers_by: std.Map<i64, Vec<i64>> = std.Map.new()
+    for rv in bs.work.all<ReviewerOn>(sql"SELECT issue_id, account_id FROM review_requests WHERE issue_id IN $in_ids ORDER BY requested_at, account_id")? {
+        let list = reviewers_by.lookup(rv.issue_id) ?? []
+        list.push(rv.account_id)
+        reviewers_by.insert(rv.issue_id, list)
+    }
+    let comments_by: std.Map<i64, i64> = std.Map.new()
+    for lc in bs.work.all<LineCountOn>(sql"SELECT c.issue_id, count(*) AS n FROM line_comments c JOIN reviews r ON r.id = c.review_id
+        WHERE c.issue_id IN $in_ids AND c.deleted_at IS NULL AND r.state <> 'pending' GROUP BY c.issue_id")? {
+        comments_by.insert(lc.issue_id, lc.n)
+    }
+    let heads: std.Map<i64, Option<bs.repositories.Repository>> = std.Map.new()
+    heads.insert(repo.id, .Some(repo.clone()))
+    let items: Vec<Shown> = []
+    for m in rows {
+        let head: Option<bs.repositories.Repository> = match m.head_repository_id {
+            .None => .None,
+            .Some(from) => if heads.lookup(from) is .Some(cached) {
+                cached
+            } else {
+                let got: Option<bs.repositories.Repository> = match try bs.work.allowed(who, from, .ReadRepository) {
+                    .Ok(found) => .Some(found.clone()),
+                    .Err(.NotFound) | .Err(.Refused(_)) => .None,
+                    .Err(e) => fail e.clone(),
+                }
+                heads.insert(from, got.clone())
+                got
+            },
+        }
+        let .Some(belongs) = issues_by.lookup(m.id) else { fail bs.work.Failure.NotFound }
+        items.push(Shown {
+            it: m.clone(), labels: belongs.labels.clone(), milestone: belongs.milestone.clone(), assignees: belongs.assignees.clone(),
+            reviewers: reviewers_by.lookup(m.id) ?? [], line_comments: comments_by.lookup(m.id) ?? 0, asked: asked.lookup(m.id),
+            head, base_tip: tips.lookup(m.base_branch), paused: if m.is_open() { paused(m)? } else { .None },
+        })
+    }
+    items
+}
+
 priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Shown> needs { Parts } fails { bs.work.Failure } {
     let r = open_to(who, repository, .ReadMerges)?
     let state: str = match f.state { .Open => "open", .Closed => "closed", .All => "all" }
@@ -235,7 +319,26 @@ priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.L
         }
     }
     let rows = bs.work.all<MergeRequest>(sql"${select()} WHERE $wanted ORDER BY $order LIMIT ${f.page.size()} OFFSET ${f.page.offset()}")?
-    let items: Vec<Shown> = []
-    for m in rows { items.push(shown(who, if m.is_open() { fresh(m)? } else { m.clone() })?) }
-    bs.db.Listed { items, total }
+    if rows.is_empty() { return bs.db.Listed { items: [], total } }
+    let tips = branch_tips(repository)?
+    let ids = [m.id for m in rows]
+    let asked = asked_map(ids)?
+    let refreshed: Vec<MergeRequest> = []
+    let any_refreshed = false
+    for m in rows {
+        let up_to_date = !m.is_open() || (m.head_repository_id == .Some(repository) && m.head_gone_at is .None && asked.lookup(m.id) is .None
+            && tips.lookup(m.head_branch) == .Some(m.head_commit.clone())
+            && m.checked_head == .Some(m.head_commit.clone()) && m.checked_base == tips.lookup(m.base_branch))
+        if up_to_date {
+            refreshed.push(m.clone())
+        } else {
+            refreshed.push(fresh(m)?)
+            any_refreshed = true
+        }
+    }
+    if any_refreshed {
+        tips = branch_tips(repository)?
+        asked = asked_map(ids)?
+    }
+    bs.db.Listed { items: shown_many(who, r, refreshed, tips, asked)?, total }
 }

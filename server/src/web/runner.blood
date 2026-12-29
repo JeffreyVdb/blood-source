@@ -374,10 +374,14 @@ priv fn job(mut call: httpd.Call, what: u32) needs { bs.web.Services } fails { h
         START => bs.web.from_work(try bs.runs.Desk.start(id))?,
         BEAT => bs.web.from_work(try bs.runs.Desk.beat(id))?,
         STEPS => {
+            let is_large = bs.web.enter_large_body(call, MOST_STEPS)?
+            defer { if is_large { bs.web.Large.leave() } }
             let b = bs.web.read_large_json<StepsBody>(mut call, MOST_STEPS)?
             bs.web.from_work(try bs.runs.Desk.report(id, steps_of(b.steps), annotations_of(b.annotations)))?
         },
         _ => {
+            let is_large = bs.web.enter_large_body(call, MOST_END)?
+            defer { if is_large { bs.web.Large.leave() } }
             let b = bs.web.read_large_json<EndBody>(mut call, MOST_END)?
             let outputs: Vec<(str, str)> = []
             if b.outputs is .Some(all) { for (name, value) in all.entries() { outputs.push((name.clone(), value.clone())) } }

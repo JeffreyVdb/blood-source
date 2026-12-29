@@ -71,11 +71,32 @@ priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web
         // Only now: somebody can have uploaded the file since the client got the pointer.
         if bs.web.is_known(mut call, entry.id.hex())? { return }
     }
-    bs.web.leave_pages(mut call, .Some(start.size))?
-    let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
-    bs.web.reply_stream(mut call, move content, bs.web.Sent {
-        content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()),
-    })?
+    let how = bs.web.Sent {
+        content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()), accept_ranges: true,
+    }
+    match bs.web.wanted_range(call, entry.id.hex(), start.size) {
+        .Outside => {
+            let _ = call.set_header("Content-Range", "bytes */${start.size}")
+            return call.reply(http.Response.empty(416))?
+        },
+        .Some(part) => {
+            if part.to <= start.bytes.len() {
+                // slice: `part.from <= part.to <= start.bytes.len()`.
+                return bs.web.reply_bytes_part(mut call, 206, .Some("bytes ${part.from}-${part.to - 1}/${start.size}"), start.bytes[part.from..part.to], how)?
+            }
+            bs.web.leave_pages(mut call, .Some(part.to - part.from))?
+            let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
+            return bs.web.reply_stream_range(mut call, move content, part.from, part.to, start.size, how)?
+        },
+        .Whole => {
+            if start.size == start.bytes.len() {
+                return bs.web.reply_bytes_part(mut call, 200, .None, start.bytes, how)?
+            }
+            bs.web.leave_pages(mut call, .Some(start.size))?
+            let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
+            bs.web.reply_stream(mut call, move content, how)?
+        },
+    }
 }
 
 /// The same at the addresses of the web interface, where pictures of a README come from. They get their real

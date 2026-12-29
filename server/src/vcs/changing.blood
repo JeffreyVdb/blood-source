@@ -51,7 +51,13 @@ priv fn update_refs(repo: Repository, changes: Vec<RefChange>, message: str) nee
     // One line, as the log needs it. Git refuses an empty one.
     let line = bs.system.without_hazards(message).trim().clone()
     if line.is_empty() { line = "changed" }
-    let cmd = Command { args: ["update-ref", "--no-deref", "-m", line, "--stdin", "-z"] }
+    // Internal retention pins are write-once and never read via reflogs; skip reflog fsyncs for them.
+    let only_kept = names.all({ n => n.full().starts_with("refs/blood-source/kept/") })
+    let settings: Vec<str> = if only_kept { ["core.logAllRefUpdates=false"] } else { [] }
+    let bulk = names.len() > 100
+    let limit_ms = if bulk { std.num.min<u64>(WHOLE_MS, QUICK_MS + names.len() * 50) } else { QUICK_MS }
+    let slot = if bulk { Slot.Long } else { Slot.Short }
+    let cmd = Command { args: ["update-ref", "--no-deref", "-m", line, "--stdin", "-z"], settings, limit_ms, slot }
     let done = attempt(repo, cmd, input.view_of(), MOST_OUTPUT)?
     if done.code != 0 {
         if ref_problem(changes, detail_of(done.errors)) is .Some(p) { fail p }

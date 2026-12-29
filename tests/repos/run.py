@@ -475,6 +475,16 @@ class Files(Case):
         self.assertEqual(self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/b.bin", If_None_Match=tag)[:2], (304, b""))
         status, body, headers = self.raw(None, "HEAD", "/api/v1/repos/bob/tool/raw/b.bin")
         self.assertEqual((status, body, headers["Content-Length"]), (200, b"", "2"))
+        self.assertEqual(headers["Accept-Ranges"], "bytes")
+        # Byte range within the initial prefix, streaming range past 8 KiB, and out-of-range 416.
+        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/a.html", Range="bytes=0-6")
+        self.assertEqual((status, body, headers["Content-Range"]), (206, b"<script", f"bytes 0-6/{len(page)}"))
+        big = b"0123456789" * 1000
+        self.write("big.txt", big)
+        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/big.txt", Range="bytes=9000-9009")
+        self.assertEqual((status, body, headers["Content-Range"]), (206, b"0123456789", f"bytes 9000-9009/{len(big)}"))
+        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/a.html", Range="bytes=999-")
+        self.assertEqual((status, headers["Content-Range"]), (416, f"bytes */{len(page)}"))
         self.ask("bob", "PATCH", "repos/bob/tool", {"private": True})
         # Knowing the version does not replace the right to read it.
         self.assertEqual(self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/b.bin", If_None_Match=tag)[0], 404)

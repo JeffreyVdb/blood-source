@@ -418,3 +418,42 @@ test "merge requests are issues too, and merged ones stay as they are" {
         }
     }
 }
+
+test "issue search indexes stay consistent across edits, soft deletes, purges and cascades" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let a = Issues.open(ann(), 2, New { title: "Alpha \"quoted\" AND title:check", body: "Contains needle123 and café." })?
+            let b = Issues.open(ann(), 2, New { title: "Beta", body: "Other" })?
+            let c = Issues.comment(ann(), 2, b.number, "Hidden comet_tail in comment")?
+            let _ = Issues.change(ann(), 2, a.number, Change { is_closed: .Some(true) })?
+            let two = Filter { repository: .Some(2), state: .All }
+            assert found(ann(), Filter { text: "quoted\"", ..two.clone() })? == [a.id]
+            assert found(ann(), Filter { text: "AND", ..two.clone() })? == [a.id]
+            assert found(ann(), Filter { text: "title:check", ..two.clone() })? == [a.id]
+            assert found(ann(), Filter { text: "café", ..two.clone() })? == [a.id]
+            assert found(ann(), Filter { text: "comet_tail", ..two.clone() })? == [b.id]
+            assert [r.number for r in Issues.alike(ann(), 2, "quoted\"", 10)?] == [a.number]
+            // Edits replace indexed terms.
+            let _ = Issues.change(ann(), 2, a.number, Change { body: .Some("Replaced with prism789") })?
+            let _ = Issues.change_comment(ann(), 2, c.id, "Updated nebula_ring", .None)?
+            assert found(ann(), Filter { text: "needle123", ..two.clone() })?.is_empty()
+            assert found(ann(), Filter { text: "prism789", ..two.clone() })? == [a.id]
+            assert found(ann(), Filter { text: "comet_tail", ..two.clone() })?.is_empty()
+            assert found(ann(), Filter { text: "nebula_ring", ..two.clone() })? == [b.id]
+            // Soft-deleted comments and issues drop out of results and return on undelete.
+            Issues.delete_comment(ann(), 2, c.id)?
+            assert found(ann(), Filter { text: "nebula_ring", ..two.clone() })?.is_empty()
+            let _ = Issues.undelete_comment(ann(), 2, c.id)?
+            assert found(ann(), Filter { text: "nebula_ring", ..two.clone() })? == [b.id]
+            // Direct issue purge and cascading repository delete both keep FTS5 integrity clean.
+            let _ = Issues.comment(ann(), 2, a.number, "Cascade comment text")?
+            let _ = sql"DELETE FROM issues WHERE id = ${b.id}".exec()?
+            let _ = sql"INSERT INTO issues_fts(issues_fts) VALUES('integrity-check')".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts) VALUES('integrity-check')".exec()?
+            let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
+            let _ = sql"INSERT INTO issues_fts(issues_fts) VALUES('integrity-check')".exec()?
+            let _ = sql"INSERT INTO timeline_fts(timeline_fts) VALUES('integrity-check')".exec()?
+        }
+    }
+}

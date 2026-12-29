@@ -312,11 +312,12 @@ priv fn still_allowed(who: bs.access.Subject, repository: i64, m: Merge, said: b
 
 /// Names what the push deletes or replaces, so that it can be brought back for a while.
 priv fn keep_replaced(path: str, push: i64, wanted: [Change]) needs { sql.Db, Git, std.sys.Clock } fails { Failure } {
-    // Maintenance reads the time in the name.
+    // Maintenance reads the time in the name. One kept ref per distinct target commit is enough.
     let at = bs.db.waits_from_or_error() catch { e => fail database(e) }
+    let seen: Set<str> = Set.new()
     let kept: Vec<Kept> = []
     for c in wanted {
-        if c.forced && c.old is .Some(old) {
+        if c.forced && c.old is .Some(old) && seen.insert(old.clone()) {
             kept.push(Kept { name: "refs/blood-source/kept/$at-$push-${kept.len()}", target: old.clone() })
         }
     }

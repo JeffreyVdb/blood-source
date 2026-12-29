@@ -189,13 +189,22 @@ priv fn shapes(call: httpd.Call, at: bs.web.At, all: Vec<bs.merges.Shown>) -> Ve
     for s in all { ids.append_move(people_in(s)) }
     let people = bs.web.persons(ids, site)?
     let here = bs.web.show_repository(call, at.who, at.it)?
+    let forks: std.Map<i64, bs.web.RepositoryShape> = std.Map.new()
     let until = std.sys.Clock.now() + COUNT_MS * 1_000_000
     let out: Vec<PullShape> = []
     for s in all {
         let left = std.u64.saturating_sub(until, std.sys.Clock.now()) / 1_000_000
-        let counted = bs.web.from_work(try count(at.git, s.it, left))?
+        let counted = bs.web.from_work(try count_cached(at, s.it, left))?
         let from: Option<bs.web.RepositoryShape> = match s.head {
-            .Some(r) => if r.id == at.it.id { .Some(here.clone()) } else { .Some(bs.web.show_repository(call, at.who, r)?) },
+            .Some(r) => if r.id == at.it.id {
+                .Some(here.clone())
+            } else if forks.lookup(r.id) is .Some(cached) {
+                .Some(cached)
+            } else {
+                let shown = bs.web.show_repository(call, at.who, r)?
+                forks.insert(r.id, shown.clone())
+                .Some(shown)
+            },
             .None => .None,
         }
         out.push(pull_shape(s, at.it, here, from, people, counted, site))
@@ -248,11 +257,24 @@ pub fn pull_shape(
 }
 
 /// How much a merge request changes.
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Counted { pub additions: u64, pub deletions: u64, pub files: u64 }
+
+/// Cached commit-pair line/file count for merge-request listings (commit pairs are immutable).
+priv fn count_cached(at: bs.web.At, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl, bs.browse.Cache } fails { bs.work.Failure } {
+    if m.head_commit == m.merge_base { return .Some(Counted { additions: 0, deletions: 0, files: 0 }) }
+    let key = "pr-count/${at.it.storage_key}/${m.merge_base}/${m.head_commit}"
+    if bs.browse.Cache.get(key) is .Some(bytes) {
+        if (try std.json.decode_bytes<Counted>(bytes)) is .Ok(found) { return .Some(found) }
+    }
+    let found = count(at.git, m, left_ms)?
+    if found is .Some(c) { bs.browse.Cache.put(key, std.bytes.of_str(std.json.encode(c))) }
+    found
+}
 
 /// `None` if Git cannot say it in `left_ms`, or at all because it is too much.
 pub fn count(git: bs.vcs.Repository, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    if m.head_commit == m.merge_base { return .Some(Counted { additions: 0, deletions: 0, files: 0 }) }
     if left_ms == 0 { return .None }
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
     let (.Some(head), .Some(base)) = (bs.vcs.ObjectId.parse(m.head_commit), bs.vcs.ObjectId.parse(m.merge_base)) else {

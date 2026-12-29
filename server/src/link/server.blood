@@ -472,7 +472,7 @@ priv fn work(pool: u64, jobs: std.sync.Channel<Job>, ssh_user: str, state: std.s
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         let Job { fd, decoder, asked, place } = move job
         std.sys.Net.set_nonblocking(fd, true) ?? ()
-        let idle_ms = if asked is .Import { 120000u64 } else if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
+        let idle_ms = if asked is .Hook(_) { HOOK_MS } else if asked is .Import { 120000u64 } else if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
         let stream = new_stream(move fd, move decoder, state, place, idle_ms)
         let done = try answer(stream, asked, ssh_user)
         if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }

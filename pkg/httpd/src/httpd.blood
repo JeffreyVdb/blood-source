@@ -88,7 +88,8 @@ pub struct Config {
     /// Dedicated lane for external image proxy fetches. 0 disables the lane.
     pub images: u64 = 0,
     /// A request that waited longer than this for a place in a lane is answered with 503.
-    pub place_ms: u64 = 60_000,
+    /// Kept below `git-lfs`'s 30 s timeout so queued clients get a clean 503 with Retry-After.
+    pub place_ms: u64 = 20_000,
     /// How far a client may be behind with its reply before a handler in [[Lane.Short]] has to wait.
     pub max_behind: u64 = 16_777_216,
     /// How many bytes of bodies and replies may be kept in all, for slow clients and for quick ones. Beyond that,

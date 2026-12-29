@@ -102,6 +102,14 @@ priv fn ordinary_tables() -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM pragma_table_list WHERE schema='main' AND type IN ('view','virtual')".scalar<i64>()? == 0
 }
 
+/// Blood Source's own database may hold its built-in issue search FTS5 virtual tables, and no other views or virtual tables.
+priv fn own_ordinary_tables() -> bool needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('pragma_table_xinfo','pragma_table_list')".scalar<i64>()? != 0 {
+        return false
+    }
+    sql"SELECT count(*) FROM pragma_table_list WHERE schema='main' AND (type = 'view' OR (type = 'virtual' AND lower(name) NOT IN ('issues_fts', 'timeline_fts')))".scalar<i64>()? == 0
+}
+
 priv fn old_version() -> Result<str, str> needs { sql.Db } fails { sql.Error } {
     if !ordinary_tables()? {
         return .Err("Found a view, virtual table or a table hiding SQLite metadata.")

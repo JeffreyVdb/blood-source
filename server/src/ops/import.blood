@@ -402,7 +402,7 @@ priv fn compare_names(path: str, access: csqlite.Access, mut plan: ImportPlan) n
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
         let id = sql.scalar<i64>("PRAGMA application_id", []) catch { _ => fail problem }
-        let ordinary = ordinary_tables() catch { _ => fail problem }
+        let ordinary = own_ordinary_tables() catch { _ => fail problem }
         if id != bs.store.APPLICATION_ID || !ordinary { fail problem }
         for (table, fields) in [("accounts", "id name_key deleted_at disabled_at kind"), ("repositories", "owner_id name_key deleted_at")] {
             let missing = missing_in(table, fields) catch { _ => fail problem }

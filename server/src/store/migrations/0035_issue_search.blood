@@ -1,0 +1,34 @@
+/// Trigram FTS5 indexes for fast substring search across issue titles, bodies, and comments.
+namespace bs.store
+
+priv const M0035: str = r#"
+CREATE VIRTUAL TABLE issues_fts USING fts5(title, body, content='issues', content_rowid='id', tokenize='trigram');
+INSERT INTO issues_fts (rowid, title, body) SELECT id, title, body FROM issues;
+
+CREATE TRIGGER issues_fts_insert AFTER INSERT ON issues BEGIN
+    INSERT INTO issues_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+CREATE TRIGGER issues_fts_delete AFTER DELETE ON issues BEGIN
+    INSERT INTO issues_fts (issues_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+END;
+CREATE TRIGGER issues_fts_update AFTER UPDATE OF title, body ON issues
+WHEN old.title <> new.title OR old.body <> new.body BEGIN
+    INSERT INTO issues_fts (issues_fts, rowid, title, body) VALUES ('delete', old.id, old.title, old.body);
+    INSERT INTO issues_fts (rowid, title, body) VALUES (new.id, new.title, new.body);
+END;
+
+CREATE VIRTUAL TABLE timeline_fts USING fts5(body, content='timeline', content_rowid='id', tokenize='trigram');
+INSERT INTO timeline_fts (rowid, body) SELECT id, body FROM timeline;
+
+CREATE TRIGGER timeline_fts_insert AFTER INSERT ON timeline BEGIN
+    INSERT INTO timeline_fts (rowid, body) VALUES (new.id, new.body);
+END;
+CREATE TRIGGER timeline_fts_delete AFTER DELETE ON timeline BEGIN
+    INSERT INTO timeline_fts (timeline_fts, rowid, body) VALUES ('delete', old.id, old.body);
+END;
+CREATE TRIGGER timeline_fts_update AFTER UPDATE OF body ON timeline
+WHEN old.body <> new.body BEGIN
+    INSERT INTO timeline_fts (timeline_fts, rowid, body) VALUES ('delete', old.id, old.body);
+    INSERT INTO timeline_fts (rowid, body) VALUES (new.id, new.body);
+END;
+"#

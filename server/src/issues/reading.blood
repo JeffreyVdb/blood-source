@@ -143,6 +143,9 @@ pub fn load_seen(who: bs.access.Subject, issue: i64) -> Issue needs { sql.Db } f
     if found.get_view(0) is .Some(i) { i.to_owned() } else { fail bs.work.Failure.NotFound }
 }
 
+/// Batched [[load_seen]] for `bs.merges` listings.
+pub fn load_many_seen(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } { load_for(who, ids)? }
+
 /// Milestones `m` with their counts, of what `who` may read, or of everything. A `WHERE` follows it.
 priv fn select_milestones(who: Option<bs.access.Subject>) -> sql.Query {
     // The right is the same for all of a kind, so it is asked for the two kinds and not for each issue.

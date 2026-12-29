@@ -32,3 +32,13 @@ pub fn enter_large(size: u64) -> bool needs { Large } fails { Refusal } {
     if !Large.enter() { fail Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(5) } }
     true
 }
+
+/// Takes a large-request place before reading and decoding a JSON body that may be `>= LARGE_FROM`,
+/// bounding concurrent in-flight parsed copies alongside `httpd`'s `max_held` buffer budget.
+pub fn enter_large_body(call: httpd.Call, most: u64) -> bool needs { Large } fails { Refusal } {
+    let size = match call.body_len() {
+        .Some(n) => n,
+        .None => std.num.max(call.arrived().len(), most),
+    }
+    enter_large(size)?
+}
