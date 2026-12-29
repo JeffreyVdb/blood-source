@@ -393,7 +393,7 @@ priv fn park_at(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64
     }
     let holds = weight(p.call)
     count_held(mut p.call, holds)
-    if p.next is .Enter { lanes_wait(mut lot.lanes, slot) }
+    if p.next is .Enter { lanes_wait(mut lot.lanes, slot, p.call.lane) }
     // The slot was empty. A connection must not vanish unclosed, so the compiler wants to see that.
     if std.mem.replace(mut lot.slots[slot], Option<Parked>.Some(move p)) is .Some(old) { drop_parked(move old, control) }
     if held_in_all(control) > config.max_held { lighten(mut poll, mut lot, now, control, config) }
@@ -857,9 +857,9 @@ priv fn choose(lot: Lot, lane: Lane, now: u64) -> Option<(u64, u64)> {
     let most = lanes_most_of_one(lot.lanes, lane)
     let least = most
     let (oldest, newest): (Option<(u64, u64)>, Option<(u64, u64)>) = (.None, .None)
-    for slot in lot.lanes.waiting {
+    for (slot, wanted) in lot.lanes.waiting {
+        if wanted != lane { continue }
         let .Some(p) = lot.slots[slot] else { continue }
-        if p.call.lane != lane { continue }
         let has = lanes_places_of(lot.lanes, lane, who_of(p.call))
         if has >= most || has > least { continue }
         if has < least {

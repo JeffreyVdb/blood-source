@@ -380,9 +380,12 @@ def wait_until(true, seconds=90):
 def refusals():
     standalone = WORK / "blood-source"
     shutil.copy(RELEASES / "new.bin", standalone)
+    assert "not a version" in install("new", "--version", "1..0", ok=False)
+    (WORK / "SHA256SUMS").symlink_to(RELEASES / "new/SHA256SUMS")
+    assert "not a regular file" in install(WORK, ok=False)
     wrong = "signature of this release is wrong"
     for name, why in [("wrong-signer", wrong), ("changed-sums", wrong), ("unsigned", "SHA256SUMS.sig"),
-                      ("damaged", "is damaged"), ("no-hash", "nothing for")]:
+                      ("damaged", "is damaged"), ("no-hash", "nothing for"), ("bad-elf", "is not an ELF")]:
         said = install(name, ok=False)
         assert why in said and "Nothing was changed." in said, (name, said)
         assert not PROGRAM.exists() and not DATA.exists()
@@ -512,6 +515,7 @@ def self_update():
             if path.name.endswith(".tar.gz"):
                 with path.open("rb") as archive:
                     self.wfile.write(archive.read(65536))
+                self.server.busy = run(*update, "--from", RELEASES / "new", ok=False).stdout
                 process.kill()
             else:
                 self.wfile.write(path.read_bytes())
@@ -524,6 +528,7 @@ def self_update():
                 for _ in range(3):  # checksums, signature and archive
                     server.handle_request()
                 assert process.wait(timeout=10) == -signal.SIGKILL, process.stderr.read()
+                assert "installation or update is busy" in server.busy, server.busy
             finally:
                 if process.poll() is None:
                     process.kill()
