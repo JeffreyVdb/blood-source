@@ -306,7 +306,8 @@ priv fn summary_for(s: bs.settings.Summary, rights: bs.access.Rights) -> bs.sett
         open_issues: if issues { s.open_issues } else { 0 }, open_merge_requests: if merges { s.open_merge_requests } else { 0 },
         tracker: if issues { s.tracker.clone() } else { .None }, has_actions: s.has_actions && rights.actions.includes(.Read),
         releases: if rights.releases.includes(.Read) { s.releases } else { 0 },
-        branches: if rights.code.includes(.Read) { s.branches } else { 0 }, ..s.clone()
+        branches: if rights.code.includes(.Read) { s.branches } else { 0 },
+        tags: if rights.code.includes(.Read) { s.tags } else { 0 }, ..s.clone()
     }
 }
 
@@ -468,6 +469,29 @@ pub fn Authors.check(mut a: Authors, git: bs.vcs.Repository, commits: [bs.vcs.Co
 /// What [[Authors.check]] found out about `c`.
 pub fn Authors.verification(a: Authors, c: bs.vcs.Commit) -> Verification {
     if a.verdicts.lookup(c.id.hex()) is .Some(verdict) { verification(c, verdict) } else { verification_of(c.signature) }
+}
+
+/// Pre-loads accounts for many commit email addresses in one database query.
+pub fn Authors.prefetch(mut a: Authors, emails: [str]) needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if emails.is_empty() { return }
+    let end = "@noreply.${host_of(a.site)}"
+    let missing: Vec<str> = []
+    let seen: std.Set<str> = std.Set.new()
+    for email in emails {
+        if a.known.contains(email) || email.ends_with(end) { continue }
+        let key = bs.accounts.email_key(email)
+        if seen.insert(key.clone()) { missing.push(key) }
+    }
+    if missing.is_empty() { return }
+    let by_key: Map<str, bs.accounts.Account> = Map.new()
+    for (k, acc) in bs.accounts.Accounts.accounts_for_emails(missing)? {
+        by_key.insert(k.clone(), acc.clone())
+    }
+    for email in emails {
+        if a.known.contains(email) || email.ends_with(end) { continue }
+        let key = bs.accounts.email_key(email)
+        a.known.insert(email.clone(), by_key.lookup(key))
+    }
 }
 
 /// The account with this confirmed address, or whose address here it is, see [[noreply_address]].

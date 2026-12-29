@@ -97,13 +97,14 @@ priv const LOOK_MS: u64 = 5000
 priv fn get(mut call: httpd.Call, at: bs.web.At, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let ref = call.query("ref") ?? ""
     // Nothing is in an empty repository, and that is no error for whoever looks at its top.
-    if path.is_top() && ref == "" && bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? {
+    if path.is_top() && ref == "" && at.it.is_empty && bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? {
         return bs.web.reply_json(mut call, 200, Vec<Contents>.new())?
     }
     let point = bs.web.find_point(at, ref)?
     let place = place_of(at, point, ref, bs.web.site_url(call))
     if !path.is_top() {
-        let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, point.commit, path))? else { fail bs.web.missing() }
+        let .Some(be) = bs.web.from_git(try bs.browse.entry(at.place(), point.commit, path))? else { fail bs.web.missing() }
+        let entry = entry_of(be)?
         if entry.kind != .Directory {
             let is_large = bs.web.enter_large(entry.size ?? 0)?
             defer { if is_large { bs.web.Large.leave() } }
@@ -113,19 +114,31 @@ priv fn get(mut call: httpd.Call, at: bs.web.At, path: bs.vcs.TreePath) needs { 
     list(mut call, at, place, path)?
 }
 
+priv fn entry_of(be: bs.browse.Entry) -> bs.vcs.Entry fails { bs.web.Refusal } {
+    let name_bytes = if be.link is .Some(l) { bs.web.unescape(l) } else { std.bytes.of_str(be.name) }
+    let kind: bs.vcs.EntryKind = match be.kind {
+        "dir" => .Directory, "program" => .Program, "link" => .Link, "submodule" => .Submodule, _ => .File,
+    }
+    let id = bs.vcs.ObjectId.parse(be.id) ?? fail bs.web.missing()
+    bs.vcs.Entry { name: bs.vcs.Text.of_bytes(name_bytes), kind, id, size: be.size }
+}
+
 priv fn list(mut call: httpd.Call, at: bs.web.At, place: Place, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let dir = bs.web.from_git(try bs.vcs.VersionControl.directory(at.git, place.commit, path, MOST_ENTRIES))?
-    let last = last_in(at, place.commit, path, dir.entries)?
-    let modules = modules_of(at, place.commit, dir.entries)?
+    let bdir = bs.web.from_git(try bs.browse.directory(at.place(), place.commit, path))?
+    let entries: Vec<bs.vcs.Entry> = []
+    let count = std.num.min(bdir.entries.len(), MOST_ENTRIES)
+    for i in 0..count { entries.push(entry_of(bdir.entries[i])?) }
+    let last = last_in(at, place.commit, path, entries)?
+    let modules = modules_of(at, place.commit, entries)?
     let out: Vec<Contents> = []
-    for e in dir.entries {
+    for e in entries {
         let full = below(path, e.name) ?? continue
         let shape = describe(place, full, e, modules)
-        if last.lookup(e.name) is .Some(found) { set_last(mut shape, found) }
+        if last.lookup(e.name) is .Some(found) { set_last_line(mut shape, found) }
         out.push(move shape)
     }
     name_large(at, mut out)?
-    let _ = call.set_header("X-Total-Count", "${dir.total}")
+    let _ = call.set_header("X-Total-Count", "${bdir.total}")
     bs.web.reply_json(mut call, 200, out)?
 }
 
@@ -160,15 +173,31 @@ priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath
 }
 
 /// The last commit of each of these entries, as far as they were found in time.
-priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, entries: Vec<bs.vcs.Entry>) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, entries: Vec<bs.vcs.Entry>) -> Map<bs.vcs.Text, bs.browse.Line> needs { bs.web.Services } fails { bs.web.Refusal } {
     let wanted: std.Set<bs.vcs.Text> = std.Set.new()
     for e in entries { let _ = wanted.insert(e.name.clone()) }
-    let all = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, bs.vcs.Effort.awaited(LOOK_MS)))?.found
-    let found = [f.clone() for f in all if wanted.contains(f.name)]
-    let commits = bs.web.read_commits(at, [f.commit for f in found])?
-    let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()
-    for f in found { if commits.lookup(f.commit.hex()) is .Some(c) { out.insert(f.name.clone(), c.clone()) } }
+    let out: Map<bs.vcs.Text, bs.browse.Line> = Map.new()
+    let .Some(touched) = bs.web.from_git(try bs.browse.last_commits(at.place(), commit, path, LOOK_MS))? else { return out }
+    let ids: Vec<bs.vcs.ObjectId> = []
+    let kept: Vec<(bs.vcs.Text, str)> = []
+    for f in touched.found {
+        let name = bs.vcs.Text.of_bytes(if f.link is .Some(l) { bs.web.unescape(l) } else { std.bytes.of_str(f.name) })
+        if !wanted.contains(name) { continue }
+        if bs.vcs.ObjectId.parse(f.commit) is .Some(id) {
+            ids.push(id)
+            kept.push((name, f.commit.clone()))
+        }
+    }
+    let lines = bs.web.from_git(try bs.browse.lines_of(at.place(), ids))?
+    for (name, hex) in kept { if lines.lookup(hex) is .Some(l) { out.insert(name.clone(), l) } }
     out
+}
+
+priv fn set_last_line(mut shape: Contents, l: bs.browse.Line) {
+    shape.last_commit_sha = .Some(l.id.clone())
+    shape.last_commit_when = .Some(bs.web.time_there(l.committer.seconds, l.committer.zone))
+    shape.last_committer_date = shape.last_commit_when.clone()
+    shape.last_author_date = .Some(bs.web.time_there(l.author.seconds, l.author.zone))
 }
 
 priv fn set_last(mut shape: Contents, c: bs.vcs.Commit) {
@@ -179,13 +208,14 @@ priv fn set_last(mut shape: Contents, c: bs.vcs.Commit) {
 }
 
 /// One file with its content, a symbolic link with where it points to, or a submodule.
-priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry) -> Contents needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry) -> Contents needs { bs.web.Services } fails { bs.web.Refusal } {
     let shape = describe(place, path, e, modules_of(at, place.commit, [e.clone()])?)
-    let query = bs.vcs.HistoryQuery { from: place.commit, path: .Some(path.clone()), limit: 1 }
-    match try bs.vcs.VersionControl.history(at.git, query) {
-        .Ok(h) => if h.steps.get_view(0) is .Some(s) { set_last(mut shape, s.commit) },
-        // The file itself is worth more than who changed it last.
-        .Err(.TooSlow) => (),
+    match try bs.browse.last_change(at.place(), place.commit, path, LOOK_MS) {
+        .Ok(.Some(id)) => {
+            let lines = bs.web.from_git(try bs.browse.lines_of(at.place(), [id]))?
+            if lines.lookup(id.hex()) is .Some(l) { set_last_line(mut shape, l) }
+        },
+        .Ok(.None) | .Err(.TooSlow) => (),
         .Err(why) => fail bs.web.refusal_of_git(why),
     }
     if e.kind == .Submodule { return shape }

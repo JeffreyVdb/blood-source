@@ -249,6 +249,7 @@ pub fn page_cache_key(
     let seen: Vec<bs.web.AuthorSeen> = []
     if emails.len() > 0 {
         let faces = Faces.new(call)
+        faces.authors.prefetch(emails)?
         for email in emails {
             let mapped: Option<(str, bool)> = if faces.authors.account(email)? is .Some(a) {
                 .Some((a.name.clone(), a.kind is .Agent))
@@ -374,16 +375,16 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
     let r = at.it.clone()
     let summary = summary_of(at)?
     let (has, open) = parts_of(at, summary)
-    let count = if has.code { bs.browse.Refs.count(r.id)? } else { bs.browse.RefCount { branches: 0, tags: 0 } }
     let site = bs.web.site_url(call)
     let pushed_at: Option<str> = if has.code && r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None }
     let repo = RepoShape {
-        id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
+        id: r.id, owner: r.owner.clone(), owner_kind: at.owner_kind.clone(), name: r.name.clone(), description: r.description.clone(),
         website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), template: has.code && summary.is_template,
         empty: has.code && r.is_empty, default_branch: if has.code { r.default_branch.clone() } else { "" },
         object_format: if has.code { r.object_format.name() } else { "" }, permission: permission_word(r.permission),
         clone_http: if has.code { "${bs.web.page_url(site, r)}.git" } else { "" }, clone_ssh: if has.code { bs.web.ssh_url(site, r) } else { "" },
-        branches: count.branches, tags: count.tags, releases: if has.releases { summary.releases } else { 0 }, topics: summary.topics.clone(),
+        branches: if has.code { summary.branches } else { 0 }, tags: if has.code { summary.tags } else { 0 },
+        releases: if has.releases { summary.releases } else { 0 }, topics: summary.topics.clone(),
         may_write_releases: has.releases && at.may(.WriteReleases),
         pushed_at, mirror: if has.code { mirror_of(at)? } else { .None }, has, open, picture: summary.picture.clone(),
         wiki_address: if has.wiki { summary.settings.wiki_address.clone() } else { .None },
@@ -426,7 +427,7 @@ priv fn summary_of(at: bs.web.At) -> bs.settings.Summary needs { bs.settings.Set
 }
 
 /// A token that may not read issues learns nothing about them.
-priv fn parts_of(at: bs.web.At, s: bs.settings.Summary) -> (PartsShape, OpenShape) needs { bs.repositories.Repositories } {
+priv fn parts_of(at: bs.web.At, s: bs.settings.Summary) -> (PartsShape, OpenShape) {
     let actions = at.may(.ReadActions) && s.has_actions
     let (issues, merges) = (at.may_on(false, .ReadIssues), at.may_on(true, .ReadIssues))
     let board = s.settings.has_board && ((issues && s.settings.has_issues) || merges) && at.may(.ReadProjects)
@@ -434,18 +435,6 @@ priv fn parts_of(at: bs.web.At, s: bs.settings.Summary) -> (PartsShape, OpenShap
         releases: at.may(.ReadReleases) && s.settings.has_releases, wiki: s.settings.has_wiki && at.it.rights.wiki.includes(.Read), actions,
         tracker: if issues && s.tracker is .Some(t) { .Some(t.url.clone()) } else { .None } },
         OpenShape { issues: if issues { s.open_issues } else { 0 }, merge_requests: if merges { s.open_merge_requests } else { 0 } })
-}
-
-/// Only an organisation can be hidden from somebody who sees a repository of it.
-priv fn owner_kind(who: bs.access.Subject, id: i64) -> str needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    for asker in [bs.access.Subject.Stranger, who.clone()] {
-        match try bs.accounts.Accounts.get(asker, id) {
-            .Ok(a) => return a.kind.word(),
-            .Err(.NotFound) | .Err(.Refused(_)) => (),
-            .Err(e) => fail e,
-        }
-    }
-    "organisation"
 }
 
 pub fn permission_word(p: bs.access.Permission) -> str {
@@ -538,6 +527,8 @@ priv fn path_of(bytes: [u8]) -> bs.vcs.TreePath fails { bs.web.Refusal } {
 pub struct Faces { priv authors: bs.web.Authors }
 
 pub fn Faces.new(call: httpd.Call) -> Faces needs { bs.web.Front } { Faces { authors: bs.web.Authors.new(bs.web.site_url(call)) } }
+
+pub fn Faces.prefetch(mut f: Faces, emails: [str]) needs { bs.accounts.Accounts } fails { bs.accounts.Problem } { f.authors.prefetch(emails)? }
 
 pub fn Faces.emails(f: Faces) -> Vec<str> { f.authors.emails() }
 

@@ -4,7 +4,7 @@ namespace bs.repositories
 /// A row with the facts about the subject, and about the person if the subject is an agent.
 @derive(sql.Row)
 priv struct Row {
-    id: i64, storage_key: str, owner_id: i64, owner: str, name: str, description: str, website: str,
+    id: i64, storage_key: str, owner_id: i64, owner: str, owner_kind: str, name: str, description: str, website: str,
     is_private: bool, default_branch: str, object_format: str, created_at: i64, updated_at: i64, pushed_at: Option<i64>,
     size: i64, is_empty: bool, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
     owns: bool, role: Option<str>, given: Option<str>, teams: Option<str>,
@@ -23,6 +23,7 @@ priv const NOBODY: i64 = -1
 pub struct Known {
     pub repository: Repository,
     pub facts: bs.access.Repository,
+    pub owner_kind: str = "person",
 }
 
 /// The query for repositories `r` with the facts about `who`. A `WHERE` follows it.
@@ -34,6 +35,28 @@ pub struct Known {
 ///
 /// The rights of a job are asked for each time and not only when it came: a request can take hours, and the job can be cancelled meanwhile.
 priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql.Error } {
+    if who is .Stranger {
+        return sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner,
+                CASE WHEN o.id < 1 THEN 'builtin' ELSE o.kind END AS owner_kind,
+                r.name, r.description, r.website,
+                r.is_private, r.default_branch, r.object_format, r.created_at, r.updated_at, r.pushed_at,
+                r.size, NOT EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = r.id
+                    AND (refs.name LIKE 'refs/heads/%' OR refs.name LIKE 'refs/tags/%')) AS is_empty, r.archived_at, r.deleted_at, r.purge_after,
+                FALSE AS owns, NULL AS role, NULL AS given, NULL AS teams,
+                FALSE AS person_is_admin, FALSE AS person_owns, NULL AS person_role, NULL AS person_given, NULL AS person_teams,
+                FALSE AS in_token, f.interval_ms AS mirror_interval, f.synced_at AS mirrored_at,
+                FALSE AS in_job, r.wiki_of,
+                r.has_code, r.import_hold = 0 AND r.has_actions = 1 AS has_actions, COALESCE(s.has_issues, 1) AS has_issues,
+                EXISTS (SELECT 1 FROM trackers x WHERE x.repository_id = r.id AND x.is_on = 1) AS uses_tracker,
+                COALESCE(s.has_merge_requests, 1) AS has_merge_requests, COALESCE(s.has_releases, 1) AS has_releases, COALESCE(s.has_board, 1) AS has_board,
+                COALESCE(s.has_wiki, 1) AS wiki_on,
+                COALESCE(s.has_wiki = 1 AND s.wiki_address IS NULL, TRUE) AS has_wiki, COALESCE(s.wiki_is_open, FALSE) AS is_open_wiki,
+                NULL AS key_writes
+            FROM repositories r
+            LEFT JOIN mirrors f ON f.repository_id = r.id AND f.direction = 'pull'
+            JOIN accounts o ON o.id = r.owner_id
+            LEFT JOIN repository_settings s ON s.repository_id = COALESCE(r.wiki_of, r.id)"
+    }
     let me = NOBODY
     let person = NOBODY
     let token: i64 = 0
@@ -46,7 +69,9 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
         if credential is .Job { id, repository, .. } && does_count(id)? { of_job = repository }
     }
     let key: str = if who is .DeployKey { fingerprint } { fingerprint.clone() } else { "" }
-    sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner, r.name, r.description, r.website,
+    sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner,
+            CASE WHEN o.id < 1 THEN 'builtin' ELSE o.kind END AS owner_kind,
+            r.name, r.description, r.website,
             r.is_private, r.default_branch, r.object_format, r.created_at, r.updated_at, r.pushed_at,
             r.size, NOT EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = r.id
                 AND (refs.name LIKE 'refs/heads/%' OR refs.name LIKE 'refs/tags/%')) AS is_empty, r.archived_at, r.deleted_at, r.purge_after,
@@ -120,7 +145,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
         pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,
         purge_after: r.purge_after, permission: bs.access.permission(who, facts), rights: bs.access.rights_of(who, facts), storage_key: r.storage_key,
     }
-    Known { repository, facts }
+    Known { repository, facts, owner_kind: r.owner_kind }
 }
 
 /// The repository with this number and the facts about `who`, deleted ones too. It decides
@@ -132,14 +157,19 @@ pub fn look_up(who: bs.access.Subject, id: i64) -> Option<Known> needs { sql.Db 
     }
 }
 
-/// The repository, if `who` may do `action` to it.
-priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository needs { sql.Db } fails { Failure } {
+/// The repository and its loaded facts, if `who` may do `action` to it.
+priv fn allowed_known(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Known needs { sql.Db } fails { Failure } {
     let found = look_up(who, id) catch { e => fail Failure.Database(e) }
     let .Some(k) = found else { fail Failure.NotFound }
     // Its number is nobody's business: a wiki is found by its repository, see `wikis.blood`.
     if k.facts.is_wiki { fail Failure.NotFound }
     require(bs.access.decide(who, action, .Repository(k.facts)))?
-    k.repository.clone()
+    k
+}
+
+/// The repository, if `who` may do `action` to it.
+priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository needs { sql.Db } fails { Failure } {
+    allowed_known(who, id, action)?.repository
 }
 
 /// As [[allowed]] for owning it, and only while it is not archived. `decide` knows no action of
@@ -150,6 +180,11 @@ priv fn allowed_to_own(who: bs.access.Subject, id: i64) -> Repository needs { sq
 }
 
 priv fn find_by_name(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found needs { sql.Db } fails { Failure } {
+    let k = find_known_by_name(who, owner, name, action)?
+    Found { repository: k.repository, moved: k.moved }
+}
+
+priv fn find_known_by_name(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> FoundKnown needs { sql.Db } fails { Failure } {
     let (o, n) = (bs.names.key(owner), bs.names.key(name))
     let known = select(who) catch { e => fail Failure.Database(e) }
     let row = sql"$known WHERE o.name_key = $o AND o.deleted_at IS NULL AND r.name_key = $n AND r.wiki_of IS NULL AND r.deleted_at IS NULL"
@@ -157,7 +192,7 @@ priv fn find_by_name(who: bs.access.Subject, owner: str, name: str, action: bs.a
     if move row is .Some(found) {
         let k = know(who, move found)
         require(bs.access.decide(who, action, .Repository(k.facts)))?
-        return Found { repository: k.repository, moved: false }
+        return FoundKnown { repository: k.repository, facts: k.facts, owner_kind: k.owner_kind, moved: false }
     }
     let .Some(id) = redirect(o, n)? else { fail Failure.NotFound }
     // An earlier name must not tell that something exists, so only a reader is led on.
@@ -165,7 +200,8 @@ priv fn find_by_name(who: bs.access.Subject, owner: str, name: str, action: bs.a
         Failure.Refused(_) => fail Failure.NotFound,
         e => fail e,
     }
-    Found { repository: allowed(who, id, action)?, moved: true }
+    let k = allowed_known(who, id, action)?
+    FoundKnown { repository: k.repository, facts: k.facts, owner_kind: k.owner_kind, moved: true }
 }
 
 /// The repository that had the name `name` or belonged to somebody called `owner` earlier. A name

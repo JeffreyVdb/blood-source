@@ -467,11 +467,11 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live, bs.avatars.Avatars.Live,
             bs.mirrors.Mirrors.Live(setup.mirrors),
-            bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
+            bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(layout.clone()),
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.signing.Signatures.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
+            bs.repositories.Copies.On(layout.clone()), bs.forks.Forks.Live, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,
@@ -481,15 +481,15 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Merge requests
             bs.merges.Merges.Live,
             // Actions
-            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, bs.store.Layout.new(setup.data)), bs.actions.Site.Of(setup),
+            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, layout.clone()), bs.actions.Site.Of(setup),
             bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
             // What jobs print and leave behind
-            bs.ops.Spaces.Live, bs.logs.Logs.On(bs.store.Layout.new(setup.data)), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new(setup.data), setup.rules),
+            bs.ops.Spaces.Live, bs.logs.Logs.On(layout.clone()), bs.logs.Records.Live, bs.artifacts.Artifacts.On(layout.clone(), setup.rules),
             // Large files
-            bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
-            bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
+            bs.large.Store.On(layout.clone()), bs.lfs.Lfs.Live(layout.clone(), setup.lfs),
+            bs.attachments.Attachments.Live(layout.clone(), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
             // Releases and topics
-            bs.releases.Releases.Live(bs.store.Layout.new(setup.data), setup.releases), bs.topics.Topics.Live,
+            bs.releases.Releases.Live(layout.clone(), setup.releases), bs.topics.Topics.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

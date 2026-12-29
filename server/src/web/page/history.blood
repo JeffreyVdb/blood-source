@@ -92,6 +92,14 @@ pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> 
     for t in steps { let _ = wanted.insert(t.id.clone()) }
     let names = bs.web.from_git(try bs.browse.names_on(s.place, bs.browse.Refs.version(s.repo.id)?, s.repo.default_branch, wanted))?
     let faces = bs.web.page.Faces.new(call)
+    let emails: Vec<str> = []
+    for t in steps {
+        if lines.lookup(t.id) is .Some(l) {
+            emails.push(l.author.email.clone())
+            emails.push(l.committer.email.clone())
+        }
+    }
+    faces.prefetch(emails)?
     let verdicts = verdicts_of(s, ids)?
     let out: Vec<Row> = []
     for t in steps {

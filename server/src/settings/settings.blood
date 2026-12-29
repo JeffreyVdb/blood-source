@@ -119,6 +119,7 @@ pub struct Summary {
     pub open_issues: i64,
     pub open_merge_requests: i64,
     pub branches: i64,
+    pub tags: i64 = 0,
     /// The branch of its wiki, if somebody has written in it.
     pub wiki_branch: Option<str>,
     /// The version of its picture, if it has one.
@@ -196,38 +197,92 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
     }
 }
 
-/// Asks for no rights.
-pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let settings = of(id)?
-    let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
-    let repo = bs.work.first<Details>(sql"SELECT r.has_code, r.has_actions, r.is_template, a.version FROM repositories r LEFT JOIN avatars a ON a.repository_id = r.id WHERE r.id = $id")?
-        ?? fail bs.work.Failure.NotFound
-    Summary {
-        repository: id, settings, tracker: tracker_of(id)?, has_code: repo.has_code, has_actions: repo.has_actions, is_template: repo.is_template,
-        open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
-        open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
-        // Names that begin with it, as a range, so that the index is enough.
-        branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
-        offer: bs.work.first<Offered>(sql"SELECT t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver FROM transfers t
-            JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id")?,
-        releases: if settings.has_releases { bs.releases.count(id)? } else { 0 }, topics: bs.topics.of(id)?,
-        stars: bs.work.number(sql"SELECT ${bs.following.count_for(sql"$id", true)}")?,
-        watchers: bs.work.number(sql"SELECT ${bs.following.count_for(sql"$id", false)}")?,
-        wiki_branch: written_wiki(id)?,
-        picture: repo.version,
-    }
+@derive(sql.Row)
+priv struct SummaryRow {
+    has_code: bool, has_actions: bool, is_template: bool, version: Option<str>,
+    has_issues: bool, has_merge_requests: bool, has_board: bool, allow_merge: bool, allow_rebase: bool, allow_rebase_merge: bool,
+    allow_squash: bool, allow_fast_forward: bool, allow_by_hand: bool, find_merged_by_hand: bool, default_method: str, default_update: str,
+    allow_update_rebase: bool, delete_branch: bool, maintainers_may_edit: bool, ignore_blanks: bool, has_releases: bool,
+    has_dependencies: bool, tracks_time: bool, only_writers_track: bool,
+    has_wiki: bool, wiki_address: Option<str>, wiki_is_open: bool,
+    tracker_url: Option<str>, tracker_format: Option<str>, tracker_style: Option<str>, tracker_pattern: Option<str>,
+    open_issues: i64, open_merge_requests: i64, branches: i64, tags: i64,
+    offer_sender_id: Option<i64>, offer_sender: Option<str>, offer_receiver_id: Option<i64>, offer_receiver: Option<str>,
+    releases: i64, topics: Option<str>, stars: i64, watchers: i64, wiki_branch: Option<str>,
 }
 
-@derive(sql.Row)
-priv struct Details { has_code: bool, has_actions: bool, is_template: bool, version: Option<str> }
-
-@derive(sql.Row)
-priv struct WikiBranch { default_branch: str }
-
-priv fn written_wiki(id: i64) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.work.first<WikiBranch>(sql"SELECT w.default_branch FROM repositories w WHERE w.wiki_of = $id AND w.deleted_at IS NULL
-        AND EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = w.id AND refs.name = 'refs/heads/' || w.default_branch)")?
-    if found is .Some(w) { .Some(w.default_branch.clone()) } else { .None }
+/// Asks for no rights. Reads all repository summary fields in one query.
+pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let row = bs.work.first<SummaryRow>(sql"SELECT
+            r.has_code, r.has_actions, r.is_template, av.version,
+            COALESCE(s.has_issues, 1) AS has_issues, COALESCE(s.has_merge_requests, 1) AS has_merge_requests,
+            COALESCE(s.has_board, 1) AS has_board, COALESCE(s.allow_merge, 1) AS allow_merge,
+            COALESCE(s.allow_rebase, 1) AS allow_rebase, COALESCE(s.allow_rebase_merge, 1) AS allow_rebase_merge,
+            COALESCE(s.allow_squash, 1) AS allow_squash, COALESCE(s.allow_fast_forward, 1) AS allow_fast_forward,
+            COALESCE(s.allow_by_hand, 0) AS allow_by_hand, COALESCE(s.find_merged_by_hand, 0) AS find_merged_by_hand,
+            COALESCE(s.default_method, 'merge') AS default_method, COALESCE(s.default_update, 'merge') AS default_update,
+            COALESCE(s.allow_update_rebase, 1) AS allow_update_rebase, COALESCE(s.delete_branch, 0) AS delete_branch,
+            COALESCE(s.maintainers_may_edit, 1) AS maintainers_may_edit, COALESCE(s.ignore_blanks, 0) AS ignore_blanks,
+            COALESCE(s.has_releases, 1) AS has_releases, COALESCE(s.has_dependencies, 1) AS has_dependencies,
+            COALESCE(s.tracks_time, 1) AS tracks_time, COALESCE(s.only_writers_track, 1) AS only_writers_track,
+            COALESCE(s.has_wiki, 1) AS has_wiki, s.wiki_address, COALESCE(s.wiki_is_open, 0) AS wiki_is_open,
+            tr.url AS tracker_url, tr.format AS tracker_format, tr.style AS tracker_style, tr.pattern AS tracker_pattern,
+            CASE WHEN COALESCE(s.has_issues, 1) = 1
+                THEN (SELECT count(*) FROM issues WHERE repository_id = r.id AND deleted_at IS NULL AND closed_at IS NULL AND is_merge = 0)
+                ELSE 0 END AS open_issues,
+            CASE WHEN COALESCE(s.has_merge_requests, 1) = 1
+                THEN (SELECT count(*) FROM issues WHERE repository_id = r.id AND deleted_at IS NULL AND closed_at IS NULL AND is_merge = 1)
+                ELSE 0 END AS open_merge_requests,
+            (SELECT count(*) FROM refs WHERE repository_id = r.id AND name >= 'refs/heads/' AND name < 'refs/heads0') AS branches,
+            (SELECT count(*) FROM refs WHERE repository_id = r.id AND name >= 'refs/tags/' AND name < 'refs/tags0') AS tags,
+            t.sender_id AS offer_sender_id, ts.name AS offer_sender, t.receiver_id AS offer_receiver_id, ta.name AS offer_receiver,
+            CASE WHEN COALESCE(s.has_releases, 1) = 1
+                THEN (SELECT count(*) FROM releases WHERE repository_id = r.id AND deleted_at IS NULL AND is_draft = 0)
+                ELSE 0 END AS releases,
+            (SELECT group_concat(topic, char(10)) FROM repository_topics WHERE repository_id = r.id) AS topics,
+            COALESCE((SELECT total FROM star_counts WHERE repository_id = r.id), 0) AS stars,
+            (SELECT count(*) FROM watches x JOIN accounts a ON a.id = x.account_id
+                WHERE x.repository_id = r.id AND x.mode = 'all' AND a.is_private = 0 AND ${bs.accounts.acting()}) AS watchers,
+            (SELECT w.default_branch FROM repositories w WHERE w.wiki_of = r.id AND w.deleted_at IS NULL
+                AND EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = w.id AND refs.name = 'refs/heads/' || w.default_branch)
+                LIMIT 1) AS wiki_branch
+        FROM repositories r
+        LEFT JOIN repository_settings s ON s.repository_id = r.id
+        LEFT JOIN avatars av ON av.repository_id = r.id
+        LEFT JOIN trackers tr ON tr.repository_id = r.id AND tr.is_on = 1
+        LEFT JOIN transfers t ON t.repository_id = r.id
+        LEFT JOIN accounts ts ON ts.id = t.sender_id
+        LEFT JOIN accounts ta ON ta.id = t.receiver_id
+        WHERE r.id = $id")? ?? fail bs.work.Failure.NotFound
+    let settings = Kept {
+        has_issues: row.has_issues, has_merge_requests: row.has_merge_requests, has_board: row.has_board, allow_merge: row.allow_merge,
+        allow_rebase: row.allow_rebase, allow_rebase_merge: row.allow_rebase_merge, allow_squash: row.allow_squash,
+        allow_fast_forward: row.allow_fast_forward, allow_by_hand: row.allow_by_hand, find_merged_by_hand: row.find_merged_by_hand,
+        default_method: method_named(row.default_method) ?? .Merge, default_update: update_named(row.default_update) ?? .Merge,
+        allow_update_rebase: row.allow_update_rebase, delete_branch: row.delete_branch, maintainers_may_edit: row.maintainers_may_edit,
+        ignore_blanks: row.ignore_blanks, has_releases: row.has_releases, has_dependencies: row.has_dependencies,
+        tracks_time: row.tracks_time, only_writers_track: row.only_writers_track,
+        has_wiki: row.has_wiki, wiki_address: row.wiki_address.clone(), wiki_is_open: row.wiki_is_open,
+    }
+    let tracker: Option<Tracker> = if row.tracker_url is .Some(url) {
+        .Some(Tracker { url, format: row.tracker_format ?? "", style: style_named(row.tracker_style ?? "") ?? .Numeric, pattern: row.tracker_pattern ?? "" })
+    } else { .None }
+    let offer: Option<Offered> = if row.offer_sender_id is .Some(sender_id) && row.offer_sender is .Some(sender)
+        && row.offer_receiver_id is .Some(receiver_id) && row.offer_receiver is .Some(receiver) {
+        .Some(Offered { sender_id, sender, receiver_id, receiver })
+    } else { .None }
+    let topics: Vec<str> = if row.topics is .Some(joined) && joined != "" {
+        let list = [t.clone() for t in joined.split("\n") if t != ""]
+        list.sort()
+        list
+    } else { [] }
+    Summary {
+        stars: row.stars, watchers: row.watchers, repository: id, settings, tracker,
+        has_code: row.has_code, has_actions: row.has_actions, is_template: row.is_template,
+        open_issues: row.open_issues, open_merge_requests: row.open_merge_requests,
+        branches: row.branches, tags: row.tags, wiki_branch: row.wiki_branch, picture: row.version,
+        offer, releases: row.releases, topics,
+    }
 }
 
 /// The address of a wiki elsewhere, or `None` for an empty one. Everybody who reads the repository can follow it, so it leads to a

@@ -8,6 +8,10 @@ pub struct At {
     /// `None` for a stranger.
     pub caller: Option<bs.identify.Caller>,
     pub it: bs.repositories.Repository,
+    /// Loaded access facts for `who` on this repository, for O(1) display permission checks.
+    pub facts: bs.access.Repository,
+    /// `person`, `agent`, `organisation`, or `builtin`.
+    pub owner_kind: str,
     /// Its files.
     pub git: bs.vcs.Repository,
 }
@@ -18,9 +22,12 @@ pub struct At {
 pub fn repository_at(call: httpd.Call, action: bs.access.Action) -> At needs { Services } fails { Refusal, bs.accounts.Problem } {
     let asker = who_asks(call)?
     let who = asker.subject()
-    let found = from_repositories(try bs.repositories.Repositories.find(who, word(call, "owner")?, word(call, "repo")?, action))?
+    let found = from_repositories(try bs.repositories.Repositories.find_known(who, word(call, "owner")?, word(call, "repo")?, action))?
     if found.moved { fail moved(call, found.repository) }
-    At { who, caller: asker.caller.clone(), it: found.repository.clone(), git: from_repositories(try bs.repositories.Places.of(found.repository))? }
+    At {
+        who, caller: asker.caller.clone(), it: found.repository.clone(), facts: found.facts, owner_kind: found.owner_kind,
+        git: from_repositories(try bs.repositories.Places.of(found.repository))?,
+    }
 }
 
 /// Where `bs.browse` finds it.
@@ -46,11 +53,14 @@ pub fn At.signed_in(at: At) -> bs.identify.Caller fails { bs.accounts.Problem } 
 }
 
 /// Whether they may do `action` here. For showing it only: each change is decided by itself.
-pub fn At.may(at: At, action: bs.access.Action) -> bool needs { bs.repositories.Repositories } { (try bs.repositories.Repositories.get(at.who, at.it.id, action)).is_ok() }
+pub fn At.may(at: At, action: bs.access.Action) -> bool {
+    bs.access.decide(at.who, action, .Repository(at.facts)) == .Allow
+}
 
 /// The same where it is known whether it is about an issue or a merge request.
-pub fn At.may_on(at: At, is_merge: bool, action: bs.access.Action) -> bool needs { bs.repositories.Repositories } {
-    (try bs.repositories.Repositories.may(at.who, at.it.id, action, if is_merge { .Merge } else { .Issue })) == .Ok(true)
+pub fn At.may_on(at: At, is_merge: bool, action: bs.access.Action) -> bool {
+    let about: bs.access.About = if is_merge { .Merge } else { .Issue }
+    bs.access.decide(at.who, action, .Repository(bs.access.Repository { about, ..at.facts })) == .Allow
 }
 
 /// The routes for an address that ends with something in which `/` can stand, such as the name of a
@@ -129,22 +139,43 @@ pub fn At.object(at: At, text: str) -> Option<bs.vcs.ObjectId> {
 
 /// The commit that a client means with a word: a full id, a branch, a tag, or the start of an id, in
 /// this order, so that nobody can make a branch that stands for a commit. Empty and `HEAD` are the
-/// default branch.
-pub fn find_point(at: At, text: str) -> Point needs { bs.vcs.VersionControl } fails { Refusal } {
+/// default branch. Uses the `refs` table and browse cache first to avoid spawning Git on hot paths.
+pub fn find_point(at: At, text: str) -> Point needs { bs.vcs.VersionControl, bs.browse.Refs, bs.browse.Cache, bs.browse.Answers } fails { Refusal } {
     let default = at.it.default_branch.clone()
-    if text == "" || text == "HEAD" { return Point { commit: commit_of(at, .Head)?, page: "branch/$default" } }
-    if at.object(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
+    if text == "" || text == "HEAD" {
+        if ref_commit_in_db(at, .Branch, default)? is .Some(commit) { return Point { commit, page: "branch/$default" } }
+        return Point { commit: commit_of(at, .Head)?, page: "branch/$default" }
+    }
+    if at.object(text) is .Some(id) {
+        let commit = from_git(try bs.browse.commit_of(at.place(), id))?
+        return Point { commit, page: "commit/${id.hex()}" }
+    }
     let is_branch = !text.starts_with("refs/tags/")
     let is_tag = !text.starts_with("refs/heads/")
     let short = if text.starts_with("refs/heads/") { text[11..text.len()].clone() } else if text.starts_with("refs/tags/") { text[10..text.len()].clone() } else { text.clone() }
-    if is_branch && bs.vcs.RefName.branch(short) is .Some(name) && commit_or_none(at, .Named(name))? is .Some(id) {
-        return Point { commit: id, page: "branch/$short" }
+    if is_branch && bs.vcs.RefName.branch(short) is .Some(name) {
+        if ref_commit_in_db(at, .Branch, short)? is .Some(id) { return Point { commit: id, page: "branch/$short" } }
+        if at.it.is_empty && commit_or_none(at, .Named(name))? is .Some(id) { return Point { commit: id, page: "branch/$short" } }
     }
-    if is_tag && bs.vcs.RefName.tag(short) is .Some(name) && commit_or_none(at, .Named(name))? is .Some(id) {
-        return Point { commit: id, page: "tag/$short" }
+    if is_tag && bs.vcs.RefName.tag(short) is .Some(name) {
+        if ref_commit_in_db(at, .Tag, short)? is .Some(id) { return Point { commit: id, page: "tag/$short" } }
+        if at.it.is_empty && commit_or_none(at, .Named(name))? is .Some(id) { return Point { commit: id, page: "tag/$short" } }
     }
     let id = commit_of(at, .Commit(text.clone()))?
     Point { commit: id, page: "commit/${id.hex()}" }
+}
+
+priv fn ref_commit_in_db(at: At, kind: bs.browse.RefKind, short: str) -> Option<bs.vcs.ObjectId> needs { bs.vcs.VersionControl, bs.browse.Refs, bs.browse.Cache, bs.browse.Answers } fails { Refusal } {
+    let split = bs.browse.Refs.split(at.it.id, kind, std.bytes.of_str(short)) catch { p => fail refusal_of(p, false) }
+    let .Some(one) = split else { return .None }
+    if !one.rest.is_empty() || one.found.name != short { return .None }
+    let target = bs.vcs.ObjectId.parse(one.found.target) ?? return .None
+    if kind is .Branch { return .Some(target) }
+    match try bs.browse.commit_of(at.place(), target) {
+        .Ok(commit) => .Some(commit),
+        .Err(.NotFound) | .Err(.WrongKind) => .None,
+        .Err(e) => fail refusal_of_git(e),
+    }
 }
 
 priv fn commit_of(at: At, rev: bs.vcs.Revision) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { Refusal } {

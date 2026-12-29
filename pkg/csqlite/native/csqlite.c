@@ -589,10 +589,25 @@ static void drop_cached(struct cached *e) {
     memset(e, 0, sizeof *e);
 }
 
+/* FNV-1a 64-bit hash for statements without a static id, tagged with bit 63
+ * so they never collide with small caller-assigned ids. */
+static uint64_t hash_sql(const char *text, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)text[i];
+        h *= 1099511628211ULL;
+    }
+    return h | (1ULL << 63);
+}
+
 /* A statement for `text`. `*keep` says that the cache owns it. */
 static int get_stmt(struct conn *c, uint64_t id, const char *text, size_t len, sqlite3_stmt **out, int *keep) {
     *keep = 0;
-    if (id == 0 || c->pool->cache_cap == 0) return compile(c, text, len, 0, out);
+    if (c->pool->cache_cap == 0) return compile(c, text, len, 0, out);
+    if (id == 0) {
+        if (len == 0 || len > 8192) return compile(c, text, len, 0, out);
+        id = hash_sql(text, len);
+    }
     struct cached *oldest = NULL;
     for (unsigned i = 0; i < c->cached; i++) {
         struct cached *e = &c->cache[i];

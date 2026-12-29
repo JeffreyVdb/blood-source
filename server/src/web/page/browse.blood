@@ -78,6 +78,12 @@ priv fn list(
     if change is .Some(id) { ids.push(id) }
     if touched is .Some(all) { for t in all.found { if bs.vcs.ObjectId.parse(t.commit) is .Some(id) { ids.push(id) } } }
     let lines = bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
+    let emails: Vec<str> = []
+    lines.for_each { _, l =>
+        emails.push(l.author.email.clone())
+        emails.push(l.committer.email.clone())
+    }
+    faces.prefetch(emails)?
 
     let last: Option<bs.web.page.CommitLine> = .None
     if change is .Some(id) && lines.lookup(id.hex()) is .Some(l) { last = .Some(faces.line(l)?) }
@@ -438,6 +444,12 @@ priv fn blame_shape(s: bs.web.page.Shown, found: bs.browse.Blame, mut faces: bs.
         ranges.push(RangeShape { first: r.first, lines: r.lines, commit: number, original: r.original, before: r.before.clone() })
     }
     let lines = bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
+    let emails: Vec<str> = []
+    lines.for_each { _, l =>
+        emails.push(l.author.email.clone())
+        emails.push(l.committer.email.clone())
+    }
+    faces.prefetch(emails)?
     let commits: Vec<bs.web.page.CommitLine> = []
     for id in ids { commits.push(faces.line(lines.lookup(id.hex()) ?? fail bs.web.broken("blame names the commit ${id.hex()}, which is not there"))?) }
     BlameShape { complete: !found.is_cut, ranges, commits }
