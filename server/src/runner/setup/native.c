@@ -93,90 +93,138 @@ static int64_t monotonic_ms(void) {
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-/* Tries the places together. 0 did not open, 1 opened. Only for the container's self-test, watch each open
- * connection for observe_ms: 2 if a byte came, 3 if it closed without one. Never keep the byte. */
-int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint32_t observe_ms, uint8_t *out, size_t count) {
-    size_t at = 0, left = 0;
-    int32_t tried = 0;
-    if (count > 1000 || limit_ms > 3000 || observe_ms > 1000) return -EINVAL;
+/* Only a refusal or a network with no route is an answer. Local failures such
+ * as a lack of socket buffers leave the check undecided. */
+static int blocked(int error) {
+    return error == ECONNREFUSED || error == ECONNRESET || error == EPERM || error == EACCES ||
+        error == ENETUNREACH || error == EHOSTUNREACH || error == ENETDOWN || error == EHOSTDOWN ||
+        error == EAFNOSUPPORT || error == ETIMEDOUT;
+}
+
+/* Return the length of the diagnostic and mark the place it describes. */
+static int32_t incomplete(uint8_t *out, size_t i, uint8_t *why, size_t room, const char *what, int error) {
+    out[i] = 4;
+    snprintf((char *)why, room, "%s: %s (%d)", what, strerror(error), error);
+    return (int32_t)strnlen((char *)why, room);
+}
+
+/* Tries the places together. 0 no answer, 1 opened. Only for the container's self-test, watch each open
+ * connection for observe_ms: 2 if a byte came, 3 if it closed without one. Never keep the byte.
+ * A nonzero return fails the entire check, including a failure to start any one of the connections. */
+int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint32_t observe_ms,
+                         uint8_t *out, size_t count, uint8_t *why, size_t room) {
+    if (!count) return 0;
+    if (!room || count > 1000 || limit_ms > 3000 || observe_ms > 1000) return -EINVAL;
     int64_t until[1000];
-    struct pollfd *all = calloc(count ? count : 1, sizeof *all);
-    if (!all) return -ENOMEM;
+    uint16_t index[1000];
+    struct pollfd *all = calloc(count, sizeof *all);
+    if (!all) return incomplete(out, 0, why, room, "Allocating the poll list", ENOMEM);
     int64_t end = monotonic_ms() + limit_ms;
-    for (size_t i = 0; i < count; i++) all[i].fd = -1, out[i] = 0;
-    for (size_t i = 0; i < count && at < len; i++) {
-        char one[128];
-        size_t n = strnlen((const char *)places + at, len - at);
-        const char *text = (const char *)places + at;
-        at += n + 1;
-        if (n >= sizeof one) continue;
-        memcpy(one, text, n);
-        one[n] = 0;
-        char *port = strrchr(one, '@');
-        struct sockaddr_storage to;
-        socklen_t to_len = 0;
-        if (!port) continue;
-        *port++ = 0;
-        if (address_of(one, (uint32_t)strtoul(port, NULL, 10), &to, &to_len) != 0) continue;
-        int fd = socket(to.ss_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (fd < 0) {
-            /* No IPv6 here. Anything else would leave a place untested. */
-            if (errno == EAFNOSUPPORT) tried++;
-            continue;
+    size_t at = 0, started = 0, live = 0;
+    int32_t result = 0;
+    memset(out, 0, count);
+    while (started < count || live) {
+        while (started < count) {
+            char one[128];
+            size_t n = strnlen((const char *)places + at, len - at);
+            if (n >= sizeof one || n == len - at) {
+                result = incomplete(out, started, why, room, "Reading the address", EINVAL);
+                goto done;
+            }
+            memcpy(one, places + at, n + 1);
+            char *port = strrchr(one, '@');
+            struct sockaddr_storage to;
+            socklen_t to_len = 0;
+            if (port) *port++ = 0;
+            if (!port || address_of(one, (uint32_t)strtoul(port, NULL, 10), &to, &to_len) != 0) {
+                result = incomplete(out, started, why, room, "Reading the address", EINVAL);
+                goto done;
+            }
+            if (monotonic_ms() >= end) {
+                result = incomplete(out, started, why, room, "Waiting to open a socket", ETIMEDOUT);
+                goto done;
+            }
+            int fd = socket(to.ss_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+            /* Reuse descriptors as connections finish. Keep the same deadline and only
+             * pass live descriptors to poll: it too rejects counts above RLIMIT_NOFILE. */
+            if (fd < 0 && live && (errno == EMFILE || errno == ENFILE)) break;
+            size_t i = started++;
+            at += n + 1;
+            if (fd < 0) {
+                if (errno == EAFNOSUPPORT) continue;
+                result = incomplete(out, i, why, room, "Opening a socket", errno);
+                goto done;
+            }
+            if (connect(fd, (struct sockaddr *)&to, to_len) == 0) out[i] = 1;
+            else if (errno != EINPROGRESS) {
+                int error = errno;
+                close(fd);
+                if (blocked(error)) continue;
+                result = incomplete(out, i, why, room, "Connecting", error);
+                goto done;
+            }
+            index[live] = (uint16_t)i;
+            all[live] = (struct pollfd){fd, out[i] ? POLLIN : POLLOUT, 0};
+            until[live++] = out[i] ? monotonic_ms() + observe_ms : end;
         }
-        tried++;
-        if (connect(fd, (struct sockaddr *)&to, to_len) == 0) out[i] = 1;
-        else if (errno != EINPROGRESS) {
-            close(fd);
-            continue;
-        }
-        all[i] = (struct pollfd){fd, out[i] ? POLLIN : POLLOUT, 0};
-        until[i] = out[i] ? monotonic_ms() + observe_ms : end;
-        left++;
-    }
-    while (left) {
-        int64_t next = INT64_MAX;
-        for (size_t i = 0; i < count; i++)
-            if (all[i].fd >= 0 && until[i] < next) next = until[i];
+        if (!live) break;
+        int64_t next = until[0];
+        for (size_t j = 1; j < live; j++)
+            if (until[j] < next) next = until[j];
         int64_t wait = next - monotonic_ms();
-        if (poll(all, count, wait > 0 ? (int)wait : 0) < 0) {
+        if (poll(all, live, wait > 0 ? (int)wait : 0) < 0) {
             if (errno == EINTR && wait > 0) continue;
-            tried = -errno;
-            break;
+            result = incomplete(out, index[0], why, room, "Polling sockets", errno);
+            goto done;
         }
         int64_t now = monotonic_ms();
-        for (size_t i = 0; i < count; i++) {
-            int fd = all[i].fd;
-            if (fd < 0 || (!all[i].revents && now < until[i])) continue;
-            if (all[i].revents && !out[i]) {
+        for (size_t j = live; j-- > 0;) {
+            int fd = all[j].fd;
+            size_t i = index[j];
+            if (!all[j].revents && now < until[j]) continue;
+            if (all[j].revents && !out[i]) {
                 int failed = 0;
                 socklen_t size = sizeof failed;
-                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0) tried--;
-                else if (failed == 0) {
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0) {
+                    result = incomplete(out, i, why, room, "Reading the connection result", errno);
+                    goto done;
+                }
+                if (!failed) {
                     out[i] = 1;
                     if (observe_ms) {
-                        all[i].events = POLLIN;
-                        until[i] = now + observe_ms;
+                        all[j].events = POLLIN;
+                        until[j] = now + observe_ms;
                         continue;
                     }
+                } else if (!blocked(failed)) {
+                    result = incomplete(out, i, why, room, "Connecting", failed);
+                    goto done;
                 }
-            } else if (all[i].revents && observe_ms) {
+            } else if (all[j].revents && observe_ms) {
                 unsigned char byte;
                 ssize_t n = recv(fd, &byte, 1, 0);
+                /* An asynchronous socket error can precede data or EOF. Read
+                 * once more on the same connection, never infer EOF from it. */
+                if (n < 0 && errno != ECONNRESET && errno != EAGAIN && errno != EINTR)
+                    n = recv(fd, &byte, 1, 0);
                 if (n > 0) out[i] = 2;
                 else if (!n || errno == ECONNRESET) out[i] = 3;
-                else if (errno != EINTR && errno != EAGAIN) tried--;
-                else if (now < until[i]) continue;
+                else if (errno != EINTR && errno != EAGAIN) {
+                    result = incomplete(out, i, why, room, "Reading the socket", errno);
+                    goto done;
+                } else if (now < until[j]) continue;
             }
             close(fd);
-            all[i].fd = -1;
-            left--;
+            live--;
+            all[j] = all[live];
+            until[j] = until[live];
+            index[j] = index[live];
         }
     }
-    for (size_t i = 0; i < count; i++)
-        if (all[i].fd >= 0) close(all[i].fd);
+done:
+    for (size_t j = 0; j < live; j++) close(all[j].fd);
     free(all);
-    return tried;
+    return result;
 }
 
 /* A socket that hears datagrams for every address of the machine, IPv4 and IPv6, on a port of the system's choice. */

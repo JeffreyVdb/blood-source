@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -246,6 +247,24 @@ class Words(unittest.TestCase):
 
     def ask(self, *words):
         return command([str(BINARY), "runner", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_probe_with_fewer_descriptors_than_places(self):
+        def check(places):
+            task = dict(places=places, own=[], port=0, sign="", paths=[], uid=1, first=1, count=1, processes=0, memory=0)
+            limited = command([BINARY, "runner", "probe", json.dumps(task)], capture_output=True, text=True, check=True,
+                              preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64)))
+            return json.loads(limited.stdout)["checks"][0]
+
+        # A bound socket without listen refuses every connection. A listener
+        # beyond the descriptor limit must still be found.
+        with socket.socket() as closed, socket.create_server(("127.0.0.1", 0)) as opened:
+            closed.bind(("127.0.0.1", 0))
+            places = [f"127.0.0.1@{closed.getsockname()[1]}"] * 72
+            self.assertTrue(check(places)["good"])
+            port = opened.getsockname()[1]
+            result = check([*places, f"127.0.0.1@{port}"])
+            self.assertFalse(result["good"])
+            self.assertIn(f"127.0.0.1 port {port} stayed open", result["what"])
 
     @unittest.skipIf(os.geteuid() == 0, "this is root")
     def test_only_root_can_do_it(self):

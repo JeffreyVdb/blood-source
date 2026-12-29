@@ -116,6 +116,8 @@ Jobs run in containers without rights, of an account without rights. These are t
 
 A note that a connection closed without a byte and did not open again means the container saw it open once. One possible cause is that the program connecting the container to the network accepted it while the machine refused it. The check names the address and port so you can look into it. If even one byte arrives, the connection stays open for a quarter of a second, or a second connection opens, the check fails and says which happened.
 
+If a socket error prevents the check from finishing, the runner refuses to start. Look for the address, port, operation and system error in `journalctl -u blood-source-runner`. On an installed runner, systemd tries again after two seconds and increases the delay to at most two minutes if the failure persists. During initial setup, an exit status of 8 after successful checks is expected. The service waits for setup to register the runner before it takes jobs.
+
 ## What does not
 
 - **The kernel is shared.** A hole in it is a way out that none of this stops. For code of strangers take a machine that has nothing else on it.

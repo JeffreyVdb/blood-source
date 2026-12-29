@@ -36,17 +36,17 @@ priv fn several(all: Vec<str>) -> str {
 
 /// Which of these places, `address@port`, take a connection. `None` if they could not all be tried.
 pub fn answering(places: Vec<str>) -> Option<Vec<str>> needs { Sys } {
-    let out = answers(places, 0)?
+    let out = answers(places, 0) ?? return .None
     .Some([places[i].clone() for i in 0..places.len() if out.byte(i) != 0])
 }
 
 /// A connection that closed without sending anything might have ended at the container network. Check once more
 /// whether it opens. The two rounds each have a single deadline for all places.
 priv fn network_check(places: Vec<str>, mut notes: Vec<str>) -> Check needs { Sys } {
-    let incomplete = Check { name: "private network", good: false, what: "The ${places.len()} places could not all be tried." }
-    let out = answers(places, 250) ?? return incomplete
+    let out = answers(places, 250) catch { e => return Check { name: "private network", good: false, what: e.what.clone() } }
     let closed = [places[i].clone() for i in 0..places.len() if out.byte(i) == 3]
-    let again: Vec<str> = if closed.is_empty() { [] } else { answering(closed) ?? return incomplete }
+    let again = answers(closed, 0) catch { e => return Check { name: "private network", good: false, what: e.what.clone() } }
+    let reopened = [closed[i].clone() for i in 0..closed.len() if again.byte(i) != 0]
     let bad: Vec<str> = []
     for i in 0..places.len() {
         let place = places[i].replace("@", " port ")
@@ -54,23 +54,30 @@ priv fn network_check(places: Vec<str>, mut notes: Vec<str>) -> Check needs { Sy
             0 => (),
             1 => bad.push("$place stayed open."),
             2 => bad.push("$place sent a byte."),
-            3 => if again.contains(places[i]) { bad.push("$place opened twice.") } else { notes.push("$place closed without a byte and did not open again.") },
-            _ => return incomplete,
+            3 => if reopened.contains(places[i]) { bad.push("$place opened twice.") } else { notes.push("$place closed without a byte and did not open again.") },
+            _ => bad.push("$place gave an unknown result."),
         }
     }
     one("private network", bad, "No service answered at the ${places.len()} places tried.")
 }
 
-priv fn answers(places: Vec<str>, observe_ms: u32) -> Option<std.bytes.Bytes> needs { Sys } {
+priv fn answers(places: Vec<str>, observe_ms: u32) -> std.bytes.Bytes needs { Sys } fails { Trouble } {
     let all = std.bytes.Bytes.new()
     for p in places {
         all.push_str(p)
         all.push_byte(0)
     }
     let out = std.bytes.Bytes.zeroed(places.len())
-    let tried = Sys.answers(all.view_of(), 3000, observe_ms, mut out.slice_mut(0, places.len()))
-    if tried < 0 || tried.to_u64() != places.len() { return .None }
-    .Some(out)
+    let why = std.bytes.Bytes.zeroed(256)
+    let size = Sys.answers(all.view_of(), 3000, observe_ms, mut out.slice_mut(0, places.len()), mut why.slice_mut(0, 256))
+    if size == 0 { return out }
+    if size > 0 && size <= 256 {
+        let detail = std.text.from_utf8_lossy(why.view_range(0, size.to_u64()))
+        for i in 0..places.len() {
+            if out.byte(i) == 4 { fail Trouble { what: "${places[i].replace("@", " port ")}: $detail." } }
+        }
+    }
+    fail Trouble { what: "Invalid socket check for ${places.len()} places ($size)." }
 }
 
 /// A container has directories of its own with these names. They are private only if something is in them.
