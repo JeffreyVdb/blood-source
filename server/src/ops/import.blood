@@ -332,22 +332,16 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
             let r = plan.repositories[i].clone()
             let name = sql"SELECT coalesce(substr(avatar,1,65),'') FROM repository WHERE id=${r.id}".scalar<str>() catch { _ => fail cannot_send() }
             if name != "" {
-                match try old_picture(old, found.pictures, name) {
-                    .Ok(p) => {
-                        r.picture = .Some(p.clone())
-                        plan.file_bytes = plan.file_bytes.checked_add(p.size) ?? fail cannot_send()
-                    },
-                    .Err(_) => (),
-                }
+                r.picture = try old_picture(old, found.pictures, name)
+                if r.picture is .Some(p) { plan.file_bytes = plan.file_bytes.checked_add(p.size) ?? fail cannot_send() }
             }
             if plan.repositories[i].decision != "Copy" { continue }
-            r.options = options_for(r, plan.source) catch {
-                _ => {
-                    plan.repositories[i].decision = "Cannot read settings, protections or integrations"
-                    import_problem(mut plan, "${r.name}: cannot read settings, protections or integrations.")
-                    continue
-                },
+            let .Ok(settings) = try options_for(r, plan.source) else {
+                plan.repositories[i].decision = "Cannot read settings, protections or integrations"
+                import_problem(mut plan, "${r.name}: cannot read settings, protections or integrations.")
+                continue
             }
+            r.options = settings
             if name != "" && r.picture is .None { r.options.losses.push("Missing, unsupported or unsafe repository picture.") }
             options += std.json.encode(r.options).len()
             if options > IMPORT_MESSAGE { fail import_error("Repository settings exceed 8 MiB.") }

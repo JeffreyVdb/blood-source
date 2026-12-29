@@ -22,6 +22,8 @@ priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error }
     let pins = if forgejo { missing_in("issue", "pin_order")? } else { missing_in("issue_pin", "id issue_id repo_id pin_order")? }
     if pins != "" { return pins }
     if forgejo {
+        let admins = missing_in("protected_branch", "apply_to_admins")?
+        if admins != "" { return admins }
         let hidden = missing_in("release", "hide_archive_links")?
         if hidden != "" { return hidden }
     }
@@ -32,6 +34,11 @@ priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error }
         if owners != "" { return owners }
     }
     if !forgejo {
+        for columns in ["priority can_force_push enable_force_push_allowlist force_push_allowlist_user_i_ds force_push_allowlist_team_i_ds",
+            "force_push_allowlist_deploy_keys enable_bypass_allowlist bypass_allowlist_user_i_ds bypass_allowlist_team_i_ds block_admin_merge_override"] {
+            let flags = missing_in("protected_branch", columns)?
+            if flags != "" { return flags }
+        }
         let estimate = missing_in("issue", "time_estimate")?
         if estimate != "" { return estimate }
     }
@@ -69,6 +76,8 @@ priv fn missing_fields(product: str) -> str needs { sql.Db } fails { sql.Error }
         ("commit_status", "id repo_id state sha context description creator_id created_unix target_url"),
         ("release", "id repo_id publisher_id tag_name original_author target title sha1 note is_tag is_draft is_prerelease created_unix"), ("protected_branch", "id repo_id branch_name require_signed_commits can_push enable_whitelist enable_merge_whitelist enable_status_check status_check_contexts"),
         ("protected_branch", "enable_approvals_whitelist required_approvals block_on_rejected_reviews block_on_official_review_requests block_on_outdated_branch dismiss_stale_approvals ignore_stale_approvals"),
+        ("protected_branch", "whitelist_user_i_ds whitelist_team_i_ds whitelist_deploy_keys merge_whitelist_user_i_ds merge_whitelist_team_i_ds"),
+        ("protected_branch", "approvals_whitelist_user_i_ds approvals_whitelist_team_i_ds"),
         ("protected_branch", "protected_file_patterns unprotected_file_patterns created_unix updated_unix"),
         ("webhook", "id repo_id owner_id is_system_webhook http_method content_type events type created_unix updated_unix"),
         ("deploy_key", "id key_id repo_id name mode created_unix"), ("public_key", "id type content"),

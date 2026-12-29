@@ -311,10 +311,11 @@ def publication(top):
         assert rows("SELECT title,is_active,can_write FROM deploy_keys") == [("Build", 0, 0)]
         assert rows("SELECT is_active,url,secret,authorization,events FROM webhooks") == [(0, "", None, None, '["push"]')]
         assert rows("SELECT topic FROM repository_topics ORDER BY topic") == [("cells",), ("red",)]
-        assert rows("SELECT pattern,push,approvals,require_signed,applies_to_admins FROM protected_branches") == [
-            ("main", "nobody", 1, 1, 1)]
+        assert rows("SELECT pattern,push,approvals,require_signed,applies_to_admins FROM protected_branches "
+                    "WHERE repository_id=(SELECT id FROM repositories WHERE name='Red.Cell') ORDER BY pattern") == [
+            ("main", "nobody", 1, 1, 1), ("release/*", "listed", 0, 0, 0)]
         assert rows("SELECT pattern,a.name FROM protected_tags t JOIN protected_tag_lists l ON l.protection_id=t.id "
-                    "JOIN accounts a ON a.id=l.account_id") == [("v*", "alice")]
+                    "JOIN accounts a ON a.id=l.account_id ORDER BY pattern") == [("release*", "bob"), ("v*", "alice")]
         assert rows("SELECT maintainers_may_edit FROM repository_settings JOIN board_columns USING(repository_id)") == [(0,)]
         assert rows("SELECT count(account_id),count(repository_id) FROM avatars") == [(2, 1)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
@@ -399,6 +400,11 @@ def publication(top):
             assert not rows(f"SELECT 1 FROM {table}"), table
         assert rows("SELECT closed_at FROM issues WHERE number=3") == [(None,)]
         assert not rows("SELECT 1 FROM tasks WHERE kind IN ('merge.hold','merge.follow','merge.auto') AND subject!=''")
+        # The filler made this branch as Bo, the one writer on the list.
+        token = call("admin", "token", "create", "bob", "--name", "writer", "--scopes", "all").decode().strip().splitlines()[-1]
+        branch = {"new_branch_name": "release/one", "old_ref_name": "main"}
+        assert server.ask("POST", base + "branches", branch, **auth)[0] == 403
+        assert server.ask("POST", base + "branches", branch, Authorization="token " + token)[0] == 201
     finally:
         server.stop()
 

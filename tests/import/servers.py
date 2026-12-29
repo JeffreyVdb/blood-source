@@ -178,8 +178,8 @@ def fill(s):
         body = b'--abc\r\nContent-Disposition: form-data; name="attachment"; filename="notes.txt"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--abc--\r\n'
         return at(path + "/assets?name=notes.txt", body, content="multipart/form-data; boundary=abc")
 
-    def git(*args):
-        header = base64.b64encode(f"Ada:{s.password}".encode()).decode()
+    def git(*args, who="Ada"):
+        header = base64.b64encode(f"{who}:{s.password}".encode()).decode()
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(s.root),
@@ -205,6 +205,11 @@ def fill(s):
     api(f"/teams/{team['id']}/members/Bo", method="PUT")
     api("/orgs/Vessel/repos", {"name": "Archive", "private": True})
     api(f"/teams/{team['id']}/repos/Vessel/Archive", method="PUT")
+    api("/repos/Vessel/Archive/branch_protections", {
+        "branch_name": "main", "rule_name": "main", "enable_push": True,
+        "enable_push_whitelist": True, "push_whitelist_teams": ["Readers"],
+    })
+    api("/repos/Vessel/Archive/tag_protections", {"name_pattern": "release*", "whitelist_teams": ["Readers"]})
     api("/repos/Vessel/Archive", {"archived": True}, method="PATCH")
     api("/user/repos", {"name": "Empty_-test", "private": True})
     api("/user/repos", {"name": "Stamp", "template": True, "object_format_name": "sha256", "auto_init": True})
@@ -318,8 +323,18 @@ def fill(s):
             at(f"/pulls/{i}/merge", {"Do": "merge"})
     at(
         "/branch_protections",
-        {"branch_name": "main", "rule_name": "main", "require_signed_commits": True, "required_approvals": 1},
+        {"branch_name": "main", "rule_name": "main", "require_signed_commits": True, "required_approvals": 1,
+         "apply_to_admins": True, "block_admin_merge_override": True},
     )
+    at("/branch_protections", {
+        "branch_name": "release/*", "rule_name": "release/*", "enable_push": True,
+        "enable_push_whitelist": True, "push_whitelist_usernames": ["Bo"], "push_whitelist_deploy_keys": True,
+        "enable_merge_whitelist": True, "merge_whitelist_usernames": ["Bo"],
+        "enable_approvals_whitelist": True, "approvals_whitelist_username": ["Bo"],
+        "enable_force_push": True, "enable_force_push_allowlist": True, "force_push_allowlist_usernames": ["Bo"],
+        "protected_file_patterns": "keys/**", "enable_status_check": True, "status_check_contexts": ["build/*"],
+    })
+    git("push", "-q", "origin", "main:refs/heads/release/one", who="Bo")
     at("/tag_protections", {"name_pattern": "v*", "whitelist_usernames": ["Ada"]})
     at(
         "/hooks",
@@ -384,7 +399,9 @@ COLUMNS = {
     "protected_branch": ("id repo_id branch_name can_push enable_whitelist enable_merge_whitelist enable_status_check "
                          "status_check_contexts enable_approvals_whitelist required_approvals block_on_rejected_reviews "
                          "block_on_official_review_requests block_on_outdated_branch dismiss_stale_approvals ignore_stale_approvals "
-                         "require_signed_commits protected_file_patterns unprotected_file_patterns created_unix updated_unix"),
+                         "require_signed_commits protected_file_patterns unprotected_file_patterns created_unix updated_unix "
+                         "whitelist_user_i_ds whitelist_team_i_ds whitelist_deploy_keys merge_whitelist_user_i_ds "
+                         "merge_whitelist_team_i_ds approvals_whitelist_user_i_ds approvals_whitelist_team_i_ds"),
     "protected_tag": "id repo_id name_pattern allowlist_user_i_ds allowlist_team_i_ds created_unix updated_unix",
     "webhook": "id repo_id owner_id is_system_webhook http_method content_type events type created_unix updated_unix",
     "deploy_key": "id key_id repo_id name mode created_unix",
@@ -428,8 +445,14 @@ def facts(server):
             columns.update(forgejo_version="id version", forgejo_sem_ver="version", forgejo_migration="id")
             columns["issue"] += " pin_order"
             columns["release"] += " hide_archive_links"
+            columns["protected_branch"] += " apply_to_admins"
         else:
             columns["issue"] += " time_estimate"
+            columns["protected_branch"] += (
+                " priority can_force_push enable_force_push_allowlist force_push_allowlist_user_i_ds"
+                " force_push_allowlist_team_i_ds force_push_allowlist_deploy_keys enable_bypass_allowlist"
+                " bypass_allowlist_user_i_ds bypass_allowlist_team_i_ds block_admin_merge_override"
+            )
             columns["issue_pin"] = "id issue_id repo_id pin_order"
             if db.execute("SELECT version FROM version").fetchone()[0] in (356, 358):
                 columns["release"] += " published_unix"

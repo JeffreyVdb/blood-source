@@ -232,14 +232,25 @@ methods and defaults. Automatic detection of manual merges stays off.
 Imported templates in Git remain files. Check inherited rights and any
 setting absent from the plan against local defaults before opening access.
 
-If main would lack a rule, the report warns about it.
-Branch protections apply to administrators too. Direct pushes, forced
-updates, deletion, bypasses and exceptions for individual files are off.
-A rule with untranslatable lists, checks or path conditions also blocks
-merges. Uncertain branch patterns protect all branches. Uncertain tag
-patterns protect all tags. Only a single unambiguous tag rule can retain
-individual exceptions with `--with-rights` for explicitly joined people. Check the notes and
-the effective protections before allowing writes.
+The report warns if main lacks a rule or a rule allows direct pushes.
+A push forbidden on the old branch remains forbidden. Writers keep the
+rights given to all writers. For lists of pushers, mergers, reviewers,
+tag exceptions and Gitea force pushes or bypasses, only people joined
+with `--with-rights` can appear. A team becomes its joined members at the
+time of the move. Later team changes do not edit the list. Losing write
+access still prevents use of the exception. An unreadable list or one
+over 1,000 people gives nobody an exception. Deploy key exceptions
+require the same option and the keys arrive disabled.
+
+Forgejo gives exact names precedence. For Gitea an earlier pattern can
+already decide an exact name. The importer keeps that order by omitting
+the shadowed rule. A single trailing star in branch or file patterns
+stops at a slash. In check names it becomes two stars to include slashes.
+For an uncertain pattern the report names a stricter rule on the literal
+prefix where possible, otherwise on all names. Unknown protected file
+patterns prevent pushes and merges, unknown file exceptions are dropped.
+Untranslatable required checks or code owners prevent merges. Review the
+administrator override and the reported changes before granting access.
 
 The command reads local account and repository pictures. The server
 regenerates them with the same decoder as a new upload. An existing

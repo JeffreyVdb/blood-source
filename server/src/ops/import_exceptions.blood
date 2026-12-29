@@ -1,0 +1,138 @@
+/// A saved exception names people, never a role inferred from a team name.
+/// The protection service still checks present write access at use time.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct ExceptionList { pub rule: i64, pub what: str, pub people: Vec<i64> }
+
+priv struct RulePeople {
+    names: std.Map<i64, str>,
+    joined: std.Map<i64, str>,
+    teams: std.Map<i64, OldTeam>,
+    members: std.Map<i64, Vec<i64>>,
+}
+
+priv fn rule_people(plan: ImportPlan) -> RulePeople {
+    let p = RulePeople { names: std.Map.new(), joined: std.Map.new(), teams: std.Map.new(), members: std.Map.new() }
+    for a in plan.accounts {
+        p.names.insert(a.id, a.name.clone())
+        if a.join != "" && plan.choices.with_rights { p.joined.insert(a.id, a.join.clone()) }
+    }
+    for t in plan.roster.teams { p.teams.insert(t.id, t.clone()) }
+    for m in plan.roster.members {
+        if m.team == 0 { continue }
+        let members = p.members.lookup(m.team) ?? []
+        if members.len() <= 1000 { members.push(m.person) }
+        p.members.insert(m.team, members)
+    }
+    p
+}
+
+priv fn old_list(text: str) -> Option<Vec<i64>> {
+    if text == "null" { return .Some([]) }
+    if text.len() > 32768 { return .None }
+    let ids = (try std.json.decode<Vec<i64>>(text)).ok()?
+    if ids.len() > 1000 || ids.any({ id => id <= 0 }) { return .None }
+    .Some(ids)
+}
+
+priv fn expand_list(raw: str, title: str, owner: i64, p: RulePeople, mut notes: Vec<str>) -> Option<Vec<i64>> {
+    let pair = (try std.json.decode<Vec<str>>(raw)).ok()?
+    if pair.len() != 2 { return .None }
+    let users = old_list(pair[0])?
+    let teams = old_list(pair[1])?
+    let out: Vec<i64> = []
+    let seen: std.Set<i64> = std.Set.new()
+    let groups: Vec<Vec<i64>> = [users.clone()]
+    let size = users.len()
+    for id in teams {
+        let team = p.teams.lookup(id) ?? return .None
+        if team.org != owner || team.owners {
+            notes.push("$title: no exception for team ${team.name} without an imported team.")
+            continue
+        }
+        let ids = p.members.lookup(id) ?? []
+        size += ids.len()
+        if size > 20000 || ids.len() > 1000 { return .None }
+        let names: Vec<str> = []
+        for person in ids { if p.joined.lookup(person) is .Some(name) { names.push(name.clone()) } }
+        let who = if names.is_empty() { "nobody" } else { std.text.join(names, ", ") }
+        notes.push("$title: team ${team.name} becomes $who. Later changes of the team do not change this rule.")
+        groups.push(ids)
+    }
+    for members in groups {
+        for person in members {
+            if !seen.insert(person) { continue }
+            if p.joined.contains(person) {
+                out.push(person)
+                if out.len() > 1000 { return .None }
+            } else {
+                let name = p.names.lookup(person) ?? "person $person"
+                notes.push("$title: no exception for $name without a join and --with-rights.")
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv struct Exceptions { lists: Vec<ExceptionList> = [], notes: Vec<str> = [], count: u64 = 0 }
+
+priv fn allowed_list(mut e: Exceptions, r: OldRepository, p: RulePeople, id: i64, pattern: str, what: str, raw: str, keys: bool) -> str fails { Error } {
+    if raw == "writers" || raw == "nobody" || raw == "listed" { return raw.clone() }
+    let title = "${r.name}: $what rule $id ($pattern)"
+    let notes: Vec<str> = []
+    let users = if expand_list(raw, title, r.owner, p, mut notes) is .Some(people) {
+        for note in notes { e.notes.push(note.clone()) }
+        people.clone()
+    } else {
+        e.notes.push("$title: invalid list or more than 1000 people. No people allowed.")
+        []
+    }
+    if users.is_empty() && !keys { e.notes.push("$title: nobody on the list can use this right.") }
+    for note in notes { e.count += note.len() }
+    e.count += users.len() * 8
+    if e.count > IMPORT_MESSAGE { fail import_error("Too many protection exceptions for one plan.") }
+    e.lists.push(ExceptionList { rule: id, what: what.clone(), people: users })
+    "listed"
+}
+
+priv fn choose_exceptions(mut r: OldRepository, p: RulePeople, with_rights: bool, mut losses: Vec<str>, mut used: u64) fails { Error } {
+    let e = Exceptions { count: used }
+    for i in 0..r.options.branches.len() {
+        let b = r.options.branches[i].clone()
+        if !with_rights && (b.push_keys || b.force_keys) {
+            e.notes.push("${r.name}: rule ${b.id} (${b.pattern}) leaves out deploy key exceptions without --with-rights.")
+        }
+        b.push_keys = with_rights && b.push_keys
+        b.force_keys = with_rights && b.force_keys
+        b.push = allowed_list(mut e, r, p, b.id, b.pattern, "push", b.push, b.push_keys)?
+        b.force = allowed_list(mut e, r, p, b.id, b.pattern, "force-push", b.force, b.force_keys)?
+        b.merge = allowed_list(mut e, r, p, b.id, b.pattern, "merge", b.merge, false)?
+        b.approve = allowed_list(mut e, r, p, b.id, b.pattern, "approve", b.approve, false)?
+        b.bypass = allowed_list(mut e, r, p, b.id, b.pattern, "bypass", b.bypass, false)?
+        r.options.branches[i] = b
+    }
+    for i in 0..r.options.tags.len() {
+        let t = r.options.tags[i].clone()
+        t.allowed = allowed_list(mut e, r, p, t.id, t.pattern, "tag", t.allowed, false)?
+        r.options.tags[i] = t
+    }
+    used = e.count
+    r.options.exceptions = e.lists
+    for note in e.notes { losses.push(note.clone()) }
+}
+
+priv fn publish_exceptions(o: Options, old: i64, rule: i64, tag: bool, rights: Grants) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    for l in o.exceptions {
+        if l.rule != old || tag != (l.what == "tag") { continue }
+        if l.people.len() > 1000 { fail bad_input() }
+        for person in l.people {
+            let who = rights.people.lookup(person) ?? fail bad_input()
+            if tag {
+                let _ = bs.db.run(sql"INSERT INTO protected_tag_lists(protection_id,account_id) VALUES($rule,$who) ON CONFLICT DO NOTHING")?
+            } else {
+                let _ = bs.db.run(sql"INSERT INTO protected_branch_lists(protection_id,what,account_id) VALUES($rule,${l.what},$who) ON CONFLICT DO NOTHING")?
+            }
+        }
+    }
+}

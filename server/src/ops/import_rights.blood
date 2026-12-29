@@ -2,7 +2,9 @@
 /// individual repositories. An old blanket grant cannot cover future work.
 namespace bs.ops
 
-priv fn choose_rights(mut plan: ImportPlan) {
+priv fn choose_rights(mut plan: ImportPlan) fails { Error } {
+    let rules = rule_people(plan)
+    let used: u64 = 0
     let people: std.Set<i64> = std.Set.new()
     let teams: std.Map<i64, i64> = std.Map.new()
     let names: std.Map<i64, str> = std.Map.new()
@@ -35,15 +37,7 @@ priv fn choose_rights(mut plan: ImportPlan) {
     }
     for i in 0..plan.repositories.len() {
         let r = plan.repositories[i].clone()
-        for t in r.options.tags {
-            if tag_users(t) is .Some(users) {
-                for u in users {
-                    if !plan.choices.with_rights || !people.contains(u) || r.options.tags.len() != 1 {
-                        plan.losses.push("${r.name}: tag rule ${t.id}, no exception for person $u.")
-                    }
-                }
-            }
-        }
+        choose_exceptions(mut r, rules, plan.choices.with_rights, mut plan.losses, mut used)?
         let grants: Vec<OldGrant> = []
         let skipped: u64 = 0
         for g in r.grants {
@@ -60,7 +54,8 @@ priv fn choose_rights(mut plan: ImportPlan) {
             grants.push(g)
         }
         if skipped > 0 { plan.losses.push("${r.name}: $skipped repository grants omitted without --with-rights.") }
-        plan.repositories[i].grants = grants
+        r.grants = grants
+        plan.repositories[i] = r
     }
 }
 

@@ -339,3 +339,40 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   `package_version`. No runner or package registry client took part.
   These experiments do not establish layouts for external storage,
   non-SQLite databases, federation or older upgrades.
+
+## What the protection rules allowed
+
+On each of the four versions above I made a separate repository on a
+fresh server, read its /swagger.v1.json, set rules through the API and
+pushed over HTTP as a writer. I compared the result with the rule read
+back through the API and the corresponding row of protected_branch or
+protected_tag. These observations concern the forms tried here.
+
+* With pushes off for `release/*`, a writer could update release/deep/a
+  but could not update release/a. A later rule for `**` covered both
+  a single name and a name containing slashes. When it allowed pushes,
+  release/a still took the first rule. An exact release/exact allowing
+  pushes, created after the first pattern, won on both Forgejo versions.
+  On both Gitea versions the earlier pattern had a smaller priority and
+  won. The API returned that priority. Forgejo had no priority column.
+* With enable_push and an enabled push list, whitelist_user_i_ds stored
+  [2] for Bo. Other lists used the same JSON text convention, with a
+  team number in whitelist_team_i_ds for Readers. The API field for the
+  list of approvers was approvals_whitelist_username, singular, taking
+  an array. A force push back to a parent succeeded for the listed
+  writer on both Giteas. Neither Forgejo offered force push options.
+* I tried to force a merge with two approvals outstanding as a repository
+  administrator without site rights. All four refused when apply_to_admins
+  (Forgejo) or block_admin_merge_override (Gitea) was set and allowed it
+  with the default. With the block and an explicit bypass for that person
+  both Giteas allowed the merge. A separate site administrator on Forgejo
+  could override even with apply_to_admins set.
+* I tried both protected and unprotected paths. `docs/*` matched
+  docs/first but did not match docs/deep/second. `docs/**` matched the
+  latter. For a required status, `build/*` accepted a success on either
+  build/example or build/deep/example. A success only on other did not
+  suffice. A matching failure, even in a subdirectory and alongside a
+  matching success, stopped the merge. `build/**` accepted the deep name.
+* A tag rule `v*` excluded the writer even on v/a. In two overlapping
+  pairs of tag rules I put the writer on the exact name in one pair and
+  on the wildcard in the other. Both allowed the matching exact name.

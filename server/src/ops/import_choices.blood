@@ -237,7 +237,7 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         plan.repositories[i] = r
     }
     filter_redirects(mut plan)
-    choose_rights(mut plan)
+    choose_rights(mut plan)?
 }
 
 priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {

@@ -18,6 +18,7 @@ pub struct Options {
     pub topics: Vec<str> = [],
     pub branches: Vec<OldBranch> = [],
     pub tags: Vec<OldTag> = [],
+    pub exceptions: Vec<ExceptionList> = [],
     pub hooks: Vec<OldHook> = [],
     pub keys: Vec<OldKey> = [],
     pub losses: Vec<str> = [],
