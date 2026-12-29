@@ -115,7 +115,7 @@ priv fn push_of(e: bs.events.Event) -> Option<Pushed> needs { sql.Db } fails { b
     let (repository, push, at) = (e.repository_id ?? return .None, e.push_id, e.happened_at)
     if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM issues WHERE created_at <= $at)")? == 0 { return .None }
     bs.work.first<Pushed>(sql"SELECT r.id, r.storage_key, o.name AS owner, r.name, r.default_branch, COALESCE(p.account_id, ${e.account_id}) AS account_id, p.token_id
-        FROM repositories r JOIN accounts o ON o.id = r.owner_id LEFT JOIN pushes p ON p.id = $push WHERE r.id = $repository AND r.deleted_at IS NULL")?
+        FROM repositories r JOIN accounts o ON o.id = r.owner_id LEFT JOIN pushes p ON p.id = $push WHERE r.id = $repository AND r.has_code = 1 AND r.deleted_at IS NULL")?
 }
 
 /// A commit whose message speaks of something.
@@ -195,6 +195,7 @@ priv fn is_closable(who: bs.access.Subject, t: Target) -> bool needs { sql.Db, s
 
 /// Writes down what the commits of a push speak of, and closes what they close.
 priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if bs.work.number(sql"SELECT has_code FROM repositories WHERE id = ${p.id}")? == 0 { return }
     let by = speaker_of(p)?
     let wanted: Vec<Wanted> = []
     let once: std.Set<str> = std.Set.new()

@@ -105,14 +105,18 @@ priv fn restore_wiki_in(who: bs.access.Subject, id: i64, wiki: i64) needs { sql.
     note("wiki_restored", id, who, "{}")?
 }
 
+priv fn administrator(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db } fails { Failure } {
+    allowed(who, id, .AdminRepository) catch {
+        Failure.Refused(.Archived) if c.is_archived == .Some(false) => allowed(who, id, .ArchiveRepository)?,
+        e => fail e,
+    }
+}
+
 /// Prepare a directory only for a new wiki with a non-default branch. Its row is made with the rest of the changes.
 priv fn prepare_wiki(who: bs.access.Subject, id: i64, c: Change) -> Option<str>
     needs { sql.Db, Storage, bs.secrets.Secrets } fails { Failure } {
     if c.wiki_branch == "" { return .None }
-    let r = allowed(who, id, .AdminRepository) catch {
-        Failure.Refused(.Archived) if c.is_archived == .Some(false) => allowed(who, id, .ArchiveRepository)?,
-        e => fail e,
-    }
+    let r = administrator(who, id, c)?
     let before = bs.settings.of(id) catch { e => fail setting_failure(e) }
     let (after, _) = bs.settings.merged(before, .None, c.settings) catch { e => fail setting_failure(e) }
     require_local(after)?

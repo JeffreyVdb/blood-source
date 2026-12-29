@@ -352,9 +352,24 @@ export interface ServerData extends OfSite {
 export type Administration =
   PeopleData | PersonData | InvitationsData | RepositoriesData | TasksData | ServerData;
 
-/** `/{owner}/{repo}/settings/issues`. Which parts are turned on is in `repo`. */
+/** Whether each part is on, under the names with which the API changes them. */
+export interface Switches {
+  has_code: boolean;
+  /** Also when they are in another tracker. */
+  has_issues: boolean;
+  has_pull_requests: boolean;
+  /** The board. */
+  has_projects: boolean;
+  has_releases: boolean;
+  has_wiki: boolean;
+  has_actions: boolean;
+}
+
+/** `/{owner}/{repo}/settings/issues` */
 export interface PartsData extends OfRepo {
   section: 'issues';
+  /** As they are saved. `repo.has` says what is left of it while code or issues are off. */
+  switches: Switches;
   dependencies: boolean;
   /** Whether time is written down, and whether only by writers. */
   time: boolean;

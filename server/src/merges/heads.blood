@@ -21,7 +21,8 @@ pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<st
         .Some(full) => if full.starts_with(start) { .Some(full[start.len()..full.len()].clone()) } else { return false },
     }
     let bases = sql"SELECT DISTINCT i.repository_id AS id, i.author_id AS author FROM merge_requests m JOIN issues i ON i.id = m.issue_id
-        WHERE m.head_repository_id = $repository AND ($branch IS NULL OR m.head_branch = $branch) AND m.maintainers_may_edit = 1
+        JOIN repositories r ON r.id = i.repository_id
+        WHERE ${bs.access.conversation_on(true)} AND m.head_repository_id = $repository AND ($branch IS NULL OR m.head_branch = $branch) AND m.maintainers_may_edit = 1
             AND m.merged_at IS NULL AND i.closed_at IS NULL AND i.deleted_at IS NULL AND i.repository_id <> $repository".query_as<Base>()?
     for b in bases {
         // Only as long as the author may push there: nobody can give away what they do not have.

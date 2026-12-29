@@ -206,6 +206,7 @@ def publication(top):
         db.execute("INSERT INTO project VALUES (1,4,'','',0)")
         db.execute("INSERT INTO project_board VALUES (1,1,'Ideas','',0,1600000000)")
         db.execute("UPDATE repo_unit SET default_permissions=1 WHERE repo_id=4 AND type=8")
+        db.execute("DELETE FROM repo_unit WHERE repo_id=3 AND type IN (5,8)")
         db.execute("UPDATE issue SET content='Closes #3 and !5' WHERE id=4")
         db.execute("UPDATE issue SET original_author='alice',poster_id=1 WHERE id=3")
         db.execute("UPDATE issue_assignees SET assignee_id=3")
@@ -299,7 +300,8 @@ def publication(top):
         assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
         assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
-        assert server.ask("GET", "/api/v1/repos/alice/Stamp")[0] == 200
+        status, stamp, _ = server.ask("GET", "/api/v1/repos/alice/Stamp")
+        assert status == 200 and stamp["has_code"] and not any(stamp[k] for k in ("has_wiki", "has_projects", "has_actions")), stamp
         assert not rows("SELECT id FROM accounts WHERE name_key='cy'")
         call("admin", "person", "create", "cy", status=2)
     finally:
