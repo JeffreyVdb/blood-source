@@ -2,7 +2,7 @@
 /// has one roster, then one acknowledgement per repository and its wiki.
 namespace bs.ops
 
-pub bundle Receiver = { bs.link.Wire, bs.vcs.Machine, bs.vcs.VersionControl, bs.large.Disk, bs.secrets.Secrets }
+pub bundle Receiver = { bs.link.Wire, bs.vcs.Machine, bs.vcs.VersionControl, bs.large.Disk, bs.secrets.Secrets, bs.previews.Previews }
 
 priv fn bad_input() -> bs.link.NotNow { decline("The import stream is incomplete or invalid. Check the source and retry.") }
 
@@ -45,10 +45,11 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         return
     }
     let begin = std.json.decode<Introduction>(start) catch { _ => fail bad_input() }
+    let portraits = take_portraits(s, begin.accounts)?
     let digest = roster_digest(begin)
     let entries = [fingerprint(std.json.encode(a)) for a in begin.accounts]
     let skipped: Vec<u64> = []
-    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries, mut skipped)? } }) catch {
+    let source = bs.db.write({ tx => provide { sql.InTx(tx) } { register(begin, digest, entries, portraits, mut skipped)? } }) catch {
         bs.link.NotNow { message } => fail decline(message),
         _ => fail decline("Cannot register names. Check the owner, joins, reserved names and available space."),
     }
@@ -75,7 +76,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         }
         let hash = bs.vcs.hash_named(r.format) ?? fail bad_input()
         let repo = fresh(l, key, r.branch, hash)?
-        let pages: Option<bs.vcs.Repository> = if r.wiki { .Some(fresh(l, wiki, r.wiki_branch, hash)?) } else { Option<bs.vcs.Repository>.None }
+        let pages: Option < bs.vcs.Repository> = if r.wiki { .Some(fresh(l, wiki, r.wiki_branch, hash)?) } else { Option < bs.vcs.Repository>.None }
         acknowledge(s, "send")?
         let git = receive_git(s, l, repo, hash, r.git)?
         let other: Option<IncomingGit> = if pages is .Some(w) { .Some(receive_git(s, l, w, hash, r.wiki_git)?) } else { Option<IncomingGit>.None }
@@ -87,6 +88,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         for upload in r.discussion.uploads {
             if !receive_large(s, l, key, upload.file, valid)? { valid = false }
         }
+        let picture = if r.picture is .Some(p) { take_picture(s, p)? } else { [] }
         if (note_from(s, 32)? ?? "") != "publish" { fail bad_input() }
         if !valid {
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
@@ -118,7 +120,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         let ready = Ready { key: key.clone(), refs: heads.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() }
         let links = incoming_links(ready, r.files)?
         let saved: Option<()> = try bs.db.write({ tx => provide { sql.InTx(tx) } {
-            publish_import(source, r, ready, old, links, rights)?
+            publish_import(source, r, ready, old, links, rights, picture)?
         } })
         if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
         give_back(l, key) catch { _ => fail decline("Published. Restart to finish clearing the staging area.") }

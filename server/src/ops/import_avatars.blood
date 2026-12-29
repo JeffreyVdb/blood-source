@@ -1,0 +1,85 @@
+/// Receivers regenerate pictures with the normal isolated decoder. The
+/// transfer and decoding complete before entering either publication write.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct OldPicture { pub name: str, pub oid: str, pub size: u64 }
+
+priv fn old_picture(root: i32, dir: str, name: str) -> OldPicture needs { Disk } fails { Error } {
+    if name.len() != 32 && name.len() != 64 { fail cannot_send() }
+    for i in 0..name.len() { if std.enc.hex_nibble(name.byte(i)) is .None { fail cannot_send() } }
+    let path = "$dir/$name"
+    let none = std.bytes.Bytes.new()
+    let n = Disk.import_read(root, path, mut none.slice_mut(0, 0))
+    if n <= 0 || n.to_u64() > bs.avatars.MOST_UPLOAD { fail cannot_send() }
+    let bytes = std.bytes.Bytes.zeroed(n.to_u64())
+    if Disk.import_read(root, path, mut bytes.slice_mut(0, bytes.len())) != n { fail cannot_send() }
+    let picture = bs.browse.picture_of(bytes.view_of()) ?? fail cannot_send()
+    if picture.format == "AVIF" { fail cannot_send() }
+    OldPicture { name: name.clone(), oid: std.enc.hex_str(std.crypto.sha256(bytes.view_of())), size: bytes.len() }
+}
+
+priv fn old_portraits(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { Error } {
+    let count: u64 = 0
+    for i in 0..plan.accounts.len() {
+        let id = plan.accounts[i].id
+        let name = sql"SELECT CASE WHEN use_custom_avatar=1 THEN substr(avatar,1,65) ELSE '' END FROM user WHERE id=$id".scalar<str>() catch {
+            _ => fail cannot_send(),
+        }
+        if name == "" { continue }
+        match try old_picture(root, paths.accounts, name) {
+            .Ok(p) => {
+                plan.accounts[i].picture = .Some(p.clone())
+                plan.file_bytes = plan.file_bytes.checked_add(p.size) ?? fail cannot_send()
+                count += p.size
+                if count > 268435456 { fail import_error("Account pictures exceed 256 MiB.") }
+            },
+            .Err(_) => plan.accounts[i].missing_picture = true,
+        }
+    }
+}
+
+priv fn take_picture(s: bs.link.Stream, p: OldPicture) -> Vec<u8> needs { bs.link.Wire, bs.previews.Previews } fails { bs.link.NotNow } {
+    let header = note_from(s, 1024)? ?? fail bad_input()
+    let part = std.json.decode<Piece>(header) catch { _ => fail bad_input() }
+    if part.name != p.oid || !bs.store.is_sha256(p.oid) || part.size != p.size || p.size == 0 || p.size > bs.avatars.MOST_UPLOAD { fail bad_input() }
+    let buf = std.bytes.Bytes.with_capacity(p.size)
+    while buf.len() < p.size {
+        let n = s.read(mut buf, std.num.min(p.size-buf.len(), IMPORT_CHUNK)) catch { _ => fail bad_input() }
+        if n == 0 { fail bad_input() }
+    }
+    if std.enc.hex_str(std.crypto.sha256(buf.view_of())) != p.oid { fail bad_input() }
+    let image = bs.browse.picture_of(buf.view_of()) ?? fail bad_input()
+    if image.format == "AVIF" { fail bad_input() }
+    let bytes = buf.view_of().to_vec()
+    let made = bs.previews.Previews.square(bs.avatars.EDGE, move bytes) catch { _ => fail decline("Cannot make the imported picture.") }
+    match move made {
+        .Small(b) => b,
+        .Never => fail decline("An imported picture cannot be decoded."),
+        .NotNow => fail decline("The picture decoder is busy. Retry later."),
+    }
+}
+
+priv fn take_portraits(s: bs.link.Stream, accounts: Vec<OldAccount>) -> std.Map<i64, Vec<u8>> needs {
+    bs.link.Wire, bs.previews.Previews,
+} fails { bs.link.NotNow } {
+    let pictures: std.Map<i64, Vec<u8>> = std.Map.new()
+    let total: u64 = 0
+    let received: u64 = 0
+    for a in accounts {
+        if a.picture is .Some(p) && (a.joined_id > 0 || (a.kind == "organisation" && a.owner_id > 0)) {
+            let bytes = take_picture(s, p)?
+            received += p.size
+            total += bytes.len()
+            if received > 268435456 || total > 33554432 { fail decline("Account pictures exceed the import limits.") }
+            pictures.insert(a.id, move bytes)
+        }
+    }
+    pictures
+}
+
+priv fn publish_picture(account: Option<i64>, repository: Option<i64>, picture: Vec<u8>, at: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let version = std.enc.hex_str(std.crypto.sha256(picture))[0..16].clone() // slice: 64 ASCII hex digits
+    let _ = bs.db.run(sql"INSERT INTO avatars(account_id,repository_id,version,picture,changed_at)
+        VALUES($account,$repository,$version,$picture,$at) ON CONFLICT DO NOTHING")?
+}

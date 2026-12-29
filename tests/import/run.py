@@ -125,13 +125,12 @@ def main(top):
         before = contents(old)
         interruptions(top, cmd)
         answer = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
-        assert answer.returncode == 3 and not answer.stderr, answer
+        assert answer.returncode == 0 and not answer.stderr, answer
         assert b"example-never-show" not in answer.stdout
         plan = json.loads(answer.stdout)
-        omitted = plan["repositories"][3]["discussion"]["losses"]
-        assert any("Branch rule" in s and "main" in s for s in omitted)
-        assert any("Tag rule" in s and "v*" in s for s in omitted)
-        assert any("Release" in s and "v1" in s for s in omitted)
+        assert not plan["repositories"][3]["discussion"]["losses"]
+        settings = plan["repositories"][3]["options"]
+        assert settings["branches"][0]["pattern"] == "main" and settings["tags"][0]["pattern"] == "v*"
         counts = {c["kind"]: c["count"] for c in plan["counts"]}
         assert counts["Issues"] == 2 and counts["Merge requests"] == 3 and counts["Wikis"] == 1
         assert counts["LFS objects"] == 1 and counts["Releases"] == 2 and counts["Missing posters"] == 1
@@ -308,7 +307,16 @@ def publication(top):
         assert rows("""SELECT r.tag,a.is_asset FROM attachment_uses u JOIN attachments a ON a.id=u.attachment_id
                        JOIN releases r ON r.id=u.release_id""") == [("v1", 1)]
         assert rows("SELECT count(*) FROM revisions") == [(3,)]
-        assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
+        assert rows("SELECT name,sealed FROM action_values WHERE kind='secret'") == [("BUILD_KEY", None)]
+        assert rows("SELECT title,is_active,can_write FROM deploy_keys") == [("Build", 0, 0)]
+        assert rows("SELECT is_active,url,secret,authorization,events FROM webhooks") == [(0, "", None, None, '["push"]')]
+        assert rows("SELECT topic FROM repository_topics ORDER BY topic") == [("cells",), ("red",)]
+        assert rows("SELECT pattern,push,approvals,require_signed,applies_to_admins FROM protected_branches") == [
+            ("main", "nobody", 1, 1, 1)]
+        assert rows("SELECT pattern,a.name FROM protected_tags t JOIN protected_tag_lists l ON l.protection_id=t.id "
+                    "JOIN accounts a ON a.id=l.account_id") == [("v*", "alice")]
+        assert rows("SELECT maintainers_may_edit FROM repository_settings JOIN board_columns USING(repository_id)") == [(0,)]
+        assert rows("SELECT count(account_id),count(repository_id) FROM avatars") == [(2, 1)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
         assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
         assert server.ask("GET", "/api/v1/repos/alice/Stamp")[0] == 200
@@ -371,8 +379,8 @@ def publication(top):
                 assert file.status == expected, file.status
                 if expected == 200:
                     assert file.read() == b"xxxxx"
-        rule = {"rule_name": "main", "enable_push": True, "required_approvals": 1}
-        assert server.ask("POST", base + "branch_protections", rule, **auth)[0] == 201
+        # Keep the imported approvals requirement and isolate it from the signature check.
+        assert server.ask("PATCH", base + "branch_protections/main", {"require_signed_commits": False}, **auth)[0] == 200
         status, result, _ = server.ask("POST", base + "pulls/4/merge", {"Do": "merge"}, **auth)
         assert status == 405 and result["code"] == "approvals-missing", (status, result)
         change = {"body": "See #3 and !5 again"}

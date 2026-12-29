@@ -1,0 +1,121 @@
+/// Definite denials survive every mapping. Where pattern languages, list
+/// membership or precedence may differ, refuse the affected operation.
+namespace bs.ops
+
+@derive(std.Json, sql.Row)
+pub struct OldBranch {
+    pub id: i64, pub pattern: str, pub created: i64, pub updated: i64, pub approvals: i64,
+    pub signed: bool, pub dismiss: bool, pub ignore: bool, pub changes: bool, pub requests: bool, pub outdated: bool,
+    pub checks: bool, pub contexts: str, pub paths: bool,
+    pub merge_list: bool, pub approve_list: bool, pub codeowners: bool,
+}
+
+@derive(std.Json, sql.Row)
+pub struct OldTag {
+    pub id: i64, pub pattern: str, pub created: i64, pub updated: i64, pub users: str, pub teams: bool,
+}
+
+priv fn check_names(b: OldBranch) -> Option<Vec<str>> {
+    if !b.checks { return .Some([]) }
+    let names = (try std.json.decode<Vec<str>>(b.contexts)).ok()?
+    if names.is_empty() || names.len() > 100 { return .None }
+    for name in names {
+        if name == "" || name.len() > bs.statuses.MOST_CONTEXT || bs.system.has_hazard(name)
+            || name.contains("*") || name.contains("?") || name.contains("[") { return .None }
+    }
+    .Some(names)
+}
+
+priv fn tag_users(t: OldTag) -> Option<Vec<i64>> {
+    if t.users == "null" { return .Some([]) }
+    let users = (try std.json.decode<Vec<i64>>(t.users)).ok()?
+    if users.len() > 1000 || users.any({ u => u <= 0 }) { return .None }
+    .Some(users)
+}
+
+priv fn old_protections(id: i64, product: str, mut o: Options) needs { sql.Db } fails { sql.Error } {
+    let extra = if product.starts_with("Gitea 28") { sql"block_on_codeowner_reviews" } else { sql"0" }
+    let rules = sql"SELECT id,substr(branch_name,1,1025) AS pattern,created_unix AS created,updated_unix AS updated,
+        required_approvals AS approvals,require_signed_commits AS signed,dismiss_stale_approvals AS dismiss,
+        ignore_stale_approvals AS ignore,block_on_rejected_reviews AS changes,block_on_official_review_requests AS requests,
+        block_on_outdated_branch AS outdated,enable_status_check AS checks,substr(status_check_contexts,1,32769) AS contexts,
+        protected_file_patterns!='' AS paths,enable_merge_whitelist AS merge_list,enable_approvals_whitelist AS approve_list,$extra AS codeowners
+        FROM protected_branch WHERE repo_id=$id ORDER BY id LIMIT 101".query_as<OldBranch>()?
+    let tags = sql"SELECT id,substr(name_pattern,1,1025) AS pattern,created_unix AS created,updated_unix AS updated,
+        substr(allowlist_user_i_ds,1,16385) AS users,allowlist_team_i_ds NOT IN ('null','[]') AS teams
+        FROM protected_tag WHERE repo_id=$id ORDER BY id LIMIT 51".query_as<OldTag>()?
+    if rules.len() > 100 || tags.len() > 50 { fail sql.Error.Internal }
+    let all = false
+    let seen: std.Set<str> = std.Set.new()
+    for b in rules {
+        let name = bs.system.visible_line(b.pattern)
+        if !bs.protection.is_branch_pattern(b.pattern) || b.pattern.contains("*")
+            || !seen.insert(b.pattern.clone()) || bs.system.has_hazard(b.pattern) {
+            all = true
+            o.notes.push("Branch rule ${b.id} ($name): uncertain pattern or precedence. Block pushes and merges on all branches.")
+        }
+        o.notes.push("Branch rule ${b.id} ($name): apply to administrators too. No direct or forced push, deletion, bypass or file exceptions.")
+        if restricted_merge(b) {
+            o.notes.push("Branch rule ${b.id} ($name): block merges because lists, checks or file and owner rules may differ.")
+        }
+    }
+    if all {
+        let b = rules[0].clone()
+        b.pattern = "**"
+        b.merge_list = true
+        b.signed = true
+        o.branches.push(b)
+    } else {
+        o.branches = rules
+        if !seen.contains("main") { o.notes.push("No rule protects main. Review write access before allowing pushes.") }
+    }
+    let patterns: std.Set<str> = std.Set.new()
+    let together = false
+    for t in tags {
+        let name = bs.system.visible_line(t.pattern)
+        if t.pattern.starts_with("/") || !bs.protection.is_tag_pattern(t.pattern) || !patterns.insert(t.pattern.clone()) {
+            together = true
+            o.notes.push("Tag rule ${t.id} ($name): uncertain pattern. Block changes to all tags.")
+        }
+        if t.users != "[]" && t.users != "null" {
+            o.notes.push("Tag rule ${t.id} ($name): only explicitly joined people may keep an exception.")
+        }
+        if t.teams || tag_users(t) is .None || tags.len() > 1 {
+            o.notes.push("Tag rule ${t.id} ($name): no team grant or ambiguous exception. Check the list before allowing changes.")
+        }
+    }
+    if together {
+        let t = tags[0].clone()
+        t.pattern = "*"
+        t.users = "[]"
+        o.tags.push(t)
+    } else { o.tags = tags }
+}
+
+priv fn restricted_merge(b: OldBranch) -> bool {
+    b.merge_list || b.approve_list || b.codeowners || b.paths || check_names(b) is .None
+}
+
+priv fn publish_protections(id: i64, o: Options, rights: Grants) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if o.branches.len() > 100 || o.tags.len() > 50 { fail bad_input() }
+    for i in 0..o.branches.len() {
+        let b = o.branches[i]
+        if !bs.protection.is_branch_pattern(b.pattern) || b.approvals < 0 { fail bad_input() }
+        let merge = if restricted_merge(b) { "listed" } else { "writers" }
+        let checks = std.json.encode(check_names(b) ?? [])
+        let _ = bs.db.run(sql"INSERT INTO protected_branches(repository_id,pattern,priority,merge,approvals,require_signed,
+            dismiss_stale,ignore_stale,block_on_changes,block_on_requests,block_on_outdated,needs_checks,checks,applies_to_admins,created_at,updated_at)
+            VALUES($id,${b.pattern},${i.to_i64() + 1},$merge,${b.approvals},${b.signed},${b.dismiss},${b.ignore},${b.changes},${b.requests},
+                ${b.outdated},${b.checks},$checks,1,${creation(b.created)?},${creation(b.updated)?})")?
+    }
+    for t in o.tags {
+        if !bs.protection.is_tag_pattern(t.pattern) { fail bad_input() }
+        let rule = bs.db.insert(sql"INSERT INTO protected_tags(repository_id,pattern,created_at,updated_at)
+            VALUES($id,${t.pattern},${creation(t.created)?},${creation(t.updated)?}) RETURNING id", .NameTaken)?
+        if o.tags.len() != 1 { continue }
+        for old in tag_users(t) ?? [] {
+            let who = rights.people.lookup(old) ?? continue
+            let _ = bs.db.run(sql"INSERT INTO protected_tag_lists(protection_id,account_id) VALUES($rule,$who) ON CONFLICT DO NOTHING")?
+        }
+    }
+}

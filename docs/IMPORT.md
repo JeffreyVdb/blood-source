@@ -3,8 +3,8 @@
 `import plan` reads a local installation or a mounted backup.
 It does not contact a server, change either installation or reserve a name.
 [`import apply`](#reviewing-and-applying) copies people, organisations,
-teams, repositories, Git history, wikis, LFS, discussions and their files
-to a running Blood Source. Releases and most settings are counted only.
+teams, repositories, Git history, wikis, LFS, discussions, releases, their
+files and selected settings to a running Blood Source.
 
 ```sh
 blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new --work /srv/plan
@@ -129,7 +129,7 @@ file plus its WAL **plus** the backup at the same time. An offline destination
 check reuses this space. `temporary_bytes` is the larger of those two sums.
 Allow more for SQLite's WAL index and filesystem blocks. `file_bytes` counts
 the logical sizes of the repository and wiki trees (including local metadata)
-and valid uploads, once per LFS id or attachment UUID. A broken tree is left
+and valid pictures and uploads, once per LFS id or attachment UUID. A broken tree is left
 out. This is an estimate of payload, not the space for a completed move.
 
 | Limit in plan | Value |
@@ -188,7 +188,7 @@ Options that name people or repositories can be repeated.
   roster, including organisations for which you supplied an owner.
 * Private is the default even when anonymous readers had access. Each
   `--public OWNER/NAME` requires eligible anonymous access, including the
-  code, issues, merge requests and any wiki, a public unrestricted owner
+  code, issues, merge requests, releases and any wiki, a public unrestricted owner
   and a non-fork. When access to projects was restricted or uncertain,
   imported board data stays behind a disabled board. Check
   environment overrides and all the old permissions before using it. Forks
@@ -210,11 +210,8 @@ Options that name people or repositories can be repeated.
 * Review `losses` before using `--accept-losses`. An unsupported title or
   description leaves the affected organisation or repository out by
   default. With consent, the text is left empty and the rest is copied.
-  This version leaves out branch and tag protections, releases and their
-  files. It names each rule and release in the plan. It skips affected
-  repositories unless you accept those losses. Recreate protections before
-  granting write access. Other repository settings use local defaults,
-  including whether maintainers may edit a contributor's branch by default.
+  Unsupported pictures, topics, integrations and external wiki or tracker
+  links also appear in the per-repository losses.
 * A reported loss of existing discussion data also requires consent.
   Review the per-repository `discussion.losses` separately from the notes.
   A recorded commit already missing on the old server has no bytes to copy.
@@ -222,7 +219,41 @@ Options that name people or repositories can be repeated.
   generated HTML and push summaries, detached heads, personal read and
   mention markers, notifications, stars, watches and joined account details
   are notes. They never authorize a grant or replacement of local settings.
-  The plan also counts pictures, topics, hooks, keys and mirrors left out.
+
+### Releases and settings
+
+Published releases and drafts keep their tag, target, title, notes, author,
+prerelease flag and files. Only Gitea 28 supplied a separate publication
+time. Otherwise the release date serves for both dates. A row for a tag
+alone adds no release. Git supplies the tags. No publishing event runs.
+
+Review topics, website, enabled parts, time tracking, dependencies, merge
+methods and defaults. Automatic detection of manual merges stays off.
+Imported templates in Git remain files. Check inherited rights and any
+setting absent from the plan against local defaults before opening access.
+
+If main would lack a rule, the report warns about it.
+Branch protections apply to administrators too. Direct pushes, forced
+updates, deletion, bypasses and exceptions for individual files are off.
+A rule with untranslatable lists, checks or path conditions also blocks
+merges. Uncertain branch patterns protect all branches. Uncertain tag
+patterns protect all tags. Only a single unambiguous tag rule can retain
+individual exceptions with `--with-rights` for explicitly joined people. Check the notes and
+the effective protections before allowing writes.
+
+The command reads local account and repository pictures. The server
+regenerates them with the same decoder as a new upload. An existing
+picture wins. An unmatched person gets no profile. Account pictures
+together can use at most 256 MiB in transfer and 32 MiB after decoding.
+Each repository may have up to 100 branch rules, 50 tag rules, 50 hooks
+and 50 deploy keys. Settings must fit in the 8 MiB plan.
+
+Repository webhooks and deploy keys arrive disabled. A webhook needs a
+new address, options and credentials. Only supported events survive.
+Site and account webhooks, mirrors and Actions variables stay out. Only
+public deploy keys arrive. Secret names have no value. Supply fresh
+values before turning on Actions. Check any existing local values on a
+joined account.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -327,12 +358,12 @@ Only the command reads the old installation. It takes no lock there. Only
 `serve` writes to Blood Source. One operator at a time can send an import
 on the control socket. HTTP, the SSH socket and workers have no such
 operation. The server receives selected fields and file contents. No old
-database, settings, credentials, hooks, remote addresses, pack indexes
+database, configuration file, credentials, hook programs, remote addresses, pack indexes
 or Git configuration cross the socket. Git history itself can contain
 personal or confidential data. Review it before granting access.
 
 Use an atomic read-only snapshot of SQLite with its WAL, Git, wikis, LFS
-and attachments together. The old server can keep running. For a live trial,
+attachments and pictures together. The old server can keep running. For a live trial,
 the inventory and transfer each hash the Git file names, lengths and bytes
 in a stable order. Before requesting publication the command reads the Git
 manifest again and checks database and WAL identity, lengths and times and
@@ -412,8 +443,8 @@ are also checked against the last published team digest. A match needs no write.
 and left alone. There is no update or deletion from a later source yet.
 Repacking on the old side can change the file digest even with equal refs.
 
-Import does not append ordinary events or create jobs, schedules,
-webhooks, mirrors or deploy keys. Secret names have no values. Actions are
+Import does not append ordinary events or create jobs, schedules or
+mirrors. Imported webhooks and deploy keys are inactive. Actions are
 off. A durable hold is checked by the common Actions gate, including
 followers and schedules. The owner's explicit switch starts at the current
 event boundary. Maintenance, packing and file cleanup continue with their
@@ -438,8 +469,6 @@ Git children and filesystem cache are separate.
 ## Work still to do
 
 * Keep historical files with each revision.
-* Releases, settings, pictures, inherited rights and integration details
-  need separate validation. Existing avatars and credentials stay local.
 * Catch-up needs generation history and detection of rollback and reused
   ids. Recheck the local state under the repository lock before publishing
   any source change. Preserve local changes. Keep displaced commits before

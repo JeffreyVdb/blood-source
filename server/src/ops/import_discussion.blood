@@ -209,7 +209,8 @@ priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, product: s
     if foreign_rows > 0 { result.notes.push("$foreign_rows records from an earlier migration retain author names only.") }
     if activity > 0 { result.notes.push("$activity commit or push entries kept without old HTML or push payloads.") }
     if links != 0 { result.losses.push("$links historical status links left out.") }
-    deferred_features(id, mut result) catch { _ => fail import_error("Cannot report rules or releases in ${r.name}.") }
+    for loss in r.options.losses { result.losses.push(loss.clone()) }
+    for note in r.options.notes { result.notes.push(note.clone()) }
     result.digest = std.enc.hex_str(hash.finish())
     result
 }
@@ -244,23 +245,4 @@ priv fn missing_heads(root: i32, paths: OldPaths, r: OldRepository, heads: Vec<i
     }
     for name in missing.items_view() { return "Missing merge request head $name" }
     ""
-}
-
-@derive(sql.Row)
-priv struct LeftOut { id: i64, name: str }
-
-/// These records must never disappear behind an apparently successful copy.
-priv fn deferred_features(id: i64, mut result: Discussion) needs { sql.Db } fails { sql.Error } {
-    for (kind, query) in [
-        ("Branch rule", sql"SELECT id,substr(branch_name,1,1024) AS name FROM protected_branch WHERE repo_id=$id"),
-        ("Tag rule", sql"SELECT id,substr(name_pattern,1,1024) AS name FROM protected_tag WHERE repo_id=$id"),
-        ("Release", sql"SELECT id,substr(tag_name,1,1024) AS name FROM release WHERE repo_id=$id AND is_tag=0"),
-    ] {
-        for row in sql"$query ORDER BY id LIMIT 10001".query_as<LeftOut>()? {
-            if result.losses.len() >= 10000 { fail sql.Error.Internal }
-            result.losses.push("$kind ${row.id} (${bs.system.visible_line(row.name)}): left out.")
-        }
-    }
-    let files = sql"SELECT count(*) FROM attachment WHERE repo_id=$id AND release_id!=0".scalar<i64>()?
-    if files > 0 { result.losses.push("$files release files left out.") }
 }

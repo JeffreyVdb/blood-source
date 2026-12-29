@@ -48,7 +48,9 @@ priv fn roster_digest(begin: Introduction) -> str {
 }
 
 /// A replay does not re-grant a role somebody here has taken away.
-priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skipped: Vec<u64>) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.link.NotNow } {
+priv fn register(begin: Introduction, digest: str, entries: Vec<str>, portraits: std.Map<i64, Vec<u8>>, mut skipped: Vec<u64>) -> str needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
     let marks = begin.roster.marks.clone()
     if begin.protocol != 3 || begin.roster.units.len() > 40000 || begin.public.len() > 10000 || !bs.store.is_sha256(marks) || begin.accounts.len() > 10000 || begin.accounts.is_empty()
         || begin.roster.teams.len() > 10000 || begin.roster.members.len() > 20000 || begin.roster.secrets.len() > 10000
@@ -107,6 +109,9 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skippe
         } else if a.joined_id > 0 {
             account = .Some(a.joined_id)
         }
+        if account is .Some(id) && portraits.lookup(a.id) is .Some(picture) && (existing is .None || a.kind == "organisation") {
+            publish_picture(.Some(id), .None, picture, now)?
+        }
         if existing is .Some {
             let changed = bs.db.run(sql"UPDATE import_accounts SET account_id=coalesce(account_id,$account),owner_id=$owner,
                 approved_owner=${a.owner_id},digest=$entry WHERE source=$source AND old_id=${a.id} AND approved_owner IS NULL")?
@@ -137,6 +142,11 @@ priv fn register(begin: Introduction, digest: str, entries: Vec<str>, mut skippe
         if existing is .Some { break }
         if s.name == "" || s.name.len() > 256 || bs.system.has_invisible(s.name) || s.owner < 0 || s.project < 0 { fail mismatch() }
         let _ = bs.db.run(sql"INSERT INTO import_secret_names(source,old_owner,old_repository,name) VALUES($source,${s.owner},${s.project},${s.name})")?
+    }
+    for a in begin.accounts {
+        if !assigned.contains(a.id) || (existing is .Some && a.kind == "person") { continue }
+        let local = if a.kind == "person" { people.lookup(a.id) } else { organisations.lookup(a.id) }
+        if local is .Some(id) { missing_values(source, a.id, .Some(id), .None, now)? }
     }
     let teams: std.Map<i64, i64> = std.Map.new()
     for t in begin.roster.teams {

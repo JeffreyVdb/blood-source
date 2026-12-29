@@ -43,6 +43,8 @@ pub struct OldAccount {
     pub target: str = "",
     pub join: str = "",
     pub owner: str = "",
+    pub picture: Option<OldPicture> = .None,
+    pub missing_picture: bool = false,
     pub joined_id: i64 = 0,
     pub owner_id: i64 = 0,
 }
@@ -75,6 +77,8 @@ pub struct OldRepository {
     pub keep: Vec<OldTip> = [],
     pub files: Vec<OldLarge> = [],
     pub discussion: Discussion = Discussion {},
+    pub picture: Option<OldPicture> = .None,
+    pub options: Options = Options {},
     pub grants: Vec<OldGrant> = [],
 }
 
@@ -146,24 +150,23 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
     for item in plan.counts {
         match item.kind {
-            "Repository origins" => plan.losses.push("Previous service and address left out for ${item.count} repositories."),
+            "Repository origins" => plan.losses.push("Repositories whose previous service and address stay out: ${item.count}."),
             "Notifications" | "Watches" | "Issue watches" | "Read markers" | "Mention markers" | "Stars"
-            | "Email addresses" | "Administrators" | "Account pictures" | "Repository pictures" | "Webhooks" | "Deploy keys"
-            | "Topic links" | "Pull mirrors" | "Push mirrors" => plan.losses.push("${item.kind}: ${item.count} left out."),
+            | "Site and account webhooks" | "Email addresses" | "Administrators" | "Variables" => plan.losses.push("${item.kind}: ${item.count} left out."),
             _ => (),
         }
     }
     let joins = [a.id for a in plan.accounts if a.join != ""]
     plan.losses.push("Joined people: ${joins.len()}. Local profiles, email, administrator status and account dates stay unchanged.")
-    plan.losses.push("Local settings apply, including merge methods, maintainer editing, time tracking and issue dependencies.")
+    plan.losses.push("Webhooks need new addresses and credentials. Deploy keys, Actions and schedules remain off.")
     plan.limits = [
         "Only a plan. Apply verifies Git and large files before publication.",
         "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",
         "Check access to code, issues, merge requests, wikis and other repository parts separately (repo_unit).",
         "Confirm the sign-in policy. Environment overrides are invisible to this command.",
         "Join accounts only by explicit choice. Keep unmatched authors as names. Never copy credentials.",
-        "Leave Actions and schedules off. Secrets need new values. Review missing protections before allowing writes.",
-        "Topics, stars, watches, notifications, mirror settings, old runs and packages must wait for later import stages.",
+        "Secrets need new values. Check stricter protections and omitted grants before allowing writes.",
+        "Stars, watches, notifications, mirror settings, old runs and packages stay out.",
     ]
     if plan.source_may_be_live {
         plan.limits.push("The source looks live. This is an estimate. Git, LFS and attachments can change separately from the database.")
@@ -316,16 +319,39 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
     provide { csqlite.On(pool.handle()) } {
         let version = old_version() catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot read the database version or layout.") }
         plan.source = match version { .Ok(name) => name.clone(), .Err(found) => fail unknown_layout(found) }
-        let missing = missing_fields() catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot inspect the source tables.") }
+        let missing = missing_fields(plan.source) catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot inspect the source tables.") }
         if missing != "" { fail unknown_layout("${plan.source}. $missing") }
         let found = located(paths, plan.source)
         inventory(old, found, mut plan) catch {
             _ => fail database_problem(csqlite.Control.last_failure(), "The source has damaged or unsupported records, or exceeds the inventory limits."),
         }
+        old_portraits(old, found, mut plan)?
+        let options: u64 = 0
         let total: u64 = 0
         for i in 0..plan.repositories.len() {
-            if plan.repositories[i].decision != "Copy" { continue }
             let r = plan.repositories[i].clone()
+            let name = sql"SELECT coalesce(substr(avatar,1,65),'') FROM repository WHERE id=${r.id}".scalar<str>() catch { _ => fail cannot_send() }
+            if name != "" {
+                match try old_picture(old, found.pictures, name) {
+                    .Ok(p) => {
+                        r.picture = .Some(p.clone())
+                        plan.file_bytes = plan.file_bytes.checked_add(p.size) ?? fail cannot_send()
+                    },
+                    .Err(_) => (),
+                }
+            }
+            if plan.repositories[i].decision != "Copy" { continue }
+            r.options = options_for(r, plan.source) catch {
+                _ => {
+                    plan.repositories[i].decision = "Cannot read settings, protections or integrations"
+                    import_problem(mut plan, "${r.name}: cannot read settings, protections or integrations.")
+                    continue
+                },
+            }
+            if name != "" && r.picture is .None { r.options.losses.push("Missing, unsupported or unsafe repository picture.") }
+            options += std.json.encode(r.options).len()
+            if options > IMPORT_MESSAGE { fail import_error("Repository settings exceed 8 MiB.") }
+            plan.repositories[i] = r.clone()
             let discussion = read_discussion(old, found, r, plan.source, { _ => () })?
             if discussion.refusal != "" {
                 plan.repositories[i].decision = discussion.refusal.clone()

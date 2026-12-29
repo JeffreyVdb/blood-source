@@ -153,6 +153,11 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
         roster: plan.roster.clone(), rights: plan.choices.with_rights, public: plan.choices.public.clone() }
     send_note(fd, std.json.encode(begin))?
+    for a in begin.accounts {
+        if a.picture is .Some(p) && (a.joined_id > 0 || (a.kind == "organisation" && a.owner_id > 0)) {
+            if read_old(old, "${paths.accounts}/${p.name}", p.oid, { b => send_bytes(fd, b)? })? != p.size { fail cannot_send() }
+        }
+    }
     let saved = std.json.decode<Registered>(reply(fd, false)?) catch { _ => fail cannot_send() }
     let result = Applied { source: saved.source.clone(), losses: plan.losses.clone() }
     for i in saved.skipped {
@@ -191,6 +196,9 @@ priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut 
             let below = old_file_path(upload.uuid, false) ?? fail cannot_send()
             let size = read_old(old, "${paths.attachments}/$below", upload.file.oid, { bytes => send_bytes(fd, bytes)? })?
             if size != upload.file.size.to_u64() { fail cannot_send() }
+        }
+        if r.picture is .Some(p) {
+            if read_old(old, "${paths.pictures}/${p.name}", p.oid, { b => send_bytes(fd, b)? })? != p.size { fail cannot_send() }
         }
         if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source) != paths
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git

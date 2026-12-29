@@ -25,8 +25,10 @@ see also [Forgejo's settings](https://forgejo.org/docs/latest/admin/config-cheat
 `--save` refreshes four small JSON files next to the script. They contain selected
 values and counts for these examples, under the MIT licence of Blood Source.
 They include synthetic discussion texts, short patch excerpts and commit
-ids. The selection excludes credentials, hashes of passwords, email addresses,
-settings, Git objects and every value of a secret. The UUIDs of our uploads change on
+ids, repository switches, event selections and the public part of a new
+test deploy key with a made-up comment. The selection excludes credentials,
+password hashes, account email fields, server configuration, Git objects and
+every secret value. The UUIDs of our uploads change on
 each run. Background work can change such counts as watches and schedules.
 These examples are observations, insufficient to reconstruct a server.
 
@@ -298,6 +300,27 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
 * A tag alone can produce a `release` row with `is_tag` set. The actual
   releases had it clear. Check tag_name, title, note, publisher, target,
   commit, is_draft and is_prerelease. Our v2 was a draft and a pre-release.
+  Publisher and commit are publisher_id and sha1. All four stored
+  created_unix. Only Gitea 28 had published_unix. Only Forgejo had
+  hide_archive_links. Release files join by release.id, not tag name.
+* I uploaded a generated PNG for Ada and Red.Cell and compared the
+  directory entries with user.avatar and repository.avatar. The complete
+  hex name, without extension or subdirectory, is the file name. Check
+  use_custom_avatar on user. The organisation also had a picture.
+* I compared the switches returned over HTTP with repo_unit.config.
+  Type 2 contained EnableDependencies, EnableTimetracker and
+  AllowOnlyContributorsToTrackTime. Type 3 contained the allowed merge
+  methods, DefaultMergeStyle and DefaultUpdateStyle. A missing unit
+  differs from a present unit with no options. Topic links use
+  repo_topic.topic_id and topic.id.
+* In the signed main rule, protected_branch.branch_name was main,
+  required_approvals and require_signed_commits were 1 and can_push was 0.
+  The tag rule stored v* in name_pattern and [1] as JSON text in
+  allowlist_user_i_ds. The team list was the text null.
+  Our read-only deployment key had deploy_key.mode 1 with key_id
+  pointing to public_key.id of type 2. The disabled push hook had
+  http_method POST and content_type 1. Its events JSON contained a
+  branch_filter and an events object with individual switches.
 * The three `attachment` rows named an issue, a comment and a release.
   Look at repo_id, issue_id, comment_id and release_id, with zero for an
   absent relation. For UUID `ab…` the local file was

@@ -89,6 +89,11 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
     if roster.teams.len() > 10000 || roster.members.len() > 20000 || roster.redirects.len() > 10000 || roster.secrets.len() > 10000 {
         fail sql.Error.Internal
     }
+    for s in roster.secrets {
+        if !bs.values.is_name(s.name) || (s.owner == 0) == (s.project == 0) {
+            plan.losses.push("An Actions secret has an unsupported name or scope. Name kept in the import record only.")
+        }
+    }
     plan.roster = roster
     let forgejo = plan.source.starts_with("Forgejo")
     let rights = if forgejo { sql"default_permissions=0" } else { sql"anonymous_access_mode=0 AND everyone_access_mode=0" }
@@ -106,6 +111,10 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         if board != 1 && sql"SELECT EXISTS(SELECT 1 FROM project WHERE repo_id=$id)".scalar<i64>()? == 1 {
             plan.repositories[i].board_off = true
             plan.losses.push("${plan.repositories[i].name}: project access restricted or unclear. Board copied but switched off.")
+        }
+        let releases = sql"SELECT count(*)=1 AND count(*) FILTER(WHERE ${rights})=1 FROM repo_unit WHERE repo_id=$id AND type=4".scalar<i64>()?
+        if releases != 1 && sql"SELECT EXISTS(SELECT 1 FROM release WHERE repo_id=$id AND is_tag=0)".scalar<i64>()? != 0 {
+            plan.repositories[i].allowed_public = false
         }
         if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
         if sql"SELECT count(*) FROM pull_request WHERE base_repo_id=$id".scalar<i64>()? > 10000 {
@@ -125,7 +134,7 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
             FROM lfs_meta_object WHERE repository_id=$id ORDER BY oid,size LIMIT 10001".query_as<OldLarge>()?
         let grants = sql"SELECT 0 AS team,user_id AS person,mode AS level FROM collaboration WHERE repo_id=$id
             UNION SELECT team_id,0,0 FROM team_repo WHERE repo_id=$id AND org_id=${plan.repositories[i].owner} ORDER BY 1,2,3 LIMIT 10001".query_as<OldGrant>()?
-        if grants.len()>10000 { fail sql.Error.Internal }
+        if grants.len() > 10000 { fail sql.Error.Internal }
         total += tips.len() + files.len() + grants.len()
         plan.repositories[i].grants = grants
         if total > 100000 || tips.len() > 10000 || files.len() > 10000 { fail sql.Error.Internal }
@@ -181,6 +190,14 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
             if a.kind != "person" || renames.contains(a.name) { fail import_error("Join only people, without renaming them.") }
             a.decision = "Join to ${a.join}"
         }
+        if a.missing_picture {
+            plan.losses.push("${a.name}: missing, unsupported or unsafe picture.")
+            if !plan.choices.accept_losses { fail import_error("${a.name}: review the missing picture and use --accept-losses to omit it.") }
+        }
+        if a.picture is .Some {
+            if a.join != "" { plan.losses.push("${a.name}: keep any existing local picture.") }
+            else if a.kind != "organisation" || a.owner == "" { plan.losses.push("${a.name}: picture left out without a mapped account.") }
+        }
         if blocked.contains(a.id) && !plan.choices.accept_losses {
             a.owner = ""
             a.decision = "Leave out until --accept-losses is given"
@@ -213,7 +230,7 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         } else if r.decision == "Copy" {
             if !plan.choices.accept_losses && !r.discussion.losses.is_empty() {
                 r.decision = "Review the losses or use --accept-losses"
-                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} discussion entries need attention.")
+                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} entries need attention.")
             } else if !assigned.contains(r.owner) { r.decision = "Leave out until --owner or --join is given" }
             else { r.selected = true }
         }

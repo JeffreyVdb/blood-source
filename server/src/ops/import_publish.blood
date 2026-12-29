@@ -103,8 +103,8 @@ priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.ac
 
 priv struct Ready { key: str, refs: str, wiki: str, pages: str }
 
-priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants) needs {
-    sql.Db, std.sys.Clock,
+priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants, picture: Vec<u8>) needs {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
     let Ready { key, refs, wiki, pages } = ready
     let owner = local_owner(source, r.owner)?
@@ -134,9 +134,8 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
             SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key AND sha256=${file.oid} ON CONFLICT DO NOTHING")?
         if added != 1 { fail mismatch() }
     }
-    if r.board_off {
-        let _ = bs.db.run(sql"INSERT INTO repository_settings(repository_id,has_board) VALUES($id,0)")?
-    }
+    if !picture.is_empty() { publish_picture(.None, .Some(id), picture, now)? }
+    publish_settings(source, r, id, rights, now)?
     publish_rights(source, r, id, owner, rights, now)?
     publish_discussion(source, r, key, id)?
     let local = local_digest(id, links, old)?
@@ -184,6 +183,9 @@ priv fn local_digest(id: i64, links: str, original: str) -> str needs { sql.Db }
         WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
     if rows.is_empty() || rows.len() > 2 { return "" }
     for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }
+    let settings = settings_digest(id)?
+    if settings == "" { return "" }
+    digest.update(std.bytes.of_str(settings))
     digest.update(std.bytes.of_str(original))
     digest.update(std.bytes.of_str(links))
     std.enc.hex_str(digest.finish())
